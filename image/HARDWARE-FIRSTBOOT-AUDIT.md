@@ -24,10 +24,12 @@ build, publishing, power action or device qualification was performed.
    `mirror-firstboot::optional_bt` extracts the HCD late, after drivers probed,
    and does not reboot/rebind it. Existing `docs/mirror-preflight-readiness.md`
    records build0000 plus Patch-file-not-found while hci0 is UP on ROM firmware.
-   The checker now rejects that case, current-boot patch/firmware failures and
-   requires a final nonzero BCM build plus UP+LE results. **Still open:** compose
+   The checker rejects that case and current-boot patch/firmware failures. The
+   later offline success slice shows build0000 after a real download, so the
+   final predicate requires ordered HCD selection, post-load Murata local name
+   and final version, plus UP+LE results. **Still open:** compose
    the pinned BT blob into the per-unit root before boot; verify actual successful
-   patch-load/version on the new cold boot. Nonzero version is not cryptographic
+   patch-load/version on the new cold boot. Loader/version observation is not cryptographic
    proof of the loaded HCD's bytes; aliases/custom firmware search paths and
    actual post-patch log syntax need native/kernel review.
 4. **DSP file presence was not successful programming evidence.** Patch0003's
@@ -35,10 +37,11 @@ build, publishing, power action or device qualification was performed.
    unconditionally after it. Neither that bit, a DT name nor file hash proves all
    writes succeeded. The checker follow-up requires the strict status contract
    below for both amps, in addition to exact per-unit files/bindings and audible
-   L/R confirmations. **Still open:** a reviewed driver implementation that
-   propagates every regmap error and emits truthful status. The complete patched
-   driver was requested as an offline slice from Claude; no guessed kernel patch
-   is claimed. Until implemented, amps deliberately FAIL for missing evidence.
+   L/R confirmations. Patch0009 now implements error propagation and truthful status against the
+   supplied exact post-series driver; actual C function fault tests and AArch64
+   module compilation pass. See kernel/DSP-STATUS.md. Independent driver review,
+   complete rebuilt image and watched audio remain open; old kernels without the
+   interface still deliberately FAIL.
    Host extraction's actual replay bound is3262 bytes; old D4 docs describe3264
    storage bytes. Use the authenticated extractor's exact replay bytes/pins, never
    expand by2 or substitute generic tables. Compose both before first boot.
@@ -83,8 +86,8 @@ the probe. Missing tool/blob/fixture/status is FAIL.
 | BT firmware | Hash/length of brcm/BCM4345C0.hcd | Present before cold driver probe |
 | tweeter DSP | Hash/length of tas5805m_dsp_tweeters.bin | Exact authenticated host composition |
 | woofer DSP | Hash/length of tas5805m_dsp_woofers.bin | Same pair/cohort, different role bytes |
-| Wi-Fi | brcmfmac binding; all matching base aliases pinned; `ethtool -i wlan0`; `iw dev wlan0 link`; `ip -4 -o addr show dev wlan0 scope global` | Associated, firmware-version, global IPv4; regulatory.db must be installed; inspect chanspec failures on actual boot |
-| Bluetooth | Current-boot BCM version/failure lines; `hciconfig hci0`; `timeout --signal=INT 8 hcitool -i hci0 lescan --duplicates` | Patched nonzero build, UP RUNNING, >0 LE results; CONFIG_BT_LE=y |
+| Wi-Fi | brcmfmac binding; all matching base aliases pinned; current-boot brcmfmac preinit firmware-version line; `iw dev wlan0 link`; `ip -4 -o addr show dev wlan0 scope global` | Associated, firmware-version, global IPv4; regulatory.db must be installed; inspect chanspec failures on actual boot |
+| Bluetooth | Current-boot BCM version/failure lines; `hciconfig hci0`; `timeout --signal=INT 8 hcitool -i hci0 lescan --duplicates` | Ordered selected-HCD/post-load Murata-name/final-version evidence, UP RUNNING, >0 LE results; CONFIG_BT_LE=y |
 | amps | Both3-002c/3-002f tas5805m bindings, `ti,dsp-config-name`, exact per-unit files, `aplay -l`, both strict driver status files | Truthful successful-programming evidence; missing interface FAIL |
 | tone-left | `timeout 8 speaker-test -D default -c 2 -t sine -f 440 -s 1 -l 1` | Explicit selected attempt and same-attempt user audible confirmation |
 | tone-right | Same with `-s 2` | Same, both channels mandatory |
@@ -108,15 +111,18 @@ of executing those two tools. They are not additional unselected hardware probes
 
 ## Exact loaded-evidence contracts
 
-BT current checker accepts only a final current-boot line shaped
-`Bluetooth: hci0: BCM4345C0 (003.001.025) build NNNN` (BCM4345 also allowed),
-where NNNN parses to an integer>0, and rejects current-boot Patch-file-not-found
-or firmware/patch failed/error lines. Current-boot journal, pinned HCD/all base
-aliases, controller UP and scan results are all needed. The existing build0000
-negative is real offline evidence; example nonzero builds in tests are synthetic,
-not a verified reference build. GUI evidence returns predicates/counts only.
+BT current checker requires the ordered current-boot sequence
+`BCM4345C0 'brcm/BCM4345C0.hcd' Patch`, then
+`BCM4345C0 Murata Type-1MW UART 37.4 MHz BT 5.0`, then
+`BCM4345C0 (003.001.025) build NNNN` from hci0. The known board-specific
+pinned-HCD alias is also accepted. Build0000 is allowed: the supplied successful
+reboot log still reports it after re-initialization. Patch-file-not-found,
+firmware/patch errors, timeout/corruption, wrong order/name, selection alone and
+later unpatched ROM identity all fail. Current-boot journal, pinned HCD/all base
+aliases, controller UP and scan results are all needed. Both the initial unpatched failure and later ordered success are real
+offline evidence; build number alone never proves which state applies. GUI evidence returns predicates/counts only.
 
-Proposed per-amp read-only sysfs attribute:
+Patch0009 per-amp read-only sysfs attribute:
 `/sys/bus/i2c/devices/3-002c/lumenos_dsp_status` and3-002f equivalent. Exact JSON
 keys (duplicate/extra keys and bools masquerading as ints refuse):
 
@@ -126,7 +132,7 @@ keys (duplicate/extra keys and bools masquerading as ints refuse):
 
 The woofer row names tas5805m_dsp_woofers.bin and its own exact hash. Expected
 bytes/hash come from authenticated personalization, not a target-provided pin.
-Generation is positive u64. A driver implementation must hash the actual retained
+Generation is positive u64. The implementation hashes the actual retained
 requested payload, propagate/retain every malformed-table/regmap error, publish
 programmed only after preboot/program/control writes all succeed, and invalidate
 on any reset/power loss. No fallback/default table may yield programmed for a
@@ -148,7 +154,9 @@ rate heuristics can say120fps even for the older32-frame corpus; tests instead
 verify actual decoded16.667ms frame duration. None of this qualifies target DMA,
 VPU throughput, GPU presentation or the selected player's full lifetime.
 
-Kernel contract14 tests, package9, profile12, system packaging21, corpus3
-host tests pass. Checker follow-up has16 Rust acceptance tests and14 actual
-embedded-Python model groups pass. No full image/kernel compile, native probe
-transport, driver status implementation or hardware run is claimed.
+Final source follow-up: kernel contract15 tests, existing package9/profile12/
+corpus3 groups, system packaging21 and actual C programming-model group pass.
+Checker follow-up has17 Rust acceptance tests and16 actual embedded-Python
+model groups pass. The entire nine-patch series prepares offline; the DSP
+module cross-compiles/modposts for AArch64. No full image/kernel build, deployed
+probe transport, module loading or hardware run is claimed.

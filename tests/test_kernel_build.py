@@ -56,7 +56,7 @@ class KernelContracts(unittest.TestCase):
 
     def test_locked_inputs_and_order(self):
         lock = json.loads((REPO / 'build/locks/kernel-sources.json').read_text())
-        self.assertEqual(len(builder.verify_inputs(REPO, lock)), 8)
+        self.assertEqual(len(builder.verify_inputs(REPO, lock)), 9)
         changed = copy.deepcopy(lock); changed['inputs']['kernel/kernel.config'] = '0' * 64
         with self.assertRaisesRegex(builder.checks.Invalid, 'changed'):
             builder.verify_inputs(REPO, changed)
@@ -78,6 +78,13 @@ class KernelContracts(unittest.TestCase):
         for rejected in ('# CONFIG_BT_LE is not set', 'CONFIG_BT_LE=m'):
             with self.assertRaisesRegex(ck.Invalid, 'BT_LE'):
                 ck.check_config(actual.replace('CONFIG_BT_LE=y', rejected), required, PROFILE)
+
+    def test_dsp_status_requires_kernel_sha256_library(self):
+        required = (REPO / 'kernel/config/mirror-required.config').read_text()
+        actual = builder.configure_text((REPO / 'kernel/kernel.config').read_text(), required, PROFILE)
+        self.assertEqual(ck.config_values(required).get('CONFIG_CRYPTO_LIB_SHA256'), 'y')
+        with self.assertRaisesRegex(ck.Invalid, 'CRYPTO_LIB_SHA256'):
+            ck.check_config(actual.replace('CONFIG_CRYPTO_LIB_SHA256=y', '# CONFIG_CRYPTO_LIB_SHA256 is not set'), required, PROFILE)
 
     def test_duplicate_config_rejected(self):
         with self.assertRaisesRegex(ck.Invalid, 'duplicate'):

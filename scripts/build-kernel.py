@@ -42,7 +42,7 @@ def verify_inputs(repo, lock):
                        path.resolve().is_relative_to(repo.resolve()), f'unsafe/missing locked input {name}')
         checks.require(checks.digest(path) == want, f'locked input changed: {name}')
     series = (repo / 'kernel/patches/series').read_text().splitlines()
-    checks.require(len(series) == 8 and len(set(series)) == 8, 'need exact eight-patch series')
+    checks.require(len(series) == 9 and len(set(series)) == 9, 'need exact nine-patch series')
     checks.require(all(re.fullmatch(r'[0-9]{4}-[A-Za-z0-9_-]+\.patch', n) for n in series), 'invalid patch name')
     checks.require({f'kernel/patches/{n}' for n in series} ==
                    {n for n in lock['inputs'] if n.startswith('kernel/patches/') and n.endswith('.patch')},

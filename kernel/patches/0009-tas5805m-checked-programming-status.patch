@@ -1,0 +1,554 @@
+--- a/sound/soc/codecs/tas5805m.c
++++ b/sound/soc/codecs/tas5805m.c
+@@ -25,6 +25,8 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/atomic.h>
+ #include <linux/workqueue.h>
++#include <linux/pm.h>
++#include <crypto/sha2.h>
+ 
+ #include <sound/soc.h>
+ #include <sound/pcm.h>
+@@ -172,13 +174,29 @@
+ 	int				vol[2];
+ 	bool				is_powered;
+ 	bool				is_muted;
+-	bool				dsp_loaded;	/* D4-loadonce */
++	bool				dsp_loaded; /* all programming writes completed */
++	bool                            dsp_named;
++	u64                             dsp_generation;
++	int                             dsp_write_error;
++	char                            dsp_filename[128];
++	char                            dsp_sha256[SHA256_DIGEST_SIZE * 2 + 1];
++	struct notifier_block           pvdd_notifier;
+ 
+ 	struct work_struct		work;
+ 	struct mutex			lock;
+ };
+ 
+-static void set_dsp_scale(struct regmap *rm, int offset, int vol)
++/* Called under lock. Failure is sticky until a fresh driver instance. */
++static int tas5805m_failed(struct tas5805m_priv *tas5805m, int error)
++{
++	tas5805m->dsp_loaded = false;
++	tas5805m->is_powered = false;
++	if (!tas5805m->dsp_write_error)
++		WRITE_ONCE(tas5805m->dsp_write_error, error < 0 ? error : -EIO);
++	return tas5805m->dsp_write_error;
++}
++
++static int set_dsp_scale(struct regmap *rm, int offset, int vol)
+ {
+ 	uint8_t v[4];
+ 	uint32_t x = tas5805m_volume[vol];
+@@ -188,36 +206,74 @@
+ 		v[3 - i] = x;
+ 		x >>= 8;
+ 	}
+-
+-	regmap_bulk_write(rm, offset, v, ARRAY_SIZE(v));
+-}
+-
+-static void tas5805m_refresh(struct tas5805m_priv *tas5805m)
++	return regmap_bulk_write(rm, offset, v, ARRAY_SIZE(v));
++}
++
++static int tas5805m_refresh(struct tas5805m_priv *tas5805m)
+ {
+ 	struct regmap *rm = tas5805m->regmap;
+-
+-	dev_dbg(&tas5805m->i2c->dev, "refresh: is_muted=%d, vol=%d/%d\n",
+-		tas5805m->is_muted, tas5805m->vol[0], tas5805m->vol[1]);
+-
+-	regmap_write(rm, REG_PAGE, 0x00);
+-	regmap_write(rm, REG_BOOK, 0x8c);
+-	regmap_write(rm, REG_PAGE, 0x2a);
+-
+-	/* Refresh volume. The actual volume control documented in the
+-	 * datasheet doesn't seem to work correctly. This is a pair of
+-	 * DSP registers which are *not* documented in the datasheet.
+-	 */
+-	set_dsp_scale(rm, 0x24, tas5805m->vol[0]);
+-	set_dsp_scale(rm, 0x28, tas5805m->vol[1]);
+-
+-	regmap_write(rm, REG_PAGE, 0x00);
+-	regmap_write(rm, REG_BOOK, 0x00);
+-
+-	/* Set/clear digital soft-mute */
+-	regmap_write(rm, REG_DEVICE_CTRL_2,
+-		(tas5805m->is_muted ? DCTRL2_MUTE : 0) |
+-		DCTRL2_MODE_PLAY);
+-}
++	int ret;
++
++	if (tas5805m->dsp_write_error)
++		return tas5805m->dsp_write_error;
++	ret = regmap_write(rm, REG_PAGE, 0x00);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_BOOK, 0x8c);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_PAGE, 0x2a);
++	if (ret)
++		goto failed;
++	ret = set_dsp_scale(rm, 0x24, tas5805m->vol[0]);
++	if (ret)
++		goto failed;
++	ret = set_dsp_scale(rm, 0x28, tas5805m->vol[1]);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_PAGE, 0x00);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_BOOK, 0x00);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_DEVICE_CTRL_2,
++		(tas5805m->is_muted ? DCTRL2_MUTE : 0) | DCTRL2_MODE_PLAY);
++	if (!ret)
++		return 0;
++failed:
++	return tas5805m_failed(tas5805m, ret);
++}
++
++static ssize_t lumenos_dsp_status_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct tas5805m_priv *tas5805m = dev_get_drvdata(dev);
++	const char *state;
++	ssize_t count;
++
++	if (!tas5805m)
++		return -ENODEV;
++	mutex_lock(&tas5805m->lock);
++	state = tas5805m->dsp_write_error ? "failed" :
++		!tas5805m->dsp_named ? "unqualified" :
++		tas5805m->dsp_loaded ? "programmed" : "pending";
++	count = sysfs_emit(buf,
++		"{\"schema\":1,\"state\":\"%s\",\"firmware\":\"%s\","
++		"\"sha256\":\"%s\",\"bytes\":%d,\"generation\":%llu,"
++		"\"write_error\":%d}\n", state, tas5805m->dsp_filename,
++		tas5805m->dsp_sha256, tas5805m->dsp_cfg_len,
++		(unsigned long long)tas5805m->dsp_generation,
++		tas5805m->dsp_write_error);
++	mutex_unlock(&tas5805m->lock);
++	return count;
++}
++static DEVICE_ATTR_RO(lumenos_dsp_status);
++static struct attribute *tas5805m_attrs[] = {
++	&dev_attr_lumenos_dsp_status.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(tas5805m);
+ 
+ static int tas5805m_vol_info(struct snd_kcontrol *kcontrol,
+ 			     struct snd_ctl_elem_info *uinfo)
+@@ -272,10 +328,18 @@
+ 		dev_dbg(component->dev, "set vol=%d/%d (is_powered=%d)\n",
+ 			tas5805m->vol[0], tas5805m->vol[1],
+ 			tas5805m->is_powered);
+-		if (tas5805m->is_powered)
+-			tas5805m_refresh(tas5805m);
++		if (tas5805m->dsp_write_error) {
++			ret = tas5805m->dsp_write_error;
++			goto out;
++		}
++		if (tas5805m->is_powered) {
++			ret = tas5805m_refresh(tas5805m);
++			if (ret)
++				goto out;
++		}
+ 		ret = 1;
+ 	}
++out:
+ 	mutex_unlock(&tas5805m->lock);
+ 
+ 	return ret;
+@@ -297,40 +361,57 @@
+ };
+ #define TAS5805M_NUM_CONTROLS ARRAY_SIZE(tas5805m_snd_controls)
+ 
+-/* BENCH-D4d FIX (2026-10-31): PPC3-meta-aware send_cfg —
+- * 0xfe XX = delay XX ms; 0xfd NN <reg> <data..> = burst (bulk write,
+- * auto-increment within page); 0xf0 NN <text..> = skip comment.
+- * Needed to consume real PPC3 exports (jpvc36/TAS5805m style). */
+-static void send_cfg(struct regmap *rm,
+-		     const uint8_t *s, unsigned int len)
+-{
+-	unsigned int i = 0;
+-
+-	while (i + 1 < len) {
+-		switch (s[i]) {
+-		case 0xfe:	/* delay */
+-			usleep_range(1000 * s[i + 1],
+-				     1000 * s[i + 1] + 1000);
+-			i += 2;
+-			break;
+-		case 0xfd:	/* burst: reg, then cnt-1 data bytes */
+-			if (i + 2 >= len)
+-				return;
+-			regmap_bulk_write(rm, s[i + 2], &s[i + 3],
+-					  s[i + 1] - 1);
+-			i += 2 + s[i + 1];
+-			break;
+-		case 0xf0:	/* ascii comment: skip cnt-1 bytes */
+-			if (i + 1 >= len)
+-				return;
+-			i += 1 + s[i + 1];
+-			break;
+-		default:
+-			regmap_write(rm, s[i], s[i + 1]);
+-			i += 2;
+-			break;
++/* Validate the COMPLETE table before its first I2C effect. Existing PPC3
++ * delay/burst/comment forms remain supported with checked bounds and errors.
++ * Authenticated Mirror per-unit payloads accept only reg/value + FE delays. */
++static int send_cfg(struct regmap *rm, const uint8_t *s, unsigned int len)
++{
++	unsigned int pass, i, count, step;
++	int ret;
++
++	if (!s || !len)
++		return -EINVAL;
++	for (pass = 0; pass < 2; pass++) {
++		for (i = 0; i < len; i += step) {
++			if (len - i < 2)
++				return -EINVAL;
++			step = 2;
++			switch (s[i]) {
++			case 0xfe:
++				if (pass)
++					usleep_range(1000 * s[i + 1],
++					1000 * s[i + 1] + 1000);
++				break;
++			case 0xfd:
++				count = s[i + 1];
++				if (count < 2 || count > len - i - 2 ||
++				    s[i + 2] > 0x7f || count - 1 > 0x80u - s[i + 2])
++					return -EINVAL;
++				step = 2 + count;
++				if (pass) {
++					ret = regmap_bulk_write(rm, s[i + 2], &s[i + 3], count - 1);
++					if (ret)
++						return ret;
++				}
++				break;
++			case 0xf0:
++				count = s[i + 1];
++				if (!count || count > len - i - 1)
++					return -EINVAL;
++				step = 1 + count;
++				break;
++			default:
++				if (s[i] > 0x7f)
++					return -EINVAL;
++				if (pass) {
++					ret = regmap_write(rm, s[i], s[i + 1]);
++					if (ret)
++						return ret;
++				}
++			}
+ 		}
+ 	}
++	return 0;
+ }
+ 
+ /* The TAS5805M DSP can't be configured until the I2S clock has been
+@@ -349,6 +430,8 @@
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		dev_dbg(component->dev, "clock start\n");
++		if (READ_ONCE(tas5805m->dsp_write_error))
++			return READ_ONCE(tas5805m->dsp_write_error);
+ 		schedule_work(&tas5805m->work);
+ 		break;
+ 
+@@ -369,41 +452,44 @@
+ 	struct tas5805m_priv *tas5805m =
+ 	       container_of(work, struct tas5805m_priv, work);
+ 	struct regmap *rm = tas5805m->regmap;
+-
+-	dev_dbg(&tas5805m->i2c->dev, "DSP startup\n");
++	bool fresh;
++	int ret;
+ 
+ 	mutex_lock(&tas5805m->lock);
+-	/* We mustn't issue any I2C transactions until the I2S
+-	 * clock is stable. Furthermore, we must allow a 5ms
+-	 * delay after the first set of register writes to
+-	 * allow the DSP to boot before configuring it.
+-	 */
+-	/* D4-loadonce (2026-10-31): vendor tas5806_init_dsp_work loads the
+-	 * DSP program once (priv->dsp_loaded) and never again. Re-sending the
+-	 * 1631-write table on every TRIGGER_START took ~1.3 s and swallowed
+-	 * the start of every stream. Later streams only need the refresh
+-	 * (HIZ -> PLAY + volume) below.
+-	 */
+-	if (!tas5805m->dsp_loaded) {
++	if (tas5805m->dsp_write_error)
++		goto out;
++	fresh = !tas5805m->dsp_loaded;
++	if (fresh) {
++		if (tas5805m->dsp_generation == U64_MAX) {
++			ret = -EOVERFLOW;
++			goto failed;
++		}
+ 		usleep_range(5000, 10000);
+-		send_cfg(rm, dsp_cfg_preboot, ARRAY_SIZE(dsp_cfg_preboot));
++		ret = send_cfg(rm, dsp_cfg_preboot, ARRAY_SIZE(dsp_cfg_preboot));
++		if (ret)
++			goto failed;
+ 		usleep_range(5000, 15000);
+-		send_cfg(rm, tas5805m->dsp_cfg_data, tas5805m->dsp_cfg_len);
+-		tas5805m->dsp_loaded = true;
++		ret = send_cfg(rm, tas5805m->dsp_cfg_data, tas5805m->dsp_cfg_len);
++		if (ret)
++			goto failed;
+ 	} else {
+-		/* warm start: let I2S clock settle before leaving HIZ */
+ 		usleep_range(5000, 10000);
+ 	}
+-
++	ret = tas5805m_refresh(tas5805m);
++	if (ret)
++		goto failed;
++	ret = regmap_write(rm, REG_FAULT, 0x80);
++	if (ret)
++		goto failed;
++	if (fresh)
++		tas5805m->dsp_generation++;
+ 	tas5805m->is_powered = true;
+-	tas5805m_refresh(tas5805m);
+-
+-	/* Clear latched faults with the clock running (vendor table tail and
+-	 * vendor fault_check_work both write 0x78=0x80). Without this the 0x2c
+-	 * amp intermittently stays latched in CHAN_FAULT=0x02 (OC) after a
+-	 * clock stop/start and never reaches PLAY. refresh() left book0/page0.
+-	 */
+-	regmap_write(rm, REG_FAULT, 0x80);
++	tas5805m->dsp_loaded = true;
++	goto out;
++failed:
++	tas5805m_failed(tas5805m, ret);
++	dev_err(&tas5805m->i2c->dev, "DSP programming/control failed: %d\n", ret);
++out:
+ 	mutex_unlock(&tas5805m->lock);
+ }
+ 
+@@ -417,6 +503,7 @@
+ 
+ 	if (event & SND_SOC_DAPM_PRE_PMD) {
+ 		unsigned int chan, global1, global2;
++		int ret;
+ 
+ 		dev_dbg(component->dev, "DSP shutdown\n");
+ 		cancel_work_sync(&tas5805m->work);
+@@ -425,20 +512,36 @@
+ 		if (tas5805m->is_powered) {
+ 			tas5805m->is_powered = false;
+ 
+-			regmap_write(rm, REG_PAGE, 0x00);
+-			regmap_write(rm, REG_BOOK, 0x00);
+-
+-			regmap_read(rm, REG_CHAN_FAULT, &chan);
+-			regmap_read(rm, REG_GLOBAL_FAULT1, &global1);
+-			regmap_read(rm, REG_GLOBAL_FAULT2, &global2);
++			ret = regmap_write(rm, REG_PAGE, 0x00);
++			if (ret)
++				goto failed;
++			ret = regmap_write(rm, REG_BOOK, 0x00);
++			if (ret)
++				goto failed;
++			ret = regmap_read(rm, REG_CHAN_FAULT, &chan);
++			if (ret)
++				goto failed;
++			ret = regmap_read(rm, REG_GLOBAL_FAULT1, &global1);
++			if (ret)
++				goto failed;
++			ret = regmap_read(rm, REG_GLOBAL_FAULT2, &global2);
++			if (ret)
++				goto failed;
+ 
+ 			dev_dbg(component->dev, "fault regs: CHAN=%02x, "
+ 				"GLOBAL1=%02x, GLOBAL2=%02x\n",
+ 				chan, global1, global2);
+ 
+-			regmap_write(rm, REG_DEVICE_CTRL_2, DCTRL2_MODE_HIZ);
++			ret = regmap_write(rm, REG_DEVICE_CTRL_2, DCTRL2_MODE_HIZ);
++			if (ret)
++				goto failed;
+ 		}
+ 		mutex_unlock(&tas5805m->lock);
++		return 0;
++failed:
++		tas5805m_failed(tas5805m, ret);
++		mutex_unlock(&tas5805m->lock);
++		return ret;
+ 	}
+ 
+ 	return 0;
+@@ -473,16 +576,19 @@
+ 	struct tas5805m_priv *tas5805m =
+ 		snd_soc_component_get_drvdata(component);
+ 
++	int ret;
++
+ 	mutex_lock(&tas5805m->lock);
+ 	dev_dbg(component->dev, "set mute=%d (is_powered=%d)\n",
+ 		mute, tas5805m->is_powered);
+ 
+ 	tas5805m->is_muted = mute;
+-	if (tas5805m->is_powered)
+-		tas5805m_refresh(tas5805m);
++	ret = tas5805m->dsp_write_error;
++	if (!ret && tas5805m->is_powered)
++		ret = tas5805m_refresh(tas5805m);
+ 	mutex_unlock(&tas5805m->lock);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static const struct snd_soc_dai_ops tas5805m_dai_ops = {
+@@ -518,12 +624,45 @@
+ 	.cache_type	= REGCACHE_NONE,
+ };
+ 
++/* Known supply loss and PM transitions invalidate retained SRAM evidence.
++ * Normal clock stop/HIZ does not reset SRAM (the existing D4 load-once path).
++ */
++static int tas5805m_supply_event(struct notifier_block *nb,
++				unsigned long event, void *data)
++{
++	struct tas5805m_priv *tas5805m = container_of(nb,
++		struct tas5805m_priv, pvdd_notifier);
++
++	if (event & (REGULATOR_EVENT_PRE_DISABLE | REGULATOR_EVENT_DISABLE |
++		     REGULATOR_EVENT_UNDER_VOLTAGE | REGULATOR_EVENT_FAIL)) {
++		mutex_lock(&tas5805m->lock);
++		tas5805m_failed(tas5805m, -EHOSTDOWN);
++		mutex_unlock(&tas5805m->lock);
++	}
++	return NOTIFY_OK;
++}
++
++static int tas5805m_suspend(struct device *dev)
++{
++	struct tas5805m_priv *tas5805m = dev_get_drvdata(dev);
++
++	cancel_work_sync(&tas5805m->work);
++	mutex_lock(&tas5805m->lock);
++	tas5805m->dsp_loaded = false;
++	tas5805m->is_powered = false;
++	mutex_unlock(&tas5805m->lock);
++	return 0;
++}
++static DEFINE_SIMPLE_DEV_PM_OPS(tas5805m_pm, tas5805m_suspend, NULL);
++
+ static int tas5805m_i2c_probe(struct i2c_client *i2c)
+ {
+ 	struct device *dev = &i2c->dev;
+ 	struct regmap *regmap;
+ 	struct tas5805m_priv *tas5805m;
+ 	char filename[128];
++	u8 digest[SHA256_DIGEST_SIZE];
++	const char *p;
+ 	const char *config_name;
+ 	const struct firmware *fw;
+ 	int ret;
+@@ -568,13 +707,21 @@
+ 					&config_name))
+ 		config_name = "default";
+ 
+-	snprintf(filename, sizeof(filename), "tas5805m_dsp_%s.bin",
+-		 config_name);
++	/* Keep the read-only JSON filename unambiguous and bounded. */
++	if (!*config_name)
++		return -EINVAL;
++	for (p = config_name; *p; p++)
++		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
++		      (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
++			return -EINVAL;
++	ret = snprintf(filename, sizeof(filename), "tas5805m_dsp_%s.bin", config_name);
++	if (ret < 0 || (size_t)ret >= sizeof(filename))
++		return -EINVAL;
+ 	ret = request_firmware(&fw, filename, dev);
+ 	if (ret)
+ 		return ret;
+ 
+-	if ((fw->size < 2) || (fw->size & 1)) {
++	if ((fw->size < 2) || (fw->size > 65536) || (fw->size & 1)) {
+ 		dev_err(dev, "firmware is invalid\n");
+ 		release_firmware(fw);
+ 		return -EINVAL;
+@@ -587,6 +734,12 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	/* Hash the exact retained payload used for programming, not its path. */
++	sha256(tas5805m->dsp_cfg_data, tas5805m->dsp_cfg_len, digest);
++	bin2hex(tas5805m->dsp_sha256, digest, sizeof(digest));
++	strscpy(tas5805m->dsp_filename, filename, sizeof(tas5805m->dsp_filename));
++	tas5805m->dsp_named = !strcmp(config_name, "tweeters") ||
++		!strcmp(config_name, "woofers");
+ 	release_firmware(fw);
+ 
+ 	/* Do the first part of the power-on here, while we can expect
+@@ -614,12 +767,16 @@
+ 
+ 	INIT_WORK(&tas5805m->work, do_work);
+ 	mutex_init(&tas5805m->lock);
++	tas5805m->pvdd_notifier.notifier_call = tas5805m_supply_event;
++	ret = devm_regulator_register_notifier(tas5805m->pvdd, &tas5805m->pvdd_notifier);
++	if (ret) {
++		gpiod_set_value(tas5805m->gpio_pdn_n, 0);
++		regulator_disable(tas5805m->pvdd);
++		return ret;
++	}
+ 
+ 	/* BENCH-D4 FIX: unique per-device control name (see header comment) */
+ 	{
+-		struct snd_kcontrol_new *ctrl = &tas5805m_snd_controls[0];
+-		static struct snd_soc_component_driver *per_dev_driver[4];
+-		static int dev_idx;
+ 		struct snd_soc_component_driver *drv;
+ 		int i;
+ 
+@@ -633,7 +790,6 @@
+ 			devm_kasprintf(dev, GFP_KERNEL,
+ 				(i == 0) ? "Master Playback Volume A"
+ 					 : "Master Playback Volume B");
+-		per_dev_driver[i] = drv;
+ 		ret = snd_soc_register_component(dev, drv, &tas5805m_dai, 1);
+ 		goto reg_done;
+ 	}
+@@ -656,6 +812,9 @@
+ 	struct tas5805m_priv *tas5805m = dev_get_drvdata(dev);
+ 
+ 	cancel_work_sync(&tas5805m->work);
++	mutex_lock(&tas5805m->lock);
++	tas5805m_failed(tas5805m, -ESHUTDOWN);
++	mutex_unlock(&tas5805m->lock);
+ 	snd_soc_unregister_component(dev);
+ 	gpiod_set_value(tas5805m->gpio_pdn_n, 0);
+ 	usleep_range(10000, 15000);
+@@ -682,6 +841,8 @@
+ 	.id_table	= tas5805m_i2c_id,
+ 	.driver		= {
+ 		.name		= "tas5805m",
++		.dev_groups     = tas5805m_groups,
++		.pm             = pm_sleep_ptr(&tas5805m_pm),
+ 		.of_match_table = of_match_ptr(tas5805m_of_match),
+ 	},
+ };
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2134,6 +2134,7 @@
+ config SND_SOC_TAS5805M
+ 	tristate "Texas Instruments TAS5805M speaker amplifier"
+ 	depends on I2C
++	select CRYPTO_LIB_SHA256
+ 	help
+ 	  Enable support for Texas Instruments TAS5805M Class-D
+ 	  amplifiers. This is a speaker amplifier with an integrated

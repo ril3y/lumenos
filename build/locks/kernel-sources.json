@@ -1,6 +1,6 @@
 {
   "inputs": {
-    "kernel/config/mirror-required.config": "37f13ad52e3dd00fda12bf8afe84a1f7407212580cfb2716f269d93441ff96a9",
+    "kernel/config/mirror-required.config": "13eddb291d066c55135c82f3fb36566b241244b3c52fac0c71805c538002ef4d",
     "kernel/config/profiles.json": "3025ca8e19246dc5db12ff2065ec14d55d524aa25e6f466764c84223cefcff2e",
     "kernel/imx8mm-mirror.dts": "d023dc7aecc03e8df8b1997e3e7888eef065e910de51ebd48f384828d2e6ad7e",
     "kernel/kernel.config": "8cc3b9be84719fa7c598669df3a4e2e5bb94c9b3819dab73837972b4a2990fd6",
@@ -12,7 +12,8 @@
     "kernel/patches/0006-reserved-memory-ranges-CMA-128-MiB-live-OP-TEE-honou.patch": "d185079575b750a08a0d6dbdbb75afd750a7cd687f5fd9cb9e22f25b42fd6e06",
     "kernel/patches/0007-D7-D8-Bluetooth-fixed-bottom-button-as-a-generic-key.patch": "c7b3d021e6ba5da8785c7137e28a33dbab094137f0a6619f97c93af1bc6124de",
     "kernel/patches/0008-D3-match-the-vendor-LVDS-clock-range-and-panel-mode.patch": "cdc3c964b1cbd6ae8ffcb90235102b79b99c60a955e82ff239875f3f5b30b28f",
-    "kernel/patches/series": "6530d5b1d8c06d579060c0fa244c3976020656b5e0e02e2c0de16c34d61e873a",
+    "kernel/patches/0009-tas5805m-checked-programming-status.patch": "8d12e480baa01331a6f202f2486bc48a347ce6a4271ce3d795a998ad38d3d630",
+    "kernel/patches/series": "fd1cea10305c01c18560953b410b223fa549c3a12b3b3ab705e9da0f374501d9",
     "kernel/v4l2loopback-0.13.2-mirror.patch": "49b27d23f1a8bb383ab7514ddab1452c0dd161b8f60cc94a10fdad85b17fae4b",
     "tools/mirror-buttond/mirror-buttond.c": "99dbbf460a524ceb685ba915c11bdfb48ac02b66e320e48e0b0ed8fb7ceb94b8",
     "tools/mirror-reboot/Makefile": "7381a46323a1e52f1835021aa072b9e566eeb08e5e80b72f8362ab95ec7a58de",

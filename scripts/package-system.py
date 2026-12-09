@@ -106,6 +106,9 @@ def package(kernel, image, output):
                  'image/required-web-packages.txt', 'image/required-hardware-acceptance-packages.txt',
                  'image/hardware-acceptance-policy.py', 'image/check-image-profile.py',
                  *hardware_policy.fixture_source_files(),
+                 'kernel/DSP-STATUS.md', 'tests/test_amp_programming.py',
+                 'tests/amp_programming_harness.py', 'tests/fixtures/tas5805m.post-series.c',
+                 'tests/fixtures/tas5805m.PROVENANCE.md',
                  *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:
         dest = source / name; dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, dest)
