@@ -68,6 +68,17 @@ class KernelContracts(unittest.TestCase):
         with self.assertRaisesRegex(ck.Invalid, 'DRM_ETNAVIV'):
             ck.check_config(actual.replace('CONFIG_DRM_ETNAVIV=m', '# CONFIG_DRM_ETNAVIV is not set'), required, PROFILE)
 
+    def test_ble_disabled_kernel_cannot_satisfy_hardware_acceptance(self):
+        required = (REPO / 'kernel/config/mirror-required.config').read_text()
+        base = (REPO / 'kernel/kernel.config').read_text()
+        self.assertEqual(ck.config_values(base).get('CONFIG_BT_LE'), 'y')
+        self.assertEqual(ck.config_values(required).get('CONFIG_BT_LE'), 'y')
+        actual = builder.configure_text(base, required, PROFILE)
+        ck.check_config(actual, required, PROFILE)
+        for rejected in ('# CONFIG_BT_LE is not set', 'CONFIG_BT_LE=m'):
+            with self.assertRaisesRegex(ck.Invalid, 'BT_LE'):
+                ck.check_config(actual.replace('CONFIG_BT_LE=y', rejected), required, PROFILE)
+
     def test_duplicate_config_rejected(self):
         with self.assertRaisesRegex(ck.Invalid, 'duplicate'):
             ck.config_values('CONFIG_CMA=y\nCONFIG_CMA=n\n')

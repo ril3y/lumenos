@@ -46,6 +46,7 @@ def package(kernel, image, output):
     hardware_policy.validate_packages(hardware_packages)
     if components.get('hardware_acceptance_packages') != hardware_packages:
         raise ValueError('hardware acceptance package/producer receipt mismatch')
+    hardware_policy.validate_fixture_records(components.get('files'))
     # A pre-integration image must not acquire a Mesa claim from a new source lock.
     spec = importlib.util.spec_from_file_location('release_mesa_policy', REPO / 'image/prepare-mesa.py')
     mesa = importlib.util.module_from_spec(spec); spec.loader.exec_module(mesa)
@@ -103,7 +104,9 @@ def package(kernel, image, output):
                  'build/locks/userspace.json', 'build/locks/lumenos-ui.json', 'build/locks/mesa.json',
                  'image/required-gc520-packages.txt', *gc520['source_files'],
                  'image/required-web-packages.txt', 'image/required-hardware-acceptance-packages.txt',
-                 'image/hardware-acceptance-policy.py', *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:
+                 'image/hardware-acceptance-policy.py', 'image/check-image-profile.py',
+                 *hardware_policy.fixture_source_files(),
+                 *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:
         dest = source / name; dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, dest)
     builder_inventory = Path('/usr/share/lumenos-builder-packages.tsv')

@@ -72,6 +72,8 @@ class ImageProfile(unittest.TestCase):
         receipt={'schema_version':1,'target_architecture':'arm64','packages':[
             {'package':name,'version':'fixture','architecture':'arm64'} for name in sorted(policy.required_packages())]}
         source=self.put('hardware.json',json.dumps(receipt).encode())
+        self.put('lib/firmware/regulatory.db',b'regulatory fixture')
+        self.put('lib/firmware/regulatory.db.p7s',b'signature fixture')
         for name in policy.COMMANDS:self.put('usr/bin/'+name,ELF).chmod(0o755)
         result=self.inspect(hardware_packages=source)
         self.assertEqual(result['hardware_acceptance_packages'],receipt)
@@ -81,6 +83,21 @@ class ImageProfile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'AArch64'):self.inspect(hardware_packages=source)
         self.put('usr/bin/ethtool',ELF).chmod(0o644)
         with self.assertRaisesRegex(ValueError,'nonexecutable'):self.inspect(hardware_packages=source)
+
+    def test_acceptance_fixture_manifest_cannot_relabel_changed_bytes(self):
+        self.complete()
+        self.inspect()
+        fixture = self.root / 'usr/share/lumenos/acceptance/fixtures/vpu-g2-8.hevc'
+        original = fixture.read_bytes()
+        fixture.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, 'fixture bytes'):
+            self.inspect()
+        manifest = self.root / 'usr/share/lumenos/acceptance/fixtures/manifest.json'
+        data = json.loads(manifest.read_text())
+        data['fixtures']['hevc']['sha256'] = PROFILE.digest(fixture)
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'fixture manifest'):
+            self.inspect()
 
 
     def ui_receipts(self, state):

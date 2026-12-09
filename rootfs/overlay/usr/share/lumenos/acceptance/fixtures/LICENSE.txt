@@ -1,0 +1,13 @@
+SPDX-License-Identifier: CC0-1.0
+
+To the extent possible under law, the authors dedicate the synthetic images and
+encoded media files in this directory to the public domain under CC0 1.0
+Universal. They may be copied, modified, redistributed and used commercially
+without asking permission. They are supplied without warranty.
+
+These files contain only eight generated color rectangles per clip. There is
+no third-party footage, recording, font, account data or firmware in the clips.
+The generator is image/generate-hardware-fixtures.py. The encoder is identified
+in manifest.json; neither its executable nor source is included in these clips.
+
+CC0 text: https://creativecommons.org/publicdomain/zero/1.0/legalcode

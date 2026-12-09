@@ -54,6 +54,11 @@ RUNTIME_FILES = (
     "etc/lumenos/dim.conf", "etc/systemd/system/lumenos-dim.service",
     "etc/systemd/system/lumenos-presence-cam.service",
     "usr/local/sbin/lumenos-media-play",
+    "usr/share/lumenos/acceptance/fixtures/manifest.json",
+    "usr/share/lumenos/acceptance/fixtures/LICENSE.txt",
+    "usr/share/lumenos/acceptance/fixtures/vpu-g1-8.h264",
+    "usr/share/lumenos/acceptance/fixtures/vpu-g2-8.hevc",
+    "usr/share/lumenos/acceptance/fixtures/gc520-portrait-8.h264",
 )
 # File presence/ELF checks only: these do not prove VPU registration or playback.
 MEDIA_ELF_FILES = (
@@ -159,6 +164,8 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
         policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
         diagnostics = json.loads(Path(hardware_packages).read_text())
         policy.validate_packages(diagnostics)
+        for name in ('lib/firmware/regulatory.db', 'lib/firmware/regulatory.db.p7s'):
+            files.append(file_record(root, name))
         for command in policy.COMMANDS:
             candidates = []
             for directory in ('usr/bin', 'usr/sbin', 'bin', 'sbin'):
@@ -196,6 +203,17 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
     for name in ("etc/asound.conf", "var/lib/alsa/asound.state", "usr/local/sbin/mirror-firstboot"):
         files.append(file_record(root, name))
     files.extend(file_record(root, name) for name in RUNTIME_FILES)
+    # Pin fixture bytes to this exact source, not a self-reported root manifest.
+    # This checks host-authored corpus custody; decoding/hardware remain untested.
+    corpus = "usr/share/lumenos/acceptance/fixtures/"
+    expected = Path(__file__).resolve().parents[1] / "rootfs/overlay" / corpus / "manifest.json"
+    installed = image_path(root, corpus + "manifest.json")
+    if installed.read_bytes() != expected.read_bytes():
+        raise ValueError("hardware acceptance fixture manifest differs from source")
+    for row in json.loads(expected.read_text())["fixtures"].values():
+        record = file_record(root, row["path"].lstrip("/"))
+        if record["bytes"] != row["bytes"] or record["sha256"] != row["sha256"]:
+            raise ValueError("hardware acceptance fixture bytes differ from pinned source")
     for name in RUNTIME_FILES:
         path = image_path(root, name)
         while True:
