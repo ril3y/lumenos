@@ -112,12 +112,17 @@ python3 "$REPO/image/check-image-packages.py" plan \
     --required "$REPO/image/required-dim-packages.txt" \
     --required "$REPO/image/required-media-packages.txt" \
     --required "$REPO/image/required-gc520-packages.txt" \
+    --required "$REPO/image/required-hardware-acceptance-packages.txt" \
     --available "$WORK/available.txt" --output "$WORK/install.txt"
 mapfile -t INSTALL_PACKAGES < "$WORK/install.txt"
 in_root apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
 in_root dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\t${Architecture}\n' \
     > "$WORK/installed-packages.tsv"
 cp "$WORK/installed-packages.tsv" "$OUT/installed-packages.tsv"
+python3 "$REPO/image/check-image-packages.py" verify \
+    --required "$REPO/image/required-hardware-acceptance-packages.txt" \
+    --installed "$WORK/installed-packages.tsv" --architecture arm64 \
+    --manifest "$OUT/image-hardware-acceptance-packages.json"
 python3 "$REPO/image/check-image-packages.py" verify \
     --required "$REPO/image/required-gpu-packages.txt" \
     --installed "$WORK/installed-packages.tsv" \
@@ -249,6 +254,7 @@ python3 -I "$REPO/image/audit-gc520-dependencies.py" --root "$ROOT" \
     --receipt "$OUT/gc520-component.json" --report "$OUT/gc520-static-dependencies.json"
 python3 "$REPO/image/check-image-profile.py" root --root "$ROOT" \
     --kernel-release "$KVER" --packages "$OUT/image-gpu-packages.json" \
+    --hardware-packages "$OUT/image-hardware-acceptance-packages.json" \
     --image "$KERNEL_IMAGE" --dtb "$KERNEL_DTB" \
     --ui-component "$OUT/ui-component.json" --ui-packages "$OUT/image-ui-packages.json" \
     --gc520-component "$OUT/gc520-component.json" --gc520-dependencies "$OUT/gc520-static-dependencies.json" \
@@ -286,6 +292,7 @@ python3 "$REPO/image/check-image-profile.py" artifacts --directory "$OUT"
 ( cd "$OUT"; sha256sum mirror-rootfs.img.xz mirror-boot.img \
     build-components.json image-gpu-packages.json artifact-manifest.json \
     userspace-inputs.json installed-packages.tsv > SHA256SUMS.files
+  sha256sum image-hardware-acceptance-packages.json >> SHA256SUMS.files
   sha256sum ui-component.json image-ui-packages.json mesa-component.json \
     mesa-static-dependencies.json dim-component.json web-component.json image-web-packages.json rootfs-layout.json >> SHA256SUMS.files
   sha256sum gc520-component.json gc520-static-dependencies.json image-gc520-packages.json gc520-tests-0.1.0.tar.xz >> SHA256SUMS.files

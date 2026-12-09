@@ -195,6 +195,12 @@ class SystemContracts(unittest.TestCase):
         (image/'web-component.json').write_text(json.dumps(web))
         (image/'image-web-packages.json').write_text(json.dumps(component['web_packages']))
         (image/'rootfs-layout.json').write_text(json.dumps({'schema':1,'filesystem':'ext4','bytes':4096,'block_bytes':4096,'sha256':'a'*64}))
+        spec=importlib.util.spec_from_file_location('hardware_package_fixture',REPO/'image/hardware-acceptance-policy.py')
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+        hardware={'schema_version':1,'target_architecture':'arm64','packages':[
+            {'package':name,'architecture':'arm64','version':'fixture'} for name in sorted(policy.required_packages())]}
+        component['hardware_acceptance_packages']=hardware
+        (image/'image-hardware-acceptance-packages.json').write_text(json.dumps(hardware))
         # GC520 metadata-only fixture: no target ELF is loaded/executed.
         spec = importlib.util.spec_from_file_location('release_gc520_fixture', REPO/'image/audit-gc520-dependencies.py')
         gp = importlib.util.module_from_spec(spec); spec.loader.exec_module(gp)
@@ -230,8 +236,30 @@ class SystemContracts(unittest.TestCase):
             result = pkg.package(kernel, image, root / 'dist')
             self.assertIn('kernel/Image', result['files'])
             self.assertIn('source/kernel/config/profiles.json', result['files'])
+            self.assertIn('source/image/required-hardware-acceptance-packages.txt',result['files'])
+            self.assertIn('image/image-hardware-acceptance-packages.json',result['files'])
             self.assertFalse(result['per_unit_firmware_shipped'])
             self.assertFalse(any('prebuilt/' in p or p.endswith('boot_a-snapshot.img') for p in result['files']))
+
+    def test_bundle_refuses_missing_or_unbound_hardware_diagnostics_after_rehash(self):
+        for change in ('missing','package','architecture','producer'):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);kernel,image=self.fixture(root)
+                path=image/'image-hardware-acceptance-packages.json'
+                receipt=json.loads(path.read_text());components=json.loads((image/'build-components.json').read_text())
+                if change=='missing':path.unlink()
+                elif change=='producer':components['hardware_acceptance_packages']=None
+                else:
+                    if change=='package':receipt['packages'].pop()
+                    else:receipt['target_architecture']='amd64'
+                    path.write_text(json.dumps(receipt));components['hardware_acceptance_packages']=receipt
+                (image/'build-components.json').write_text(json.dumps(components))
+                manifest=json.loads((image/'artifact-manifest.json').read_text())
+                manifest['artifacts']=[row for row in manifest['artifacts'] if (image/row['name']).exists()]
+                for row in manifest['artifacts']:row['sha256']=pkg.digest(image/row['name'])
+                (image/'artifact-manifest.json').write_text(json.dumps(manifest))
+                with self.assertRaises(ValueError):pkg.package(kernel,image,root/'dist')
+                self.assertFalse((root/'dist').exists())
 
     def test_bundle_refuses_gc520_missing_false_or_unbound_even_after_rehash(self):
         for change in ('missing','false-ready','producer','report','package'):

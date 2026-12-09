@@ -65,6 +65,24 @@ class ImageProfile(unittest.TestCase):
         import os
         return PROFILE.inspect_root(self.root, "test", self.root / "packages.json", self.root / "Image", self.root / "dtb", owner=os.geteuid(), **kwargs)
 
+    def test_hardware_acceptance_requires_actual_executable_arm64_tools(self):
+        self.complete()
+        spec=importlib.util.spec_from_file_location('hardware_policy_test',REPO/'image/hardware-acceptance-policy.py')
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+        receipt={'schema_version':1,'target_architecture':'arm64','packages':[
+            {'package':name,'version':'fixture','architecture':'arm64'} for name in sorted(policy.required_packages())]}
+        source=self.put('hardware.json',json.dumps(receipt).encode())
+        for name in policy.COMMANDS:self.put('usr/bin/'+name,ELF).chmod(0o755)
+        result=self.inspect(hardware_packages=source)
+        self.assertEqual(result['hardware_acceptance_packages'],receipt)
+        tool=self.root/'usr/bin/ethtool';tool.unlink()
+        with self.assertRaisesRegex(ValueError,'tool missing'):self.inspect(hardware_packages=source)
+        self.put('usr/bin/ethtool',ELF[:18]+struct.pack('<H',62)).chmod(0o755)
+        with self.assertRaisesRegex(ValueError,'AArch64'):self.inspect(hardware_packages=source)
+        self.put('usr/bin/ethtool',ELF).chmod(0o644)
+        with self.assertRaisesRegex(ValueError,'nonexecutable'):self.inspect(hardware_packages=source)
+
+
     def ui_receipts(self, state):
         self.put("ui.json", json.dumps(state).encode())
         self.put("ui-packages.json", json.dumps({"target_architecture": "arm64", "packages": [

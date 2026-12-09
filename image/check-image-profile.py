@@ -131,7 +131,8 @@ def file_record(root, name, elf=False):
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
-                 gc520_component=None, gc520_dependencies=None, gc520_packages=None):
+                 gc520_component=None, gc520_dependencies=None, gc520_packages=None,
+                 hardware_packages=None):
     root = Path(root).resolve(strict=True)
     # Refuse known per-unit data in generic output. Test lexically too: dangling
     # links at these paths are not acceptable substitutes for absent firmware.
@@ -152,6 +153,28 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
     if packages.get("target_architecture") != "arm64" or not packages.get("packages"):
         raise ValueError("missing arm64 installed-package evidence")
     files = [file_record(root, name, elf=True) for name in GPU_FILES + UI_ELF_FILES + MEDIA_ELF_FILES]
+    diagnostics = None
+    if hardware_packages is not None:
+        spec = importlib.util.spec_from_file_location('hardware_acceptance_policy', Path(__file__).with_name('hardware-acceptance-policy.py'))
+        policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
+        diagnostics = json.loads(Path(hardware_packages).read_text())
+        policy.validate_packages(diagnostics)
+        for command in policy.COMMANDS:
+            candidates = []
+            for directory in ('usr/bin', 'usr/sbin', 'bin', 'sbin'):
+                try:
+                    path = image_path(root, directory + '/' + command)
+                    info = path.stat()
+                except FileNotFoundError:
+                    continue
+                if info.st_uid != owner or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o111:
+                    raise ValueError('unsafe/nonexecutable hardware acceptance tool: ' + command)
+                candidates.append(file_record(root, directory + '/' + command, elf=True))
+            if not candidates:
+                raise ValueError('hardware acceptance tool missing: ' + command)
+            if len({item['sha256'] for item in candidates}) != 1:
+                raise ValueError('ambiguous hardware acceptance tool: ' + command)
+            files.append(candidates[0])
     module_base = f"lib/modules/{kernel_release}/"
     deps = {}
     for line in image_path(root, module_base + "modules.dep").read_text().splitlines():
@@ -338,6 +361,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "web": web, "web_packages": web_runtime_packages,
+            "hardware_acceptance_packages": diagnostics,
             "boot_components": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)}
                                 for p in (Path(image), dtb)]}
 
@@ -358,6 +382,7 @@ def main(argv=None):
     root.add_argument("--dim-component")
     root.add_argument("--web-component", required=True)
     root.add_argument("--web-packages", required=True)
+    root.add_argument("--hardware-packages", required=True)
     artifacts = modes.add_parser("artifacts")
     artifacts.add_argument("--directory", required=True)
     args = parser.parse_args(argv)
@@ -368,13 +393,14 @@ def main(argv=None):
                                 mesa_component=args.mesa_component,dim_component=args.dim_component,
                                 mesa_dependencies=args.mesa_dependencies,
                                 web_component=args.web_component, web_packages=args.web_packages,
-                                gc520_component=args.gc520_component, gc520_dependencies=args.gc520_dependencies, gc520_packages=args.gc520_packages)
+                                gc520_component=args.gc520_component, gc520_dependencies=args.gc520_dependencies, gc520_packages=args.gc520_packages,
+                                hardware_packages=args.hardware_packages)
             Path(args.manifest).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
             directory = Path(args.directory)
             names = ["mirror-rootfs.img.xz", "mirror-boot.img", "build-components.json", "image-gpu-packages.json",
                      "gc520-component.json", "gc520-static-dependencies.json", "image-gc520-packages.json", "gc520-tests-0.1.0.tar.xz",
-                     "mesa-component.json", "mesa-static-dependencies.json", "web-component.json", "image-web-packages.json", "rootfs-layout.json"]
+                     "mesa-component.json", "mesa-static-dependencies.json", "web-component.json", "image-web-packages.json", "rootfs-layout.json", "image-hardware-acceptance-packages.json"]
             names.extend(n for n in ("userspace-inputs.json", "installed-packages.tsv",
                                       "kernel-build.json", "kernel-checks.json", "ui-component.json",
                                       "image-ui-packages.json", "dim-component.json") if (directory / n).is_file())

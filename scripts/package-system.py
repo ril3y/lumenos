@@ -38,6 +38,14 @@ def package(kernel, image, output):
     for entry in declared:
         if Path(entry['name']).name != entry['name'] or (image / entry['name']).is_symlink() or digest(image / entry['name']) != entry['sha256']:
             raise ValueError('image artifact hash/name mismatch')
+    if 'image-hardware-acceptance-packages.json' not in names:
+        raise ValueError('hardware acceptance package artifact missing')
+    spec = importlib.util.spec_from_file_location('release_hardware_acceptance', REPO / 'image/hardware-acceptance-policy.py')
+    hardware_policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(hardware_policy)
+    hardware_packages = json.loads((image / 'image-hardware-acceptance-packages.json').read_text())
+    hardware_policy.validate_packages(hardware_packages)
+    if components.get('hardware_acceptance_packages') != hardware_packages:
+        raise ValueError('hardware acceptance package/producer receipt mismatch')
     # A pre-integration image must not acquire a Mesa claim from a new source lock.
     spec = importlib.util.spec_from_file_location('release_mesa_policy', REPO / 'image/prepare-mesa.py')
     mesa = importlib.util.module_from_spec(spec); spec.loader.exec_module(mesa)
@@ -94,7 +102,8 @@ def package(kernel, image, output):
     for name in [*source_lock['inputs'], 'build/locks/kernel-sources.json',
                  'build/locks/userspace.json', 'build/locks/lumenos-ui.json', 'build/locks/mesa.json',
                  'image/required-gc520-packages.txt', *gc520['source_files'],
-                 'image/required-web-packages.txt', *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:
+                 'image/required-web-packages.txt', 'image/required-hardware-acceptance-packages.txt',
+                 'image/hardware-acceptance-policy.py', *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:
         dest = source / name; dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, dest)
     builder_inventory = Path('/usr/share/lumenos-builder-packages.tsv')
