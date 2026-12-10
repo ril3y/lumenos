@@ -59,6 +59,8 @@ RUNTIME_FILES = (
     "usr/share/lumenos/acceptance/fixtures/vpu-g1-8.h264",
     "usr/share/lumenos/acceptance/fixtures/vpu-g2-8.hevc",
     "usr/share/lumenos/acceptance/fixtures/gc520-portrait-8.h264",
+    "etc/modprobe.d/lumenos-caam.conf",
+    "etc/wireplumber/wireplumber.conf.d/51-lumenos-tas5806.conf",
 )
 # File presence/ELF checks only: these do not prove VPU registration or playback.
 MEDIA_ELF_FILES = (
@@ -421,7 +423,8 @@ def main(argv=None):
                      "mesa-component.json", "mesa-static-dependencies.json", "web-component.json", "image-web-packages.json", "rootfs-layout.json", "image-hardware-acceptance-packages.json"]
             names.extend(n for n in ("userspace-inputs.json", "installed-packages.tsv",
                                       "kernel-build.json", "kernel-checks.json", "ui-component.json",
-                                      "image-ui-packages.json", "dim-component.json") if (directory / n).is_file())
+                                      "image-ui-packages.json", "dim-component.json",
+                                      "offline-rootfs-derivation.json") if (directory / n).is_file())
             data = {"schema_version": 1, "scope": "generic input artifacts, not personalized boot or per-unit firmware",
                     "artifacts": [{"name": n, "bytes": (directory / n).stat().st_size,
                                    "sha256": digest(directory / n)} for n in names]}

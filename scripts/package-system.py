@@ -107,6 +107,8 @@ def package(kernel, image, output):
                  'image/hardware-acceptance-policy.py', 'image/check-image-profile.py',
                  *hardware_policy.fixture_source_files(),
                  'kernel/DSP-STATUS.md', 'tests/test_amp_programming.py',
+                 'rootfs/overlay/etc/modprobe.d/lumenos-caam.conf',
+                 'rootfs/overlay/etc/wireplumber/wireplumber.conf.d/51-lumenos-tas5806.conf',
                  'tests/amp_programming_harness.py', 'tests/fixtures/tas5805m.post-series.c',
                  'tests/fixtures/tas5805m.PROVENANCE.md',
                  *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:

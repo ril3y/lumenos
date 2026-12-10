@@ -116,6 +116,8 @@ python3 "$REPO/image/check-image-packages.py" plan \
     --available "$WORK/available.txt" --output "$WORK/install.txt"
 mapfile -t INSTALL_PACKAGES < "$WORK/install.txt"
 in_root apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
+# The source kernel uses upstream cfg80211 signing keys, not Debian's extra key.
+in_root update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream
 in_root dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\t${Architecture}\n' \
     > "$WORK/installed-packages.tsv"
 cp "$WORK/installed-packages.tsv" "$OUT/installed-packages.tsv"
