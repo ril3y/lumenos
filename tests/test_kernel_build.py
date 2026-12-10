@@ -38,6 +38,45 @@ def nodes():
 
 
 class KernelContracts(unittest.TestCase):
+    def test_real_baseline_lowercase_symbols_survive_merge(self):
+        base = (REPO / 'kernel/kernel.config').read_text()
+        required = (REPO / 'kernel/config/mirror-required.config').read_text()
+        # Parse independently of the production helper: real Kconfig names such
+        # as PCA954x, CCI5xx and FONT_8x16 contain lowercase letters.
+        expected = {}
+        for line in base.splitlines():
+            if line.startswith('CONFIG_') and '=' in line:
+                key, value = line.split('=', 1)
+            elif line.startswith('# CONFIG_') and line.endswith(' is not set'):
+                key, value = line[2:-11], 'n'
+            else:
+                continue
+            if any(c.islower() for c in key):
+                expected[key] = value
+        self.assertEqual(len(expected), 17)
+        merged = ck.config_values(builder.configure_text(base, required, PROFILE))
+        self.assertEqual({key: merged.get(key) for key in expected}, expected)
+        self.assertEqual(merged['CONFIG_I2C_MUX_PCA954x'], 'y')
+        with self.assertRaisesRegex(ck.Invalid, 'duplicate'):
+            ck.config_values('CONFIG_I2C_MUX_PCA954x=y\n# CONFIG_I2C_MUX_PCA954x is not set\n')
+
+    def test_r2_uses_dt_pool_with_original_kconfig_fallback(self):
+        profile = json.loads((REPO / 'kernel/config/profiles.json').read_text())['profiles']['mirror-cma256-r2']
+        self.assertEqual(profile['cma_mib'], 256)
+        self.assertEqual(profile['cma_fallback_mib'], 32)
+        self.assertEqual(profile['localversion'], '-lumenos-cma256-r2')
+        required = (REPO / 'kernel/config/mirror-required.config').read_text()
+        actual = builder.configure_text((REPO / 'kernel/kernel.config').read_text(), required, profile)
+        ck.check_config(actual, required, profile)
+        with self.assertRaisesRegex(ck.Invalid, 'CMA_SIZE_MBYTES'):
+            ck.check_config(actual.replace('CONFIG_CMA_SIZE_MBYTES=32', 'CONFIG_CMA_SIZE_MBYTES=256'), required, profile)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'board.dts'
+            path.write_text((REPO / 'kernel/imx8mm-mirror.dts').read_text())
+            builder.apply_profile(path, profile)
+            self.assertIn('size = <0 0x10000000>;', path.read_text())
+        ck.check_dt(nodes(), profile)
+
     def test_config_diff_includes_removed_and_new_symbols(self):
         self.assertEqual(builder.config_diff('CONFIG_OLD=y\nCONFIG_SAME=m\n',
                                             'CONFIG_NEW=y\nCONFIG_SAME=m\n'),

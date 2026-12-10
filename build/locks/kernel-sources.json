@@ -1,7 +1,7 @@
 {
   "inputs": {
-    "kernel/config/mirror-required.config": "13eddb291d066c55135c82f3fb36566b241244b3c52fac0c71805c538002ef4d",
-    "kernel/config/profiles.json": "3025ca8e19246dc5db12ff2065ec14d55d524aa25e6f466764c84223cefcff2e",
+    "kernel/config/mirror-required.config": "de4e6d5ea4362a2b7f9cdd79ad123408e69f35c789a36eee188ccc135d3c160d",
+    "kernel/config/profiles.json": "ced22eef02837e2768891dfc831a24121f01ee224882e27e07d57b72440cff84",
     "kernel/imx8mm-mirror.dts": "d023dc7aecc03e8df8b1997e3e7888eef065e910de51ebd48f384828d2e6ad7e",
     "kernel/kernel.config": "8cc3b9be84719fa7c598669df3a4e2e5bb94c9b3819dab73837972b4a2990fd6",
     "kernel/patches/0001-D3-FIX-ti-sn65dsi83-vendor-LVDS-output-stage-overrid.patch": "5c3af8bbd879cb8e9567044fbb3d6aa726ab5fa478beef2457266617b2bb36d8",
