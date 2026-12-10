@@ -68,6 +68,12 @@ class CompositorGate(unittest.TestCase):
         connector = sys / f"card{number}-LVDS-1"
         connector.mkdir()
         (connector / "status").write_text("connected\n")
+        dev = self.root / "dev"
+        (dev / "by-path").mkdir(parents=True, exist_ok=True)
+        (dev / f"card{number}").touch()
+        alias = dev / "by-path/platform-32e00000.lcdif-card"
+        if not alias.is_symlink():
+            alias.symlink_to(f"../card{number}")
         return sys
 
     def test_card_number_is_discovered_not_fixed(self):
@@ -76,6 +82,18 @@ class CompositorGate(unittest.TestCase):
         self.assertEqual(device.name, "card7")
         self.card(8)
         with self.assertRaisesRegex(RuntimeError, "exactly one"):
+            GATE.select_lcdif(sys, self.root / "dev")
+
+    def test_lcdif_by_path_alias_is_required_and_must_match(self):
+        sys = self.card(0)
+        alias = self.root / "dev/by-path/platform-32e00000.lcdif-card"
+        alias.unlink()
+        with self.assertRaisesRegex(RuntimeError, "by-path"):
+            GATE.select_lcdif(sys, self.root / "dev")
+        other = self.root / "dev/card1"
+        other.touch()
+        alias.symlink_to("../card1")
+        with self.assertRaisesRegex(RuntimeError, "by-path"):
             GATE.select_lcdif(sys, self.root / "dev")
 
     def test_local_active_session_and_private_runtime_required(self):

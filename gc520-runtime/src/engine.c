@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "engine.h"
+#include "drm_nodes.h"
 #include "linux/dma-buf.h"
 #include "linux/sync_file.h"
 #include <errno.h>
@@ -88,7 +89,7 @@ int gp_setup(struct gp_context *c)
   if(!g->ops.open_render || !g->ops.close_fd || !g->ops.request || !g->ops.now_ns || !g->ops.wait_fd || !g->ops.unmap ||
    !s->owner.owner.open || !s->owner.owner.request || !s->owner.owner.map || !s->owner.owner.unmap || !s->owner.owner.close ||
    !s->owner.owner.extent || !s->owner.owner.sync || !s->owner.owner.barrier)return failure(c,-EINVAL);
-  if(!i){g->fd=g->ops.open_render(g->ops.user,"/dev/dri/renderD128");
+  if(!i){g->fd=g->ops.open_render(g->ops.user,GP_ETNAVIV_RENDER);
    if(g->fd<0){e=g->fd;
     g->fd=-1;
     return failure(c,e);

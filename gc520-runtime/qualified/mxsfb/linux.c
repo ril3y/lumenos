@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "mxsfb.h"
+#include "drm_nodes.h"
 #include "linux/dma-buf.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -13,12 +14,11 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 static int node(int fd)
-{struct stat st;return !fstat(fd,&st) && S_ISCHR(st.st_mode) && major(st.st_rdev)==226u && minor(st.st_rdev)==1u;}
+{return gp_drm_check_fd(fd,GP_DRM_LCDIF)==0;}
 static int open_owner(void *user,const char *path)
 {
- int fd;(void)user;if(!path || strcmp(path,"/dev/dri/card1"))return -EINVAL;
- fd=open(path,O_RDWR|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);if(fd<0)return -errno;
- if(!node(fd)){(void)close(fd);return -ENODEV;}return fd;
+ (void)user;if(!path || strcmp(path,GP_LCDIF_NODE))return -EINVAL;
+ return gp_drm_open(GP_DRM_LCDIF);
 }
 static int request_owner(void *user,int fd,unsigned long op,void *arg)
 {

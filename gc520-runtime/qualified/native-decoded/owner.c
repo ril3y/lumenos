@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "native.h"
+#include "drm_nodes.h"
 #include "linux/dma-buf.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -13,7 +14,7 @@ int lx_owner_prepare(struct lm_context *c,struct lm_result *r)
  struct lp_context *g=&c->gpu;struct drm_get_cap cap={DRM_CAP_DUMB_BUFFER,0};
  struct drm_version version={0};char name[32]={0};struct drm_prime_handle exported={0};
  struct drm_mode_map_dumb owner_map={0};int e;
- r->stage=3;c->owner_fd=c->owner.open(c->owner.user,"/dev/dri/card1");if(c->owner_fd<0){e=c->owner_fd;c->owner_fd=-1;return e;}
+ r->stage=3;c->owner_fd=c->owner.open(c->owner.user,GP_LCDIF_NODE);if(c->owner_fd<0){e=c->owner_fd;c->owner_fd=-1;return e;}
  r->stage=4;version.name=name;version.name_len=sizeof(name);e=owner_request(c,DRM_IOCTL_VERSION,&version);if(e)return e;
  if(version.name_len!=9 || memcmp(name,"mxsfb-drm",9)){e=-ENODEV;return e;}
  r->stage=5;e=owner_request(c,DRM_IOCTL_GET_CAP,&cap);if(e)return e;if(cap.value!=1){e=-ENOTSUP;return e;}

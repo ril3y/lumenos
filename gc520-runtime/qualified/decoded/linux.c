@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "decoded.h"
+#include "drm_nodes.h"
 #include "linux/sync_file.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -19,15 +20,9 @@
 _Static_assert(sizeof(off_t)==8,"64-bit mmap offsets required");
 static int real_open(void *u,const char *path)
 {
-    const char *n;unsigned m=0;int fd;struct stat s;(void)u;
-    if(!path || strcmp(path,"/dev/dri/renderD128"))return -EINVAL;
-    n=path+16;if(!*n)return -EINVAL;
-    for(;*n;++n){if(*n<'0'||*n>'9'||m>255u)return -EINVAL;m=m*10u+(unsigned)(*n-'0');}
-    if(m<128u || m>255u)return -EINVAL;
-    fd=open(path,O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);if(fd<0)return -errno;
-    if(fstat(fd,&s) || !S_ISCHR(s.st_mode) || major(s.st_rdev)!=226u || minor(s.st_rdev)!=m){
-        (void)close(fd);return -ENODEV;}
-    return fd;
+    (void)u;
+    if(!path || strcmp(path,GP_ETNAVIV_RENDER))return -EINVAL;
+    return gp_drm_open(GP_DRM_RENDER);
 }
 static int real_close(void *u,int fd)
 {(void)u;return close(fd)?-errno:0;}

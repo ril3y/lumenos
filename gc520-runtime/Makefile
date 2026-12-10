@@ -5,7 +5,7 @@ CPPFLAGS += -Iinclude -Isrc -Iqualified/include -Iqualified/m0/include -isystem 
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections
 CORE = src/engine.c qualified/csc-panel/geometry.c qualified/csc-panel/execute.c qualified/decoded/geometry.c qualified/mxsfb/execute.c qualified/mxsfb/abi.c qualified/native-decoded/owner.c
-LINUX = qualified/decoded/linux.c qualified/mxsfb/linux.c
+LINUX = src/drm_nodes.c qualified/decoded/linux.c qualified/mxsfb/linux.c
 .PHONY: all library check product
 all: check
 $(BUILD):
@@ -41,6 +41,7 @@ product: $(BUILD)/liblumenos-gc520.so.1 $(BUILD)/lumenos-gc520-player $(BUILD)/l
 $(BUILD)/gc520-policy-host: src/policy.c src/policy.h tests/policy_host.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) src/policy.c tests/policy_host.c -Wl,--gc-sections,--wrap=open,--wrap=openat,--wrap=close,--wrap=fstat,--wrap=pread,--wrap=read,--wrap=getuid,--wrap=geteuid $(LDFLAGS) -o $@
 check: $(BUILD)/gc520-product-host $(BUILD)/gc520-policy-host
+	python3 tests/drm_nodes.py
 	python3 tests/check_host.py $(BUILD)/gc520-product-host
 	python3 tests/check_host.py $(BUILD)/gc520-policy-host
 

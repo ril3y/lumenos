@@ -59,7 +59,15 @@ def select_lcdif(sys_drm=Path("/sys/class/drm"), dev_dri=Path("/dev/dri")):
         matches.append((dev_dri / entry.name, connector))
     if len(matches) != 1:
         raise RuntimeError(f"expected exactly one platform LCDIF, found {len(matches)}")
-    return matches[0]
+    selected, connector = matches[0]
+    alias = dev_dri / "by-path/platform-32e00000.lcdif-card"
+    try:
+        if alias.resolve(strict=True) != selected.resolve(strict=True):
+            raise RuntimeError("LCDIF by-path alias differs from the unique driver selection")
+    except OSError as error:
+        raise RuntimeError("LCDIF by-path alias is missing or invalid") from error
+    # Weston receives the verified current basename; neither card index is pinned.
+    return selected, connector
 
 
 def validate_session(environment, run=subprocess.run, uid=None):
