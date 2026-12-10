@@ -218,6 +218,7 @@ def verified_composition():
                             object_pairs_hook=_composition_object)
         sha = lambda x: isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) is not None
         if (not isinstance(record, dict) or record.get("schema") != 1
+                or record.get("kind") != "lemonshatter-public-composition"
                 or record.get("assembly_policy") != "product-required"
                 or not re.fullmatch(r"[0-9a-f]{32}", record.get("assembly_id", ""))
                 or not sha(record.get("release_sha256"))):
@@ -226,6 +227,12 @@ def verified_composition():
         if (type(source["bytes"]) is not int or not 0 < source["bytes"] <= 64 * 1024**3
                 or not sha(source["sha256"])):
             raise ValueError("invalid source receipt")
+        provenance = record["provenance"]
+        if (not isinstance(provenance, dict) or set(provenance) != {"audio_profile_sha256", "audio_toolset_sha256",
+                "audio_discovery_sha256", "wireless_discovery_sha256"}
+                or not all(sha(v) for v in provenance.values())
+                or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", record.get("ssh_client_publicfp", ""))):
+            raise ValueError("incomplete composition provenance/client identity")
         files = record["firmware"]
         if not isinstance(files, dict) or set(files) != set(PRODUCT_FILES):
             raise ValueError("incomplete product firmware")
@@ -240,6 +247,8 @@ def verified_composition():
         for name in PRODUCT_FILES:
             check_file(os.path.join(FIRMWARE_DIR, name), files[name], 16 * 1024**2, 0o644)
         host = record["ssh_host"]
+        if host["algorithm"] != "ssh-ed25519":
+            raise ValueError("host identity algorithm differs")
         public = host["public_key"]
         fields = public.split()
         if len(fields) != 2 or fields[0] != "ssh-ed25519":

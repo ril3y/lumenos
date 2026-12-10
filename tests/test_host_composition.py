@@ -37,9 +37,11 @@ class Composition(unittest.TestCase):
         subprocess.run(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-C','disposable-test','-f',str(key)],check=True)
         public = ' '.join(key.with_suffix('.pub').read_text().split()[:2])
         wire = base64.b64decode(public.split()[1])
-        self.record = {'schema':1,'assembly_policy':'product-required','assembly_id':'a'*32,
+        self.record = {'schema':1,'kind':'lemonshatter-public-composition','assembly_policy':'product-required','assembly_id':'a'*32,
                        'release_sha256':'b'*64,'source_user':{'bytes':8192,'sha256':'c'*64},
-                       'firmware':{},'ssh_host':{'public_key':public,
+                       'provenance':{n:'d'*64 for n in ['audio_profile_sha256','audio_toolset_sha256','audio_discovery_sha256','wireless_discovery_sha256']},
+                       'ssh_client_publicfp':'SHA256:'+'A'*43,
+                       'firmware':{},'ssh_host':{'algorithm':'ssh-ed25519','public_key':public,
                        'fingerprint':'SHA256:'+base64.b64encode(hashlib.sha256(wire).digest()).rstrip(b'=').decode(),
                        'readbacks':{}}}
         for i,name in enumerate(self.m.PRODUCT_FILES):
