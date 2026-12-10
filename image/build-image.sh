@@ -168,7 +168,11 @@ fi
 chmod 755 "$ROOT" "$ROOT/usr" "$ROOT/usr/local" "$ROOT/usr/local/sbin" \
     "$ROOT/etc" "$ROOT/etc/systemd" "$ROOT/etc/systemd/system" \
     "$ROOT/etc/lumenos" \
-    "$ROOT/etc/xdg" "$ROOT/etc/xdg/weston" "$ROOT/etc/tmpfiles.d"
+    "$ROOT/etc/xdg" "$ROOT/etc/xdg/weston" "$ROOT/etc/tmpfiles.d" \
+    "$ROOT/etc/modprobe.d" "$ROOT/etc/wireplumber" \
+    "$ROOT/etc/wireplumber/wireplumber.conf.d" \
+    "$ROOT/usr/share" "$ROOT/usr/share/lumenos" \
+    "$ROOT/usr/share/lumenos/acceptance" "$ROOT/usr/share/lumenos/acceptance/fixtures"
 chmod 755 "$ROOT"/usr/local/sbin/* "$ROOT"/usr/local/bin/*
 chmod 644 "$ROOT/etc/xdg/weston/weston.ini" \
     "$ROOT/etc/lumenos/graphics-profile" \
@@ -176,7 +180,10 @@ chmod 644 "$ROOT/etc/xdg/weston/weston.ini" \
     "$ROOT/etc/systemd/system/lumenos-lightsensor.service" \
     "$ROOT/etc/systemd/system/lumenos-motion.service" \
     "$ROOT/etc/systemd/system/lumenos-ui.service" \
-    "$ROOT/etc/tmpfiles.d/lumenos-sensors.conf"
+    "$ROOT/etc/tmpfiles.d/lumenos-sensors.conf" \
+    "$ROOT/etc/modprobe.d/lumenos-caam.conf" \
+    "$ROOT/etc/wireplumber/wireplumber.conf.d/51-lumenos-tas5806.conf" \
+    "$ROOT/usr/share/lumenos/acceptance/fixtures/"*
 cat > "$ROOT/etc/fstab" <<FSTAB
 LABEL=MIRRORROOT  /     ext4   defaults,noatime  0 1
 tmpfs             /tmp  tmpfs  defaults,nosuid,nodev,mode=1777  0 0
