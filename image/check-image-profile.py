@@ -61,6 +61,7 @@ RUNTIME_FILES = (
     "usr/share/lumenos/acceptance/fixtures/gc520-portrait-8.h264",
     "etc/modprobe.d/lumenos-caam.conf",
     "etc/wireplumber/wireplumber.conf.d/51-lumenos-tas5806.conf",
+    "usr/local/sbin/mirror-firstboot",
 )
 # File presence/ELF checks only: these do not prove VPU registration or playback.
 MEDIA_ELF_FILES = (

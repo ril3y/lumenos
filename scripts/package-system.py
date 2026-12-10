@@ -109,6 +109,7 @@ def package(kernel, image, output):
                  'kernel/DSP-STATUS.md', 'tests/test_amp_programming.py',
                  'rootfs/overlay/etc/modprobe.d/lumenos-caam.conf',
                  'rootfs/overlay/etc/wireplumber/wireplumber.conf.d/51-lumenos-tas5806.conf',
+                 'rootfs/overlay/usr/local/sbin/mirror-firstboot', 'tests/test_host_composition.py',
                  'tests/amp_programming_harness.py', 'tests/fixtures/tas5805m.post-series.c',
                  'tests/fixtures/tas5805m.PROVENANCE.md',
                  *{item['source'] for item in web['files'].values()}, 'LICENSE', 'NOTICE']:

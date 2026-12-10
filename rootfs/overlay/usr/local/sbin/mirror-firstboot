@@ -1,6 +1,12 @@
 #!/usr/bin/python3
 """First-boot provisioning for a flashed LumenOS (LemonadeMirror) image.
 
+A host-composed product image carries a public fixed-path receipt. Before any
+legacy extraction it verifies all seven firmware files and the composed SSH
+identity, preserves them, and refuses invalid or incomplete receipts. Those
+checks establish saved-byte consistency only; first-boot hardware acceptance is
+still required. Images without that receipt retain the legacy behavior below.
+
 Reachability-first, state-aware dispatcher. Split into a CRITICAL phase that must
 complete before NetworkManager/ssh start, and an OPTIONAL phase (Bluetooth, amp DSP
 audio, rootfs expansion) that runs later and can degrade without ever blocking
@@ -34,11 +40,13 @@ status records. Log (no secrets): mirror-firstboot.log on the boot partition.
   mirror-firstboot --optional      one bounded optional attempt (BT, amp, resize)
   mirror-firstboot --extract-only DIR   extract vendor Wi-Fi+BT firmware to DIR (ro)
 """
+import base64
 import hashlib
 import json
 import os
 import re
 import struct
+import stat
 import subprocess
 import sys
 import tempfile
@@ -155,6 +163,115 @@ def is_done(path):
     return os.path.exists(path)
 
 
+# Public host-composition receipt: this is a byte-consistency record, not proof
+# of electrical compatibility, successful playback or authenticated live hardware.
+COMPOSITION = "/usr/share/lumenos/host-composition.json"
+COMPOSITION_OWNER = 0
+PRODUCT_FILES = (
+    "brcm/brcmfmac43455-sdio.bin", "brcm/brcmfmac43455-sdio.clm_blob",
+    "brcm/brcmfmac43455-sdio.txt", "brcm/brcmfmac43455-sdio.lululemon,mirror-v1.1.txt",
+    "brcm/BCM4345C0.hcd", "tas5805m_dsp_tweeters.bin", "tas5805m_dsp_woofers.bin",
+)
+
+
+def _composition_read(path, maximum, mode):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != COMPOSITION_OWNER
+                or before.st_gid != COMPOSITION_OWNER or stat.S_IMODE(before.st_mode) != mode
+                or before.st_nlink != 1 or not 0 < before.st_size <= maximum):
+            raise RuntimeError("composed file ownership/type/mode/size differs")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            data = stream.read(maximum + 1)
+        after = os.fstat(fd)
+        fields = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mode, x.st_uid,
+                            x.st_gid, x.st_nlink, x.st_mtime_ns, x.st_ctime_ns)
+        if len(data) != before.st_size or fields(before) != fields(after):
+            raise RuntimeError("composed file changed during read")
+        return data
+    finally:
+        os.close(fd)
+
+
+def _composition_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise RuntimeError("duplicate composition receipt key")
+        result[key] = value
+    return result
+
+
+def verified_composition():
+    """Absent => legacy image. Present but invalid => STOP, never re-extract.
+
+    Call on every critical boot and immediately before any legacy firmware/key
+    path. The seven fixed files and composed SSH identity must still match.
+    """
+    try:
+        os.lstat(COMPOSITION)
+    except FileNotFoundError:
+        return None
+    try:
+        record = json.loads(_composition_read(COMPOSITION, 65536, 0o644),
+                            object_pairs_hook=_composition_object)
+        sha = lambda x: isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) is not None
+        if (not isinstance(record, dict) or record.get("schema") != 1
+                or record.get("assembly_policy") != "product-required"
+                or not re.fullmatch(r"[0-9a-f]{32}", record.get("assembly_id", ""))
+                or not sha(record.get("release_sha256"))):
+            raise ValueError("unsupported product composition")
+        source = record["source_user"]
+        if (type(source["bytes"]) is not int or not 0 < source["bytes"] <= 64 * 1024**3
+                or not sha(source["sha256"])):
+            raise ValueError("invalid source receipt")
+        files = record["firmware"]
+        if not isinstance(files, dict) or set(files) != set(PRODUCT_FILES):
+            raise ValueError("incomplete product firmware")
+        def check_file(path, receipt, maximum, mode):
+            if (type(receipt["bytes"]) is not int or not 0 < receipt["bytes"] <= maximum
+                    or not sha(receipt["sha256"])):
+                raise ValueError("invalid file receipt")
+            data = _composition_read(path, maximum, mode)
+            if len(data) != receipt["bytes"] or hashlib.sha256(data).hexdigest() != receipt["sha256"]:
+                raise ValueError("composed file digest differs")
+            return data
+        for name in PRODUCT_FILES:
+            check_file(os.path.join(FIRMWARE_DIR, name), files[name], 16 * 1024**2, 0o644)
+        host = record["ssh_host"]
+        public = host["public_key"]
+        fields = public.split()
+        if len(fields) != 2 or fields[0] != "ssh-ed25519":
+            raise ValueError("host identity algorithm differs")
+        wire = base64.b64decode(fields[1], validate=True)
+        if (len(wire) != 51 or wire[:19] != b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+                or base64.b64encode(wire).decode() != fields[1]):
+            raise ValueError("host identity encoding differs")
+        fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(wire).digest()).rstrip(b"=").decode()
+        if host["fingerprint"] != fingerprint:
+            raise ValueError("host identity fingerprint differs")
+        reads = host["readbacks"]
+        private_path = "/etc/ssh/ssh_host_ed25519_key"
+        if set(reads) != {private_path, private_path + ".pub"}:
+            raise ValueError("host identity paths differ")
+        for name, mode in ((private_path, 0o600), (private_path + ".pub", 0o644)):
+            receipt = reads[name]
+            if (receipt.get("mode") != format(mode, "04o") or receipt.get("uid") != 0
+                    or receipt.get("gid") != 0):
+                raise ValueError("host identity metadata differs")
+            data = check_file(os.path.join(ETC, name.removeprefix("/etc/")), receipt, 16384, mode)
+            if name.endswith(".pub") and " ".join(data.decode("ascii").split()[:2]) != public:
+                raise ValueError("host public identity differs")
+        derived = run("ssh-keygen", "-y", "-P", "", "-f", os.path.join(ETC, "ssh/ssh_host_ed25519_key"))
+        if len(derived.split()) not in (2, 3) or " ".join(derived.split()[:2]) != public:
+            raise ValueError("host private/public identity differs")
+        return record
+    except Exception as error:
+        # Never log raw receipt/firmware/key bytes or arbitrary parser exception.
+        raise RuntimeError("host composition invalid; preserving files and refusing legacy extraction") from error
+
+
 # =============================================================== vendor partition
 def vendor_extent():
     """(offset, size) in bytes of vendor_a inside super, from its LP metadata."""
@@ -231,6 +348,9 @@ def install_wifi_firmware():
     """CRITICAL: Broadcom Wi-Fi firmware + CLM + NVRAM (+ board NVRAM alias). Validates
     each required file is present and of a plausible non-empty size before returning, so
     an empty/truncated blob cannot let critical provisioning commit DONE."""
+    if verified_composition() is not None:
+        log("host-composed Wi-Fi/BT/DSP files verified; preserving all seven")
+        return
     def work(mnt):
         _extract_set(mnt, WIFI_FILES)
         for name, floor in WIFI_MIN_BYTES.items():
@@ -247,6 +367,9 @@ def install_wifi_firmware():
 
 def install_bt_firmware():
     """OPTIONAL: Bluetooth .hcd."""
+    if verified_composition() is not None:
+        log("host-composed Bluetooth verified; preserving it")
+        return
     _with_vendor_mount(lambda mnt: _extract_set(mnt, BT_FILES))
 
 
@@ -385,7 +508,8 @@ def ensure_privsep_dir():
 
 
 def ensure_ssh_host_keys():
-    run("ssh-keygen", "-A")
+    if verified_composition() is None:
+        run("ssh-keygen", "-A")
     ensure_privsep_dir()                  # must precede `sshd -t` (privsep precondition)
     # Validate the resulting sshd configuration/keys in a target context.
     try:
@@ -481,6 +605,7 @@ def critical_dispatch():
     status = 1
     need_reboot = False
     try:
+        verified_composition()  # also validate on already-provisioned boots
         if not is_done(DONE):
             do_critical(BOOT_MNT)
         # Secret cleanup is its own durable step, NOT gated by DONE: presence of the
@@ -550,6 +675,9 @@ def _opt_record(step, ok, detail=""):
 
 
 def optional_bt():
+    if verified_composition() is not None:
+        _opt_record("bt", True, "host-composed bytes verified")
+        return
     if _opt_done("bt"):
         return
     try:
@@ -568,6 +696,9 @@ def optional_amp():
     (public identity fields are copyable) and cannot publish a two-file pair atomically,
     so it is deliberately absent here. This records a neutral DEFERRED status — it does
     NOT assert audio is disabled/muted (no playback gating is enforced from here)."""
+    if verified_composition() is not None:
+        _opt_record("amp", True, "host-composed bytes verified; playback unqualified")
+        return
     mark(_opt_state("amp"),
          "deferred: amp provisioned at host image-composition time; "
          "firstboot does not install amp\n")
@@ -588,6 +719,7 @@ def optional_resize():
 def optional_dispatch():
     """One bounded attempt per boot at each not-yet-done optional step. Independent:
     one failing never stops the others. Never clears critical DONE; never reboots."""
+    verified_composition()  # invalid product state stops every optional effect
     if not is_done(DONE):
         log("optional phase skipped: critical provisioning not complete")
         return 0
