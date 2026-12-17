@@ -11,17 +11,9 @@ It gates the *platform / consumer / grammar contract* from a reviewed board prof
 NOT the per-unit coefficient bytes (those legitimately vary). Payload hashes identify
 what was recovered; they are not an input gate.
 
-Role binding is proven, not inferred. The whole consumer function is gated by a RAW
-function-byte fingerprint (the vendor code is identical across units of a build; only the
-DSP data tables vary), so every branch/call displacement is retained — a flipped branch,
-a B.NE-self hang, a redirected call or a swapped pointer all change the hash. On top of
-that the tool decodes the I2C-address compare and its conditional-branch direction AND
-target, resolves the `adrp`/`add` pointer at the EXACT control-flow landing (no forward
-scan), binding client==0x2f → woofers / else → tweeters to the actual
-`registers_woofers`/`registers_tweeters` symbol VAs; checks each path's replay stride(+2)/
-bound(0xcbe) and a BACKWARD loop-back edge; and binds each `bl` call site to its exact
-callee (`msleep`/`snd_soc_component_write`). The reviewed-profile fingerprint/call/role
-fields are mandatory — the tool refuses to run with the gate absent.
+Role binding, calls and productive replay loops are proven by a bounded semantic
+AArch64 decoder. Function and payload hashes record provenance only. Unknown
+instruction sets, layouts, kallsyms address modes or ambiguous extents fail closed.
 
 Never opens a device, USB, eMMC/env; never executes the kernel/image. Input is an
 immutable regular file. Contract: agent-mail/boot-diagnostic-20261205/amp-review/
@@ -31,16 +23,27 @@ Usage:
   extract-amp-profile.py --boot-a SNAP --profile P.json --out-dir DIR [--capture-id ID]
   extract-amp-profile.py --self-test
 """
-import argparse, ast, hashlib, json, os, stat, struct, sys, tempfile, time
+import argparse, ast, hashlib, importlib.util, json, os, re, stat, struct, sys, tempfile, time
 from pathlib import Path
 
-TOOL_VERSION = "0.3.0"
+TOOL_VERSION = "0.4.0"
 HERE = Path(__file__).resolve().parent
+TAIL_SERVICES = ("sprintf", "request_threaded_irq", "gpiod_get_value", "queue_delayed_work_on", "_dev_err", "__stack_chk_fail")
+TAIL_GLOBALS = ("__stack_chk_guard", "system_wq")
 VENDOR = HERE / "vendor" / "vmlinux_to_elf_kallsyms.py"
+# Explicit sibling path works under python -I and never searches cwd/PYTHONPATH.
+_decoder_spec = importlib.util.spec_from_file_location("_amp_consumer_decoder", HERE / "aarch64_dsp_consumer.py")
+_decoder = importlib.util.module_from_spec(_decoder_spec)
+_decoder_spec.loader.exec_module(_decoder)
+decode_consumer, DecodeError = _decoder.prove, _decoder.DecodeError
 
 
 class Unsupported(Exception):
     """Any unmet precondition. Caught at top level -> fail closed, emit no payloads."""
+
+
+class SymbolMap(dict):
+    """Named symbols plus every observed VA, including duplicate-name entries."""
 
 
 class Usage(Exception):
@@ -149,9 +152,9 @@ def recover_symbols(kernel, prof):
     count = meta["num_symbols"]
     if not (ks["min_symbols"] <= count <= ks["max_symbols"]):
         die(f"implausible symbol count {count}")
-    if ks["require_base_relative"] and not meta["has_base_relative"]:
+    if not meta["has_base_relative"]:
         die("kallsyms is not base-relative (profile requires it)")
-    if meta["has_absolute_percpu"] != ks["require_absolute_percpu"]:
+    if meta["has_absolute_percpu"]:
         die("kallsyms absolute-percpu flag mismatch vs profile")
 
     base = meta["relative_base_address"]
@@ -167,7 +170,7 @@ def recover_symbols(kernel, prof):
         names_start = meta["kallsyms_names__offset"]
         pos = names_start
         addr_off = meta["kallsyms_addresses_or_offsets__offset"]
-        symbols, seq, name_counts, markers_ok, maxname = {}, [], Counter(), 0, 0
+        symbols, seq, name_counts, markers_ok, maxname = SymbolMap(), [], Counter(), 0, 0
         for i in range(count):
             if i % 256 == 0:
                 mk = struct.unpack_from("<I", kernel, meta["kallsyms_markers__offset"] + 4 * (i // 256))[0]
@@ -187,6 +190,8 @@ def recover_symbols(kernel, prof):
     except Exception as e:
         die(f"independent kallsyms decode failed: {e!r}")
 
+    symbols.all_addresses = frozenset(a for _, a in seq)
+
     # independent cross-check: our full decoded sequence must equal the parser's
     fsyms = getattr(f, "symbols", None)
     if fsyms is None or len(fsyms) != count:
@@ -198,6 +203,7 @@ def recover_symbols(kernel, prof):
     # requested symbols must each occur EXACTLY once (no ambiguous/duplicate evidence)
     requested = {prof["symbols"]["consumer"], *prof["symbols"]["roles"].values(),
                  *prof["consumer_cfg"]["call_symbols"]}
+    requested.update(n for n in (*TAIL_SERVICES, *TAIL_GLOBALS) if n in symbols)
     for nm in requested:
         if name_counts.get(nm, 0) != 1:
             die(f"requested symbol {nm} occurs {name_counts.get(nm,0)}x (need exactly 1)")
@@ -206,7 +212,7 @@ def recover_symbols(kernel, prof):
     if symbols.get(anc["text_symbol_equals_base"]) != base:
         die("_text != recovered base; base resolution unproven")
     banner = symbols.get(anc["banner_symbol"])
-    if banner is None or not kernel[banner - base:].startswith(anc["banner_prefix"].encode()):
+    if banner is None or not 0 <= banner - base < len(kernel) or not re.match(rb"Linux version [0-9]+\.[0-9]+(?:\.[0-9]+)?[ -]", kernel[banner - base:banner - base + 128]):
         die("linux_banner anchor/prefix mismatch")
 
     # relocation-grounded base proof (defeats a biased relative_base_address): the slot
@@ -234,166 +240,39 @@ def recover_symbols(kernel, prof):
                            "sequence_crosschecked": True, "base_relocation_verified": True}
 
 
-# =============================================================== AArch64 decode
-def _s(v, bits):
-    return v - (1 << bits) if v & (1 << (bits - 1)) else v
-
-def is_adrp(w):   return (w & 0x9f000000) == 0x90000000
-def adrp_rd(w):   return w & 0x1f
-def adrp_target(w, pc):
-    imm = _s(((w >> 5) & 0x7ffff) << 2 | (w >> 29) & 0x3, 21)
-    return (pc & ~0xfff) + (imm << 12)
-
-def is_add_imm(w): return (w & 0xff800000) in (0x91000000, 0x91400000)
-def add_rd(w):    return w & 0x1f
-def add_rn(w):    return (w >> 5) & 0x1f
-def add_imm(w):   return ((w >> 10) & 0xfff) << (12 if (w >> 22) & 1 else 0)
-
-def is_bl(w):     return (w & 0xfc000000) == 0x94000000
-def bl_target(w, pc): return pc + (_s(w & 0x3ffffff, 26) << 2)
-
-def is_b(w):      return (w & 0xfc000000) == 0x14000000
-def b_target(w, pc):  return pc + (_s(w & 0x3ffffff, 26) << 2)
-
-def is_bcond(w):  return (w & 0xff000010) == 0x54000000
-def bcond_cond(w):return w & 0xf
-def bcond_target(w, pc): return pc + (_s((w >> 5) & 0x7ffff, 19) << 2)
-
-def is_cmp_imm(w):  # SUBS Xn/Wn, #imm, with Rd==31 (xzr) -> cmp
-    return (w & 0x7f800000) in (0x71000000, 0xf1000000) and (w & 0x1f) == 0x1f
-def cmp_imm(w):   return (w >> 10) & 0xfff
-def cmp_rn(w):    return (w >> 5) & 0x1f
-
-def is_add_stride(w, reg=21):  # add Xreg, Xreg, #imm
-    return is_add_imm(w) and add_rd(w) == reg and add_rn(w) == reg
-
-
-def function_fingerprint(func):
-    """sha256 of the RAW consumer-function bytes. The vendor consumer code is identical
-    across units of the same kernel build (per-unit variance lives only in the DSP data
-    tables, never the code), so no masking is needed — and masking PC-relative targets
-    would hide branch/call tampering (a B.NE-self hang, a delay call redirected to
-    component_write, a branch into the exit). Any change to the function's CFG, call
-    targets, pointer construction or structure changes this hash. A different kernel
-    build legitimately differs and requires its own reviewed profile + fingerprint."""
-    return hashlib.sha256(func).hexdigest()
-
-
 # =============================================================== consumer proof
+def symbol_extent(symbols, name, base, kernel_size):
+    start = symbols[name]
+    following = [a for a in getattr(symbols, "all_addresses", symbols.values()) if a > start]
+    if not following:
+        die(f"cannot bound symbol {name} with a following kallsyms symbol")
+    end = min(following)
+    if not base <= start < end <= base + kernel_size:
+        die(f"symbol {name} extent outside kernel")
+    return start, end
+
+
 def prove_consumer(kernel, symbols, base, prof):
     cc = prof["consumer_cfg"]
     csym = prof["symbols"]["consumer"]
-    roles = prof["symbols"]["roles"]
-    if csym not in symbols:
-        die(f"consumer symbol {csym} not found")
-    for role, sym in roles.items():
-        if sym not in symbols:
-            die(f"role symbol {sym} ({role}) not found")
+    start, end = symbol_extent(symbols, csym, base, len(kernel))
+    if start % 4 or end - start > 4096:
+        die("consumer extent misaligned / exceeds decoder budget")
+    roles = {r: symbols[n] for r, n in prof["symbols"]["roles"].items()}
     if len(set(roles.values())) != len(roles):
-        die("role symbols not unique")
-    for cs in cc["call_symbols"]:
-        if cs not in symbols:
-            die(f"call symbol {cs} not recovered")
-
-    coff = symbols[csym] - base
-    fn = cc["function"]; L = fn["length"]
-    if coff < 0 or coff + L > len(kernel) or L % 4:
-        die("consumer function out of kernel bounds / misaligned")
-    func = kernel[coff:coff + L]
-
-    # (1) HARD GATE: raw function-byte fingerprint pins the entire CFG/call/pointer code.
-    # MANDATORY — a trusted reviewed profile must carry it; running without the gate is
-    # refused (no test-only disabled-fingerprint path in production).
-    fp = function_fingerprint(func)
-    want_fp = fn.get("fingerprint_sha256")
-    if not (isinstance(want_fp, str) and len(want_fp) == 64 and all(c in "0123456789abcdef" for c in want_fp)):
-        die("profile consumer_cfg.function.fingerprint_sha256 missing/invalid — "
-            "refusing to run without the mandatory function-fingerprint gate")
-    if fp != want_fp:
-        die(f"consumer function fingerprint mismatch (got {fp}, want {want_fp}) — unsupported build")
-
-    insns = [(j, struct.unpack_from("<I", func, j)[0]) for j in range(0, L, 4)]
-    byoff = {o: w for o, w in insns}
-
-    def at(off):  # resolve a pointer-construction block that must START exactly at off
-        w0 = byoff.get(off)
-        if w0 is None or not is_adrp(w0) or adrp_rd(w0) != 22:
-            die(f"expected adrp x22 at consumer+{off:#x} (control-flow target not a pointer block)")
-        page = adrp_target(w0, base + coff + off)
-        add_w = next((byoff[off + d] for d in (4, 8, 12)
-                      if byoff.get(off + d) is not None and is_add_imm(byoff[off + d])
-                      and add_rd(byoff[off + d]) == 22 and add_rn(byoff[off + d]) == 22), None)
-        if add_w is None:
-            die(f"pointer add(x22) not found at consumer+{off:#x}")
-        return page + add_imm(add_w)
-
-    # client-address compare + its conditional branch (direction + TARGET both checked)
-    cmp_i = next((k for k, (o, w) in enumerate(insns)
-                  if is_cmp_imm(w) and cmp_rn(w) != 21 and cmp_imm(w) == int(cc["client_compare_imm"], 16)), None)
-    if cmp_i is None or cmp_i + 2 >= len(insns):
-        die("client-address compare not found")
-    o_b, w_b = insns[cmp_i + 1]
-    if not is_bcond(w_b) or bcond_cond(w_b) != 0x1:
-        die("expected b.ne after client compare")
-    tgt_off = bcond_target(w_b, base + coff + o_b) - base - coff
-    ft_off = insns[cmp_i + 2][0]
-    if not (0 <= tgt_off < L):
-        die("client branch target outside consumer function")
-
-    # bind client==compare_imm (fall-through) -> woofers, b.ne target -> tweeters,
-    # decoding the pointer at the EXACT control-flow landing (no forward scan)
-    br = cc["branch_roles"]
-    bind = {br["client_eq_compare"]: at(ft_off), br["else"]: at(tgt_off)}
-    for role, sym in roles.items():
-        if bind.get(role) != symbols[sym]:
-            die(f"role binding failed: {role} -> {bind.get(role)} but {sym} == {symbols[sym]:#x}")
-
-    # per-PATH block verification: each block has exactly the two expected bl targets,
-    # the +2 stride, one #bound compare, and a BACKWARD loop-back b.ne into its own body
-    bound = prof["replay"]["bound"]; stride = prof["replay"]["stride"]
-    msleep = symbols[cc["call_symbols"][0]]; cwrite = symbols[cc["call_symbols"][1]]
-    blocks = {"client_eq": (ft_off, tgt_off), "else": (tgt_off, L)}
-    for name, (s, e) in blocks.items():
-        if not (s < e <= L):
-            die(f"{name} block range invalid")
-        blk = [(o, w) for o, w in insns if s <= o < e]
-        bls = {bl_target(w, base + coff + o) for o, w in blk if is_bl(w)}
-        if {msleep, cwrite} != bls:
-            die(f"{name} block call targets {sorted(hex(x) for x in bls)} != "
-                f"exactly {{msleep,{cc['call_symbols'][1]}}}")
-        if not any(is_add_stride(w, 21) and add_imm(w) == stride for o, w in blk):
-            die(f"{name} block missing +{stride} index stride")
-        bcmp = [(o, w) for o, w in blk if is_cmp_imm(w) and cmp_rn(w) == 21]
-        if len(bcmp) != 1 or cmp_imm(bcmp[0][1]) != bound:
-            die(f"{name} block replay-bound check failed")
-        o_bc = bcmp[0][0]
-        w_lb = byoff.get(o_bc + 4)
-        if not (w_lb is not None and is_bcond(w_lb) and bcond_cond(w_lb) == 0x1):
-            die(f"{name} block: expected b.ne loop-back after bound compare")
-        lb = bcond_target(w_lb, base + coff + o_bc + 4) - base - coff
-        if not (s <= lb < o_bc):
-            die(f"{name} block loop-back target {lb:#x} is not a backward branch into the body")
-
-    # per-SITE call binding: each enumerated offset must be a BL to its exact expected
-    # symbol. A set/multiset does not say which site does which op; this binds site->target
-    # so a delay call redirected to component_write (or vice versa) is rejected even though
-    # the per-block set is unchanged. (The raw fingerprint already pins these bytes; this is
-    # the explicit semantic proof codex asked for, and populates the audit record.)
-    call_sites = {}
-    for off_s, symname in cc.get("call_sites", {}).items():
-        o = int(off_s, 16); w = byoff.get(o)
-        if w is None or not is_bl(w):
-            die(f"expected BL at consumer+{o:#x} (call-site {off_s})")
-        if symname not in symbols or bl_target(w, base + coff + o) != symbols[symname]:
-            die(f"call site consumer+{o:#x} does not target {symname}")
-        call_sites[off_s] = symname
-
-    return {"consumer_file_offset": hex(coff), "function_length": L,
-            "function_fingerprint_sha256": fp,
-            "role_binding": {r: hex(v) for r, v in bind.items()},
-            "client_branch_target": hex(tgt_off), "replay_bound": bound,
-            "call_sites": call_sites,
-            "call_targets_per_block": {"msleep": hex(msleep), cc["call_symbols"][1]: hex(cwrite)}}
+        die("role symbols alias")
+    try:
+        proof = decode_consumer(kernel[start-base:end-base], start, roles,
+                                {n: symbols[n] for n in cc["call_symbols"]},
+                                cc["object_access_policy"],
+                                {"tail_callees": {symbols[n]: n for n in TAIL_SERVICES if n in symbols},
+                                 "globals": {symbols[n]: n for n in TAIL_GLOBALS if n in symbols},
+                                 "kernel": (base, kernel)})
+    except DecodeError as e:
+        die(f"unsupported DSP consumer: {e}")
+    proof["consumer_file_offset"] = hex(start - base)
+    proof["call_targets_per_block"] = {n: hex(symbols[n]) for n in cc["call_symbols"]}
+    return proof
 
 
 # =============================================================== grammar
@@ -458,13 +337,14 @@ def extract(boot_path, profile_path, out_dir, capture_id=None):
     symbols, base, ksmeta = recover_symbols(kernel, prof)
     cproof = prove_consumer(kernel, symbols, base, prof)
 
-    bound = prof["replay"]["bound"]; roles = prof["symbols"]["roles"]
+    bound = cproof["replay_bound"]; roles = prof["symbols"]["roles"]
     i2c = prof["consumer_cfg"]["dt_amp_i2c"]
     intervals, payloads = [], {}
     for role, sym in roles.items():
         off = symbols[sym] - base
-        if off < 0 or off + bound > len(kernel):
-            die(f"{role} replay interval out of kernel bounds")
+        start, end = symbol_extent(symbols, sym, base, len(kernel))
+        if off < 0 or off + bound > len(kernel) or start + bound > end:
+            die(f"{role} replay interval exceeds source symbol extent")
         for (a, b) in intervals:
             if not (off + bound <= a or off >= b):
                 die(f"{role} interval overlaps another role")
@@ -474,7 +354,7 @@ def extract(boot_path, profile_path, out_dir, capture_id=None):
         payloads[role] = {
             "symbol": sym, "symbol_virtual_address": hex(symbols[sym]),
             "kernel_file_offset": hex(off), "boot_a_file_offset": hex(off + hdr["kernel_offset"]),
-            "replay_bytes": bound, "sha256": hashlib.sha256(blob).hexdigest(),
+            "source_extent_bytes": end - start, "replay_bytes": bound, "sha256": hashlib.sha256(blob).hexdigest(),
             "i2c_address": i2c[role], "firmware_name": f"tas5805m_dsp_{role}.bin",
             "grammar": gram, "_bytes": blob,
         }
@@ -486,6 +366,7 @@ def extract(boot_path, profile_path, out_dir, capture_id=None):
         "identity": {
             "profile_id": prof["profile_id"],
             "profile_sha256": profile_sha, "tool_sha256": tool_sha,
+            "consumer_decoder_sha256": hashlib.sha256((HERE / "aarch64_dsp_consumer.py").read_bytes()).hexdigest(),
             "vendor_parser_sha256": vendor_sha, "tool_version": TOOL_VERSION,
             "capture_id": capture_id,
         },
@@ -493,7 +374,7 @@ def extract(boot_path, profile_path, out_dir, capture_id=None):
                    "android_header": hdr, "kernel_virtual_base": hex(base)},
         "kallsyms_independent_verification": ksmeta,
         "consumer_proof": cproof,
-        "replay": prof["replay"],
+        "replay": {"stride": cproof["stride"], "bound": bound},
         "bootstrap_match": {
             "kernel_sha256": kern_sha == prof["source"].get("bootstrap_kernel_sha256"),
             "boot_a_sha256": boot_sha == prof["source"].get("bootstrap_boot_a_sha256")},
@@ -627,7 +508,7 @@ def main():
         fail_closed(a.out_dir, f"infrastructure error: {type(e).__name__}: {e}")
         print(f"INFRASTRUCTURE FAILURE (fail-closed): {type(e).__name__}: {e}", file=sys.stderr)
         return 3
-    print(json.dumps(m["roles"], indent=2))
+    print(json.dumps({k: m[k] for k in ("roles", "consumer_proof", "replay", "identity")}, indent=2))
     print("OK: published generation", m["_published_to"])
     return 0
 

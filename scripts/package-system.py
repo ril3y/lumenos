@@ -94,7 +94,7 @@ def package(kernel, image, output):
     # real captures, extracted payloads, .git, prebuilt/ or operator work dirs.
     tools = output / 'tools'; tools.mkdir()
     for name in ('image/flash-mirror.py', 'image/flash-mirror.sh', 'scripts/amp/install-amp-firmware.py',
-                 'scripts/amp/extract-amp-profile.py', 'scripts/amp/vendor/vmlinux_to_elf_kallsyms.py',
+                 'scripts/amp/extract-amp-profile.py', 'scripts/amp/aarch64_dsp_consumer.py', 'scripts/amp/vendor/vmlinux_to_elf_kallsyms.py',
                  'scripts/amp/vendor/PROVENANCE.txt', 'profiles/mirror-v1.1-tas5806.json'):
         dest = tools / name; dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(REPO / name, dest)
     source = output / 'source'; source.mkdir()

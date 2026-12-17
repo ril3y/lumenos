@@ -1,44 +1,71 @@
 {
   "profile_id": "mirror-v1.1-tas5806",
-  "description": "Lululemon Mirror v1.1 (i.MX8MM) stock vendor Android kernel — TAS5806 amp DSP register tables. Gates the platform/consumer/grammar contract, NOT the per-unit coefficient bytes (those legitimately vary). See docs/lumenos-build.md and agent-mail/host-extractor-review-20261205/review.txt (codex).",
+  "description": "Lululemon Mirror v1.1 (i.MX8MM) stock vendor Android kernel \u2014 TAS5806 amp DSP register tables. Gates the platform/consumer/grammar contract, NOT the per-unit coefficient bytes (those legitimately vary). See docs/lumenos-build.md and agent-mail/host-extractor-review-20261205/review.txt (codex).",
   "scope": "OFFLINE HOST EXTRACTION FROM A SAVED stock boot_a CAPTURE. No device/USB/eMMC/code-exec.",
-
   "source": {
-    "android_header": { "accept_header_versions": [0, 1, 2], "min_page_size": 2048, "max_page_size": 65536 },
-    "kernel_image": { "arch": "aarch64", "little_endian": true, "require_image_magic": true },
+    "android_header": {
+      "accept_header_versions": [
+        0,
+        1,
+        2
+      ],
+      "min_page_size": 2048,
+      "max_page_size": 65536
+    },
+    "kernel_image": {
+      "arch": "aarch64",
+      "little_endian": true,
+      "require_image_magic": true
+    },
     "bootstrap_kernel_sha256": "1a713dd8c343879573077959276f822ee9c9e1f6428a7371f95adb86e58073e2",
     "bootstrap_boot_a_sha256": "15dbb9f039657615f982f7197d8b3b9df4d67f958eadbd6eb12d302bb9317f2c"
   },
-
   "kallsyms": {
     "require_base_relative": true,
     "require_absolute_percpu": false,
-    "anchors": { "text_symbol_equals_base": "_text", "banner_symbol": "linux_banner", "banner_prefix": "Linux version 5.4.47 " },
+    "anchors": {
+      "text_symbol_equals_base": "_text",
+      "banner_symbol": "linux_banner"
+    },
     "min_symbols": 1000,
     "max_symbols": 4000000
   },
-
   "symbols": {
     "consumer": "tas5806_init_dsp_work",
-    "roles": { "tweeters": "registers_tweeters", "woofers": "registers_woofers" }
-  },
-
-  "consumer_cfg": {
-    "note": "Role binding is PROVEN by decoding the consumer, not by opcode presence. (1) The ENTIRE function is gated by a raw-byte fingerprint: the vendor consumer code is identical across units of this build (per-unit variance lives only in the DSP data tables), so the raw hash keeps every branch/call displacement — a B.NE-self hang, a redirected delay call, or a branch into the exit all change it. (2) Decode cross-check: client-address cmp + b.ne direction AND target, pointer adrp/add decoded at the EXACT control-flow landing (no forward scan) and resolved to the role symbol VAs (client==0x2f fall-through -> woofers; b.ne target -> tweeters), each path's +2 stride, single #0xcbe bound, and a BACKWARD loop-back b.ne into its own body. (3) Per-SITE call binding (call_sites) ties each BL offset to its exact callee. Offsets/fingerprint/call_sites are for THIS reviewed 5.4.47 build; another compiler build needs its own reviewed profile.",
-    "client_compare_imm": "0x2f",
-    "client_compare_note": "0x7100bd1f = cmp w8, #0x2f (client address loaded via ldrh w8,[x8,#2])",
-    "branch_roles": { "client_eq_compare": "woofers", "else": "tweeters" },
-    "call_symbols": ["msleep", "snd_soc_component_write"],
-    "call_sites": { "0x58": "msleep", "0x68": "snd_soc_component_write", "0xac": "msleep", "0xbc": "snd_soc_component_write" },
-    "dt_amp_i2c": { "tweeters": "0x2c", "woofers": "0x2f" },
-    "function": {
-      "length": 228,
-      "fingerprint_sha256": "46ba364fd4d1b42d43483caa7fe97cbbe4feaf8ce2b26501b6b372557cea2d56"
+    "roles": {
+      "tweeters": "registers_tweeters",
+      "woofers": "registers_woofers"
     }
   },
-
-  "replay": { "stride": 2, "bound": 3262 },
-
+  "consumer_cfg": {
+    "note": "Bounded semantic AArch64 interpretation proves role pointers, productive stride-two loops, decoded even bounds, opcode call arguments and ABI restoration. Unknown instructions/layouts are unsupported. Function digest is provenance only.",
+    "client_compare_imm": "0x2f",
+    "branch_roles": {
+      "client_eq_compare": "woofers",
+      "else": "tweeters"
+    },
+    "call_symbols": [
+      "msleep",
+      "snd_soc_component_write"
+    ],
+    "dt_amp_i2c": {
+      "tweeters": "0x2c",
+      "woofers": "0x2f"
+    },
+    "object_access_policy": {
+      "pointer_field_min_offset": -4096,
+      "pointer_field_max_offset": 4095,
+      "pointer_field_alignment": 8,
+      "completion_min_offset": 0,
+      "completion_max_offset": 4095
+    }
+  },
+  "replay": {
+    "stride": 2,
+    "min_bound": 2,
+    "max_bound": 65536,
+    "bound_source": "decoded consumer immediate"
+  },
   "grammar": {
     "record_size": 2,
     "comment": "reg/value pairs. reg 0x00..0x7F = ordinary register write (0x00 selects page, 0x7F selects book while on page 0). reg 0xFE = pseudo msleep(value) delay. ALL other bytes >0x7F (incl 0xF0 'comment', 0xFD burst, 0xFF) are REJECTED: the vendor worker skips FD/FF and patched Linux send_cfg reinterprets FD/F0, so they cannot be accepted without a separately reviewed translator.",

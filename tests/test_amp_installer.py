@@ -18,6 +18,7 @@ SPEC.loader.exec_module(AMP)
 
 class AmpInstaller(unittest.TestCase):
     def setUp(self):
+        self.bound = 3262
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -32,12 +33,12 @@ class AmpInstaller(unittest.TestCase):
         base = 0xFFFF800010000000
         for index, (role, (name, sym, address)) in enumerate(AMP.ROLES.items()):
             off = 1024 + index * 4096
-            data = bytes([index + 1]) * AMP.BOUND
-            kernel[off:off + AMP.BOUND] = data
+            data = bytes([index + 1]) * self.bound
+            kernel[off:off + self.bound] = data
             (self.gen / name).write_bytes(data)
             self.payloads[name] = data
             roles[role] = {"firmware_name": name, "symbol": sym, "i2c_address": address,
-                           "replay_bytes": AMP.BOUND, "sha256": AMP.sha(data),
+                           "replay_bytes": self.bound, "source_extent_bytes": 4096, "sha256": AMP.sha(data),
                            "kernel_file_offset": hex(off), "boot_a_file_offset": hex(2048 + off),
                            "symbol_virtual_address": hex(base + off)}
         kernel[12000:12228] = b"C" * 228
@@ -50,22 +51,21 @@ class AmpInstaller(unittest.TestCase):
         self.manifest = {
             "identity": {"profile_id": "mirror-v1.1-tas5806", "profile_sha256": AMP.PINS["profile"],
                          "tool_sha256": AMP.PINS["extractor"], "vendor_parser_sha256": AMP.PINS["parser"],
-                         "tool_version": "0.3.0", "capture_id": "fixture"},
+                         "tool_version": "0.4.0", "capture_id": "fixture", "consumer_decoder_sha256": AMP.PINS["decoder"]},
             "source": {"boot_a_sha256": AMP.sha(self.boot), "kernel_sha256": AMP.sha(kernel),
                        "android_header": hdr, "kernel_virtual_base": hex(base)},
             "consumer_proof": {"consumer_file_offset": hex(12000), "function_length": 228,
-                               "function_fingerprint_sha256": self.fp,
+                               "function_fingerprint_sha256": self.fp,"decoder":"bounded-aarch64-semantic-v1","stride":2,"replay_bound":self.bound,
                                "role_binding": {r: m["symbol_virtual_address"] for r, m in roles.items()}},
-            "replay": {"stride": 2, "bound": AMP.BOUND}, "roles": roles}
-        self.producer = {"roles": json.loads(json.dumps(roles)), "published": str(self.gen)}
+            "replay": {"stride": 2, "bound": self.bound}, "roles": roles}
+        self.producer = {**json.loads(json.dumps({key:self.manifest[key] for key in ("roles","consumer_proof","replay","identity")})), "published":str(self.gen)}
         self.save_manifest()
 
     def save_manifest(self):
         (self.gen / "amp-manifest.json").write_text(json.dumps(self.manifest))
 
     def verify(self, capture="fixture"):
-        with patch.object(AMP, "FINGERPRINT", self.fp):
-            return AMP.verified_generation(self.out, self.boot, capture, self.producer)
+        return AMP.verified_generation(self.out, self.boot, capture, self.producer)
 
     def test_one_committed_generation_with_source_bound_bytes(self):
         data, digest = self.verify()
@@ -101,7 +101,7 @@ class AmpInstaller(unittest.TestCase):
     def test_public_profile_strings_do_not_admit_changed_payload(self):
         role = self.manifest["roles"]["tweeters"]
         name = role["firmware_name"]
-        forged = b"X" * AMP.BOUND
+        forged = b"X" * self.bound
         (self.gen / name).write_bytes(forged)
         role["sha256"] = AMP.sha(forged)
         self.save_manifest()

@@ -1,0 +1,23 @@
+{
+  "address": "0xffff800010f9a414",
+  "roles": {
+    "woofers": "0xffff800011e5c698",
+    "tweeters": "0xffff800011e5b9d8"
+  },
+  "callees": {
+    "msleep": "0xffff80001018f788",
+    "snd_soc_component_write": "0xffff800010f8fa00"
+  },
+  "tail_callees": {
+    "sprintf": "0xffff80001124e39c",
+    "request_threaded_irq": "0xffff800010171c54",
+    "gpiod_get_value": "0xffff800010649f88",
+    "queue_delayed_work_on": "0xffff800010120c40",
+    "_dev_err": "0xffff8000108a0114",
+    "__stack_chk_fail": "0xffff8000100faf88"
+  },
+  "globals": {
+    "__stack_chk_guard": "0xffff800011d19d08",
+    "system_wq": "0xffff800011d1a5f0"
+  }
+}

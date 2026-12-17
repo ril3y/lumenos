@@ -28,15 +28,12 @@ HERE = Path(__file__).resolve().parent
 PROFILE = HERE.parent.parent / "profiles/mirror-v1.1-tas5806.json"
 SECTOR = 512
 CHUNK = 4 << 20
-BOUND = 3262
-PINS = {
-    "extractor": "d502b589d26d6fb02f726947977ebf574ebe60fb51eca4d47dfe107a3747daf4",
-    "profile": "9ffbab081902d3fec32644528d04f15d93e1734c649a8dbdf8615db6caaef6a4",
-    "parser": "5ea7a60f8fb15a169d63ccb601b6f9f0ccc5a7e1095d45a5e54f8187c960cf9a",
-}
+MAX_DSP_BYTES = 65536
+PINS = {'extractor': '8cc62bdf96c7670e1af6b026fd0218bbfcad498c0d73b1c9482104b681497af4', 'profile': 'f14606b840e0c18ae7b2b94c7f80c4f6c810ba112518d80530db2bb98d1b4792', 'parser': '5ea7a60f8fb15a169d63ccb601b6f9f0ccc5a7e1095d45a5e54f8187c960cf9a', 'decoder': '98329d5229dff5ea4526c7a85a4fad4c3540a8fc6a1963b403676084c387044c'}
+
 ROLES = {"tweeters": ("tas5805m_dsp_tweeters.bin", "registers_tweeters", "0x2c"),
          "woofers": ("tas5805m_dsp_woofers.bin", "registers_woofers", "0x2f")}
-FINGERPRINT = "46ba364fd4d1b42d43483caa7fe97cbbe4feaf8ce2b26501b6b372557cea2d56"
+
 
 
 class Refused(Exception):
@@ -239,7 +236,8 @@ def source_info(boot):
 
 def trusted_inputs(extractor, profile):
     paths = {"extractor": Path(extractor), "profile": Path(profile),
-             "parser": Path(extractor).parent / "vendor/vmlinux_to_elf_kallsyms.py"}
+             "parser": Path(extractor).parent / "vendor/vmlinux_to_elf_kallsyms.py",
+             "decoder": Path(extractor).parent / "aarch64_dsp_consumer.py"}
     data = {name: read_regular(path, 4 << 20) for name, path in paths.items()}
     for name, content in data.items():
         if sha(content) != PINS[name]:
@@ -257,7 +255,8 @@ def run_extractor(inputs, boot_path, work, capture_id, run=subprocess.run):
     tools = work / "trusted"
     (tools / "vendor").mkdir(parents=True, mode=0o700)
     for key, name in (("extractor", "extract-amp-profile.py"), ("profile", "profile.json"),
-                      ("parser", "vendor/vmlinux_to_elf_kallsyms.py")):
+                      ("parser", "vendor/vmlinux_to_elf_kallsyms.py"),
+                      ("decoder", "aarch64_dsp_consumer.py")):
         save_new(tools / name, inputs[key], 0o400)
     out = work / "tables"  # must NOT pre-exist; extractor claims it atomically
     proc = run([sys.executable, "-I", str(tools / "extract-amp-profile.py"),
@@ -273,9 +272,9 @@ def run_extractor(inputs, boot_path, work, capture_id, run=subprocess.run):
     produced, end = json.JSONDecoder().raw_decode(proc.stdout.lstrip())
     tail = proc.stdout.lstrip()[end:].strip()
     prefix = "OK: published generation "
-    if not isinstance(produced, dict) or set(produced) != set(ROLES) or not tail.startswith(prefix) or "\n" in tail:
+    if not isinstance(produced, dict) or set(produced) != {"roles", "consumer_proof", "replay", "identity"} or not tail.startswith(prefix) or "\n" in tail:
         raise Refused("unexpected reviewed producer output")
-    return out, {"roles": produced, "published": tail[len(prefix):]}
+    return out, {**produced, "published": tail[len(prefix):]}
 
 
 def verified_generation(out, boot, capture_id, producer):
@@ -300,11 +299,12 @@ def verified_generation(out, boot, capture_id, producer):
             result[key] = value
         return result
     manifest = json.loads(raw, object_pairs_hook=unique_object)
-    if manifest.get("roles") != producer["roles"]:
-        raise Refused("candidate roles differ from trusted producer output")
+    for field in ("roles", "consumer_proof", "replay", "identity"):
+        if manifest.get(field) != producer[field]:
+            raise Refused("candidate roles/proof/replay/identity differ from trusted producer source output")
     expected = {"profile_id": "mirror-v1.1-tas5806", "profile_sha256": PINS["profile"],
                 "tool_sha256": PINS["extractor"], "vendor_parser_sha256": PINS["parser"],
-                "tool_version": "0.3.0", "capture_id": capture_id}
+                "tool_version": "0.4.0", "capture_id": capture_id, "consumer_decoder_sha256": PINS["decoder"]}
     if manifest.get("identity") != expected:
         raise Refused("manifest identity does not match trusted invocation")
     kernel, header = source_info(boot)
@@ -313,27 +313,39 @@ def verified_generation(out, boot, capture_id, producer):
         raise Refused("manifest source does not match this captured boot_a")
     proof = manifest.get("consumer_proof", {})
     coff, flen = int(proof["consumer_file_offset"], 16), proof["function_length"]
-    if proof.get("function_fingerprint_sha256") != FINGERPRINT or flen != 228 or coff < 0 or coff + flen > len(kernel) or sha(kernel[coff:coff + flen]) != FINGERPRINT:
-        raise Refused("consumer fingerprint/source binding mismatch")
-    if manifest.get("replay") != {"stride": 2, "bound": BOUND} or set(manifest.get("roles", {})) != set(ROLES):
-        raise Refused("wrong replay contract or role set")
+    observed_fp = proof.get("function_fingerprint_sha256")
+    if (type(flen) is not int or not 4 <= flen <= 4096 or coff < 0 or coff + flen > len(kernel)
+            or not isinstance(observed_fp, str) or not re.fullmatch(r"[0-9a-f]{64}", observed_fp)
+            or sha(kernel[coff:coff + flen]) != observed_fp
+            or proof.get("decoder") != "bounded-aarch64-semantic-v1"):
+        raise Refused("consumer proof/source binding mismatch")
+    replay = manifest.get("replay", {})
+    bound = replay.get("bound")
+    if (type(bound) is not int or not 2 <= bound <= MAX_DSP_BYTES or bound % 2
+            or replay != {"stride": 2, "bound": bound}
+            or proof.get("replay_bound") != bound or proof.get("stride") != 2
+            or set(manifest.get("roles", {})) != set(ROLES)):
+        raise Refused("wrong decoded replay contract or role set")
     payloads, ranges = {}, []
     base = int(src["kernel_virtual_base"], 16)
     for role, (name, symbol, address) in ROLES.items():
         meta = manifest["roles"][role]
-        if meta.get("firmware_name") != name or meta.get("symbol") != symbol or meta.get("i2c_address") != address or meta.get("replay_bytes") != BOUND:
+        if meta.get("firmware_name") != name or meta.get("symbol") != symbol or meta.get("i2c_address") != address or meta.get("replay_bytes") != bound:
             raise Refused(f"invalid role/name/extent: {role}")
-        payload = read_regular(generation / name, BOUND)
+        payload = read_regular(generation / name, bound)
         off = int(meta["kernel_file_offset"], 16)
         if meta.get("symbol_virtual_address") != hex(base + off) or proof.get("role_binding", {}).get(role) != hex(base + off):
             raise Refused("role pointer/base binding mismatch")
-        if off < 0 or off + BOUND > len(kernel) or meta.get("boot_a_file_offset") != hex(header["kernel_offset"] + off):
+        extent = meta.get("source_extent_bytes")
+        if type(extent) is not int or extent < bound or extent > len(kernel) - off:
+            raise Refused("role replay exceeds its recovered symbol extent")
+        if off < 0 or off + bound > len(kernel) or meta.get("boot_a_file_offset") != hex(header["kernel_offset"] + off):
             raise Refused("payload source bounds mismatch")
-        if len(payload) != BOUND or sha(payload) != meta.get("sha256") or payload != kernel[off:off + BOUND]:
+        if len(payload) != bound or sha(payload) != meta.get("sha256") or payload != kernel[off:off + bound]:
             raise Refused("payload does not match manifest AND captured source")
-        if any(off < b and off + BOUND > a for a, b in ranges):
+        if any(off < b and off + bound > a for a, b in ranges):
             raise Refused("role extents overlap")
-        ranges.append((off, off + BOUND))
+        ranges.append((off, off + bound))
         payloads[name] = payload  # retain; never reopen generation files for writes
     return payloads, sha(raw)
 
