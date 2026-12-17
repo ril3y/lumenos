@@ -50,13 +50,19 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
 ### 3. The boot counter is a raw control block in sectors 0–1 of `userdata`
 
 - ext4 never uses the first 1024 bytes of its partition (the superblock starts at 1024). We put two
-  512-byte copies of a control block there, each with a sequence number and a CRC32. The copy that
-  is valid and has the higher sequence number wins.
-- Fields: magic `LMAB`, version, `active` (a/b), `trial` (none/a/b), `tries_left`, `seq`, and `crc`.
+  512-byte copies of a control block there, each with a sequence number. The copy that is valid and
+  has the higher sequence number wins.
+- Fields: magic `LMAB`, version, `active` (a/b), `trial` (none/a/b), `tries_left` and `seq`. Each
+  copy ends with the bitwise complement of its 12-byte header and a second magic. A CRC was
+  rejected because whether `crc32`'s destination is an address or a variable depends on
+  `CONFIG_CRC32_VERIFY` (verified in the 2020.04 source, `cmd/mem.c`), which we can't see in the
+  stock build. The complement needs only `setexpr` XOR and `itest`. Implemented:
+  `services/lumenos-ab/lumenos-abctl` and `image/ab/make-boot-script.py`.
 - `boot.scr` does this:
-  1. `mmc read` both copies and check them with `crc32`.
-  2. If `trial` is set and `tries_left > 0`: decrement it, `mmc write` the **older** copy (so the
-     other copy stays intact), and boot the trial slot.
+  1. `mmc read` both copies and validate them (both magics, the complement, field rules).
+  2. If `trial` is set and `tries_left > 0`: decrement it and `mmc write` the **older** copy (so
+     the other copy stays intact). Boot the trial slot only if that write succeeded; otherwise boot
+     `active`, so a slot whose tries can't be counted is never booted.
   3. If `trial` is set and `tries_left == 0`: boot `active`. Linux sees the failed trial and records
      it.
   4. Otherwise boot `active`.
@@ -104,8 +110,8 @@ dependency without adding safety.
 - A clean install creates the ext4 `LUMENOS` filesystem on `userdata` and writes slot A plus the
   control block (`active=a`). It writes the per-unit firmware into `/data/firmware`, then writes the
   same approved environment record and a new `boot.scr`.
-- Mirrors installed with the single-root image (the 2026-12-17 candidate) need this one reinstall.
-  After that, they update without lemonshatter.
+- No Mirror runs the single-root candidate (Riley, 2026-12-17), so there is no migration. A/B
+  becomes the only layout once it's qualified.
 - lemonshatter's descriptor gains `layout: "ab-1"`. The single-root layout stays importable until
   the A/B candidate is qualified.
 

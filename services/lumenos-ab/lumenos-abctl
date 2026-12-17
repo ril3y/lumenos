@@ -1,0 +1,223 @@
+#!/usr/bin/python3
+"""LumenOS A/B control block: the boot counter shared by boot.scr and Linux.
+
+Two 512-byte copies live in sectors 0 and 1 of the userdata partition (ext4 never
+uses its first 1024 bytes). Layout of each copy, little-endian:
+
+    0   4  magic      b'LMAB'
+    4   1  version    1
+    5   1  active     b'a' | b'b'          the slot known to be good
+    6   1  trial      0 | b'a' | b'b'      a slot being tried, if any
+    7   1  tries_left                      boots the trial slot still gets
+    8   4  seq                             higher wins; wraps are not expected
+    12 484 zero
+    496 12 check      bitwise NOT of bytes 0..11
+    508 4  magic      b'LMAB' again
+
+The check is a complement, not a CRC: U-Boot's `crc32` destination syntax depends on
+CONFIG_CRC32_VERIFY, which the stock build does not reveal, while `setexpr` XOR and
+`itest` are certain. A write torn anywhere leaves head and tail disagreeing. boot.scr
+applies exactly the validity rules in unpack().
+
+Readers pick the valid copy with the higher seq. Writers always overwrite the OTHER
+copy (the older or invalid one), so a power cut mid-write leaves the chosen copy as
+it was. U-Boot (boot.scr) only ever decrements tries_left; Linux starts trials,
+commits them, and clears failed ones.
+
+    lumenos-abctl status
+    lumenos-abctl init --active a            (installer, on an empty layout)
+    lumenos-abctl trial b [--tries 3]        (updater, after the slot is staged)
+    lumenos-abctl boot-ok                     (lumenos-boot-ok, once healthy)
+"""
+import argparse
+import json
+import os
+import struct
+import sys
+
+MAGIC = b'LMAB'
+VERSION = 1
+SECTOR = 512
+SLOTS = (b'a', b'b')
+DEFAULT_TRIES = 3
+DEVICE = '/dev/disk/by-partlabel/userdata'
+_HEAD = struct.Struct('<4sBccBI')
+
+
+class ControlError(Exception):
+    pass
+
+
+def _check(head):
+    return bytes(b ^ 0xff for b in head)
+
+
+def pack(active, trial, tries_left, seq):
+    if active not in SLOTS or trial not in SLOTS + (b'\0',) or trial == active:
+        raise ControlError('invalid slot state %r/%r' % (active, trial))
+    if not 0 <= tries_left <= 255 or not 0 <= seq <= 0xffffffff:
+        raise ControlError('field out of range')
+    if trial == b'\0' and tries_left:
+        raise ControlError('tries without a trial')
+    head = _HEAD.pack(MAGIC, VERSION, active, trial, tries_left, seq)
+    return head.ljust(496, b'\0') + _check(head) + MAGIC
+
+
+def unpack(sector):
+    """Return a dict, or None if the copy is not a valid version-1 block."""
+    if len(sector) != SECTOR or sector[508:] != MAGIC or sector[496:508] != _check(sector[:12]):
+        return None
+    magic, version, active, trial, tries, seq = _HEAD.unpack_from(sector)
+    if magic != MAGIC or version != VERSION or active not in SLOTS \
+            or trial not in SLOTS + (b'\0',) or trial == active:
+        return None
+    if trial == b'\0' and tries:
+        return None
+    return {'active': active, 'trial': trial, 'tries_left': tries, 'seq': seq}
+
+
+def choose(two_sectors):
+    """(index, state) of the copy to trust, or (None, None) if neither is valid."""
+    copies = [unpack(two_sectors[i * SECTOR:(i + 1) * SECTOR]) for i in (0, 1)]
+    if copies[0] and copies[1]:
+        return (0, copies[0]) if copies[0]['seq'] >= copies[1]['seq'] else (1, copies[1])
+    for i in (0, 1):
+        if copies[i]:
+            return i, copies[i]
+    return None, None
+
+
+def plan_boot(two_sectors, write_ok=True):
+    """What boot.scr does. Returns (slot_to_boot, sector_writes, fallback_slot).
+
+    sector_writes is [(index, bytes)]: the one write boot.scr attempts, if any. A trial
+    slot is booted only if that write succeeded (write_ok); otherwise the active slot,
+    so a slot that can't be counted is never tried.
+    """
+    index, state = choose(two_sectors)
+    if state is None:
+        return b'a', [], b'b'          # no control block: first slot, no counting
+    other = 1 - index
+    if state['trial'] != b'\0' and state['tries_left'] > 0:
+        new = pack(state['active'], state['trial'], state['tries_left'] - 1, (state['seq'] + 1) & 0xffffffff)
+        slot = state['trial'] if write_ok else state['active']
+        return slot, [(other, new)], _other(slot)
+    return state['active'], [], _other(state['active'])
+
+
+def _other(slot):
+    return b'b' if slot == b'a' else b'a'
+
+
+def commit_next(two_sectors, **change):
+    """Linux-side write: returns (index, bytes) for the other copy with seq+1."""
+    index, state = choose(two_sectors)
+    if state is None:
+        raise ControlError('no valid control block; refusing to guess')
+    fields = {k: state[k] for k in ('active', 'trial', 'tries_left')}
+    fields.update(change)
+    return 1 - index, pack(fields['active'], fields['trial'], fields['tries_left'], (state['seq'] + 1) & 0xffffffff)
+
+
+def start_trial(two_sectors, slot, tries=DEFAULT_TRIES):
+    index, state = choose(two_sectors)
+    if state is None:
+        raise ControlError('no valid control block')
+    if slot == state['active']:
+        raise ControlError('cannot try the active slot')
+    if not 1 <= tries <= 255:
+        raise ControlError('tries must be 1..255')
+    return commit_next(two_sectors, trial=slot, tries_left=tries)
+
+
+def boot_ok(two_sectors, booted):
+    """Called once the booted system is healthy. Returns a write, or None."""
+    index, state = choose(two_sectors)
+    if state is None:
+        raise ControlError('no valid control block')
+    if state['trial'] == booted:
+        return commit_next(two_sectors, active=booted, trial=b'\0', tries_left=0), 'committed'
+    if state['trial'] != b'\0' and state['tries_left'] == 0 and booted == state['active']:
+        return commit_next(two_sectors, trial=b'\0', tries_left=0), 'trial-failed'
+    if booted != state['active'] and state['trial'] != booted:
+        return None, 'booted-fallback'   # ext4load fallback; leave the record alone
+    return None, 'unchanged'
+
+
+# -- device I/O -------------------------------------------------------------
+def read_device(device):
+    fd = os.open(device, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        data = os.pread(fd, 2 * SECTOR, 0)
+    finally:
+        os.close(fd)
+    if len(data) != 2 * SECTOR:
+        raise ControlError('short read from %s' % device)
+    return data
+
+
+def write_device(device, index, sector):
+    if index not in (0, 1) or len(sector) != SECTOR:
+        raise ControlError('bad write')
+    fd = os.open(device, os.O_WRONLY | os.O_CLOEXEC | getattr(os, 'O_DSYNC', 0))
+    try:
+        if os.pwrite(fd, sector, index * SECTOR) != SECTOR:
+            raise ControlError('short write')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if read_device(device)[index * SECTOR:(index + 1) * SECTOR] != sector:
+        raise ControlError('read-back mismatch after write')
+
+
+def booted_slot(cmdline_path='/proc/cmdline'):
+    for word in open(cmdline_path).read().split():
+        if word.startswith('lumenos.slot=') and word[13:] in ('a', 'b'):
+            return word[13:].encode()
+    raise ControlError('lumenos.slot= missing from the kernel command line')
+
+
+def describe(state):
+    if state is None:
+        return None
+    return {'active': state['active'].decode(), 'seq': state['seq'], 'tries_left': state['tries_left'],
+            'trial': state['trial'].decode() if state['trial'] != b'\0' else None}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--device', default=DEVICE)
+    sub = ap.add_subparsers(dest='op', required=True)
+    sub.add_parser('status')
+    i = sub.add_parser('init'); i.add_argument('--active', choices='ab', required=True)
+    t = sub.add_parser('trial'); t.add_argument('slot', choices='ab'); t.add_argument('--tries', type=int, default=DEFAULT_TRIES)
+    sub.add_parser('boot-ok')
+    a = ap.parse_args(argv)
+    try:
+        if a.op == 'init':
+            data = read_device(a.device)
+            if any(data):
+                raise ControlError('sectors 0-1 are not empty; refusing to initialise over existing data')
+            write_device(a.device, 0, pack(a.active.encode(), b'\0', 0, 1))
+            result = {'initialised': a.active}
+        elif a.op == 'status':
+            index, state = choose(read_device(a.device))
+            result = {'copy': index, 'state': describe(state)}
+        elif a.op == 'trial':
+            index, sector = start_trial(read_device(a.device), a.slot.encode(), a.tries)
+            write_device(a.device, index, sector)
+            result = {'trial': a.slot, 'tries': a.tries}
+        else:
+            write, outcome = boot_ok(read_device(a.device), booted_slot())
+            if write:
+                write_device(a.device, *write)
+            result = {'outcome': outcome}
+    except (ControlError, OSError) as error:
+        print(json.dumps({'error': str(error)}), file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
