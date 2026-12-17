@@ -11,6 +11,19 @@ SPEC.loader.exec_module(CHECK)
 
 
 class ImagePackageChecks(unittest.TestCase):
+    def test_hardware_diagnostics_are_mandatory_and_missing_each_refuses(self):
+        required=CHECK.names(ROOT/'image/required-hardware-acceptance-packages.txt')
+        self.assertIn('ethtool',required)
+        self.assertEqual(set(CHECK.select_packages(['python3'],required,required)),set(required))
+        for name in required:
+            with self.subTest(package=name),self.assertRaises(ValueError):
+                CHECK.select_packages(required,required,set(required)-{name})
+        rows=[f'{name}\tii \t1.0\tarm64' for name in required]
+        self.assertEqual(len(CHECK.installed_packages(required,'\n'.join(rows),'arm64')),len(required))
+        for index,name in enumerate(required):
+            with self.subTest(package=name),self.assertRaises(ValueError):
+                CHECK.installed_packages(required,'\n'.join(rows[:index]+rows[index+1:]),'arm64')
+
     def test_required_not_in_reference_is_still_selected(self):
         self.assertEqual(CHECK.select_packages(["old-reference"], ["weston"], ["weston"]),
                          ["weston"])

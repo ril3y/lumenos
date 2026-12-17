@@ -206,6 +206,8 @@ class CriticalPhase(unittest.TestCase):
         # enforce OpenSSH's privsep precondition: `sshd -t` fails unless firstboot has
         # created /run/sshd first (the clean-boot ordering gap codex/codex-mirror-2 found)
         self.proc.privsep_dir = self.env["MIRROR_RUN_SSHD"]
+        original_run = self.mod.subprocess.run
+        self.addCleanup(setattr, self.mod.subprocess, 'run', original_run)
         self.mod.subprocess.run = self.proc
         fake_vendor(self.mod)
         write_config(self.d["boot"])
@@ -400,6 +402,8 @@ class OptionalPhase(unittest.TestCase):
         self.base, self.d, self.env = make_env()
         self.mod = load_module(self.env)
         self.proc = FakeProc()
+        original_run = self.mod.subprocess.run
+        self.addCleanup(setattr, self.mod.subprocess, 'run', original_run)
         self.mod.subprocess.run = self.proc
         fake_vendor(self.mod)
         # pretend critical already succeeded

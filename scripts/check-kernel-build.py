@@ -25,8 +25,8 @@ def digest(path):
 def config_values(text):
     values = {}
     for line in text.splitlines():
-        m = re.fullmatch(r'(CONFIG_[A-Z0-9_]+)=(.*)', line)
-        n = re.fullmatch(r'# (CONFIG_[A-Z0-9_]+) is not set', line)
+        m = re.fullmatch(r'(CONFIG_[A-Za-z0-9_]+)=(.*)', line)
+        n = re.fullmatch(r'# (CONFIG_[A-Za-z0-9_]+) is not set', line)
         if m or n:
             key, value = m.groups() if m else (n.group(1), 'n')
             require(key not in values, f'duplicate config key {key}')
@@ -38,7 +38,7 @@ def check_config(actual, required, profile):
     got = config_values(actual)
     want = config_values(required)
     want.update(CONFIG_LOCALVERSION=json.dumps(profile['localversion']),
-                CONFIG_CMA_SIZE_MBYTES=str(profile['cma_mib']))
+                CONFIG_CMA_SIZE_MBYTES=str(profile.get('cma_fallback_mib', profile['cma_mib'])))
     for key, value in want.items():
         require(got.get(key) == value, f'{key}: expected {value}, got {got.get(key)}')
     require(got.get('CONFIG_CMDLINE_FORCE', 'n') == 'n', 'forced kernel cmdline unsupported')
@@ -196,7 +196,9 @@ def main():
     components = check_dt(parse_fdt((root / 'imx8mm-mirror.dtb').read_bytes()), profile)
     records = check_modules(root / 'modules', release)
     result = {'schema': 1, 'profile': args.profile, 'kernelrelease': release,
-              'cma_mib': profile['cma_mib'], 'qualification': profile['qualification'],
+              'cma_mib': profile['cma_mib'],
+              'cma_fallback_mib': profile.get('cma_fallback_mib', profile['cma_mib']),
+              'qualification': profile['qualification'],
               'components': components, 'modules': records,
               'artifacts': {n: digest(root / n) for n in ('Image', 'imx8mm-mirror.dtb', 'config')},
               'hardware_tested': False}

@@ -11,6 +11,12 @@
       "cma_mib": 256,
       "localversion": "-lumenos-cma256",
       "qualification": "candidate; effective CMA and concurrent GPU/VPU/camera behavior require target validation"
+    },
+    "mirror-cma256-r2": {
+      "cma_mib": 256,
+      "cma_fallback_mib": 32,
+      "localversion": "-lumenos-cma256-r2",
+      "qualification": "candidate with preserved mixed-case config, BT LE and checked DSP status; prior fdf16 source image booted, this distinct image requires separate target qualification"
     }
   },
   "cma_authority": "dynamic reusable /reserved-memory/linux,cma size; no fixed physical address or cma= cmdline override",

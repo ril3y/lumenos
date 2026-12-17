@@ -21,7 +21,7 @@ struct fake {
 static int event(struct fake *f){++f->calls;if(f->calls==f->fail_at){f->hit=1;return -EIO;}return 0;}
 static int bad(struct fake *f){++f->bad;return -EPROTO;}
 static int open_render(void *u,const char *name){struct fake *f=u;if(event(f))return -EIO;
- if(strcmp(name,"/dev/dri/renderD128") || f->render_live)return bad(f);
+ if(strcmp(name,"etnaviv") || f->render_live)return bad(f);
 
 
  f->render_live=1;return 7;}
@@ -100,7 +100,7 @@ static int wait_fd(void *u,int fd,uint64_t deadline){struct fake *f=u;if(event(f
 
  return 0;}
 static int open_owner(void *u,const char *path){struct fake *f=u;if(event(f))return -EIO;
- if(strcmp(path,"/dev/dri/card1") || f->owner_live)return bad(f);
+ if(strcmp(path,"/dev/dri/by-path/platform-32e00000.lcdif-card") || f->owner_live)return bad(f);
 
  f->owner_live=1;return 13;}
 static int request_owner(void *u,int fd,unsigned long op,void *arg){struct fake *f=u;if(event(f))return -EIO;

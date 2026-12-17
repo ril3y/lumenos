@@ -31,7 +31,7 @@ this work independently verified its PGP signature. References:
 [kernel archive checksums](https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc),
 [v4l2loopback release](https://github.com/v4l2loopback/v4l2loopback/releases/tag/v0.13.2).
 
-The eight existing patches must apply and produce a DTS exactly equal to
+The nine locked patches must apply and produce a DTS exactly equal to
 `kernel/imx8mm-mirror.dts` before the profile override is appended. Neither copy
 silently overwrites the other. Patch0002's historical source-tree `.config` is
 removed before the independent fresh O= configuration is generated.

@@ -1,9 +1,9 @@
 {
   "inputs": {
-    "kernel/config/mirror-required.config": "6992ffbd30dd0a25c5089dc487e3cc2e707973dfcda968e5c7cf8a53e686a84e",
-    "kernel/config/profiles.json": "3025ca8e19246dc5db12ff2065ec14d55d524aa25e6f466764c84223cefcff2e",
+    "kernel/config/mirror-required.config": "de4e6d5ea4362a2b7f9cdd79ad123408e69f35c789a36eee188ccc135d3c160d",
+    "kernel/config/profiles.json": "ced22eef02837e2768891dfc831a24121f01ee224882e27e07d57b72440cff84",
     "kernel/imx8mm-mirror.dts": "d023dc7aecc03e8df8b1997e3e7888eef065e910de51ebd48f384828d2e6ad7e",
-    "kernel/kernel.config": "b76380c2593b0098f4ba0c255a726f017d4f90a947e7da41154a3dcee568f01d",
+    "kernel/kernel.config": "8cc3b9be84719fa7c598669df3a4e2e5bb94c9b3819dab73837972b4a2990fd6",
     "kernel/patches/0001-D3-FIX-ti-sn65dsi83-vendor-LVDS-output-stage-overrid.patch": "5c3af8bbd879cb8e9567044fbb3d6aa726ab5fa478beef2457266617b2bb36d8",
     "kernel/patches/0002-D3-followup-FRAMEBUFFER_CONSOLE_ROTATION-y-LOCALVERS.patch": "10a31ba7d96f48b37cdb48900c80fa248bf6c499a720a1f02610ccb07eb421f1",
     "kernel/patches/0003-D4-D5-audio-vendor-exact-SAI-clocks-TDM-S16-codec-su.patch": "9bfd1139997292fab0a19474787e36d6e68c3d8b1e00776e0b8625a6243d6b77",
@@ -12,7 +12,8 @@
     "kernel/patches/0006-reserved-memory-ranges-CMA-128-MiB-live-OP-TEE-honou.patch": "d185079575b750a08a0d6dbdbb75afd750a7cd687f5fd9cb9e22f25b42fd6e06",
     "kernel/patches/0007-D7-D8-Bluetooth-fixed-bottom-button-as-a-generic-key.patch": "c7b3d021e6ba5da8785c7137e28a33dbab094137f0a6619f97c93af1bc6124de",
     "kernel/patches/0008-D3-match-the-vendor-LVDS-clock-range-and-panel-mode.patch": "cdc3c964b1cbd6ae8ffcb90235102b79b99c60a955e82ff239875f3f5b30b28f",
-    "kernel/patches/series": "6530d5b1d8c06d579060c0fa244c3976020656b5e0e02e2c0de16c34d61e873a",
+    "kernel/patches/0009-tas5805m-checked-programming-status.patch": "8d12e480baa01331a6f202f2486bc48a347ce6a4271ce3d795a998ad38d3d630",
+    "kernel/patches/series": "fd1cea10305c01c18560953b410b223fa549c3a12b3b3ab705e9da0f374501d9",
     "kernel/v4l2loopback-0.13.2-mirror.patch": "49b27d23f1a8bb383ab7514ddab1452c0dd161b8f60cc94a10fdad85b17fae4b",
     "tools/mirror-buttond/mirror-buttond.c": "99dbbf460a524ceb685ba915c11bdfb48ac02b66e320e48e0b0ed8fb7ceb94b8",
     "tools/mirror-reboot/Makefile": "7381a46323a1e52f1835021aa072b9e566eeb08e5e80b72f8362ab95ec7a58de",

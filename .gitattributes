@@ -1,0 +1,3 @@
+# Unified diff context includes literal space+tab and space-only data lines.
+# Check the applied C source for whitespace errors instead.
+kernel/patches/*.patch -whitespace

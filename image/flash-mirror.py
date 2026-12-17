@@ -37,7 +37,7 @@ BOOTCMD = "mmc dev 2; fatload mmc 2:4 0x40800000 /boot.scr; source 0x40800000"
 # revert the && to newlines. %s = build-time placeholder for the validated #9 PARTUUID.
 BOOT_CMD_TEMPLATE = (
     'setenv kernel_addr 0x40480000 && setenv fdt_addr 0x44480000 && '
-    'setenv bootargs "console=tty0 console=ttymxc1,115200 root=PARTUUID=%s rw rootwait fbcon=rotate:3 consoleblank=0" && '
+    'setenv bootargs "console=tty0 console=ttymxc1,115200 root=PARTUUID=%s rw rootwait fbcon=rotate:3 consoleblank=0 quiet loglevel=3" && '
     'mmc dev 2 && fatload mmc 2:4 ${kernel_addr} /Image && '
     'fatload mmc 2:4 ${fdt_addr} /imx8mm-mirror.dtb && booti ${kernel_addr} - ${fdt_addr}\n'
 )

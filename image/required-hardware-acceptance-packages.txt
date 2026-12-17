@@ -1,0 +1,20 @@
+# GUI first-boot diagnostics must not be silently skipped as reference packages.
+alsa-utils
+bluez
+coreutils
+ethtool
+evtest
+gstreamer1.0-tools
+gstreamer1.0-plugins-bad
+iproute2
+iw
+libdrm-tests
+mesa-utils
+mesa-utils-bin
+python3
+sudo
+systemd
+systemd-timesyncd
+util-linux
+v4l-utils
+wireless-regdb

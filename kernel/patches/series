@@ -6,3 +6,4 @@
 0006-reserved-memory-ranges-CMA-128-MiB-live-OP-TEE-honou.patch
 0007-D7-D8-Bluetooth-fixed-bottom-button-as-a-generic-key.patch
 0008-D3-match-the-vendor-LVDS-clock-range-and-panel-mode.patch
+0009-tas5805m-checked-programming-status.patch
