@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned UI payload and client-environment tests; no Qt execution or display."""
+"""Pinned web UI release install tests, plus the legacy Qt client-environment tests."""
 import copy
 import hashlib
 import importlib.machinery
@@ -31,98 +31,115 @@ LAUNCH = load('ui_launch', 'rootfs/overlay/usr/local/sbin/lumenos-ui-launch')
 PACKAGES = load('ui_packages', 'image/check-image-packages.py')
 
 
-def artifact(machine=183, manifest_change=None, extra=None):
-    elf = bytearray(64); elf[:6] = b'\x7fELF\x02\x01'
-    struct.pack_into('<HH', elf, 16, 3, machine)
-    files = {'bin/lumenos-ui': (bytes(elf), 0o755),
-             'share/licenses/lumenos-ui/LICENSE': (b'fixture license, not a real app', 0o644)}
-    manifest = {'schema': 1, 'project': 'lumenos-ui', 'version': '0.1.0',
-                'source_commit': 'a' * 40, 'runtime_abi': PREP.ABI,
-                'entrypoint': 'bin/lumenos-ui', 'files': {name: {
-                    'sha256': PREP.sha(body), 'bytes': len(body), 'mode': mode}
-                    for name, (body, mode) in files.items()}}
-    if manifest_change: manifest_change(manifest)
-    files['manifest.json'] = (json.dumps(manifest).encode(), 0o644)
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode='w:gz') as tar:
-        for name, (body, mode) in files.items():
-            info = tarfile.TarInfo(name); info.mode = mode; info.size = len(body)
-            tar.addfile(info, io.BytesIO(body))
-        if extra:
-            tar.addfile(*extra)
-    data = stream.getvalue()
-    lock = {'schema': 1, 'project': 'lumenos-ui', 'status': 'pinned',
-            'runtime_abi': PREP.ABI, 'release': {'tag': 'v0.1.0', 'source_commit': 'a' * 40,
-                'sha256': PREP.sha(data), 'bytes': len(data), 'format': 'tar.gz',
-                'url': 'https://example.invalid/releases/v0.1.0/lumenos-ui-arm64.tar.gz'}}
-    return data, lock
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ui_release_fixture as FIXTURE  # noqa: E402
+
+
+class UiRelease(unittest.TestCase):
+    """The image installs the pinned web UI release with the updater's verifier."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.root = self.base / 'root'
+        self.root.mkdir()
+        self.cache = self.base / 'cache'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self, **kw):
+        lock = FIXTURE.build(self.cache, **kw)
+        return lock, PREP.prepare(lock, self.root, self.cache)
+
+    def test_installs_side_by_side_with_current_link_and_validates(self):
+        lock, receipt = self.install()
+        self.assertEqual(receipt['version'], '0.1.0')
+        self.assertEqual(os.readlink(self.root / 'opt/lumenos/ui/current'), '0.1.0')
+        self.assertEqual((self.root / 'opt/lumenos/ui/current/www/index.html').read_bytes(),
+                         FIXTURE.FILES['www/index.html'])
+        self.assertEqual(receipt['lock_sha256'], PREP.sha(lock))
+        self.assertFalse(receipt['hardware_qualified'])
+        PREP.validate(self.root, receipt, owner=os.geteuid())
+
+    def test_repository_lock_is_well_formed_and_supported(self):
+        release = PREP.check_lock(json.loads((REPO / 'build/locks/lumenos-ui.json').read_text()))
+        self.assertEqual(release['tag'], 'v' + release['version'])
+        self.assertTrue(release['archive']['url'].startswith('https://github.com/ril3y/lumenos-ui/releases/download/'))
+
+    def test_pin_mismatch_refuses_before_image_mutation(self):
+        lock = FIXTURE.build(self.cache)
+        archive = next(self.cache.glob('*.tar.gz'))
+        archive.write_bytes(archive.read_bytes() + b'x')
+        with self.assertRaisesRegex(ValueError, 'does not match the lock'):
+            PREP.prepare(lock, self.root, self.cache)
+        self.assertFalse(os.path.lexists(self.root / 'opt/lumenos/ui/current'))
+        self.assertEqual([p.name for p in (self.root / 'opt/lumenos/ui').iterdir()], [])
+
+    def test_unsupported_platform_api_and_malformed_locks_refused(self):
+        lock = json.loads(FIXTURE.build(self.cache, platform_api=2))
+        with self.assertRaisesRegex(ValueError, 'platform_api'):
+            PREP.check_lock(lock)
+        for change in ('http', 'tag', 'schema'):
+            bad = json.loads(FIXTURE.build(self.cache))
+            if change == 'http':
+                bad['release']['archive']['url'] = bad['release']['archive']['url'].replace('https', 'http')
+            elif change == 'tag':
+                bad['release']['tag'] = 'v9.9.9'
+            else:
+                bad['schema'] = 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                PREP.check_lock(bad)
+
+    def test_links_traversal_and_unlisted_members_rejected(self):
+        link = tarfile.TarInfo('www/link'); link.type = tarfile.SYMTYPE; link.linkname = '/etc/shadow'
+        extra = tarfile.TarInfo('www/extra.js'); extra.size = 1
+        for members in ([(link, None)], [(extra, b'x')]):
+            with self.subTest(member=members[0][0].name):
+                lock = FIXTURE.build(self.cache, extra_members=members)
+                with self.assertRaises(ValueError):
+                    PREP.prepare(lock, self.root, self.cache)
+                self.assertFalse(os.path.lexists(self.root / 'opt/lumenos/ui/current'))
+        bad = FIXTURE.build(self.cache, files={'../escape': b'x'})
+        with self.assertRaises(ValueError):
+            PREP.prepare(bad, self.root, self.cache)
+
+    def test_existing_install_is_not_overwritten(self):
+        lock, _ = self.install()
+        with self.assertRaisesRegex(ValueError, 'overwrite'):
+            PREP.prepare(lock, self.root, self.cache)
+
+    def test_validate_catches_tamper_extra_file_link_and_writable(self):
+        _, receipt = self.install()
+        release = self.root / 'opt/lumenos/ui/0.1.0'
+        checks = {
+            'tamper': lambda: (release / 'www/app.js').write_bytes(b'evil'),
+            'extra': lambda: (release / 'www/extra.js').write_bytes(b'x'),
+            'writable': lambda: (release / 'www/index.html').chmod(0o666),
+            'link': lambda: ((self.root / 'opt/lumenos/ui/current').unlink(),
+                             (self.root / 'opt/lumenos/ui/current').symlink_to('9.9.9')),
+        }
+        for name, change in checks.items():
+            with self.subTest(change=name):
+                self.tearDown(); self.setUp()
+                _, receipt = self.install()
+                release = self.root / 'opt/lumenos/ui/0.1.0'
+                change()
+                with self.assertRaises(ValueError):
+                    PREP.validate(self.root, receipt, owner=os.geteuid())
+
+    def test_network_fetch_is_limited_to_the_two_pinned_urls(self):
+        lock = json.loads(FIXTURE.build(self.cache))
+        release = PREP.check_lock(lock)
+        fetch = PREP.make_fetcher(release, network=lambda url, limit: b'')
+        with self.assertRaisesRegex(ValueError, 'outside the lock'):
+            fetch('https://example.invalid/other', 10)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            fetch(release['archive']['url'], 10**6)
 
 
 class UiContracts(unittest.TestCase):
-    def test_unreleased_does_not_fetch_or_install_a_scaffold(self):
-        lock = json.loads((REPO / 'build/locks/lumenos-ui.json').read_text())
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(PREP.urllib.request, 'urlopen') as fetch:
-            root = Path(tmp)
-            result = PREP.prepare(lock, root, root / 'unused-work')
-            self.assertEqual(result['state'], 'unavailable'); fetch.assert_not_called()
-            self.assertFalse((root / 'opt/lumenos-ui').exists())
-
-    def test_good_payload_installs_and_is_bound_to_producer_lock(self):
-        data, lock = artifact()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); archive = root / 'release.tar.gz'; archive.write_bytes(data)
-            receipt = PREP.prepare(lock, root, root / 'work', archive)
-            self.assertEqual(receipt['release']['sha256'], PREP.sha(data))
-            got = LAUNCH.installed_release(root / 'opt/lumenos-ui', owner=os.geteuid(), trust_root=root)
-            self.assertEqual(got, receipt)
-
-    def test_archive_pin_mismatch_refuses_before_image_mutation(self):
-        data, lock = artifact(); lock['release']['sha256'] = '0' * 64
-        with self.assertRaisesRegex(ValueError, 'externally pinned'): PREP.validate_archive(data, lock)
-
-    def test_wrong_architecture_and_manifest_source_rejected(self):
-        data, lock = artifact(machine=62)
-        with self.assertRaisesRegex(ValueError, 'AArch64'): PREP.validate_archive(data, lock)
-        data, lock = artifact(manifest_change=lambda m: m.update(source_commit='b' * 40))
-        with self.assertRaisesRegex(ValueError, 'source_commit'): PREP.validate_archive(data, lock)
-
-    def test_release_tag_cannot_hide_wrong_runtime_abi(self):
-        data, lock = artifact(manifest_change=lambda m: m.update(runtime_abi={**PREP.ABI, 'qt': '6.9.0'}))
-        with self.assertRaisesRegex(ValueError, 'runtime_abi'): PREP.validate_archive(data, lock)
-
-    def test_traversal_link_duplicate_and_reserved_receipt_rejected(self):
-        for name, kind in [('../escape', tarfile.REGTYPE), ('share/link', tarfile.SYMTYPE),
-                           ('bin/lumenos-ui', tarfile.REGTYPE), ('release.json', tarfile.REGTYPE)]:
-            info = tarfile.TarInfo(name); info.type = kind; info.size = 1 if kind == tarfile.REGTYPE else 0
-            info.linkname = '/outside'; info.mode = 0o644
-            data, lock = artifact(extra=(info, io.BytesIO(b'x') if info.size else None))
-            with self.subTest(name=name), self.assertRaises(ValueError): PREP.validate_archive(data, lock)
-
-    def test_declared_file_hash_is_checked_not_just_manifest_identity(self):
-        data, lock = artifact(manifest_change=lambda m: m['files']['bin/lumenos-ui'].update(sha256='0' * 64))
-        with self.assertRaisesRegex(ValueError, 'digest'): PREP.validate_archive(data, lock)
-
-    def test_ui_tampering_and_group_writable_payload_refused_at_launch(self):
-        data, lock = artifact()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); arc = root / 'release.tar.gz'; arc.write_bytes(data)
-            PREP.prepare(lock, root, root / 'work', arc)
-            executable = root / 'opt/lumenos-ui/bin/lumenos-ui'
-            executable.chmod(0o775)
-            with self.assertRaisesRegex(ValueError, 'trusted/owned'):
-                LAUNCH.installed_release(root / 'opt/lumenos-ui', os.geteuid(), root)
-            executable.chmod(0o755); executable.write_bytes(b'changed')
-            with self.assertRaisesRegex(ValueError, 'size/type'):
-                LAUNCH.installed_release(root / 'opt/lumenos-ui', os.geteuid(), root)
-
-    def test_existing_app_is_not_overwritten(self):
-        data, lock = artifact()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); arc = root / 'release.tar.gz'; arc.write_bytes(data)
-            PREP.prepare(lock, root, root / 'one', arc)
-            with self.assertRaisesRegex(ValueError, 'overwrite'):
-                PREP.prepare(lock, root, root / 'two', arc)
-
     def test_runtime_uid_socket_and_software_environment(self):
         uid = 1234
         ready = {'uid': uid, 'state': 'ready', 'socket': '/run/user/1234/wayland-lumenos'}

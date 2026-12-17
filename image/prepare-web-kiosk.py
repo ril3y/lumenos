@@ -9,6 +9,7 @@ import stat
 
 REPO = Path(__file__).resolve().parents[1]
 WEB = 'usr/share/lumenos/www/'
+UI_WWW = '/opt/lumenos/ui/current/www'
 RECEIPT = 'usr/share/lumenos/web-component.json'
 UNITS = ('lumenos-web', 'lumenos-kiosk', 'lumenos-ui-state',
          'lumenos-conditions', 'lumenos-brief')
@@ -22,26 +23,23 @@ WEB_ELFS = (
 
 def source_map(repo=REPO):
     files = {}
-    # Explicit production entrypoints; never tests, preview servers, output JSON,
-    # node_modules, operator credentials or the entire checkout/home directory.
-    for name in ('index.html', 'app.js', 'theme.css', 'widgets.css',
-                 'settings.html', 'settings.js', 'gestures.js'):
-        files[WEB + 'ui/lumenos-ui/' + name] = ('ui/lumenos-ui/' + name, 0o644)
-    for path in sorted((repo / 'ui/lumenos-ui/apps').rglob('*')):
-        if path.is_file() and path.suffix in ('.js', '.css'):
-            relative = path.relative_to(repo).as_posix()
-            files[WEB + relative] = (relative, 0o644)
-    for name in ('LumenOS-daybreak.svg', 'LumenOS-quiet-white.svg', 'LumenOS-sunwash.svg'):
-        relative = 'design/design-kit/logos/' + name
-        files[WEB + relative] = (relative, 0o644)
-    for name in ('lumenos-ui-state.py', 'lumenos-conditions.py', 'lumenos-brief.py'):
-        files['usr/local/lib/lumenos-ui/' + name] = ('ui/lumenos-ui/' + name, 0o644)
+    # The UI itself (www/ assets and lib/ feeders) is NOT copied from this source
+    # tree: it comes from the pinned, verified lumenos-ui release installed by
+    # image/prepare-ui-release.py at /opt/lumenos/ui/<version> (+ `current`).
+    # This component packages the image-side services, server and updater.
     for name in ('lumenos-kiosk-launch', 'lumenos-web'):
         files['usr/local/sbin/' + name] = ('services/lumenos-kiosk/' + name, 0o755)
     for unit in UNITS:
         files['etc/systemd/system/' + unit + '.service'] = (
             'services/lumenos-kiosk/' + unit + '.service', 0o644)
     files['etc/lumenos/kiosk.conf'] = ('services/lumenos-kiosk/kiosk.conf', 0o644)
+    # On-device updater (signed UI releases; see docs/lumenos-updates.md).
+    files['usr/local/sbin/lumenos-update'] = ('services/lumenos-update/lumenos-update', 0o755)
+    for name in ('lumenos-update.service', 'lumenos-update.timer'):
+        files['etc/systemd/system/' + name] = ('services/lumenos-update/' + name, 0o644)
+    files['etc/lumenos/update.conf'] = ('services/lumenos-update/update.conf', 0o644)
+    for name in ('platform.json', 'allowed_signers'):
+        files['usr/share/lumenos/update/' + name] = ('services/lumenos-update/' + name, 0o644)
     files['opt/lumenos/diagnostics/diagnose-presence.py'] = (
         'scripts/camera/diagnose-presence.py', 0o755)
     # Include existing source-of-truth display/camera/runtime contracts in receipt.
@@ -105,7 +103,7 @@ def install(root, repo=REPO):
     compat = home / 'lumenos'
     if os.path.lexists(compat):
         raise ValueError('refuse overwrite of operator home payload')
-    compat.symlink_to('/usr/share/lumenos/www')
+    compat.symlink_to(UI_WWW)
     receipt = {'schema': 1, 'id': 'lumenos-web-kiosk', 'state': 'installed',
                'source_tree_sha256': hashlib.sha256(json.dumps(records, sort_keys=True,
                    separators=(',', ':')).encode()).hexdigest(),
@@ -113,7 +111,7 @@ def install(root, repo=REPO):
                'url': 'http://127.0.0.1:8080/ui/lumenos-ui/?kiosk=1&input=native',
                'default_timezone': 'America/New_York',
                'symlinks': {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
-                            'home/mirror/lumenos': '/usr/share/lumenos/www'},
+                            'home/mirror/lumenos': UI_WWW},
                'camera_activation': 'none; native presence and dim require absent prototype markers',
                'hardware_qualified': False,
                'scope': 'source packaging only; Cog service and fresh image need target qualification'}
@@ -131,7 +129,7 @@ def validate_receipt(receipt):
     if receipt.get('hardware_qualified') is not False:
         raise ValueError('source packaging cannot claim target qualification')
     expected_links = {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
-                      'home/mirror/lumenos': '/usr/share/lumenos/www'}
+                      'home/mirror/lumenos': UI_WWW}
     if receipt.get('symlinks') != expected_links or receipt.get('default_timezone') != 'America/New_York':
         raise ValueError('web profile links/timezone differ')
     if receipt.get('url') != 'http://127.0.0.1:8080/ui/lumenos-ui/?kiosk=1&input=native':

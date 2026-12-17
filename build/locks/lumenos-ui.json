@@ -1,14 +1,23 @@
 {
-  "schema": 1,
-  "project": "lumenos-ui",
-  "status": "unreleased",
-  "release": null,
-  "runtime_abi": {
-    "distribution": "debian-trixie",
-    "architecture": "arm64",
-    "qt": "6.8.2",
-    "display": "wayland",
-    "graphics": "opengl-es2"
+ "component": "ui",
+ "note": "The web UI ships from github.com/ril3y/lumenos-ui releases. This lock is the factory version baked into the image; the on-device updater (services/lumenos-update) installs newer signed releases.",
+ "project": "lumenos-ui",
+ "release": {
+  "archive": {
+   "bytes": 78802,
+   "sha256": "787c3817c32ed63d5629cda947d4aa0da1488012e5d5fe6b4a0b5b50ba54b82f",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.1.0/lumenos-ui-0.1.0.tar.gz"
   },
-  "note": "No artifact exists yet. Never fetch a branch or build the sibling UI repository implicitly. A reviewed release lock must set status=pinned and provide tag, source_commit, HTTPS URL, bytes, SHA256 and format=tar.gz."
+  "manifest": {
+   "bytes": 5336,
+   "sha256": "8ce23326fda5f426d25a163222e360e2694bd843bd07f1888b0618875c6922f3",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.1.0/lumenos-ui-0.1.0.manifest.json"
+  },
+  "platform_api": 1,
+  "source_commit": "19b493375af0fb4fe3ab455b70cb0ddd0793ec03",
+  "tag": "v0.1.0",
+  "version": "0.1.0"
+ },
+ "schema": 2,
+ "status": "pinned"
 }

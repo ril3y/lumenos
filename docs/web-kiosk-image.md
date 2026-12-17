@@ -14,10 +14,13 @@ not a live `apt upgrade`. The staged-root checker inspects Cog, its Wayland modu
 WPE WebProcess, bwrap, setpriv, wayland-info, Python GI and Gst/GstVideo typelibs as
 files. It does not run a GPU or target interpreter.
 
-The packager copies an explicit list of production HTML/CSS/JS, app modules and
-logos to `/usr/share/lumenos/www`, and the three source feeders to
-`/usr/local/lib/lumenos-ui`. `/home/mirror/lumenos` is a compatibility symlink to
-the root-owned static tree, rather than a writable executable deployment. No
+The UI files (HTML/CSS/JS, app modules, logos and the Python feeders) are no
+longer copied from this tree. They come from the pinned lumenos-ui release,
+installed at `/opt/lumenos/ui/<version>` with a `current` link (see
+[ui-image-integration.md](ui-image-integration.md)). This packager installs the
+image side: the server, launcher, units, config and the on-device updater.
+`/home/mirror/lumenos` is a compatibility symlink to `/opt/lumenos/ui/current/www`,
+the root-owned release tree, rather than a writable executable deployment. No
 test fixtures, sample JSON, credentials, per-unit vendor firmware, model weights
 or operator files are copied. The presence diagnostic is installed under
 `/opt/lumenos/diagnostics`; GI is available for a later explicit watched capture.

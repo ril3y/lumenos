@@ -30,8 +30,14 @@ def load(name, relative):
 PREP = load('web_prepare', 'image/prepare-web-kiosk.py')
 LAUNCH = load('web_launch', 'services/lumenos-kiosk/lumenos-kiosk-launch')
 WEB = load('web_server', 'services/lumenos-kiosk/lumenos-web')
+UI_PREP = load('web_ui_prepare', 'image/prepare-ui-release.py')
 CONDITIONS = load('web_conditions', 'ui/lumenos-ui/lumenos-conditions.py')
 BRIEF = load('web_brief', 'ui/lumenos-ui/lumenos-brief.py')
+
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ui_release_fixture as UI_FIXTURE  # noqa: E402
 
 
 def staged(root):
@@ -41,6 +47,12 @@ def staged(root):
     return PREP.install(root)
 
 
+def staged_ui(root):
+    cache = root / '.ui-cache'
+    lock = UI_FIXTURE.build(cache)
+    return UI_PREP.prepare(lock, root, cache)
+
+
 class Packaging(unittest.TestCase):
     def test_source_install_receipt_modes_links_and_no_owner_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,7 +60,9 @@ class Packaging(unittest.TestCase):
             PREP.validate(root, receipt, owner=os.geteuid())
             self.assertEqual(receipt['state'], 'installed')
             self.assertFalse(receipt['hardware_qualified'])
-            self.assertEqual(os.readlink(root / 'home/mirror/lumenos'), '/usr/share/lumenos/www')
+            self.assertEqual(os.readlink(root / 'home/mirror/lumenos'), '/opt/lumenos/ui/current/www')
+            self.assertIn('usr/local/sbin/lumenos-update', receipt['files'])
+            self.assertFalse(any(name.startswith(PREP.WEB) for name in receipt['files']))
             self.assertEqual((root / 'etc/timezone').read_text(), 'America/New_York\n')
             self.assertFalse(list((root / PREP.WEB).rglob('*.json')))
             self.assertFalse((root / 'etc/lumenos/settings.json').exists())
@@ -188,17 +202,21 @@ class Readiness(unittest.TestCase):
     def test_http_probe_binds_exact_component(self):
         def opener(url, timeout):
             self.assertEqual(timeout, 1)
-            return io.BytesIO(b'{"api":1,"component_sha256":"abc"}')
+            return io.BytesIO(body)
+        body = b'{"api":1,"component_sha256":"abc","ui_version":"0.1.0","ui_manifest_sha256":"d"}'
         self.assertTrue(LAUNCH.http_ready('abc', opener))
         self.assertFalse(LAUNCH.http_ready('other', opener))
+        body = b'{"api":1,"component_sha256":"abc"}'
+        self.assertFalse(LAUNCH.http_ready('abc', opener))
 
 
 class Http(unittest.TestCase):
     def test_only_allowlisted_assets_and_bounded_json_are_served(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); receipt = staged(root)
+            root = Path(tmp); receipt = staged(root); staged_ui(root)
             feed = root / 'scalar.json'; feed.write_text('{"awake":true}')
-            server = ThreadingHTTPServer(('127.0.0.1', 0), WEB.handler(root / PREP.WEB,
+            release, manifest = WEB.current_release(root / 'opt/lumenos/ui')
+            server = ThreadingHTTPServer(('127.0.0.1', 0), WEB.handler(release, manifest,
                 json.dumps(receipt).encode(), {'/ui/lumenos-ui/state.json': str(feed)}))
             thread = Thread(target=server.serve_forever, daemon=True); thread.start()
             base = f'http://127.0.0.1:{server.server_port}'
@@ -210,18 +228,44 @@ class Http(unittest.TestCase):
                     self.assertTrue(response.url.endswith('?kiosk=1&input=native'))
                 with opener.open(base + '/ui/lumenos-ui/state.json') as response:
                     self.assertTrue(json.load(response)['awake'])
-                for path in ('/../../etc/passwd', '/ui/lumenos-ui/lumenos-brief.py', '/design/', '/ui/lumenos-ui/tests/browser.html'):
+                with opener.open(base + '/ui/lumenos-ui/logos/LumenOS-daybreak.svg') as response:
+                    self.assertIn(b'<svg', response.read())
+                with opener.open(base + '/healthz') as response:
+                    health = json.load(response)
+                self.assertEqual(health['ui_version'], '0.1.0')
+                self.assertEqual(health['component_sha256'], hashlib.sha256(json.dumps(receipt).encode()).hexdigest())
+                for path in ('/../../etc/passwd', '/ui/lumenos-ui/lumenos-brief.py', '/ui/lumenos-ui/../lib/lumenos-conditions.py',
+                             '/lib/lumenos-conditions.py', '/design/', '/ui/lumenos-ui/tests/browser.html', '/ui/lumenos-ui/manifest.json'):
                     with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as error:
                         opener.open(base + path)
                     self.assertEqual(error.exception.code, 404)
                 feed.unlink(); feed.symlink_to('/etc/passwd')
                 with self.assertRaises(urllib.error.HTTPError) as error: opener.open(base + '/ui/lumenos-ui/state.json')
                 self.assertEqual(error.exception.code, 503)
-                asset = root / PREP.WEB / 'ui/lumenos-ui/index.html'; asset.write_text('tampered')
+                asset = release / 'www/index.html'; asset.write_text('tampered')
                 with self.assertRaises(urllib.error.HTTPError) as error: opener.open(base + '/ui/lumenos-ui/')
                 self.assertEqual(error.exception.code, 503)
             finally:
                 server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+class CurrentRelease(unittest.TestCase):
+    def test_current_must_name_a_real_version_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'ui'
+            (base / '0.1.0').mkdir(parents=True)
+            (base / '0.1.0/manifest.json').write_text('{}')
+            (base / 'elsewhere').mkdir()
+            (base / '0.2.0').symlink_to('elsewhere')
+            for target in ('../../etc', 'elsewhere', '0.2.0', '/opt/lumenos/ui/0.1.0'):
+                link = base / 'current'
+                if os.path.lexists(link): link.unlink()
+                link.symlink_to(target)
+                with self.subTest(target=target), self.assertRaises((ValueError, OSError)):
+                    WEB.current_release(base)
+            (base / 'current').unlink(); (base / 'current').symlink_to('0.1.0')
+            release, manifest = WEB.current_release(base)
+            self.assertEqual(release, base / '0.1.0'); self.assertEqual(manifest, b'{}')
 
 
 if __name__ == '__main__':

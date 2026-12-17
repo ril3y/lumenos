@@ -240,41 +240,19 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
     if len(header) != 8 or header[:4] != bytes.fromhex("d00dfeed") or struct.unpack_from(">I", header, 4)[0] != dtb.stat().st_size:
         raise ValueError("DTB header/length mismatch")
     ui = {"state": "not-inspected", "hardware_qualified": False}
-    if ui_component is not None or ui_packages is not None:
-        if ui_component is None or ui_packages is None:
-            raise ValueError("UI component and package receipts must be provided together")
+    if ui_component is not None:
+        # The web UI release (lumenos-ui repo), verified with the same code the
+        # on-device updater uses. ui_packages (the legacy Qt runtime receipt) is
+        # recorded when given but no longer gates the UI.
+        spec = importlib.util.spec_from_file_location("ui_release_policy", Path(__file__).with_name("prepare-ui-release.py"))
+        ui_policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(ui_policy)
         ui = json.loads(Path(ui_component).read_text())
-        qt_packages = json.loads(Path(ui_packages).read_text())
-        if qt_packages.get("target_architecture") != "arm64" or not qt_packages.get("packages"):
-            raise ValueError("missing installed UI runtime evidence")
-        for item in qt_packages["packages"]:
-            if item["package"].startswith(("qt6-", "libqt6", "qml6-")) and not re.match(r"^(?:[0-9]+:)?6\.8\.2(?:[+~-]|$)", item["version"]):
-                raise ValueError("UI Qt runtime ABI must be 6.8.2: " + item["package"])
-        ui["packages"] = qt_packages["packages"]
-        if ui.get("state") == "unavailable":
-            if os.path.lexists(root / "opt/lumenos-ui"):
-                raise ValueError("unavailable UI profile unexpectedly contains an app")
-        elif ui.get("state") == "installed":
-            actual = json.loads(image_path(root, "opt/lumenos-ui/release.json").read_text())
-            if {k: v for k, v in ui.items() if k != "packages"} != actual:
-                raise ValueError("installed UI receipt differs from build invocation")
-            for name, record in ui["files"].items():
-                got = file_record(root, "opt/lumenos-ui/" + name, elf=name == "bin/lumenos-ui")
-                if got["sha256"] != record["sha256"] or got["bytes"] != record["bytes"]:
-                    raise ValueError("installed UI payload differs from receipt")
-                path = image_path(root, "opt/lumenos-ui/" + name)
-                if stat.S_IMODE(path.stat().st_mode) != record["mode"]:
-                    raise ValueError("installed UI payload mode differs from receipt")
-                while True:
-                    info = path.stat()
-                    if info.st_uid != owner or stat.S_IMODE(info.st_mode) & 0o022:
-                        raise ValueError("UI payload paths must be root-owned/non-writable")
-                    if path == root: break
-                    path = path.parent
-                files.append(got)
-            files.append(file_record(root, "opt/lumenos-ui/release.json"))
-        else:
-            raise ValueError("unknown UI component state")
+        manifest = ui_policy.validate(root, ui, owner=owner)
+        for entry in manifest["files"]:
+            files.append(file_record(root, ui["path"] + "/" + entry["path"]))
+        files.append(file_record(root, ui["path"] + "/manifest.json"))
+        if ui_packages is not None:
+            ui["packages"] = json.loads(Path(ui_packages).read_text()).get("packages", [])
     mesa={'state':'not-inspected'}
     if mesa_component is not None:
         mesa=json.loads(Path(mesa_component).read_text())

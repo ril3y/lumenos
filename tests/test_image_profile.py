@@ -100,12 +100,6 @@ class ImageProfile(unittest.TestCase):
             self.inspect()
 
 
-    def ui_receipts(self, state):
-        self.put("ui.json", json.dumps(state).encode())
-        self.put("ui-packages.json", json.dumps({"target_architecture": "arm64", "packages": [
-            {"package": "libqt6quick6", "version": "6.8.2+dfsg-7", "architecture": "arm64"}]}).encode())
-        return {"ui_component": self.root / "ui.json", "ui_packages": self.root / "ui-packages.json"}
-
     def test_mesa_component_requires_four_dsos_and_checks_actual_bytes(self):
         self.complete()
         prefix='opt/lumenos/mesa/26.3.1-nv12-r1/'
@@ -164,30 +158,24 @@ class ImageProfile(unittest.TestCase):
                 self.inspect(dim_component=self.root/'dim.json')
             path.unlink()
 
-    def test_unreleased_ui_is_unavailable_and_refuses_leftover_app(self):
+    def test_installed_web_ui_release_is_validated_file_by_file(self):
+        import os, sys
+        sys.path.insert(0, str(REPO / "tests"))
+        import ui_release_fixture
+        spec = importlib.util.spec_from_file_location("ui_release_for_profile", REPO / "image/prepare-ui-release.py")
+        prep = importlib.util.module_from_spec(spec); spec.loader.exec_module(prep)
         self.complete()
-        args = self.ui_receipts({"state": "unavailable", "reason": "no-pinned-release"})
-        self.assertEqual(self.inspect(**args)["ui"]["state"], "unavailable")
-        self.put("opt/lumenos-ui/bin/lumenos-ui", ELF)
-        with self.assertRaisesRegex(ValueError, "unexpectedly contains"):
-            self.inspect(**args)
-
-    def test_installed_ui_receipt_checks_payload_and_qt_abi(self):
-        self.complete()
-        binary = self.put("opt/lumenos-ui/bin/lumenos-ui", ELF)
-        binary.chmod(0o755)
-        state = {"state": "installed", "files": {"bin/lumenos-ui": {
-            "sha256": PROFILE.digest(binary), "bytes": len(ELF), "mode": 0o755}}}
-        self.put("opt/lumenos-ui/release.json", json.dumps(state).encode())
-        args = self.ui_receipts(state)
-        self.assertEqual(self.inspect(**args)["ui"]["state"], "installed")
-        binary.write_bytes(ELF + b'changed')
-        with self.assertRaisesRegex(ValueError, "payload differs"):
-            self.inspect(**args)
-        self.put("ui-packages.json", json.dumps({"target_architecture": "arm64", "packages": [
-            {"package": "libqt6quick6", "version": "6.9.0", "architecture": "arm64"}]}).encode())
-        with self.assertRaisesRegex(ValueError, "ABI"):
-            self.inspect(**args)
+        cache = Path(self.temp.name + "-ui-cache")
+        self.addCleanup(lambda: __import__("shutil").rmtree(cache, ignore_errors=True))
+        receipt = prep.prepare(ui_release_fixture.build(cache), self.root, cache)
+        self.put("ui.json", json.dumps(receipt).encode())
+        result = self.inspect(ui_component=self.root / "ui.json")
+        self.assertEqual(result["ui"]["state"], "installed")
+        paths = {f["path"] for f in result["files"]}
+        self.assertIn("opt/lumenos/ui/0.1.0/www/index.html", paths)
+        (self.root / "opt/lumenos/ui/0.1.0/www/app.js").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            self.inspect(ui_component=self.root / "ui.json")
 
     def test_privileged_helper_must_not_be_group_writable(self):
         self.complete()

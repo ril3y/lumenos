@@ -10,10 +10,12 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 import stat
 from urllib.parse import unquote, urlsplit
 
-PREFIX = 'usr/share/lumenos/www/'
+UI_BASE = Path('/opt/lumenos/ui')
+VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$')
 FEEDS = {f'/ui/lumenos-ui/{name}.json': f'/run/lumenos/ui/{name}.json'
          for name in ('state', 'conditions', 'brief')}
 
@@ -32,11 +34,24 @@ def regular_bytes(path, limit):
         os.close(fd)
 
 
-def handler(root, receipt_bytes, feeds=FEEDS):
-    receipt = json.loads(receipt_bytes)
-    assets = {('/' + p.removeprefix(PREFIX)): r for p, r in receipt['files'].items()
-              if p.startswith(PREFIX)}
+def current_release(base=UI_BASE):
+    """Resolve `current` once to a real version directory and read its manifest."""
+    version = os.readlink(base / 'current')
+    if not VERSION_RE.match(version):
+        raise ValueError('UI current link is not a version')
+    release = base / version
+    if not stat.S_ISDIR(os.lstat(release).st_mode):
+        raise ValueError('UI release is not a real directory')
+    return release, regular_bytes(release / 'manifest.json', 1024**2)
+
+
+def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS):
+    manifest = json.loads(manifest_bytes)
+    assets = {'/ui/lumenos-ui/' + e['path'][len('www/'):]: e for e in manifest['files']
+              if e['path'].startswith('www/')}
     component = hashlib.sha256(receipt_bytes).hexdigest()
+    ui = {'ui_version': manifest['version'],
+          'ui_manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest()}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -51,7 +66,7 @@ def handler(root, receipt_bytes, feeds=FEEDS):
                 path = '/ui/lumenos-ui/index.html'
             try:
                 if path == '/healthz':
-                    body = json.dumps({'api': 1, 'component_sha256': component}).encode()
+                    body = json.dumps({'api': 1, 'component_sha256': component, **ui}).encode()
                     mime = 'application/json'
                 elif path in feeds:
                     body = regular_bytes(feeds[path], 16384)
@@ -60,7 +75,7 @@ def handler(root, receipt_bytes, feeds=FEEDS):
                     mime = 'application/json'
                 elif path in assets:
                     record = assets[path]
-                    body = regular_bytes(root / path.lstrip('/'), 4 * 1024**2)
+                    body = regular_bytes(release / record['path'], 4 * 1024**2)
                     if len(body) != record['bytes'] or hashlib.sha256(body).hexdigest() != record['sha256']:
                         raise ValueError('packaged asset changed')
                     mime = mimetypes.guess_type(path)[0] or 'application/octet-stream'
@@ -87,8 +102,8 @@ def handler(root, receipt_bytes, feeds=FEEDS):
 
 def main():
     body = regular_bytes('/usr/share/lumenos/web-component.json', 1024**2)
-    server = ThreadingHTTPServer(('127.0.0.1', 8080),
-                                handler(Path('/usr/share/lumenos/www'), body))
+    release, manifest = current_release()
+    server = ThreadingHTTPServer(('127.0.0.1', 8080), handler(release, manifest, body))
     server.daemon_threads = True
     server.serve_forever()
 

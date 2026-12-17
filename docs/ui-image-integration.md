@@ -1,14 +1,37 @@
 # On-mirror UI release integration
 
-`lumenos-ui` is a separate Qt Quick repository. The image consumes a selected
-binary release, never a sibling source checkout or floating branch. Current
-`build/locks/lumenos-ui.json` is explicitly **unreleased**: the image installs
-Qt prerequisites and the image-owned client unit/helper, records
-`ui.state=unavailable / no-pinned-release`, and does not install or enable an
-app. The compositor/console remain the available display paths. A real release
-URL/tag/source commit/hash must be selected before a face can launch.
+The LumenOS face is the **web UI** from its own repo,
+[github.com/ril3y/lumenos-ui](https://github.com/ril3y/lumenos-ui). The earlier
+Qt Quick prototype in that repo was never released and is retired (branch
+`qt-prototype`). The image consumes a pinned, signed release, never a sibling
+source checkout or a floating branch.
 
-## Qt runtime and size
+- `build/locks/lumenos-ui.json` (schema 2) pins one release: tag, source commit,
+  `platform_api`, and the manifest and archive by HTTPS URL, size and sha256.
+- `image/prepare-ui-release.py` verifies them with the **on-device updater's
+  own code** (`services/lumenos-update/lumenos-update`). It checks every file
+  against the manifest and accepts only regular files under `www/` and `lib/`.
+  It installs the release at `/opt/lumenos/ui/<version>`, with an atomic
+  `current` link. An offline build can supply the two files with
+  `LUMENOS_UI_CACHE=<dir>`.
+- `lumenos-web` serves `/ui/lumenos-ui/` from `current/www`, checking each
+  asset against that release's manifest. The feeder units run
+  `current/lib/*.py`. `/healthz` reports `ui_version`.
+- `image/check-image-profile.py` re-validates the installed release file by
+  file (`ui-component.json`).
+- After install, `lumenos-update.timer` keeps the UI current from signed
+  GitHub releases, with health-checked automatic rollback. See
+  [lumenos-updates.md](lumenos-updates.md).
+
+To change the UI shipped in the image: tag a release in lumenos-ui, then update
+the lock (URLs, sizes and sha256 from the release assets, plus the commit).
+
+## Legacy Qt runtime (still installed, not used)
+
+The Qt packages below are still installed by `required-ui-packages.txt`; they
+can be dropped in a later image to save roughly 55–75 MiB. Nothing launches the
+Qt client.
+
 
 `image/required-ui-packages.txt` is enforced alongside the GPU manifest, with
 exact missing package names and an installed ARM64 inventory. It contains

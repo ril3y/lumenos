@@ -51,8 +51,14 @@ def http_ready(component, opener=None):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
     with opener('http://127.0.0.1:8080/healthz', timeout=1) as response:
         body = response.read(1025)
-    return len(body) <= 1024 and json.loads(body) == {
-        'api': 1, 'component_sha256': component}
+    if len(body) > 1024:
+        return False
+    health = json.loads(body)
+    # The UI release fields are reported for diagnostics; readiness binds the
+    # image's web component exactly and requires a UI release to be selected.
+    return (isinstance(health, dict) and health.get('api') == 1
+            and health.get('component_sha256') == component
+            and isinstance(health.get('ui_version'), str) and len(health) == 4)
 
 
 def wait_ready(env, component, seconds=18, clock=time.monotonic, sleep=time.sleep,

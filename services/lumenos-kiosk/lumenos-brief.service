@@ -9,7 +9,7 @@ Group=mirror
 EnvironmentFile=-/etc/lumenos/kiosk.conf
 Environment=BRIEF_OUT=/run/lumenos/ui/brief.json
 Environment=BRIEF_CONDITIONS=/run/lumenos/ui/conditions.json
-ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-ui/lumenos-brief.py
+ExecStart=/usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-brief.py
 Restart=no
 TimeoutStopSec=5
 NoNewPrivileges=yes

@@ -99,22 +99,17 @@ it can be split into chunks if it ever doesn't.
   `lumenos-update apply --now` installs immediately.
 - Host tests: `python3 -m unittest discover -s tests -p 'test_lumenos_update.py'`.
 
-### Image integration (to do, with the image owner)
+### Image integration (done, branch image-integration-claude)
 
-- `prepare-web-kiosk.py` currently copies the UI from the source tree into
-  `/usr/share/lumenos/www/ui/lumenos-ui/` and `/usr/local/lib/lumenos-ui/`.
-  Change it to install the pinned UI release (from `build/locks/lumenos-ui.json`,
-  now describing the web artifact rather than the Qt ABI) into
-  `/opt/lumenos/ui/<version>`, and create the `current` link. The image then
-  ships with a known-good factory UI version.
-- `lumenos-web` serves `/ui/lumenos-ui/` from `/opt/lumenos/ui/current/www/`.
-  It must resolve the `current` link once per request, at the top level, and
-  keep its no-symlink rule for everything inside a release.
-- The feeder units run `/opt/lumenos/ui/current/lib/*.py`.
-- Install `lumenos-update`, its units, `update.conf`, `platform.json` and
-  `allowed_signers`.
-- `/opt/lumenos/ui` and `/var/lib/lumenos-update` must be on the writable
-  data area once roots are read-only (Layer 3).
+- `prepare-ui-release.py` installs the pinned release (lock schema 2) into
+  `/opt/lumenos/ui/<version>` with a `current` link, using the updater's
+  verifier. The image ships a known-good factory UI version.
+- `lumenos-web` resolves `current` once at start and serves `current/www`
+  against that release's manifest. The feeder units run `current/lib`.
+- The image installs `lumenos-update`, its units, `update.conf`,
+  `platform.json` and `allowed_signers`, and enables the timer.
+- Still to do: once roots are read-only (Layer 3), `/opt/lumenos/ui` and
+  `/var/lib/lumenos-update` move to the writable data area.
 
 ## Layer 2: GPU userspace (next)
 

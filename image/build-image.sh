@@ -218,14 +218,13 @@ rm -f "$ROOT/etc/systemd/system/screen-off.service"
 in_root systemctl mask systemd-backlight@backlight:backlight.service getty@ttymxc1.service getty@tty2.service \
     screen-off.service
 
-# A sibling source checkout is never an implicit app build/fetch input. Until
-# there is a real pinned release this records unavailable and installs no app.
+# The web UI comes from its own repo as a pinned, verified release (the same
+# verification the on-device updater uses). LUMENOS_UI_CACHE may hold the two
+# pinned files for an offline build; otherwise they are fetched over HTTPS.
 python3 "$REPO/image/prepare-ui-release.py" --lock "$REPO/build/locks/lumenos-ui.json" \
-    --root "$ROOT" --work "$WORK/ui-input" --receipt "$OUT/ui-component.json"
-UI_STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$OUT/ui-component.json")"
-# This image selects the actual web face. The optional Qt artifact is recorded
-# separately and never competes for the kiosk surface without profile selection.
-echo "Qt artifact: $UI_STATE; source-packaged Cog web face selected"
+    --root "$ROOT" --receipt "$OUT/ui-component.json" ${LUMENOS_UI_CACHE:+--cache "$LUMENOS_UI_CACHE"}
+in_root systemctl enable lumenos-update.timer
+echo "UI $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$OUT/ui-component.json") installed; updater timer enabled"
 
 echo "== 5/7 OpenCV environment"
 in_root python3 -m venv /opt/mirror-cv

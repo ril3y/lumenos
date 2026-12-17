@@ -8,7 +8,7 @@ User=mirror
 Group=mirror
 Environment=STATE_OUT=/run/lumenos/ui/state.json
 Environment=LUMENOS_DIM_CONF=/etc/lumenos/dim.conf
-ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-ui/lumenos-ui-state.py
+ExecStart=/usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-ui-state.py
 Restart=no
 TimeoutStopSec=5
 NoNewPrivileges=yes
