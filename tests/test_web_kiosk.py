@@ -248,6 +248,50 @@ class Http(unittest.TestCase):
             finally:
                 server.shutdown(); server.server_close(); thread.join(timeout=2)
 
+    def test_media_api_needs_exact_origin_header_and_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); receipt = staged(root); staged_ui(root)
+            release, manifest = WEB.current_release(root / 'opt/lumenos/ui')
+            sent = []
+            def media(request):
+                sent.append(request)
+                return {'ok': True, 'echo': request['op']}
+            server = ThreadingHTTPServer(('127.0.0.1', 0), WEB.handler(release, manifest,
+                json.dumps(receipt).encode(), {}, media))
+            thread = Thread(target=server.serve_forever, daemon=True); thread.start()
+            base = f'http://127.0.0.1:{server.server_port}'
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            good = {'Origin': WEB.ORIGIN, 'X-LumenOS-Request': '1', 'Content-Type': 'application/json'}
+            def post(path, body, headers=good):
+                request = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers=headers, method='POST')
+                with opener.open(request) as response:
+                    return json.load(response)
+            try:
+                self.assertEqual(post('/api/media/start', {'request_id': 'r1', 'asset_id': 'loop'})['echo'], 'start')
+                self.assertEqual(sent[-1], {'op': 'start', 'request_id': 'r1', 'asset_id': 'loop'})
+                self.assertEqual(post('/api/media/stop', {})['echo'], 'stop')
+                with opener.open(base + '/api/media/status') as response:
+                    self.assertEqual(json.load(response)['echo'], 'status')
+                count = len(sent)
+                for headers, code in (({**good, 'Origin': 'http://evil.test'}, 403),
+                                      ({k: v for k, v in good.items() if k != 'Origin'}, 403),
+                                      ({k: v for k, v in good.items() if k != 'X-LumenOS-Request'}, 403),
+                                      ({**good, 'Content-Type': 'text/plain'}, 403)):
+                    with self.subTest(headers=headers), self.assertRaises(urllib.error.HTTPError) as error:
+                        post('/api/media/start', {'request_id': 'r2', 'asset_id': 'loop'}, headers)
+                    self.assertEqual(error.exception.code, code)
+                for body in ({'request_id': 'r3', 'asset_id': '/etc/passwd'}, {'request_id': 'r3'},
+                             {'request_id': 'x' * 65, 'asset_id': 'loop'}, ['loop']):
+                    with self.subTest(body=body), self.assertRaises(urllib.error.HTTPError) as error:
+                        post('/api/media/start', body)
+                    self.assertEqual(error.exception.code, 400)
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    post('/api/media/exec', {})
+                self.assertEqual(error.exception.code, 404)
+                self.assertEqual(len(sent), count, 'refused requests never reach the manager')
+            finally:
+                server.shutdown(); server.server_close(); thread.join(timeout=2)
+
 
 class CurrentRelease(unittest.TestCase):
     def test_current_must_name_a_real_version_directory(self):

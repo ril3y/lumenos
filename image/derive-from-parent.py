@@ -130,10 +130,16 @@ def stage(root, out, ui_cache, kdist, kver):
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):
         run(sys.executable, '-I', REPO / script, '--root', root, *extra)
-    wants = root / 'etc/systemd/system/timers.target.wants'
-    link = wants / 'lumenos-update.timer'
-    if not os.path.lexists(link):
-        link.symlink_to('/etc/systemd/system/lumenos-update.timer')
+    # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
+    for target, unit in (('timers.target', 'lumenos-update.timer'),
+                         ('lumenos-compositor.service', 'lumenos-gc520-session.service'),
+                         ('lumenos-compositor.service', 'lumenos-media.service')):
+        wants = root / 'etc/systemd/system' / (target + '.wants')
+        if not wants.is_dir():
+            wants.mkdir(mode=0o755)
+        link = wants / unit
+        if not os.path.lexists(link):
+            link.symlink_to('/etc/systemd/system/' + unit)
 
 
 def debugfs_plan(old, new, stage_root):

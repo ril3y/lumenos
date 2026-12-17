@@ -1,0 +1,16 @@
+[Unit]
+Description=LumenOS: authorize the GC520 player for the current kiosk compositor
+# Runs after each compositor generation becomes READY (Type=notify) and is stopped
+# with it, which removes the receipt; a new generation writes a new one.
+After=lumenos-compositor.service
+BindsTo=lumenos-compositor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/lumenos-gc520-session write
+ExecStop=/usr/local/sbin/lumenos-gc520-session clear
+TimeoutStartSec=20
+
+[Install]
+WantedBy=lumenos-compositor.service

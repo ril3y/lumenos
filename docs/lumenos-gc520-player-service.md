@@ -1,4 +1,35 @@
-# GC520 product player service design (offline proposal, no service implementation)
+# GC520 product player service design
+
+## Default-on slice (built; not hardware qualified)
+
+The image now ships GC520 video **on by default with a Hantro fallback**:
+
+- `lumenos-gc520-session` (root; bound to `lumenos-compositor.service`) is the
+  trusted controller. After each compositor generation becomes READY, it checks the
+  status record against the live Weston (this boot, uid 1000, /proc start ticks,
+  exe), then durably writes `/run/lumenos/gc520/session` in the exact
+  `gp_parse_session` format. Stopping the compositor removes the receipt.
+- Both enable markers are shipped: `/etc/lumenos/gc520/enable-player-prototype`
+  and `/etc/lumenos/media/enable-player-prototype`, each root-owned 0644
+  containing `enabled\n`.
+- `lumenos-media` (mirror user; `/run/lumenos-media/control`, SO_PEERCRED
+  uid 1000/0) plays only assets in the root-owned registry
+  `/etc/lumenos/media/assets.json`, which ships empty. It runs one playback at a
+  time and tries GC520 first. It falls back to `lumenos-media-play` only when the
+  player exits 2, or exits 1 with nothing presented. Exit 3 or an uncertain run
+  makes the state indeterminate: GC520 is refused until root clears it, with no
+  retry or replay, while the fallback stays available.
+- `lumenos-web` exposes `POST /api/media/{start,stop}` and `GET
+  /api/media/status`. These need the exact page origin, `X-LumenOS-Request: 1`
+  and JSON, and accept registered asset ids only. The UI control comes with a
+  later lumenos-ui release.
+- `check-image-profile.py media_activation()` makes this all-or-nothing: markers,
+  controller, manager, registry and enabled units together, or none of them.
+
+Still open: looping, URI sources, the UI control, and watched on-glass
+qualification of both paths. Everything below is the original design.
+
+# Original design (offline proposal)
 
 The 0.1.0 component supplies a versioned transport library and a disabled local-file player prototype. It installs no service, enable marker, session receipt, media, or UI launch hook. The historical cadence artifact, with the debug camera reader stopped, presented 300 measured frames with 299 consecutive vblank intervals near 60 Hz. That result applies to the historical binary and workload. It does not qualify this new library/player, the new image, overlays, camera coexistence, loops, arbitrary media, or a sustained session. CMA allocation warnings in that run remain a qualification gap. The image's existing CMA256 profile must be tested after installation; changing the image is not evidence about the legacy running kernel.
 

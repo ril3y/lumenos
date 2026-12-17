@@ -1,0 +1,370 @@
+#!/usr/bin/python3
+"""LumenOS media manager: GC520 video first, Hantro/GStreamer fallback.
+
+Runs as the mirror user. Control socket /run/lumenos-media/control (AF_UNIX
+stream; peers must be uid 1000 or root, checked with SO_PEERCRED). One request
+line of JSON, one response line:
+
+  {"op":"start","request_id":"…","asset_id":"…"}
+  {"op":"stop","request_id":"…"}
+  {"op":"status"}
+  {"op":"clear-indeterminate"}            (root only)
+
+Assets come only from the root-owned registry /etc/lumenos/media/assets.json:
+  {"schema":1,"assets":{"<id>":{"gc520":"/abs/clip.h264","fallback":"/abs/clip.mp4"}}}
+Either path may be absent. Nothing outside the registry is ever played.
+
+Fallback rule (from the GC520 player's exit contract, gc520-runtime/src/player.c):
+  exit 0                                  -> done
+  exit 2 (refused before touching the GPU)-> fall back to the Hantro player
+  exit 1, presented == 0, not uncertain   -> fall back (failed cleanly before showing anything)
+  exit 1 after presenting                 -> failed; no automatic replay
+  exit 3 or uncertain                     -> INDETERMINATE: GC520 refused until root clears it;
+                                             no retry/replay. The fallback (different hardware
+                                             block) stays available.
+Playback stays hardware_qualified=false until watched on-glass qualification.
+"""
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+CONTROL = Path('/run/lumenos-media/control')
+STATE = Path('/run/lumenos-media/state.json')
+REGISTRY = Path('/etc/lumenos/media/assets.json')
+GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
+FALLBACK = '/usr/local/sbin/lumenos-media-play'
+ALLOWED_UIDS = (0, 1000)
+MAX_REQUEST = 4096
+MAX_REPORT = 64 * 1024
+STOP_GRACE = 10
+
+
+class Refused(Exception):
+    pass
+
+
+def trusted_file(path, owner=0, boundary=Path('/')):
+    """Regular, root-owned, not group/world writable, no symlink anywhere on the path."""
+    path = Path(path)
+    current = path
+    while True:
+        info = current.lstat()
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != owner or stat.S_IMODE(info.st_mode) & 0o022:
+            raise Refused('untrusted path: ' + str(current))
+        if current == boundary:
+            break
+        if current == current.parent:
+            raise Refused('trust boundary not an ancestor of ' + str(path))
+        current = current.parent
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise Refused('not a regular file: ' + str(path))
+
+
+def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
+    try:
+        trusted_file(path, owner, boundary)
+    except FileNotFoundError:
+        return {}
+    data = json.loads(path.read_text())
+    if data.get('schema') != 1 or not isinstance(data.get('assets'), dict):
+        raise Refused('invalid media registry')
+    assets = {}
+    for asset_id, entry in data['assets'].items():
+        if not isinstance(asset_id, str) or not 0 < len(asset_id) <= 64 or not asset_id.replace('-', '').replace('_', '').isalnum():
+            raise Refused('invalid asset id')
+        if not isinstance(entry, dict) or not set(entry) <= {'gc520', 'fallback'} or not entry:
+            raise Refused('invalid asset entry: ' + asset_id)
+        for kind, value in entry.items():
+            if not isinstance(value, str) or not value.startswith('/') or '..' in Path(value).parts or '\0' in value:
+                raise Refused('asset path must be absolute and plain: ' + asset_id)
+        assets[asset_id] = dict(entry)
+    return assets
+
+
+def classify(returncode, report):
+    """Map a finished GC520 run to: done | fallback | failed | indeterminate."""
+    uncertain = bool(report.get('uncertain')) if report else False
+    if returncode == 3 or uncertain:
+        return 'indeterminate'
+    if returncode == 0:
+        return 'done'
+    if returncode == 2:
+        return 'fallback'
+    if returncode == 1 and report is not None and int(report.get('presented', 1)) == 0:
+        return 'fallback'
+    return 'failed'
+
+
+def last_report(output):
+    for line in reversed(output.decode(errors='replace').splitlines()):
+        line = line.strip()
+        if line.startswith('{'):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                return None
+            return record if record.get('component') == 'lumenos-gc520' else None
+    return None
+
+
+class Manager:
+    def __init__(self, registry=REGISTRY, state=STATE, spawn=None, clock=time.monotonic,
+                 registry_owner=0, registry_boundary=Path('/')):
+        self.registry_path = registry
+        self.registry_owner, self.registry_boundary = registry_owner, registry_boundary
+        self.state_path = state
+        self.spawn = spawn or self._spawn
+        self.clock = clock
+        self.child = None          # running process
+        self.path = None           # 'gc520' | 'fallback'
+        self.asset = None
+        self.request = None
+        self.output = bytearray()
+        self.stopping_since = None
+        self.indeterminate = None  # reason, while GC520 is refused
+        self.last = None           # last finished playback summary
+        self.seen_requests = {}    # request_id -> response (idempotency)
+
+    # -- process control -------------------------------------------------
+    @staticmethod
+    def _spawn(path, clip):
+        command = [GC520, '--file', clip] if path == 'gc520' else [FALLBACK, '--clip', clip]
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, close_fds=True,
+                                env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
+                                     'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'})
+
+    def _launch(self, path, clip):
+        self.child = self.spawn(path, clip)
+        self.path = path
+        self.output = bytearray()
+        self.stopping_since = None
+        if self.child.stdout is not None:
+            os.set_blocking(self.child.stdout.fileno(), False)
+
+    def drain(self):
+        if self.child is None or self.child.stdout is None:
+            return
+        try:
+            while True:
+                chunk = os.read(self.child.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                self.output.extend(chunk)
+                del self.output[:-MAX_REPORT]
+        except BlockingIOError:
+            pass
+
+    def poll(self):
+        """Advance the state machine; call often. Returns True when something changed."""
+        if self.child is None:
+            return False
+        if self.stopping_since is not None and self.child.poll() is None \
+                and self.clock() - self.stopping_since > STOP_GRACE and self.path == 'fallback':
+            self.child.kill()   # GStreamer only; never SIGKILL the GC520 player (resources retained)
+        code = self.child.poll()
+        if code is None:
+            return False
+        self.drain()
+        if self.child.stdout is not None:
+            self.child.stdout.close()
+        report = last_report(bytes(self.output)) if self.path == 'gc520' else None
+        user_stop = self.stopping_since is not None
+        path, asset, request = self.path, self.asset, self.request
+        self.child = None
+        if path == 'gc520':
+            verdict = classify(code, report)
+            if verdict == 'indeterminate':
+                self.indeterminate = 'GC520 run for %s ended uncertain (exit %d)' % (asset, code)
+            if verdict == 'fallback' and not user_stop:
+                fallback = self._assets().get(asset, {}).get('fallback')
+                if fallback:
+                    self._launch('fallback', fallback)
+                    self.last = {'asset': asset, 'path': 'gc520', 'result': 'fell-back', 'exit': code}
+                    self._save()
+                    return True
+                verdict = 'failed'
+            result = 'stopped' if user_stop and verdict != 'indeterminate' else verdict
+        else:
+            result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
+        self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
+                     'request_id': request, 'report': report}
+        self.path = self.asset = self.request = None
+        self._save()
+        return True
+
+    # -- requests ----------------------------------------------------------
+    def _assets(self):
+        return load_registry(self.registry_path, self.registry_owner, self.registry_boundary)
+
+    def status(self):
+        return {'state': 'playing' if self.child and self.stopping_since is None
+                else 'stopping' if self.child else 'idle',
+                'path': self.path, 'asset': self.asset, 'request_id': self.request,
+                'gc520': 'indeterminate' if self.indeterminate else 'available',
+                'indeterminate_reason': self.indeterminate, 'last': self.last,
+                'hardware_qualified': False}
+
+    def start(self, request_id, asset_id):
+        if request_id in self.seen_requests:
+            return self.seen_requests[request_id]
+        if self.child is not None:
+            raise Refused('another playback owns the output; stop it first')
+        entry = self._assets().get(asset_id)
+        if entry is None:
+            raise Refused('unknown asset')
+        if entry.get('gc520') and not self.indeterminate:
+            path, clip = 'gc520', entry['gc520']
+        elif entry.get('fallback'):
+            path, clip = 'fallback', entry['fallback']
+        else:
+            raise Refused('GC520 is indeterminate and the asset has no fallback')
+        self.asset, self.request = asset_id, request_id
+        self._launch(path, clip)
+        self._save()
+        response = {'accepted': True, 'path': path, 'asset': asset_id}
+        self.seen_requests[request_id] = response
+        while len(self.seen_requests) > 64:
+            self.seen_requests.pop(next(iter(self.seen_requests)))
+        return response
+
+    def stop(self):
+        if self.child is None:
+            return {'stopped': True, 'was': None}
+        if self.stopping_since is None:
+            self.stopping_since = self.clock()
+            self.child.send_signal(signal.SIGTERM)
+        return {'stopping': True, 'path': self.path}
+
+    def clear_indeterminate(self, uid):
+        if uid != 0:
+            raise Refused('only root may clear an indeterminate GC520 state')
+        self.indeterminate = None
+        self._save()
+        return {'gc520': 'available'}
+
+    def handle(self, request, uid):
+        op = request.get('op')
+        if op == 'status':
+            return self.status()
+        if op == 'start':
+            rid, asset = request.get('request_id'), request.get('asset_id')
+            if not isinstance(rid, str) or not 0 < len(rid) <= 64 or not isinstance(asset, str):
+                raise Refused('start needs request_id and asset_id')
+            return self.start(rid, asset)
+        if op == 'stop':
+            return self.stop()
+        if op == 'clear-indeterminate':
+            return self.clear_indeterminate(uid)
+        raise Refused('unknown op')
+
+    def _save(self):
+        if self.state_path is None:
+            return
+        tmp = self.state_path.with_name(self.state_path.name + '.tmp')
+        tmp.write_text(json.dumps(self.status(), sort_keys=True) + '\n')
+        os.replace(tmp, self.state_path)
+
+
+def peer_uid(conn):
+    _pid, uid, _gid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                          struct.calcsize('3i')))
+    return uid
+
+
+def serve(manager, control=CONTROL):
+    if os.path.lexists(control):
+        control.unlink()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(control))
+    os.chmod(control, 0o660)
+    server.listen(8)
+    server.setblocking(False)
+    stopping = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.append(True))
+    with selectors.DefaultSelector() as poller:
+        poller.register(server, selectors.EVENT_READ)
+        while not stopping:
+            for key, _ in poller.select(0.2):
+                conn, _addr = server.accept()
+                with conn:
+                    conn.settimeout(2)
+                    try:
+                        uid = peer_uid(conn)
+                        if uid not in ALLOWED_UIDS:
+                            raise Refused('peer uid not allowed')
+                        data = b''
+                        while b'\n' not in data and len(data) <= MAX_REQUEST:
+                            chunk = conn.recv(MAX_REQUEST + 1 - len(data))
+                            if not chunk:
+                                break
+                            data += chunk
+                        if len(data) > MAX_REQUEST or b'\n' not in data:
+                            raise Refused('request must be one line of at most 4096 bytes')
+                        request = json.loads(data.split(b'\n', 1)[0])
+                        if not isinstance(request, dict):
+                            raise Refused('request must be a JSON object')
+                        response = {'ok': True, **manager.handle(request, uid)}
+                    except (Refused, ValueError, OSError) as error:
+                        response = {'ok': False, 'error': str(error)}
+                    try:
+                        conn.sendall((json.dumps(response, sort_keys=True) + '\n').encode())
+                    except OSError:
+                        pass
+            manager.drain()
+            manager.poll()
+        manager.stop()
+        deadline = time.monotonic() + STOP_GRACE
+        while manager.child is not None and time.monotonic() < deadline:
+            manager.drain()
+            manager.poll()
+            time.sleep(0.1)
+    server.close()
+    control.unlink(missing_ok=True)
+
+
+def client(request, control=CONTROL):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(5)
+        conn.connect(str(control))
+        conn.sendall((json.dumps(request) + '\n').encode())
+        data = b''
+        while not data.endswith(b'\n') and len(data) < MAX_REPORT:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] == 'serve':
+        if os.geteuid() == 0:
+            print('lumenos-media serves as the mirror user, not root', file=sys.stderr)
+            return 2
+        serve(Manager())
+        return 0
+    if argv[0] == 'start' and len(argv) == 2:
+        request = {'op': 'start', 'request_id': 'cli-%d-%d' % (os.getpid(), time.time_ns()), 'asset_id': argv[1]}
+    elif argv[0] in ('stop', 'status', 'clear-indeterminate') and len(argv) == 1:
+        request = {'op': argv[0]}
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    response = client(request)
+    print(json.dumps(response, indent=1, sort_keys=True))
+    return 0 if response.get('ok') else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

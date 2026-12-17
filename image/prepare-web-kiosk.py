@@ -40,6 +40,10 @@ def source_map(repo=REPO):
     files['etc/lumenos/update.conf'] = ('services/lumenos-update/update.conf', 0o644)
     for name in ('platform.json', 'allowed_signers'):
         files['usr/share/lumenos/update/' + name] = ('services/lumenos-update/' + name, 0o644)
+    # Media manager: GC520 first, Hantro fallback; plays registered assets only.
+    files['usr/local/sbin/lumenos-media'] = ('services/lumenos-media/lumenos-media', 0o755)
+    files['etc/systemd/system/lumenos-media.service'] = ('services/lumenos-media/lumenos-media.service', 0o644)
+    files['etc/lumenos/media/assets.json'] = ('services/lumenos-media/assets.json', 0o644)
     files['opt/lumenos/diagnostics/diagnose-presence.py'] = (
         'scripts/camera/diagnose-presence.py', 0o755)
     # Include existing source-of-truth display/camera/runtime contracts in receipt.

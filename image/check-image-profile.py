@@ -137,6 +137,55 @@ def file_record(root, name, elf=False):
             "bytes": path.stat().st_size, "sha256": digest(path)}
 
 
+
+MEDIA_MARKERS = ("etc/lumenos/gc520/enable-player-prototype", "etc/lumenos/media/enable-player-prototype")
+MEDIA_WIRING = {
+    "usr/local/sbin/lumenos-gc520-session": 0o755,
+    "usr/local/sbin/lumenos-media": 0o755,
+    "etc/systemd/system/lumenos-gc520-session.service": 0o644,
+    "etc/systemd/system/lumenos-media.service": 0o644,
+    "etc/lumenos/media/assets.json": 0o644,
+}
+MEDIA_WANTS = ("etc/systemd/system/lumenos-compositor.service.wants/lumenos-gc520-session.service",
+               "etc/systemd/system/lumenos-compositor.service.wants/lumenos-media.service")
+
+
+def media_activation(root, owner=0):
+    """GC520 default-on is all-or-nothing: markers, controller, manager, registry, wiring.
+
+    Inactive (no markers) is accepted. Any partial activation is refused, so an
+    image can never claim GC520 by default without the Hantro fallback and the
+    per-boot session controller that the player requires.
+    """
+    present = [m for m in MEDIA_MARKERS if os.path.lexists(root / m)]
+    if not present:
+        return {"gc520_default": False, "state": "inactive"}
+    if len(present) != len(MEDIA_MARKERS):
+        raise ValueError("GC520 default requires both the GC520 and the fallback enable markers")
+    for marker in MEDIA_MARKERS:
+        path = image_path(root, marker)
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o644 \
+                or path.read_bytes() != b"enabled\n":
+            raise ValueError("media enable marker must be root-owned 0644 'enabled\\n': " + marker)
+    for name, mode in MEDIA_WIRING.items():
+        try:
+            path = image_path(root, name)
+            info = path.lstat()
+        except FileNotFoundError:
+            raise ValueError("GC520 default wiring missing or wrong mode: " + name) from None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or stat.S_IMODE(info.st_mode) != mode:
+            raise ValueError("GC520 default wiring missing or wrong mode: " + name)
+    for link in MEDIA_WANTS:
+        path = root / link
+        if not path.is_symlink() or os.readlink(path) != "/etc/systemd/system/" + Path(link).name:
+            raise ValueError("GC520 default unit is not enabled: " + Path(link).name)
+    registry = json.loads(image_path(root, "etc/lumenos/media/assets.json").read_text())
+    if registry.get("schema") != 1 or not isinstance(registry.get("assets"), dict):
+        raise ValueError("media registry is malformed")
+    return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
+            "registered_assets": len(registry["assets"]), "hardware_qualified": False}
+
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
@@ -155,7 +204,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
             pass
     for pattern in ("etc/ssh/ssh_host_*", "etc/NetworkManager/system-connections/*",
                     "var/lib/mirror-firstboot/critical.done", "var/lib/mirror-firstboot/reboot.requested",
-                    "etc/lumenos/sensors/enable-*-prototype", "etc/lumenos/media/enable-*-prototype"):
+                    "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session"):
         if list(root.glob(pattern)):
             raise ValueError(f"credentials/provisioned state in generic image: {pattern}")
     packages = json.loads(Path(package_manifest).read_text())
@@ -369,6 +418,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
             "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
+            "media_activation": media_activation(root, owner),
             "web": web, "web_packages": web_runtime_packages,
             "hardware_acceptance_packages": diagnostics,
             "boot_components": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)}

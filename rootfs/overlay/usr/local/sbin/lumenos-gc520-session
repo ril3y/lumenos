@@ -1,0 +1,113 @@
+#!/usr/bin/python3
+"""Authorize the GC520 player for the CURRENT kiosk compositor generation (root).
+
+`write`: after lumenos-compositor is READY, check its status record against the
+live process (this boot, uid 1000, /proc start ticks, /proc exe is Weston), then
+durably write /run/lumenos/gc520/session in the exact format the player parses
+(gc520-runtime/src/policy.c gp_parse_session). The player itself re-checks the
+Wayland peer's SO_PEERCRED pid and start ticks against this receipt.
+`clear`: remove the receipt (ExecStop: the compositor generation ended).
+
+This is authorization by the host for the kiosk session, not proof of hardware
+correctness; GC520 playback stays hardware_qualified=false until qualified.
+"""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+STATUS = Path('/run/lumenos-compositor/status.json')
+RECEIPT = Path('/run/lumenos/gc520/session')
+WESTON = Path('/usr/bin/weston')
+UID = 1000   # the image's mirror user; policy.c accepts only this uid
+
+
+def start_ticks(pid, proc=Path('/proc')):
+    fields = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+    return int(fields[19])
+
+
+def receipt_text(pid, ticks):
+    if not (1 < pid <= 2**31 - 1) or ticks <= 0:
+        raise ValueError('invalid compositor identity')
+    return 'LUMENOS-GC520-SESSION-1\nuid=%d\npid=%d\nstart_ticks=%d\n' % (UID, pid, ticks)
+
+
+def current_identity(status=STATUS, proc=Path('/proc'), weston=WESTON,
+                     boot_id=Path('/proc/sys/kernel/random/boot_id')):
+    record = json.loads(status.read_text())
+    if record.get('state') != 'ready':
+        raise ValueError('compositor is not ready')
+    if record.get('boot_id') != boot_id.read_text().strip():
+        raise ValueError('compositor record is from another boot')
+    if record.get('uid') != UID:
+        raise ValueError('compositor does not run as the mirror user')
+    pid = int(record['pid'])
+    ticks = start_ticks(pid, proc)
+    if str(ticks) != str(record.get('starttime')):
+        raise ValueError('compositor process generation changed')
+    if (proc / str(pid) / 'exe').resolve(strict=True) != weston.resolve(strict=True):
+        raise ValueError('recorded compositor process is not Weston')
+    return pid, ticks
+
+
+def durable_write(path, data, mode=0o644):
+    tmp = path.with_name(path.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, mode)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def prepare_directory(directory):
+    directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError('receipt directory must be a real directory owned by root')
+    directory.chmod(0o755)
+
+
+def write(receipt=RECEIPT, **identity_args):
+    pid, ticks = current_identity(**identity_args)
+    prepare_directory(receipt.parent)
+    durable_write(receipt, receipt_text(pid, ticks).encode())
+    return pid, ticks
+
+
+def clear(receipt=RECEIPT):
+    receipt.unlink(missing_ok=True)
+
+
+def main(argv=None):
+    command = (argv if argv is not None else sys.argv[1:]) or ['']
+    try:
+        if command[0] == 'write':
+            clear()   # never leave an older generation's receipt behind on refusal
+            pid, ticks = write()
+            print(json.dumps({'gc520_session': 'authorized', 'pid': pid, 'start_ticks': ticks}))
+        elif command[0] == 'clear':
+            clear()
+            print(json.dumps({'gc520_session': 'cleared'}))
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except (OSError, ValueError, KeyError) as error:
+        print('gc520 session refused: ' + str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

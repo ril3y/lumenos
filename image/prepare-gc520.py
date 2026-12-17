@@ -78,8 +78,11 @@ def validate_root(root,r,repo=REPO,owner=0):
  for name,mode in FILES.items():
   p=safe(root,PREFIX+'/'+name);check_payload(p,name,r['files'][name]);s=p.stat()
   if s.st_uid!=owner or s.st_gid!=owner or stat.S_IMODE(s.st_mode)!=mode:raise ValueError('GC520 ownership/mode')
- for p in (root/'etc/lumenos/gc520/enable-player-prototype',root/'run/lumenos/gc520/session'):
-  if p.exists() or p.is_symlink():raise ValueError('generic image must not authorize player')
+ # Activation (the /etc enable marker) is an image-level decision checked by
+ # check-image-profile.py media_activation(); a session receipt is per boot and
+ # must never be baked into an image.
+ p=root/'run/lumenos/gc520/session'
+ if p.exists() or p.is_symlink():raise ValueError('generic image must not contain a session authorization')
  actual={str(p.relative_to(root/PREFIX)) for p in (root/PREFIX).rglob('*') if not p.is_dir() or p.is_symlink()}
  if actual!=set(FILES)|{'component.json'}:raise ValueError('GC520 unexpected installed content')
  ancestors=[root/Path(*Path(PREFIX).parts[:i]) for i in range(1,len(Path(PREFIX).parts))]
@@ -95,7 +98,7 @@ def install(root,dist,repo=REPO):
  # Prevalidate ALL content and destinations before first mutation.
  payloads=[]
  if safe(root,PREFIX).exists():raise ValueError('GC520 prefix already exists')
- for p in ('etc/lumenos/gc520/enable-player-prototype','run/lumenos/gc520/session'):
+ for p in ('run/lumenos/gc520/session',):
   q=safe(root,p)
   if q.exists():raise ValueError('generic image contains authorization')
  for name in FILES:payloads.append((safe(root,PREFIX+'/'+name),check_payload(safe(dist,'prefix/'+name),name,r['files'][name]),FILES[name]))

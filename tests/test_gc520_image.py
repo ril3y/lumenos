@@ -60,8 +60,10 @@ class Receipt(unittest.TestCase):
   self.assertFalse((self.base/'elsewhere').exists());(self.root/'opt').unlink()
   path=self.dist/'prefix'/next(iter(P.ELFS));path.unlink();path.symlink_to('/dev/null')
   with self.assertRaises((OSError,ValueError)):P.install(self.root,self.dist)
- def test_existing_prefix_and_enable_marker_refused(self):
-  target=self.root/'etc/lumenos/gc520/enable-player-prototype';target.parent.mkdir(parents=True);target.write_text('enabled\n')
+ def test_existing_prefix_and_baked_session_refused(self):
+  # Activation is image policy (check-image-profile media_activation); a per-boot
+  # session receipt must never be baked into an image.
+  target=self.root/'run/lumenos/gc520/session';target.parent.mkdir(parents=True);target.write_text('x')
   with self.assertRaises(ValueError):P.install(self.root,self.dist)
   target.unlink();P.install(self.root,self.dist)
   with self.assertRaises(ValueError):P.install(self.root,self.dist)

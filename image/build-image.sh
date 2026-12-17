@@ -224,6 +224,12 @@ in_root systemctl mask systemd-backlight@backlight:backlight.service getty@ttymx
 python3 "$REPO/image/prepare-ui-release.py" --lock "$REPO/build/locks/lumenos-ui.json" \
     --root "$ROOT" --receipt "$OUT/ui-component.json" ${LUMENOS_UI_CACHE:+--cache "$LUMENOS_UI_CACHE"}
 in_root systemctl enable lumenos-update.timer
+# GC520 video on by default, with the Hantro player as fallback (all-or-nothing,
+# checked by check-image-profile.py media_activation). The markers come from the
+# overlay; set their modes explicitly because the overlay copy keeps checkout modes.
+chmod 755 "$ROOT/etc/lumenos/gc520" "$ROOT/etc/lumenos/media"
+chmod 644 "$ROOT/etc/lumenos/gc520/enable-player-prototype" "$ROOT/etc/lumenos/media/enable-player-prototype"
+in_root systemctl enable lumenos-gc520-session.service lumenos-media.service
 echo "UI $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$OUT/ui-component.json") installed; updater timer enabled"
 
 echo "== 5/7 OpenCV environment"

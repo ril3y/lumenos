@@ -1,0 +1,28 @@
+[Unit]
+Description=LumenOS media manager (GC520 video first, Hantro fallback)
+# Playback needs the kiosk compositor; it ends with it.
+After=lumenos-compositor.service lumenos-gc520-session.service
+BindsTo=lumenos-compositor.service
+Wants=lumenos-gc520-session.service
+
+[Service]
+Type=simple
+User=mirror
+Group=mirror
+SupplementaryGroups=video render
+ExecStart=/usr/local/sbin/lumenos-media serve
+RuntimeDirectory=lumenos-media
+RuntimeDirectoryMode=0750
+UMask=0027
+Restart=on-failure
+RestartSec=5
+# A GC520 player is never SIGKILLed by us (it retains resources while uncertain).
+KillMode=mixed
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=lumenos-compositor.service

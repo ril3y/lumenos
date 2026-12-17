@@ -162,11 +162,36 @@ class ImageProfile(unittest.TestCase):
         receipt=dim.install(self.root)
         self.put('dim.json',json.dumps(receipt).encode())
         self.assertEqual(self.inspect(dim_component=self.root/'dim.json')['dim']['state'],'installed-prototype-gated')
-        for name in ('etc/lumenos/sensors/enable-dim-prototype','etc/lumenos/media/enable-player-prototype'):
+        for name,error in (('etc/lumenos/sensors/enable-dim-prototype','provisioned state'),
+                           ('run/lumenos/gc520/session','provisioned state'),
+                           ('etc/lumenos/media/enable-player-prototype','requires both')):
             path=self.put(name)
-            with self.assertRaisesRegex(ValueError,'provisioned state'):
+            with self.assertRaisesRegex(ValueError,error):
                 self.inspect(dim_component=self.root/'dim.json')
             path.unlink()
+
+    def test_gc520_default_is_all_or_nothing(self):
+        import os
+        self.complete()
+        self.assertEqual(self.inspect()['media_activation']['state'],'inactive')
+        for marker in PROFILE.MEDIA_MARKERS:
+            self.put(marker,b'enabled\n')
+        with self.assertRaisesRegex(ValueError,'wiring missing'):
+            self.inspect()
+        for name,mode in PROFILE.MEDIA_WIRING.items():
+            path=self.put(name,b'{"schema": 1, "assets": {}}\n' if name.endswith('.json') else b'x')
+            path.chmod(mode)
+        with self.assertRaisesRegex(ValueError,'not enabled'):
+            self.inspect()
+        for link in PROFILE.MEDIA_WANTS:
+            path=self.root/link;path.parent.mkdir(parents=True,exist_ok=True)
+            path.symlink_to('/etc/systemd/system/'+Path(link).name)
+        result=self.inspect()['media_activation']
+        self.assertEqual((result['gc520_default'],result['state'],result['hardware_qualified']),
+                         (True,'default-on-with-hantro-fallback',False))
+        self.put(PROFILE.MEDIA_MARKERS[0],b'yes\n')
+        with self.assertRaisesRegex(ValueError,'enable marker'):
+            self.inspect()
 
     def test_installed_web_ui_release_is_validated_file_by_file(self):
         import os, sys
