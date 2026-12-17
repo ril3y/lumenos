@@ -206,5 +206,20 @@ class CompositorGate(unittest.TestCase):
         self.assertIn("--activate-vt 1", unit)
 
 
+
+class GenerationSocket(unittest.TestCase):
+    def test_removes_own_crashed_socket_and_lock_only(self):
+        import os, socket, stat, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wayland-lumenos"
+            server = socket.socket(socket.AF_UNIX); server.bind(str(path)); server.close()
+            (Path(tmp) / "wayland-lumenos.lock").write_text("")
+            GATE.remove_generation_socket(path)
+            self.assertFalse(os.path.lexists(path))
+            self.assertFalse(os.path.lexists(str(path) + ".lock"))
+            path.write_text("not a socket")     # something else: left for the refusal check
+            GATE.remove_generation_socket(path)
+            self.assertTrue(path.exists())
+
 if __name__ == "__main__":
     unittest.main()

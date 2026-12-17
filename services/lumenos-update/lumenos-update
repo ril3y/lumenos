@@ -156,11 +156,29 @@ def load_state():
     return {'schema': 1, 'components': {}}
 
 
+def durable_write(path, data, mode=0o644):
+    """Write bytes so they survive power loss: fsync file, rename, fsync directory."""
+    path = Path(path)
+    tmp = path.with_name(path.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
 def save_state(state):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_DIR / 'state.json.tmp'
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + '\n')
-    os.replace(tmp, STATE_DIR / 'state.json')
+    durable_write(STATE_DIR / 'state.json',
+                  (json.dumps(state, indent=1, sort_keys=True) + '\n').encode(), 0o600)
 
 
 def check_channel(component, conf, platform, fetcher=fetch, signers=SIGNERS):

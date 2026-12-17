@@ -223,6 +223,22 @@ def health(directory=STATE):
     return record
 
 
+def remove_generation_socket(path):
+    """After OUR Weston exited, remove the socket/lock it created (it may have crashed).
+
+    Only called when the path did not exist before this generation launched, so
+    anything there now is this generation's. A non-socket, or one owned by another
+    user, is left alone and the next start refuses it as before.
+    """
+    for candidate, want in ((path, stat.S_ISSOCK), (Path(str(path) + ".lock"), stat.S_ISREG)):
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if want(info.st_mode) and info.st_uid == os.geteuid():
+            candidate.unlink(missing_ok=True)
+
+
 def supervise(directory=STATE):
     # Fail closed if the unit did not provide its private RuntimeDirectory.
     info = directory.lstat()
@@ -234,6 +250,7 @@ def supervise(directory=STATE):
               "state": "starting", "scope": "compositor renderer only; playback unqualified"}
     write_status(directory, record)  # replace any older ready receipt BEFORE discovery
     child = None
+    owned_socket = None   # set only once we know this generation will create it
     stopping = False
 
     def stop(_sig, _frame):
@@ -250,6 +267,7 @@ def supervise(directory=STATE):
         socket_path = runtime / SOCKET
         if os.path.lexists(socket_path):
             raise RuntimeError("compositor socket already exists; refusing another/stale session")
+        owned_socket = socket_path
         command = ["/usr/bin/weston", "--backend=drm", "--renderer=gl", "--shell=kiosk-shell.so",
                    "--config=" + CONFIG, "--drm-device=" + kms.name, "--socket=" + SOCKET]
         selected=read_graphics_profile()
@@ -319,15 +337,18 @@ def supervise(directory=STATE):
         print("GPU gate FAILED: " + str(error), file=sys.stderr, flush=True)
         return 1
     finally:
+        exited = child is not None
         if child is not None and child.poll() is None:
             child.terminate()
             try:
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 child.kill()
-                child.wait(timeout=2)
+                child.wait(timeout=2)   # raises if it still lives: then nothing is removed
         if child is not None and child.stdout is not None:
             child.stdout.close()
+        if exited and owned_socket is not None:
+            remove_generation_socket(owned_socket)
         write_status(directory, record)
         for sig, handler in previous.items():
             signal.signal(sig, handler)

@@ -215,6 +215,22 @@ class UpdaterTests(unittest.TestCase):
         self.m.systemctl = lambda *a: subprocess.CompletedProcess(a, 1 if a[0] == 'restart' else 0, '', 'boom')
         self.assertEqual(self.apply(), 'rollback-failed')
 
+    def test_state_is_fsynced_before_and_after_rename(self):
+        events = []
+        real_fsync, real_replace = os.fsync, os.replace
+        def fsync(fd):
+            events.append(('fsync', os.path.basename(os.readlink('/proc/self/fd/%d' % fd))))
+            return real_fsync(fd)
+        def replace(a, b):
+            events.append(('replace', os.path.basename(b)))
+            return real_replace(a, b)
+        self.m.os.fsync, self.m.os.replace = fsync, replace
+        try:
+            self.m.save_state({'schema': 1, 'components': {}})
+        finally:
+            self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
+        self.assertEqual(events, [('fsync', 'state.json.tmp'), ('replace', 'state.json'), ('fsync', 'state')])
+
     def test_only_one_updater_runs_at_a_time(self):
         with self.m.exclusive(self.tmp / 'lock'):
             with self.assertRaisesRegex(self.m.UpdateError, 'another lumenos-update'):

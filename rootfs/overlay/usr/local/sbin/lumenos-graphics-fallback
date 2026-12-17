@@ -26,6 +26,25 @@ STATUS = Path('/run/lumenos-compositor/status.json')
 UNITS = ('lumenos-compositor.service', 'lumenos-kiosk.service')
 
 
+def durable_write(path, data, mode=0o644):
+    """Write bytes so they survive power loss: fsync file, rename, fsync directory."""
+    path = Path(path)
+    tmp = path.with_name(path.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
 def systemctl(*args):
     return subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=30)
 
@@ -52,11 +71,9 @@ def run(config=CONFIG, marker=MARKER, status=STATUS, control=systemctl, clock=ti
     if failed_profile not in (None, selected):
         return 'failure-was-not-the-candidate'
     marker.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    tmp = marker.with_suffix('.tmp')
-    tmp.write_text(json.dumps({'schema': 1, 'from': selected, 'to': 'stock', 'at': int(clock()),
-                               'reason': error or 'compositor failed'}, sort_keys=True) + '\n')
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, marker)
+    # Durable BEFORE the restart: a power loss must not forget the fallback.
+    durable_write(marker, (json.dumps({'schema': 1, 'from': selected, 'to': 'stock', 'at': int(clock()),
+                                       'reason': error or 'compositor failed'}, sort_keys=True) + '\n').encode())
     control('reset-failed', UNITS[0])
     control('start', '--no-block', *UNITS)
     return 'fell-back'
