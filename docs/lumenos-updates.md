@@ -144,6 +144,8 @@ are layer 3.
 
 ## Layer 3: A/B images (design; option A chosen)
 
+> Superseded by the concrete design in [lumenos-ab-updates.md](lumenos-ab-updates.md).
+
 Read-only, compressed A/B roots, plus a separate writable data area. All of
 it lives inside the existing userdata partition, so the vendor GPT is not
 changed.
