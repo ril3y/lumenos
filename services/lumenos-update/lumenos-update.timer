@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for LumenOS component updates daily
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=24h
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
