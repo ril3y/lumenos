@@ -97,6 +97,8 @@ def stage(root, out, ui_cache, kdist, kver):
             if not target.is_dir():
                 target.mkdir(mode=0o755)
             continue
+        if target.is_symlink() and os.readlink(target) == '/dev/null':
+            continue   # masked by the build (systemctl mask) after the overlay copy: keep it masked
         if os.path.lexists(target) and (target.is_symlink() or not target.is_file()):
             raise ValueError('overlay would replace a non-file: ' + str(rel))
         shutil.copyfile(source, target)
