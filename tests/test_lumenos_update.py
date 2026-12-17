@@ -231,6 +231,15 @@ class UpdaterTests(unittest.TestCase):
             self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
         self.assertEqual(events, [('fsync', 'state.json.tmp'), ('replace', 'state.json'), ('fsync', 'state')])
 
+    def test_durable_write_completes_short_writes(self):
+        real_write = os.write
+        self.m.os.write = lambda fd, data: real_write(fd, bytes(data[:3]))   # at most 3 bytes per call
+        try:
+            self.m.durable_write(self.tmp / 'x.json', b'{"pending": "1.1.0"}\n')
+        finally:
+            self.m.os.write = real_write
+        self.assertEqual((self.tmp / 'x.json').read_bytes(), b'{"pending": "1.1.0"}\n')
+
     def test_only_one_updater_runs_at_a_time(self):
         with self.m.exclusive(self.tmp / 'lock'):
             with self.assertRaisesRegex(self.m.UpdateError, 'another lumenos-update'):

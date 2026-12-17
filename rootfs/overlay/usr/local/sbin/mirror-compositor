@@ -265,9 +265,8 @@ def supervise(directory=STATE):
         if not stat.S_ISCHR(kms_info.st_mode):
             raise RuntimeError("selected LCDIF is not a character device")
         socket_path = runtime / SOCKET
-        if os.path.lexists(socket_path):
-            raise RuntimeError("compositor socket already exists; refusing another/stale session")
-        owned_socket = socket_path
+        if os.path.lexists(socket_path) or os.path.lexists(str(socket_path) + ".lock"):
+            raise RuntimeError("compositor socket or lock already exists; refusing another/stale session")
         command = ["/usr/bin/weston", "--backend=drm", "--renderer=gl", "--shell=kiosk-shell.so",
                    "--config=" + CONFIG, "--drm-device=" + kms.name, "--socket=" + SOCKET]
         selected=read_graphics_profile()
@@ -275,6 +274,10 @@ def supervise(directory=STATE):
         environment=clean_environment(runtime)
         environment.update(selected['environment'])  # only AFTER override sanitization
         # No --log append file: capture only this child's output into a NEW private log.
+        # Re-check right before launch; only from here on can these paths be ours.
+        if os.path.lexists(socket_path) or os.path.lexists(str(socket_path) + ".lock"):
+            raise RuntimeError("compositor socket or lock appeared before launch; refusing")
+        owned_socket = socket_path
         child = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, bufsize=0)
         record.update(pid=child.pid, starttime=process_start(child.pid), kms=str(kms), socket=str(socket_path))

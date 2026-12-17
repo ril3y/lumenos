@@ -162,7 +162,9 @@ def durable_write(path, data, mode=0o644):
     tmp = path.with_name(path.name + '.tmp')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
     try:
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:                      # os.write may write less than asked
+            view = view[os.write(fd, view):]
         os.fchmod(fd, mode)
         os.fsync(fd)
     finally:
