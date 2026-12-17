@@ -60,8 +60,8 @@ adds such a feature adds the new API number to its list.
 | Component | Repo | Stable URL the device polls |
 |---|---|---|
 | UI | `ril3y/lumenos-ui` | `releases/latest/download/ui-stable.json` (+ `.sig`) |
-| GPU userspace | `lemonademirror` (or a `lumenos-gpu` repo) | `gpu-stable.json` |
-| Image | `lemonademirror` | `image-stable.json` |
+| GPU userspace | `ril3y/lumenos` (or a `lumenos-gpu` repo) | `gpu-stable.json` |
+| Image | `ril3y/lumenos` | `image-stable.json` |
 
 A tag `vX.Y.Z` publishes a stable release. `vX.Y.Z-beta.N` publishes a GitHub
 prerelease and a `ui-beta.json`. Devices poll the URL for their configured
