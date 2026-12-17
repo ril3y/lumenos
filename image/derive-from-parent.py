@@ -87,24 +87,36 @@ def stage(root, out, ui_cache, kdist, kver):
     for name in ('usr/share/lumenos/web-component.json', 'home/mirror/lumenos'):
         if os.path.lexists(root / name):
             (root / name).unlink()
+    # Only git-tracked overlay files: a checkout also holds untracked build/test
+    # leftovers (e.g. __pycache__ from tests that load the sbin scripts).
     overlay = REPO / 'rootfs/overlay'
-    for source in sorted(overlay.rglob('*')):
+    tracked = run('git', '-C', REPO, 'ls-files', '-z', '--', 'rootfs/overlay',
+                  capture_output=True).stdout.decode().split('\0')
+    for name in sorted(filter(None, tracked)):
+        source = REPO / name
         rel = source.relative_to(overlay)
         target = root / rel
-        if source.is_symlink() or not (source.is_dir() or source.is_file()):
-            raise ValueError('overlay entries must be ordinary files/directories: ' + str(rel))
-        if source.is_dir():
-            if not target.is_dir():
-                target.mkdir(mode=0o755)
-            continue
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('overlay entries must be ordinary files: ' + str(rel))
         if target.is_symlink() and os.readlink(target) == '/dev/null':
             continue   # masked by the build (systemctl mask) after the overlay copy: keep it masked
         if os.path.lexists(target) and (target.is_symlink() or not target.is_file()):
             raise ValueError('overlay would replace a non-file: ' + str(rel))
-        shutil.copyfile(source, target)
+        for parent in reversed(rel.parents[:-1]):
+            if not (root / parent).is_dir():
+                (root / parent).mkdir(mode=0o755)
+        data = source.read_bytes()
+        if target.is_file() and target.read_bytes() == data:
+            continue   # unchanged: keep the parent's inode, mode and owner as they are
+        target.write_bytes(data)
         executable = source.stat().st_mode & 0o111 or rel.parts[:3] in (('usr', 'local', 'sbin'), ('usr', 'local', 'bin'))
         os.chown(target, 0, 0)
         target.chmod(0o755 if executable else 0o644)
+    # Stale bytecode of the sbin scripts, copied into earlier images from a
+    # build checkout; python never uses it for scripts run directly.
+    cache = root / 'usr/local/sbin/__pycache__'
+    if cache.is_dir() and not cache.is_symlink():
+        shutil.rmtree(cache)
     # As image/build-image.sh: the kernel set's own helper and reboot module
     # replace the legacy overlay copies.
     for source, rel, mode in ((Path(kdist) / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
