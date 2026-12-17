@@ -268,6 +268,26 @@ def derive(args):
     run(sys.executable, '-I', REPO / 'scripts/package-download.py', '--bundle', work / 'bundle', '--archive', archive,
         '--repository', 'ril3y/lemonademirror', '--tag', args.tag, log=work / 'package-download.log')
     shutil.rmtree(stage_root)
+    # One checked descriptor for lemonshatter: where to fetch, and what every layer must hash to.
+    release = json.loads((work / f'lumenos-mirror-{args.tag}.release.json').read_text())
+    receipts = {name: {'bytes': (out / name).stat().st_size, 'sha256': sha(out / name)}
+                for name in ('build-components.json', 'artifact-manifest.json', 'rootfs-layout.json',
+                             'offline-rootfs-derivation.json', 'ui-component.json', 'web-component.json')}
+    descriptor = {
+        'schema': 1, 'kind': 'lumenos-generic-image-candidate',
+        'github': {'repository': release['repository'], 'tag': release['tag'], 'asset': release['asset'],
+                   'published': False},
+        'archive': {'bytes': release['bytes'], 'sha256': release['sha256']},
+        'release_manifest_sha256': release['release_manifest_sha256'],
+        'rootfs': {'bytes': layout['bytes'], 'sha256': layout['sha256'],
+                   'xz_bytes': (out / 'mirror-rootfs.img.xz').stat().st_size,
+                   'xz_sha256': sha(out / 'mirror-rootfs.img.xz')},
+        'boot': {'bytes': (out / 'mirror-boot.img').stat().st_size, 'sha256': sha(out / 'mirror-boot.img')},
+        'kernel_release': parent_components['kernel_release'],
+        'source_commit': commit, 'parent_rootfs_sha256': args.parent_rootfs_sha256,
+        'receipts': receipts, 'hardware_qualified': False,
+        'scope': 'generic image; no per-unit firmware, settings or keys; not hardware qualified'}
+    (work / 'candidate-descriptor.json').write_text(json.dumps(descriptor, indent=2, sort_keys=True) + '\n')
     print(json.dumps({'archive': str(archive), 'bytes': archive.stat().st_size, 'sha256': sha(archive),
                       'rootfs_sha256': layout['sha256'], 'source_commit': commit,
                       'changed': len(changed), 'removed': len(removed)}, indent=2))
