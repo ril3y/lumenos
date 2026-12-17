@@ -24,6 +24,11 @@ class Session(unittest.TestCase):
         (self.proc / '4242/stat').write_text('4242 (weston (x) y) ' + ' '.join(fields) + ' 0 0\n')
         self.weston = self.root / 'weston'; self.weston.write_text('')
         (self.proc / '4242/exe').symlink_to(self.weston)
+        (self.proc / '4242/status').write_text('Name:\tweston\nUid:\t1000\t1000\t1000\t1000\n')
+        (self.proc / '4242/cgroup').write_text('0::/system.slice/lumenos-compositor.service\n')
+        import socket as so
+        self.sock = self.root / 'wayland-lumenos'
+        s = so.socket(so.AF_UNIX); s.bind(str(self.sock)); s.close()
         self.boot = self.root / 'boot_id'; self.boot.write_text('B\n')
         self.status = self.root / 'status.json'
         self.record = {'state': 'ready', 'boot_id': 'B', 'uid': 1000, 'pid': 4242, 'starttime': '987654'}
@@ -31,7 +36,8 @@ class Session(unittest.TestCase):
         self.receipt = self.root / 'run/lumenos/gc520/session'
 
     def write(self):
-        return S.write(self.receipt, status=self.status, proc=self.proc, weston=self.weston, boot_id=self.boot)
+        return S.write(self.receipt, status=self.status, proc=self.proc, weston=self.weston, boot_id=self.boot,
+                       socket_path=self.sock)
 
     def test_writes_exact_policy_format_durably(self):
         self.assertEqual(self.write(), (4242, 987654))
@@ -62,6 +68,24 @@ class Session(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not Weston'):
             self.write()
         self.assertFalse(self.receipt.exists())
+
+    def test_binds_actual_process_not_the_record(self):
+        import os
+        if os.geteuid() != 1000:
+            self.skipTest('socket owner check needs uid 1000 to fake')
+        for name, text, error in (('status', 'Uid:\t0\t0\t0\t0\n', 'actually run'),
+                                  ('status', 'Uid:\t1000\t0\t1000\t1000\n', 'actually run'),
+                                  ('cgroup', '0::/user.slice/user-1000.slice/session-3.scope\n', 'cgroup'),
+                                  ('cgroup', '0::/system.slice/lumenos-compositor.service-evil\n', 'cgroup')):
+            with self.subTest(name=name, text=text):
+                original = (self.proc / '4242' / name).read_text()
+                (self.proc / '4242' / name).write_text(text)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.write()
+                (self.proc / '4242' / name).write_text(original)
+        self.sock.unlink(); self.sock.write_text('')
+        with self.assertRaisesRegex(ValueError, 'socket'):
+            self.write()
 
     def test_clear_removes_receipt(self):
         self.write()

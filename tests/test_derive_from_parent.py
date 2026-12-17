@@ -48,6 +48,20 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside the runtime layer'):
             DERIVE.debugfs_plan(old, new, '/stage')
 
+    def test_gc520_rebuild_may_change_only_the_receipt(self):
+        base = {'opt': row(D), 'opt/lumenos': row(D), 'opt/lumenos/gc520': row(D), 'opt/lumenos/gc520/0.1.0': row(D),
+                'opt/lumenos/gc520/0.1.0/component.json': row(F, sha256='1', bytes=1),
+                'opt/lumenos/gc520/0.1.0/lib': row(D),
+                'opt/lumenos/gc520/0.1.0/lib/liblumenos-gc520.so.1': row(F, sha256='a', bytes=1)}
+        allowed = DERIVE.ALLOWED + (DERIVE.GC520_RECEIPT,)
+        new = dict(base); new['opt/lumenos/gc520/0.1.0/component.json'] = row(F, sha256='2', bytes=1)
+        self.assertEqual(DERIVE.debugfs_plan(base, new, '/s', allowed)[1], ['opt/lumenos/gc520/0.1.0/component.json'])
+        with self.assertRaisesRegex(ValueError, 'outside the runtime layer'):
+            DERIVE.debugfs_plan(base, new, '/s')   # not allowed without --gc520-dist
+        new['opt/lumenos/gc520/0.1.0/lib/liblumenos-gc520.so.1'] = row(F, sha256='b', bytes=1)
+        with self.assertRaisesRegex(ValueError, 'outside the runtime layer'):
+            DERIVE.debugfs_plan(base, new, '/s', allowed)
+
     def test_unsafe_path_names_refuse(self):
         old = {'etc': row(D)}
         new = {'etc': row(D), 'etc/a"b': row(F, sha256='1', bytes=1)}

@@ -13,12 +13,17 @@ SupplementaryGroups=video render
 ExecStart=/usr/local/sbin/lumenos-media serve
 RuntimeDirectory=lumenos-media
 RuntimeDirectoryMode=0750
+# Keep the indeterminate marker across manager restarts; only a reboot clears it.
+RuntimeDirectoryPreserve=yes
 UMask=0027
 Restart=on-failure
+# A restart keeps the quarantine marker (RuntimeDirectoryPreserve=yes).
 RestartSec=5
-# A GC520 player is never SIGKILLed by us (it retains resources while uncertain).
+# The manager never SIGKILLs a GC520 player; it waits up to 45 s for it to retire.
+# If anything is still running then, it records a media quarantine (until reboot)
+# before exiting, and only then may systemd kill what remains.
 KillMode=mixed
-TimeoutStopSec=30
+TimeoutStopSec=60
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

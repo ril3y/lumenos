@@ -21,6 +21,8 @@ STATUS = Path('/run/lumenos-compositor/status.json')
 RECEIPT = Path('/run/lumenos/gc520/session')
 WESTON = Path('/usr/bin/weston')
 UID = 1000   # the image's mirror user; policy.c accepts only this uid
+UNIT_CGROUP = '/system.slice/lumenos-compositor.service'
+SOCKET = Path('/run/user/1000/wayland-lumenos')
 
 
 def start_ticks(pid, proc=Path('/proc')):
@@ -34,8 +36,34 @@ def receipt_text(pid, ticks):
     return 'LUMENOS-GC520-SESSION-1\nuid=%d\npid=%d\nstart_ticks=%d\n' % (UID, pid, ticks)
 
 
+def process_uids(pid, proc=Path('/proc')):
+    for line in (proc / str(pid) / 'status').read_text().splitlines():
+        if line.startswith('Uid:'):
+            return [int(v) for v in line.split()[1:5]]
+    raise ValueError('no Uid line for process')
+
+
+def in_unit_cgroup(pid, proc=Path('/proc')):
+    # cgroup v2: "0::/system.slice/lumenos-compositor.service" (possibly a sub-cgroup of it)
+    for line in (proc / str(pid) / 'cgroup').read_text().splitlines():
+        hierarchy, _, path = line.partition('::')
+        if hierarchy == '0' and (path == UNIT_CGROUP or path.startswith(UNIT_CGROUP + '/')):
+            return True
+    return False
+
+
 def current_identity(status=STATUS, proc=Path('/proc'), weston=WESTON,
-                     boot_id=Path('/proc/sys/kernel/random/boot_id')):
+                     boot_id=Path('/proc/sys/kernel/random/boot_id'), socket_path=SOCKET):
+    """Bind the receipt to the ACTUAL managed Weston, not just what status.json says.
+
+    status.json is written by the (unprivileged) compositor supervisor, so every
+    claim in it is re-checked against kernel state: real/effective uids, membership
+    of the lumenos-compositor.service cgroup, the executable, the start ticks, and
+    the compositor socket's owner.
+    """
+    info = status.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, UID):
+        raise ValueError('compositor status record is not a regular file of the session')
     record = json.loads(status.read_text())
     if record.get('state') != 'ready':
         raise ValueError('compositor is not ready')
@@ -49,6 +77,15 @@ def current_identity(status=STATUS, proc=Path('/proc'), weston=WESTON,
         raise ValueError('compositor process generation changed')
     if (proc / str(pid) / 'exe').resolve(strict=True) != weston.resolve(strict=True):
         raise ValueError('recorded compositor process is not Weston')
+    if set(process_uids(pid, proc)) != {UID}:
+        raise ValueError('Weston does not actually run as the mirror user')
+    if not in_unit_cgroup(pid, proc):
+        raise ValueError('Weston is not in the lumenos-compositor.service cgroup')
+    sock = socket_path.lstat()
+    if not stat.S_ISSOCK(sock.st_mode) or sock.st_uid != UID:
+        raise ValueError('compositor socket missing or not owned by the mirror user')
+    if start_ticks(pid, proc) != ticks:
+        raise ValueError('compositor process generation changed during checks')
     return pid, ticks
 
 

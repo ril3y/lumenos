@@ -23,7 +23,9 @@ class FakeProc:
         self.stdout = os.fdopen(r, 'rb', buffering=0)
         self._w = w
 
-    def finish(self, code, report=None):
+    def finish(self, code, report=None, text=''):
+        if text:
+            os.write(self._w, text.encode())
         if report is not None:
             os.write(self._w, (json.dumps({'component': 'lumenos-gc520', **report}) + '\n').encode())
         os.close(self._w)
@@ -49,8 +51,12 @@ class Media(unittest.TestCase):
                              'only-fallback': {'fallback': '/media/b.mp4'}})
         self.spawned = []
         self.now = [0.0]
-        self.m = M.Manager(self.registry, None, spawn=self.spawn, clock=lambda: self.now[0],
-                           registry_owner=os.geteuid(), registry_boundary=self.root)
+        self.marker = self.root / 'indeterminate'
+        self.m = self.manager()
+
+    def manager(self):
+        return M.Manager(self.registry, None, spawn=self.spawn, clock=lambda: self.now[0],
+                         registry_owner=os.geteuid(), registry_boundary=self.root, indeterminate=self.marker)
 
     def write_registry(self, assets):
         self.registry.write_text(json.dumps({'schema': 1, 'assets': assets}))
@@ -62,60 +68,74 @@ class Media(unittest.TestCase):
         self.spawned.append(proc)
         return proc
 
-    def finish(self, code, report=None):
-        self.spawned[-1].finish(code, report)
+    def finish(self, code, report=None, text=''):
+        self.spawned[-1].finish(code, report, text)
         self.m.poll()
+
+    CLEAN = {'uncertain': False, 'cleanup_error': 0, 'software_restored': True}
+    REFUSED = 'GC520 player is disabled or lacks a current session authorization.\n' 
 
     def test_gc520_first_and_clean_completion(self):
         self.assertEqual(self.m.start('r1', 'loop')['path'], 'gc520')
         self.assertEqual((self.spawned[0].path, self.spawned[0].clip), ('gc520', '/media/loop.h264'))
         self.assertEqual(self.m.status()['state'], 'playing')
-        self.finish(0, {'presented': 300, 'uncertain': False})
+        self.finish(0, {**self.CLEAN, 'presented': 300})
         self.assertEqual(self.m.status()['state'], 'idle')
         self.assertEqual(self.m.last['result'], 'done')
 
-    def test_refused_before_gpu_falls_back(self):
+    def test_only_exact_pre_gpu_refusals_fall_back(self):
+        for text in M.PRE_GPU_REFUSALS:
+            with self.subTest(text=text):
+                self.spawned.clear(); self.m = self.manager()
+                self.m.start('r1', 'loop')
+                self.finish(2, None, text + '\n')
+                self.assertEqual((self.spawned[-1].path, self.spawned[-1].clip), ('fallback', '/media/loop.mp4'))
+
+    def test_other_exit2_is_indeterminate(self):
         self.m.start('r1', 'loop')
-        self.finish(2)
-        self.assertEqual(len(self.spawned), 2)
-        self.assertEqual((self.spawned[1].path, self.spawned[1].clip), ('fallback', '/media/loop.mp4'))
-        self.assertEqual(self.m.status()['path'], 'fallback')
+        self.finish(2, None, 'something else\n')
+        self.assertEqual(len(self.spawned), 1)
+        self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
 
     def test_clean_failure_before_presenting_falls_back(self):
         self.m.start('r1', 'loop')
-        self.finish(1, {'presented': 0, 'uncertain': False})
+        self.finish(1, {**self.CLEAN, 'presented': 0})
         self.assertEqual(self.spawned[-1].path, 'fallback')
 
     def test_failure_after_presenting_is_not_replayed(self):
         self.m.start('r1', 'loop')
-        self.finish(1, {'presented': 12, 'uncertain': False})
+        self.finish(1, {**self.CLEAN, 'presented': 12})
         self.assertEqual(len(self.spawned), 1)
         self.assertEqual(self.m.last['result'], 'failed')
+        self.assertEqual(self.m.status()['media'], 'available')
 
-    def test_exit1_without_report_is_failed_not_fallback(self):
-        self.m.start('r1', 'loop')
-        self.finish(1)
-        self.assertEqual(len(self.spawned), 1)
-        self.assertEqual(self.m.last['result'], 'failed')
+    def test_anything_not_proven_clean_quarantines_all_media(self):
+        cases = ((1, None), (0, None), (1, {**self.CLEAN, 'presented': 0, 'cleanup_error': -5}),
+                 (1, {**self.CLEAN, 'presented': 0, 'software_restored': False}),
+                 (1, {'presented': 0, 'cleanup_error': 0, 'software_restored': True}),   # uncertain missing
+                 (0, {**self.CLEAN, 'uncertain': True}), (3, {**self.CLEAN, 'presented': 5}),
+                 (-9, None), (7, {**self.CLEAN}))
+        for code, report in cases:
+            with self.subTest(code=code, report=report):
+                self.marker.unlink(missing_ok=True); self.spawned.clear(); self.m = self.manager()
+                self.m.start('r1', 'loop')
+                self.finish(code, report)
+                self.assertEqual(len(self.spawned), 1, 'no fallback or retry')
+                self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
+                for asset in ('loop', 'only-fallback'):
+                    with self.assertRaisesRegex(M.Refused, 'until reboot'):
+                        self.m.start('r-' + asset, asset)
 
-    def test_uncertain_blocks_gc520_until_root_clears(self):
+    def test_quarantine_survives_manager_restart_and_has_no_clear(self):
         self.m.start('r1', 'loop')
-        self.finish(3, {'presented': 5, 'uncertain': True})
-        self.assertEqual(len(self.spawned), 1, 'no retry or fallback replay after uncertainty')
-        self.assertEqual(self.m.status()['gc520'], 'indeterminate')
-        self.assertEqual(self.m.start('r2', 'loop')['path'], 'fallback', 'other block still usable')
-        self.finish(0)
-        with self.assertRaisesRegex(M.Refused, 'no fallback'):
-            self.m.start('r3', 'only-gc520')
-        with self.assertRaisesRegex(M.Refused, 'only root'):
-            self.m.handle({'op': 'clear-indeterminate'}, 1000)
-        self.m.handle({'op': 'clear-indeterminate'}, 0)
-        self.assertEqual(self.m.start('r4', 'only-gc520')['path'], 'gc520')
-
-    def test_exit0_with_uncertain_report_is_indeterminate(self):
-        self.m.start('r1', 'loop')
-        self.finish(0, {'presented': 5, 'uncertain': True})
-        self.assertEqual(self.m.status()['gc520'], 'indeterminate')
+        self.finish(3, {**self.CLEAN, 'uncertain': True})
+        self.assertTrue(self.marker.exists())
+        restarted = self.manager()
+        with self.assertRaisesRegex(M.Refused, 'until reboot'):
+            restarted.start('r2', 'only-fallback')
+        for uid in (0, 1000):
+            with self.assertRaisesRegex(M.Refused, 'unknown op'):
+                restarted.handle({'op': 'clear-indeterminate'}, uid)
 
     def test_user_stop_does_not_fall_back_and_never_kills_gc520(self):
         self.m.start('r1', 'loop')
@@ -124,16 +144,27 @@ class Media(unittest.TestCase):
         self.now[0] = 1000
         self.m.poll()
         self.assertFalse(self.spawned[0].killed)
-        self.finish(2)
+        self.finish(0, {**self.CLEAN, 'presented': 3, 'user_stop': True})
         self.assertEqual(len(self.spawned), 1)
         self.assertEqual(self.m.last['result'], 'stopped')
+        self.assertEqual(self.m.status()['media'], 'available')
 
-    def test_fallback_is_killed_after_grace_on_stop(self):
+    def test_forced_fallback_kill_quarantines(self):
         self.m.start('r1', 'only-fallback')
         self.m.stop()
         self.now[0] = M.STOP_GRACE + 1
         self.m.poll()
         self.assertTrue(self.spawned[0].killed)
+        self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
+
+    def test_fallback_clean_stop_and_unexpected_signal(self):
+        self.m.start('r1', 'only-fallback')
+        self.m.stop()
+        self.finish(-signal.SIGTERM)
+        self.assertEqual((self.m.last['result'], self.m.status()['media']), ('stopped', 'available'))
+        self.m.start('r2', 'only-fallback')
+        self.finish(-signal.SIGSEGV)
+        self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
 
     def test_one_playback_at_a_time_and_idempotent_requests(self):
         first = self.m.start('r1', 'loop')

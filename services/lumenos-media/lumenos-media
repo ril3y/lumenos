@@ -8,7 +8,6 @@ line of JSON, one response line:
   {"op":"start","request_id":"…","asset_id":"…"}
   {"op":"stop","request_id":"…"}
   {"op":"status"}
-  {"op":"clear-indeterminate"}            (root only)
 
 Assets come only from the root-owned registry /etc/lumenos/media/assets.json:
   {"schema":1,"assets":{"<id>":{"gc520":"/abs/clip.h264","fallback":"/abs/clip.mp4"}}}
@@ -19,9 +18,13 @@ Fallback rule (from the GC520 player's exit contract, gc520-runtime/src/player.c
   exit 2 (refused before touching the GPU)-> fall back to the Hantro player
   exit 1, presented == 0, not uncertain   -> fall back (failed cleanly before showing anything)
   exit 1 after presenting                 -> failed; no automatic replay
-  exit 3 or uncertain                     -> INDETERMINATE: GC520 refused until root clears it;
-                                             no retry/replay. The fallback (different hardware
-                                             block) stays available.
+  exit 3 or uncertain                     -> INDETERMINATE: ALL playback refused until reboot.
+                                             The GC520 producer and the fallback share the Hantro
+                                             decoder, exporter, CMA/DMA-BUF and Weston paths, and an
+                                             uncertain run retains/quarantines those resources, so
+                                             nothing can be proven quiescent short of a reboot.
+                                             The marker lives in the preserved runtime dir: it
+                                             survives manager restarts and is gone after reboot.
 Playback stays hardware_qualified=false until watched on-glass qualification.
 """
 import json
@@ -38,6 +41,7 @@ import time
 
 CONTROL = Path('/run/lumenos-media/control')
 STATE = Path('/run/lumenos-media/state.json')
+INDETERMINATE = Path('/run/lumenos-media/indeterminate')
 REGISTRY = Path('/etc/lumenos/media/assets.json')
 GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
 FALLBACK = '/usr/local/sbin/lumenos-media-play'
@@ -45,6 +49,7 @@ ALLOWED_UIDS = (0, 1000)
 MAX_REQUEST = 4096
 MAX_REPORT = 64 * 1024
 STOP_GRACE = 10
+SHUTDOWN_WAIT = 45   # below the unit's TimeoutStopSec
 
 
 class Refused(Exception):
@@ -89,18 +94,31 @@ def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
     return assets
 
 
-def classify(returncode, report):
-    """Map a finished GC520 run to: done | fallback | failed | indeterminate."""
-    uncertain = bool(report.get('uncertain')) if report else False
-    if returncode == 3 or uncertain:
+# The only exit-2 paths that provably run before any decoder/GPU/display object
+# exists (gc520-runtime/src/player.c main: authorization, then input open).
+PRE_GPU_REFUSALS = ('GC520 player is disabled or lacks a current session authorization.',
+                    'GC520 input must be a bounded regular local file.')
+
+
+def clean_retirement(report):
+    """The player's own explicit statement that everything it touched was retired."""
+    return (report is not None and report.get('uncertain') is False and report.get('cleanup_error') == 0
+            and report.get('software_restored') is True)
+
+
+def classify(returncode, report, output=''):
+    """Map a finished GC520 run to: done | fallback | failed | indeterminate.
+
+    Anything not explicitly proven clean is indeterminate (quarantine until reboot).
+    """
+    if returncode == 2 and report is None and any(line.strip() in PRE_GPU_REFUSALS
+                                                  for line in output.splitlines()):
+        return 'fallback'
+    if not clean_retirement(report) or returncode not in (0, 1):
         return 'indeterminate'
     if returncode == 0:
         return 'done'
-    if returncode == 2:
-        return 'fallback'
-    if returncode == 1 and report is not None and int(report.get('presented', 1)) == 0:
-        return 'fallback'
-    return 'failed'
+    return 'fallback' if report.get('presented') == 0 else 'failed'
 
 
 def last_report(output):
@@ -117,7 +135,7 @@ def last_report(output):
 
 class Manager:
     def __init__(self, registry=REGISTRY, state=STATE, spawn=None, clock=time.monotonic,
-                 registry_owner=0, registry_boundary=Path('/')):
+                 registry_owner=0, registry_boundary=Path('/'), indeterminate=INDETERMINATE):
         self.registry_path = registry
         self.registry_owner, self.registry_boundary = registry_owner, registry_boundary
         self.state_path = state
@@ -129,7 +147,13 @@ class Manager:
         self.request = None
         self.output = bytearray()
         self.stopping_since = None
-        self.indeterminate = None  # reason, while GC520 is refused
+        self.indeterminate_path = indeterminate
+        self.indeterminate = None  # reason, while ALL playback is refused (until reboot)
+        if indeterminate is not None and os.path.lexists(indeterminate):
+            try:
+                self.indeterminate = indeterminate.read_text()[:500] or 'earlier run ended uncertain'
+            except OSError:
+                self.indeterminate = 'earlier run ended uncertain'
         self.last = None           # last finished playback summary
         self.seen_requests = {}    # request_id -> response (idempotency)
 
@@ -147,6 +171,7 @@ class Manager:
         self.path = path
         self.output = bytearray()
         self.stopping_since = None
+        self.killed = False
         if self.child.stdout is not None:
             os.set_blocking(self.child.stdout.fileno(), False)
 
@@ -168,8 +193,12 @@ class Manager:
         if self.child is None:
             return False
         if self.stopping_since is not None and self.child.poll() is None \
-                and self.clock() - self.stopping_since > STOP_GRACE and self.path == 'fallback':
-            self.child.kill()   # GStreamer only; never SIGKILL the GC520 player (resources retained)
+                and self.clock() - self.stopping_since > STOP_GRACE and self.path == 'fallback' \
+                and not self.killed:
+            # GStreamer only. It shares the Hantro decoder, so a forced kill quarantines media.
+            self.mark_indeterminate('fallback player did not stop within %ds; killed' % STOP_GRACE)
+            self.killed = True
+            self.child.kill()
         code = self.child.poll()
         if code is None:
             return False
@@ -181,9 +210,9 @@ class Manager:
         path, asset, request = self.path, self.asset, self.request
         self.child = None
         if path == 'gc520':
-            verdict = classify(code, report)
+            verdict = classify(code, report, bytes(self.output).decode(errors='replace'))
             if verdict == 'indeterminate':
-                self.indeterminate = 'GC520 run for %s ended uncertain (exit %d)' % (asset, code)
+                self.mark_indeterminate('GC520 run for %s not proven clean (exit %d)' % (asset, code))
             if verdict == 'fallback' and not user_stop:
                 fallback = self._assets().get(asset, {}).get('fallback')
                 if fallback:
@@ -194,7 +223,14 @@ class Manager:
                 verdict = 'failed'
             result = 'stopped' if user_stop and verdict != 'indeterminate' else verdict
         else:
-            result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
+            # GStreamer: a signal death we did not ask for (or our forced kill) may leave
+            # decoder/DMA-BUF state behind, so it quarantines media like GC520 uncertainty.
+            if code < 0 and not (user_stop and code == -signal.SIGTERM):
+                if not self.indeterminate:
+                    self.mark_indeterminate('fallback player for %s died by signal %d' % (asset, -code))
+                result = 'indeterminate'
+            else:
+                result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
                      'request_id': request, 'report': report}
         self.path = self.asset = self.request = None
@@ -205,11 +241,24 @@ class Manager:
     def _assets(self):
         return load_registry(self.registry_path, self.registry_owner, self.registry_boundary)
 
+    def mark_indeterminate(self, reason):
+        self.indeterminate = reason
+        if self.indeterminate_path is not None:
+            fd = os.open(self.indeterminate_path,
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, 0o640)
+            try:
+                view = memoryview(reason.encode())
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
     def status(self):
         return {'state': 'playing' if self.child and self.stopping_since is None
                 else 'stopping' if self.child else 'idle',
                 'path': self.path, 'asset': self.asset, 'request_id': self.request,
-                'gc520': 'indeterminate' if self.indeterminate else 'available',
+                'media': 'indeterminate-until-reboot' if self.indeterminate else 'available',
                 'indeterminate_reason': self.indeterminate, 'last': self.last,
                 'hardware_qualified': False}
 
@@ -218,15 +267,15 @@ class Manager:
             return self.seen_requests[request_id]
         if self.child is not None:
             raise Refused('another playback owns the output; stop it first')
+        if self.indeterminate:
+            raise Refused('media is indeterminate until reboot: ' + self.indeterminate)
         entry = self._assets().get(asset_id)
         if entry is None:
             raise Refused('unknown asset')
-        if entry.get('gc520') and not self.indeterminate:
+        if entry.get('gc520'):
             path, clip = 'gc520', entry['gc520']
-        elif entry.get('fallback'):
-            path, clip = 'fallback', entry['fallback']
         else:
-            raise Refused('GC520 is indeterminate and the asset has no fallback')
+            path, clip = 'fallback', entry['fallback']
         self.asset, self.request = asset_id, request_id
         self._launch(path, clip)
         self._save()
@@ -244,13 +293,6 @@ class Manager:
             self.child.send_signal(signal.SIGTERM)
         return {'stopping': True, 'path': self.path}
 
-    def clear_indeterminate(self, uid):
-        if uid != 0:
-            raise Refused('only root may clear an indeterminate GC520 state')
-        self.indeterminate = None
-        self._save()
-        return {'gc520': 'available'}
-
     def handle(self, request, uid):
         op = request.get('op')
         if op == 'status':
@@ -262,8 +304,6 @@ class Manager:
             return self.start(rid, asset)
         if op == 'stop':
             return self.stop()
-        if op == 'clear-indeterminate':
-            return self.clear_indeterminate(uid)
         raise Refused('unknown op')
 
     def _save(self):
@@ -323,11 +363,16 @@ def serve(manager, control=CONTROL):
             manager.drain()
             manager.poll()
         manager.stop()
-        deadline = time.monotonic() + STOP_GRACE
+        # Wait for the player to retire on its own (GC520 handles SIGTERM itself).
+        # If it is still alive at our deadline, systemd will kill what remains
+        # (KillMode=mixed) after we exit: record the quarantine first.
+        deadline = time.monotonic() + SHUTDOWN_WAIT
         while manager.child is not None and time.monotonic() < deadline:
             manager.drain()
             manager.poll()
             time.sleep(0.1)
+        if manager.child is not None:
+            manager.mark_indeterminate('%s player still running at manager shutdown' % manager.path)
     server.close()
     control.unlink(missing_ok=True)
 
@@ -356,7 +401,7 @@ def main(argv=None):
         return 0
     if argv[0] == 'start' and len(argv) == 2:
         request = {'op': 'start', 'request_id': 'cli-%d-%d' % (os.getpid(), time.time_ns()), 'asset_id': argv[1]}
-    elif argv[0] in ('stop', 'status', 'clear-indeterminate') and len(argv) == 1:
+    elif argv[0] in ('stop', 'status') and len(argv) == 1:
         request = {'op': argv[0]}
     else:
         print(__doc__, file=sys.stderr)

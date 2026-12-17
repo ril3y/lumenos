@@ -5,9 +5,11 @@
 The image now ships GC520 video **on by default with a Hantro fallback**:
 
 - `lumenos-gc520-session` (root; bound to `lumenos-compositor.service`) is the
-  trusted controller. After each compositor generation becomes READY, it checks the
-  status record against the live Weston (this boot, uid 1000, /proc start ticks,
-  exe), then durably writes `/run/lumenos/gc520/session` in the exact
+  trusted controller. After each compositor generation becomes READY, it re-checks
+  the user-written status record against kernel state: this boot, the /proc start
+  ticks, the Weston exe, real and effective uid 1000, membership of the
+  `lumenos-compositor.service` cgroup, and the compositor socket's owner. It then
+  durably writes `/run/lumenos/gc520/session` in the exact
   `gp_parse_session` format. Stopping the compositor removes the receipt.
 - Both enable markers are shipped: `/etc/lumenos/gc520/enable-player-prototype`
   and `/etc/lumenos/media/enable-player-prototype`, each root-owned 0644
@@ -15,10 +17,16 @@ The image now ships GC520 video **on by default with a Hantro fallback**:
 - `lumenos-media` (mirror user; `/run/lumenos-media/control`, SO_PEERCRED
   uid 1000/0) plays only assets in the root-owned registry
   `/etc/lumenos/media/assets.json`, which ships empty. It runs one playback at a
-  time and tries GC520 first. It falls back to `lumenos-media-play` only when the
-  player exits 2, or exits 1 with nothing presented. Exit 3 or an uncertain run
-  makes the state indeterminate: GC520 is refused until root clears it, with no
-  retry or replay, while the fallback stays available.
+  time and tries GC520 first. It falls back to `lumenos-media-play` only after
+  one of the player's two exact pre-GPU refusals (exit 2: authorization, input),
+  or after exit 1 with an explicit clean report (`uncertain:false`,
+  `cleanup_error:0`, `software_restored:true`, `presented:0`). Anything not
+  proven clean (exit 3, uncertain, a missing report, a cleanup error, a signal
+  death, an unknown exit, a forced fallback kill, or a player still alive at
+  manager shutdown) **quarantines all media until reboot**. The GC520 producer
+  and the fallback share the Hantro decoder, exporter, CMA/DMA-BUF and Weston
+  paths, so neither can be proven quiescent. The marker survives manager
+  restarts (RuntimeDirectoryPreserve), and there is no clear operation.
 - `lumenos-web` exposes `POST /api/media/{start,stop}` and `GET
   /api/media/status`. These need the exact page origin, `X-LumenOS-Request: 1`
   and JSON, and accept registered asset ids only. The UI control comes with a

@@ -38,6 +38,9 @@ DEBUGFS = '/usr/sbin/debugfs'
 # The runtime layer: paths this derivation may add, change or remove.
 ALLOWED = ('etc/', 'usr/local/', 'usr/share/lumenos/', 'opt/lumenos/ui', 'home/mirror/lumenos',
            'var/lib/lumenos-update')
+# With --gc520-dist only the component receipt may change: a reproducible rebuild
+# must give byte-identical binaries (anything else under the prefix is refused).
+GC520_RECEIPT = 'opt/lumenos/gc520/0.1.0/component.json'
 # Parent receipts reused unchanged (they describe layers this derivation does not touch).
 REUSED = ('image-gpu-packages.json', 'image-hardware-acceptance-packages.json', 'gc520-component.json',
           'image-gc520-packages.json', 'gc520-tests-0.1.0.tar.xz', 'mesa-component.json',
@@ -77,7 +80,7 @@ def capture(root):
     return rows
 
 
-def stage(root, out, ui_cache, kdist, kver):
+def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
     """Runs under fakeroot: re-apply the runtime layer onto the parent extraction."""
     root = Path(root)
     # Old in-tree UI copies are replaced by the release under /opt/lumenos/ui.
@@ -117,6 +120,12 @@ def stage(root, out, ui_cache, kdist, kver):
     cache = root / 'usr/local/sbin/__pycache__'
     if cache.is_dir() and not cache.is_symlink():
         shutil.rmtree(cache)
+    if gc520_dist:
+        # Re-install the component so its receipt binds the current packaging source.
+        shutil.rmtree(root / 'opt/lumenos/gc520/0.1.0')
+        run(sys.executable, '-I', REPO / 'image/prepare-gc520.py', '--root', root, '--dist', gc520_dist,
+            '--receipt', out / 'gc520-component.json')
+        shutil.copyfile(Path(gc520_dist) / 'gc520-tests-0.1.0.tar.xz', out / 'gc520-tests-0.1.0.tar.xz')
     # As image/build-image.sh: the kernel set's own helper and reboot module
     # replace the legacy overlay copies.
     for source, rel, mode in ((Path(kdist) / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
@@ -142,7 +151,7 @@ def stage(root, out, ui_cache, kdist, kver):
             link.symlink_to('/etc/systemd/system/' + unit)
 
 
-def debugfs_plan(old, new, stage_root):
+def debugfs_plan(old, new, stage_root, allowed=ALLOWED):
     def quote(value):
         if any(c in value for c in '\n\r\x00"\\'):
             raise ValueError('unsupported debugfs path ' + repr(value))
@@ -152,7 +161,7 @@ def debugfs_plan(old, new, stage_root):
                      key=lambda p: (-p.count('/'), p))
     changed = sorted(p for p in new if p not in old or old[p] != new[p])
     for path in removed + changed:
-        if not path.startswith(ALLOWED):
+        if not path.startswith(allowed):
             raise ValueError('change outside the runtime layer: ' + path)
     commands = [('rmdir ' if stat.S_ISDIR(old[p]['mode']) else 'rm ') + quote('/' + p) for p in removed]
     for p in sorted(changed, key=lambda p: (p.count('/'), p)):
@@ -192,6 +201,8 @@ def derive(args):
     pdist = Path(args.parent_dist)
     parent_components = json.loads((pdist / 'build-components.json').read_text())
     for name in REUSED:
+        if args.gc520_dist and name in ('gc520-component.json', 'gc520-tests-0.1.0.tar.xz'):
+            continue   # regenerated from --gc520-dist
         shutil.copy2(pdist / name, out / name)
     if args.parent_boot_sha256 and sha(out / 'mirror-boot.img') != args.parent_boot_sha256:
         raise ValueError('parent boot image differs from the given sha256')
@@ -205,11 +216,13 @@ def derive(args):
     (work / 'parent-tree.json').write_text(json.dumps(old, sort_keys=True) + '\n')
     print('2/6 re-apply runtime layer', flush=True)
     run('fakeroot', '-i', state, '-s', state, '--', sys.executable, '-I', __file__, '_stage', stage_root, out,
-        args.ui_cache or '', args.kernel_dist, parent_components['kernel_release'], log=work / 'stage.log')
+        args.ui_cache or '', args.kernel_dist, parent_components['kernel_release'], args.gc520_dist or '',
+        log=work / 'stage.log')
     new = json.loads(run('fakeroot', '-i', state, '--', sys.executable, '-I', __file__, '_capture', stage_root,
                          capture_output=True, text=True).stdout)
     (work / 'stage-tree.json').write_text(json.dumps(new, sort_keys=True) + '\n')
-    removed, changed, commands = debugfs_plan(old, new, stage_root)
+    allowed = ALLOWED + ((GC520_RECEIPT,) if args.gc520_dist else ())
+    removed, changed, commands = debugfs_plan(old, new, stage_root, allowed)
     (work / 'merge.commands').write_text('\n'.join(commands) + '\n')
     (work / 'merge-plan.json').write_text(json.dumps({'removed': removed, 'changed': changed}, indent=2) + '\n')
     print(f'3/6 merge {len(changed)} changed, {len(removed)} removed', flush=True)
@@ -304,13 +317,15 @@ def main():
         print(json.dumps(capture(sys.argv[2]), sort_keys=True))
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == '_stage':
-        stage(sys.argv[2], Path(sys.argv[3]), sys.argv[4] or None, sys.argv[5], sys.argv[6])
+        stage(sys.argv[2], Path(sys.argv[3]), sys.argv[4] or None, sys.argv[5], sys.argv[6], sys.argv[7] or None)
         return 0
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ('parent-rootfs', 'parent-rootfs-sha256', 'parent-dist', 'kernel-dist', 'work', 'tag'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--parent-boot-sha256')
     parser.add_argument('--ui-cache')
+    parser.add_argument('--gc520-dist', help='reproducible GC520 rebuild (gc520-runtime/build.py output); '
+                        'binaries must equal the parent, only the receipt may change')
     try:
         derive(parser.parse_args())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
