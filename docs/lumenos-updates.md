@@ -99,6 +99,23 @@ it can be split into chunks if it ever doesn't.
   `lumenos-update apply --now` installs immediately.
 - Host tests: `python3 -m unittest discover -s tests -p 'test_lumenos_update.py'`.
 
+### Failure handling
+
+- A release must contain `www/index.html`; anything else is refused before it
+  is activated.
+- Before switching `current`, the updater records `pending: {version,
+  previous}` in its state. Any failure during activation (exception, failed
+  restart, timeout, unhealthy) restores `previous`, and so does a crash or power
+  loss: the next run sees `pending` and undoes it first. The failed version is
+  added to `bad_versions` and never retried.
+- Activation and restoration both actively `restart` the web server and kiosk
+  (reset-failed first). The feeders restart only if they were running.
+  Restoration is health-checked too: if it also fails, the result is
+  `rollback-failed` (exit 3, unit failed) with both errors in `status`, never a
+  silent "rolled-back". A plain rollback exits 2.
+- `apply` and `rollback` hold an exclusive lock (`/var/lib/lumenos-update/lock`),
+  so the timer and an operator cannot interleave staging, pruning or switching.
+
 ### Image integration (done, branch image-integration-claude)
 
 - `prepare-ui-release.py` installs the pinned release (lock schema 2) into

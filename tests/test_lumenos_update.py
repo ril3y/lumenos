@@ -75,6 +75,10 @@ class UpdaterTests(unittest.TestCase):
         self.platform = {'ui_api': [1]}
         self.blobs = {}
         self.healthy = True
+        self.calls = []
+        # Never touch the host's systemd.
+        self.m.systemctl = lambda *args: (self.calls.append(args),
+                                          subprocess.CompletedProcess(args, 0, '', ''))[1]
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -127,10 +131,9 @@ class UpdaterTests(unittest.TestCase):
         self.publish('1.0.0')
         self.apply()
         self.publish('1.1.0')
-        self.healthy = False
+        self.probe = lambda c, v: (v != '1.1.0', 'probe')   # only the candidate is unhealthy
         self.assertEqual(self.apply(), 'rolled-back')
         self.assertEqual(self.current(), '1.0.0')
-        self.healthy = True
         self.assertEqual(self.apply(), 'known-bad')
         self.assertEqual(self.current(), '1.0.0')
 
@@ -141,6 +144,84 @@ class UpdaterTests(unittest.TestCase):
         self.apply()
         self.assertEqual(self.m.rollback('ui', probe=self.probe), '1.0.0')
         self.assertEqual(self.current(), '1.0.0')
+
+    def test_release_without_required_entry_is_refused_before_activation(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0', files={'www/other.html': b'x', 'lib/feed.py': b'#'})
+        with self.assertRaisesRegex(self.m.UpdateError, 'required files: www/index.html'):
+            self.apply()
+        self.assertEqual(self.current(), '1.0.0')
+        self.assertNotIn('pending', self.m.load_state()['components']['ui'])
+        self.assertFalse((self.tmp / 'opt/ui/1.1.0').exists())
+
+    def test_exception_during_activation_restores_previous_and_marks_bad(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def broken(component, version):
+            if version == '1.1.0':
+                raise FileNotFoundError('www/index.html')
+            return True, 'ok'
+        self.probe = broken
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertEqual(self.current(), '1.0.0')
+        self.assertEqual(self.apply(), 'known-bad', 'must not be reported up-to-date')
+        self.assertIn('FileNotFoundError', self.m.load_state()['components']['ui']['last_error'])
+
+    def test_interrupted_activation_is_undone_on_the_next_run(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def dies(component, version):
+            raise KeyboardInterrupt   # stands in for a kill/power loss mid-activation
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.current(), '1.1.0')
+        self.assertEqual(self.m.load_state()['components']['ui']['pending']['previous'], '1.0.0')
+        self.probe = lambda c, v: (True, 'ok')
+        self.assertEqual(self.apply(), 'known-bad')
+        self.assertEqual(self.current(), '1.0.0')
+        self.assertNotIn('pending', self.m.load_state()['components']['ui'])
+
+    def test_rollback_actively_restarts_required_units(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.healthy = False
+        self.calls.clear()
+        self.probe = lambda c, v: (v == '1.0.0', 'probe')
+        self.assertEqual(self.apply(), 'rolled-back')
+        restarts = [c for c in self.calls if c[0] == 'restart']
+        self.assertEqual(len(restarts), 2, 'candidate and restored version are both started')
+        self.assertEqual(restarts[-1][1:], ('lumenos-web.service', 'lumenos-kiosk.service'))
+        self.assertNotIn('try-restart', [c[0] for c in restarts])
+
+    def test_failed_rollback_is_reported_not_hidden(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.healthy = False
+        self.assertEqual(self.apply(), 'rollback-failed')
+        error = self.m.load_state()['components']['ui']['last_error']
+        self.assertIn('restoring 1.0.0 also failed', error)
+        self.assertEqual(self.current(), '1.0.0', 'still points at the last good version')
+
+    def test_failed_restart_is_a_failed_health_check(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.m.systemctl = lambda *a: subprocess.CompletedProcess(a, 1 if a[0] == 'restart' else 0, '', 'boom')
+        self.assertEqual(self.apply(), 'rollback-failed')
+
+    def test_only_one_updater_runs_at_a_time(self):
+        with self.m.exclusive(self.tmp / 'lock'):
+            with self.assertRaisesRegex(self.m.UpdateError, 'another lumenos-update'):
+                with self.m.exclusive(self.tmp / 'lock'):
+                    pass
+        with self.m.exclusive(self.tmp / 'lock'):
+            pass
 
     def test_refuses_downgrade_and_replay(self):
         self.publish('2.0.0')

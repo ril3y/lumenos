@@ -13,6 +13,8 @@ Whole-image (kernel/driver) updates are a separate A/B mechanism.
 Commands: status | check | apply [--now] | rollback
 """
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -55,6 +57,8 @@ COMPONENTS = {
         'must_be_active': ('lumenos-web.service', 'lumenos-kiosk.service'),
         'health_url': 'http://127.0.0.1:8080/ui/lumenos-ui/index.html',
         'health_file': 'www/index.html',
+        # A release must contain these before it may be activated.
+        'required': ('www/index.html',),
     },
 }
 
@@ -241,6 +245,9 @@ def stage_release(component, channel, fetcher=fetch):
                 seen.add(member.name)
         if seen != set(expected):
             raise UpdateError('archive is missing files listed in the manifest')
+        missing = [name for name in COMPONENTS[component].get('required', ()) if name not in seen]
+        if missing:
+            raise UpdateError('release lacks required files: ' + ', '.join(missing))
         (staging / 'manifest.json').write_bytes(manifest_bytes)
         final = base / channel['version']
         if final.exists():
@@ -273,7 +280,13 @@ def systemctl(*args):
 
 def restart_and_check(component, version, settle=20, probe=None):
     spec = COMPONENTS[component]
-    systemctl('try-restart', *spec['restart'])
+    # Actively (re)start the units that must run, even if a failed candidate left
+    # them failed/inactive; feeders restart only if they were running.
+    systemctl('reset-failed', *spec['restart'])
+    systemctl('try-restart', *[u for u in spec['restart'] if u not in spec['must_be_active']])
+    result = systemctl('restart', *spec['must_be_active'])
+    if result.returncode != 0:
+        return False, 'restart failed: ' + (result.stderr or '').strip()[:200]
     if probe is not None:
         return probe(component, version)
     want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
@@ -322,6 +335,9 @@ def in_window(conf, now=None):
 
 
 def apply(component, conf, platform, now=False, fetcher=fetch, signers=SIGNERS, probe=None):
+    recovered = recover_pending(component, probe)
+    if recovered == 'rollback-failed':
+        return recovered
     state = load_state()
     record = state['components'].setdefault(component, {})
     record['last_check'] = int(time.time())
@@ -348,23 +364,63 @@ def apply(component, conf, platform, now=False, fetcher=fetch, signers=SIGNERS, 
         log('deferred', component=component, version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
     stage_release(component, channel, fetcher)
-    switch_current(component, available)
-    ok, reason = restart_and_check(component, available, probe=probe)
+    # Durable intent BEFORE the switch: if this process dies before the health
+    # verdict, the next run restores `previous` (recover_pending).
+    record['pending'] = {'version': available, 'previous': current}
+    save_state(state)
+    ok, reason = activate(component, available, probe)
     if ok:
+        record.pop('pending', None)
         record.update({'version': available, 'previous': current, 'last_error': None,
                        'installed_at': int(time.time())})
         prune(component, {available, current} - {None})
         save_state(state)
         log('installed', component=component, version=available, previous=current)
         return 'installed'
-    record.setdefault('bad_versions', []).append(available)
-    record['last_error'] = 'health check failed for %s: %s' % (available, reason)
-    if current:
-        switch_current(component, current)
-        restart_and_check(component, current, probe=probe)
+    return restore(component, state, record, available, current, reason, probe)
+
+
+def activate(component, version, probe=None):
+    """Switch to `version` and check it. Any failure is a verdict, never an escape."""
+    try:
+        switch_current(component, version)
+        return restart_and_check(component, version, probe=probe)
+    except Exception as exc:   # noqa: BLE001 - every failure must lead to restoration
+        return False, '%s: %s' % (type(exc).__name__, exc)
+
+
+def restore(component, state, record, failed, previous, reason, probe=None):
+    """Mark `failed` bad and put `previous` back; report whether that worked."""
+    if failed not in record.setdefault('bad_versions', []):
+        record['bad_versions'].append(failed)
+    record['last_error'] = 'activation of %s failed: %s' % (failed, reason)
+    if previous and (component_dir(component) / previous).is_dir():
+        ok, why = activate(component, previous, probe)
+    else:
+        ok, why = False, 'no previous version to restore'
+        link = component_dir(component) / 'current'
+        if link.is_symlink() and os.readlink(link) == failed:
+            link.unlink()
+    record.pop('pending', None)
+    if ok:
+        save_state(state)
+        log('rolled-back', component=component, version=failed, reason=reason, restored=previous)
+        return 'rolled-back'
+    record['last_error'] += '; restoring %s also failed: %s' % (previous, why)
     save_state(state)
-    log('rolled-back', component=component, version=available, reason=reason, restored=current)
-    return 'rolled-back'
+    log('rollback-failed', component=component, version=failed, reason=reason, restored=previous, error=why)
+    return 'rollback-failed'
+
+
+def recover_pending(component, probe=None):
+    """An earlier activation never reached a verdict (crash/power loss): undo it."""
+    state = load_state()
+    record = state['components'].get(component, {})
+    pending = record.get('pending')
+    if not pending:
+        return None
+    return restore(component, state, record, pending['version'], pending.get('previous'),
+                   'interrupted before its health check', probe)
 
 
 def rollback(component, probe=None):
@@ -374,12 +430,32 @@ def rollback(component, probe=None):
     if not previous or not (component_dir(component) / previous).is_dir():
         raise UpdateError('no previous version is installed')
     current = installed_version(component)
-    switch_current(component, previous)
-    restart_and_check(component, previous, probe=probe)
+    ok, why = activate(component, previous, probe)
+    if not ok:
+        # Put back what was running; the operator asked for a change, not an outage.
+        back, _ = activate(component, current, probe) if current else (False, '')
+        raise UpdateError('rollback to %s failed: %s%s' % (previous, why, '' if back else
+                          '; and %s could not be restored' % current))
     record.update({'version': previous, 'previous': current})
     save_state(state)
     log('rolled-back', component=component, version=previous, by='operator')
     return previous
+
+
+@contextlib.contextmanager
+def exclusive(path=None):
+    """One updater at a time (timer vs. operator): staging/prune/switch are not reentrant."""
+    path = path or STATE_DIR / 'lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UpdateError('another lumenos-update is running') from None
+        yield
+    finally:
+        os.close(fd)
 
 
 def main(argv=None):
@@ -400,10 +476,12 @@ def main(argv=None):
             print(json.dumps({'installed': installed_version(args.component),
                               'available': channel['version']}, sort_keys=True))
         elif args.command == 'apply':
-            result = apply(args.component, conf, platform, now=args.now)
-            return 0 if result != 'rolled-back' else 2
+            with exclusive():
+                result = apply(args.component, conf, platform, now=args.now)
+            return {'rolled-back': 2, 'rollback-failed': 3}.get(result, 0)
         else:
-            rollback(args.component)
+            with exclusive():
+                rollback(args.component)
     except (UpdateError, OSError, subprocess.SubprocessError) as exc:
         log('error', component=args.component, error=str(exc))
         return 1
