@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'rootfs/overlay/usr/local/sbin/mirror-firstboot'
 
@@ -80,22 +81,81 @@ class Composition(unittest.TestCase):
         self.assertEqual(before,{p:p.read_bytes() for p in before})
         self.assertTrue((self.root/'optional/amp').read_text().startswith('done: host-composed'))
 
-    def test_every_missing_or_changed_role_refuses_without_extraction_or_keygen_A(self):
+    def test_critical_wifi_refuses_but_optional_damage_is_isolated(self):
         for name in self.m.PRODUCT_FILES:
             with self.subTest(name=name):
                 path=self.root/'firmware'/name;data=path.read_bytes()
                 path.write_bytes(b'x'+data[1:])
-                with self.assertRaisesRegex(RuntimeError,'preserving files'):
-                    self.m.install_wifi_firmware()
+                if name in self.m.CRITICAL_WIFI_FILES:
+                    with self.assertRaises(RuntimeError): self.m.install_wifi_firmware()
+                else:
+                    self.m.install_wifi_firmware(); self.m.ensure_ssh_host_keys()
+                    component='bluetooth' if name.endswith('.hcd') else 'audio'
+                    with self.assertRaises(RuntimeError): self.m.verified_composition(component)
                 path.write_bytes(data)
                 path.rename(str(path)+'.held')
-                with self.assertRaises(RuntimeError):self.m.install_bt_firmware()
+                if name in self.m.CRITICAL_WIFI_FILES:
+                    with self.assertRaises(RuntimeError): self.m.install_wifi_firmware()
+                else:
+                    self.m.install_wifi_firmware()
+                    with self.assertRaises(RuntimeError): self.m.verified_composition(component)
                 Path(str(path)+'.held').rename(path)
-        self.assertEqual(self.calls,[])
+        self.assertFalse(any('-A' in call for call in self.calls))
+
+    def fresh_critical(self):
+        # Actual dispatcher/config/Wi-Fi/SSH/commit/wipe path; only system effects
+        # (mount, chpasswd, chown, sync, sshd) are faked. Disposable keys only.
+        boot=self.root/'boot';boot.mkdir()
+        self.m.BOOT_MNT=str(boot);self.m.DONE=str(self.root/'critical.done')
+        self.m.PROV_BOOTID=str(self.root/'provisioned-boot-id')
+        self.m.REBOOT_DONE=str(self.root/'reboot.done');self.m.boot_id=lambda:None
+        self.m.HOME_MIRROR=str(self.root/'home/mirror')
+        (self.root/'etc/hosts').write_text('127.0.0.1 localhost\n127.0.1.1 mirror\n')
+        config=boot/self.m.CONFIG
+        config.write_text('HOSTNAME=synthetic-mirror\nPASSWORD=synthetic-password\nWIFI_SSID=synthetic-network\nWIFI_PASSWORD=synthetic-passphrase\n#END\n')
+        saved_run=self.m.run
+        def effects(*args,**kwargs):
+            if args[0] in ('mount','umount','chown'):
+                self.calls.append(args);return ''
+            return saved_run(*args,**kwargs)
+        self.m.run=effects
+        original=subprocess.run
+        def process(args,*a,**kw):
+            if list(args)[0] in ('sync','chpasswd'):
+                self.calls.append((list(args)[0],));return subprocess.CompletedProcess(args,0,'','')
+            return original(args,*a,**kw)
+        with patch.object(self.m.subprocess,'run',process):
+            self.assertEqual(self.m.critical_dispatch(),0)
+        self.assertTrue(Path(self.m.DONE).exists())
+        self.assertFalse(config.exists())
+        wifi=self.root/'etc/NetworkManager/system-connections/mirror-wifi.nmconnection'
+        self.assertIn('synthetic-network',wifi.read_text())
+        self.assertIn('PasswordAuthentication yes',(self.root/'etc/ssh/sshd_config.d/20-mirror-firstboot.conf').read_text())
+        self.assertIn(('sshd','-t'),self.calls)
+        self.assertFalse(any('-A' in call for call in self.calls))
+
+    def test_fresh_composed_network_and_ssh_complete_with_corrupt_optional_blobs(self):
+        for name in self.m.OPTIONAL_FILES['audio']+self.m.OPTIONAL_FILES['bluetooth']:
+            (self.root/'firmware'/name).write_bytes(b'corrupt optional payload')
+        self.record['provenance']['audio_profile_sha256']='bad optional provenance'
+        self.write()
+        self.fresh_critical()
+        with self.assertRaises(RuntimeError):self.m.verified_composition('audio')
+        with self.assertRaises(RuntimeError):self.m.verified_composition('bluetooth')
+
+    def test_unavailable_optional_components_do_not_prevent_fresh_network(self):
+        self.record.update(schema=2,optional_components={'audio':{'state':'unavailable'},'bluetooth':{'state':'unavailable'}})
+        for name in self.m.OPTIONAL_FILES['audio']+self.m.OPTIONAL_FILES['bluetooth']:
+            (self.root/'firmware'/name).unlink();self.record['firmware'].pop(name)
+        self.record['provenance']={'wireless_discovery_sha256':'d'*64}
+        self.write();self.fresh_critical()
+        self.m.optional_bt();self.m.optional_amp()
+        self.assertTrue((self.root/'optional/bt').read_text().startswith('degraded'))
+        self.assertTrue((self.root/'optional/amp').read_text().startswith('degraded'))
 
     def test_marker_and_identity_mutations_are_terminal(self):
         original=copy.deepcopy(self.record)
-        for mutate in [lambda r:r.update(schema=2),lambda r:r.update(assembly_policy='developer-silent'),
+        for mutate in [lambda r:r.update(schema=3),lambda r:r.update(assembly_policy='developer-silent'),
                        lambda r:r.update(assembly_id='../bad'),lambda r:r['firmware'].pop(self.m.PRODUCT_FILES[0]),
                        lambda r:r['ssh_host'].update(fingerprint='SHA256:'+'A'*43),
                        lambda r:r['ssh_host'].update(public_key='ssh-ed25519 !!!!'),

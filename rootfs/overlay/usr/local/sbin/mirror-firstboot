@@ -173,6 +173,22 @@ PRODUCT_FILES = (
     "brcm/BCM4345C0.hcd", "tas5805m_dsp_tweeters.bin", "tas5805m_dsp_woofers.bin",
 )
 
+CRITICAL_WIFI_FILES = PRODUCT_FILES[:4]
+OPTIONAL_FILES = {"bluetooth": PRODUCT_FILES[4:5], "audio": PRODUCT_FILES[5:]}
+
+
+def component_available(record, component):
+    """Status is data from the verified host receipt, never a playback claim."""
+    if record.get("schema") == 1:
+        return True  # legacy product receipt declares both optional components
+    status = record.get("optional_components", {}).get(component, {})
+    expected = "verified-per-unit" if component == "audio" else "extracted"
+    if status.get("state") == expected:
+        return True
+    if status.get("state") == "unavailable":
+        return False
+    raise RuntimeError("optional component status is invalid")
+
 
 def _composition_read(path, maximum, mode):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -203,12 +219,15 @@ def _composition_object(pairs):
     return result
 
 
-def verified_composition():
+def verified_composition(component="critical"):
     """Absent => legacy image. Present but invalid => STOP, never re-extract.
 
-    Call on every critical boot and immediately before any legacy firmware/key
-    path. The seven fixed files and composed SSH identity must still match.
+    Critical calls verify Wi-Fi and SSH only. Optional DSP/Bluetooth payloads,
+    provenance and availability are checked inside their isolated optional step.
+    Corrupt optional blobs must never prevent fresh network/SSH provisioning.
     """
+    if component not in ("critical", "audio", "bluetooth"):
+        raise RuntimeError("unknown composition component")
     try:
         os.lstat(COMPOSITION)
     except FileNotFoundError:
@@ -217,7 +236,7 @@ def verified_composition():
         record = json.loads(_composition_read(COMPOSITION, 65536, 0o644),
                             object_pairs_hook=_composition_object)
         sha = lambda x: isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x) is not None
-        if (not isinstance(record, dict) or record.get("schema") != 1
+        if (not isinstance(record, dict) or type(record.get("schema")) is not int or record.get("schema") not in (1, 2)
                 or record.get("kind") != "lemonshatter-public-composition"
                 or record.get("assembly_policy") != "product-required"
                 or not re.fullmatch(r"[0-9a-f]{32}", record.get("assembly_id", ""))
@@ -228,14 +247,12 @@ def verified_composition():
                 or not sha(source["sha256"])):
             raise ValueError("invalid source receipt")
         provenance = record["provenance"]
-        if (not isinstance(provenance, dict) or set(provenance) != {"audio_profile_sha256", "audio_toolset_sha256",
-                "audio_discovery_sha256", "wireless_discovery_sha256"}
-                or not all(sha(v) for v in provenance.values())
+        if (not isinstance(provenance, dict) or not sha(provenance.get("wireless_discovery_sha256"))
                 or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", record.get("ssh_client_publicfp", ""))):
             raise ValueError("incomplete composition provenance/client identity")
         files = record["firmware"]
-        if not isinstance(files, dict) or set(files) != set(PRODUCT_FILES):
-            raise ValueError("incomplete product firmware")
+        if not isinstance(files, dict) or not set(CRITICAL_WIFI_FILES) <= files.keys():
+            raise ValueError("incomplete critical Wi-Fi firmware")
         def check_file(path, receipt, maximum, mode):
             if (type(receipt["bytes"]) is not int or not 0 < receipt["bytes"] <= maximum
                     or not sha(receipt["sha256"])):
@@ -244,7 +261,7 @@ def verified_composition():
             if len(data) != receipt["bytes"] or hashlib.sha256(data).hexdigest() != receipt["sha256"]:
                 raise ValueError("composed file digest differs")
             return data
-        for name in PRODUCT_FILES:
+        for name in CRITICAL_WIFI_FILES:
             check_file(os.path.join(FIRMWARE_DIR, name), files[name], 16 * 1024**2, 0o644)
         host = record["ssh_host"]
         if host["algorithm"] != "ssh-ed25519":
@@ -275,6 +292,16 @@ def verified_composition():
         derived = run("ssh-keygen", "-y", "-P", "", "-f", os.path.join(ETC, "ssh/ssh_host_ed25519_key"))
         if len(derived.split()) not in (2, 3) or " ".join(derived.split()[:2]) != public:
             raise ValueError("host private/public identity differs")
+        if component != "critical" and component_available(record, component):
+            if component == "audio" and not all(sha(provenance.get(k)) for k in
+                    ("audio_profile_sha256", "audio_toolset_sha256", "audio_discovery_sha256")):
+                raise ValueError("incomplete optional audio provenance")
+            for name in OPTIONAL_FILES[component]:
+                receipt = files[name]
+                data = check_file(os.path.join(FIRMWARE_DIR, name), receipt,
+                                  65536 if component == "audio" else 4 * 1024**2, 0o644)
+                if component == "audio" and (len(data) < 2 or len(data) % 2):
+                    raise ValueError("optional audio payload has invalid driver length")
         return record
     except Exception as error:
         # Never log raw receipt/firmware/key bytes or arbitrary parser exception.
@@ -358,7 +385,7 @@ def install_wifi_firmware():
     each required file is present and of a plausible non-empty size before returning, so
     an empty/truncated blob cannot let critical provisioning commit DONE."""
     if verified_composition() is not None:
-        log("host-composed Wi-Fi/BT/DSP files verified; preserving all seven")
+        log("host-composed critical Wi-Fi and SSH identity verified; optional hardware is checked separately")
         return
     def work(mnt):
         _extract_set(mnt, WIFI_FILES)
@@ -376,7 +403,10 @@ def install_wifi_firmware():
 
 def install_bt_firmware():
     """OPTIONAL: Bluetooth .hcd."""
-    if verified_composition() is not None:
+    composed = verified_composition("bluetooth")
+    if composed is not None:
+        if not component_available(composed, "bluetooth"):
+            raise RuntimeError("Bluetooth unavailable in this capture; network/SSH are unaffected")
         log("host-composed Bluetooth verified; preserving it")
         return
     _with_vendor_mount(lambda mnt: _extract_set(mnt, BT_FILES))
@@ -684,8 +714,11 @@ def _opt_record(step, ok, detail=""):
 
 
 def optional_bt():
-    if verified_composition() is not None:
-        _opt_record("bt", True, "host-composed bytes verified")
+    composed = verified_composition("bluetooth")
+    if composed is not None:
+        available = component_available(composed, "bluetooth")
+        _opt_record("bt", available, "host-composed bytes verified" if available else
+                    "Bluetooth unavailable for this capture; network/SSH remain available")
         return
     if _opt_done("bt"):
         return
@@ -705,8 +738,11 @@ def optional_amp():
     (public identity fields are copyable) and cannot publish a two-file pair atomically,
     so it is deliberately absent here. This records a neutral DEFERRED status — it does
     NOT assert audio is disabled/muted (no playback gating is enforced from here)."""
-    if verified_composition() is not None:
-        _opt_record("amp", True, "host-composed bytes verified; playback unqualified")
+    composed = verified_composition("audio")
+    if composed is not None:
+        available = component_available(composed, "audio")
+        _opt_record("amp", available, "host-composed bytes verified; playback unqualified" if available else
+                    "Audio unavailable for this vendor build; network/SSH remain available")
         return
     mark(_opt_state("amp"),
          "deferred: amp provisioned at host image-composition time; "
