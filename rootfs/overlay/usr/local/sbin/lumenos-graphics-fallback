@@ -1,0 +1,82 @@
+#!/usr/bin/python3
+"""Fall back to stock graphics when the compositor fails on a candidate Mesa profile.
+
+Run by systemd as lumenos-compositor.service's OnFailure= unit (root). If the
+configured profile is a candidate (not stock) and no fallback is recorded for it
+yet, record one in /var/lib/lumenos-graphics/fallback.json and restart the
+compositor and kiosk; lumenos-graphics-profile then selects stock. The record
+survives reboots, so a bad driver costs one failed start, not one per boot. It
+names the exact profile id, so a newer Mesa (a different id) gets a fresh try.
+If stock itself fails, nothing is retried (no loop). Networking and SSH are never
+involved. A driver that starts but renders wrongly is NOT detected here: that is
+on-glass qualification.
+
+Commands: run | status | clear   (clear = try the configured candidate again)
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+CONFIG = Path('/etc/lumenos/graphics-profile')
+MARKER = Path('/var/lib/lumenos-graphics/fallback.json')
+STATUS = Path('/run/lumenos-compositor/status.json')
+UNITS = ('lumenos-compositor.service', 'lumenos-kiosk.service')
+
+
+def systemctl(*args):
+    return subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=30)
+
+
+def last_error(status=STATUS):
+    try:
+        record = json.loads(status.read_text())
+        return str(record.get('error', ''))[:500], record.get('graphics_profile')
+    except (OSError, ValueError, AttributeError):
+        return '', None
+
+
+def run(config=CONFIG, marker=MARKER, status=STATUS, control=systemctl, clock=time.time):
+    selected = config.read_text().strip()
+    if selected == 'stock':
+        return 'stock-configured'          # nothing safer to fall back to
+    if marker.exists() or marker.is_symlink():
+        try:
+            if json.loads(marker.read_text()).get('from') == selected:
+                return 'already-fallen-back'   # stock also failed: do not loop
+        except (OSError, ValueError, AttributeError):
+            return 'already-fallen-back'
+    error, failed_profile = last_error(status)
+    if failed_profile not in (None, selected):
+        return 'failure-was-not-the-candidate'
+    marker.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    tmp = marker.with_suffix('.tmp')
+    tmp.write_text(json.dumps({'schema': 1, 'from': selected, 'to': 'stock', 'at': int(clock()),
+                               'reason': error or 'compositor failed'}, sort_keys=True) + '\n')
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, marker)
+    control('reset-failed', UNITS[0])
+    control('start', '--no-block', *UNITS)
+    return 'fell-back'
+
+
+def main(argv=None):
+    command = (argv or sys.argv[1:] or ['status'])[0]
+    if command == 'run':
+        result = run()
+    elif command == 'clear':
+        MARKER.unlink(missing_ok=True)
+        result = 'cleared; the configured profile is used from the next compositor start'
+    elif command == 'status':
+        result = MARKER.read_text().strip() if MARKER.exists() else 'no fallback recorded'
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    print(json.dumps({'graphics_fallback': result}))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

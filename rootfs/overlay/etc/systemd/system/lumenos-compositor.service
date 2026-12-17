@@ -3,6 +3,8 @@ Description=LumenOS Weston kiosk with verified etnaviv renderer
 After=systemd-user-sessions.service
 Conflicts=getty@tty2.service
 # No dependency on or ordering before networking, SSH or critical firstboot.
+# A failure on a candidate Mesa profile switches this unit to stock graphics.
+OnFailure=lumenos-graphics-fallback.service
 
 [Service]
 Type=notify

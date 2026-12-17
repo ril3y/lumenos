@@ -50,6 +50,7 @@ RUNTIME_FILES = (
     "etc/tmpfiles.d/lumenos-sensors.conf",
     "etc/systemd/system/lumenos-ui.service", "usr/local/sbin/lumenos-ui-launch",
     "etc/lumenos/graphics-profile", "usr/local/sbin/lumenos-graphics-profile",
+    "usr/local/sbin/lumenos-graphics-fallback", "etc/systemd/system/lumenos-graphics-fallback.service",
     "opt/lumenos/dim/lumenos-dim.py", "opt/lumenos/dim/lumenos-presence-cam.py",
     "etc/lumenos/dim.conf", "etc/systemd/system/lumenos-dim.service",
     "etc/systemd/system/lumenos-presence-cam.service",
@@ -265,8 +266,17 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                 'lib/libEGL_mesa.so.0.0.0','lib/libgbm.so.1.0.0',
                 'lib/libgallium-26.3.1.so','lib/gbm/dri_gbm.so'} <= set(mesa.get('files',{})):
             raise ValueError('Mesa receipt lacks the four required DSOs/prefix')
-        if image_path(root,'etc/lumenos/graphics-profile').read_text().strip()!='stock':
-            raise ValueError('unqualified relocated Mesa must not be the generic default')
+        default=image_path(root,'etc/lumenos/graphics-profile').read_text().strip()
+        if default not in ('stock',mesa['id']):
+            raise ValueError('graphics default must be stock or the installed Mesa candidate')
+        if default!='stock':
+            # A candidate default is allowed only with the automatic stock fallback wired in.
+            unit=image_path(root,'etc/systemd/system/lumenos-compositor.service').read_text()
+            if 'OnFailure=lumenos-graphics-fallback.service' not in unit.splitlines():
+                raise ValueError('candidate Mesa default requires the compositor OnFailure stock fallback')
+            fallback=image_path(root,'etc/systemd/system/lumenos-graphics-fallback.service').read_text()
+            if 'ExecStart=/usr/local/sbin/lumenos-graphics-fallback run' not in fallback.splitlines():
+                raise ValueError('graphics fallback unit does not run the fallback')
         if json.loads(image_path(root,prefix+'component.json').read_text())!=mesa:
             raise ValueError('Mesa image and build receipts disagree')
         for name,record in mesa['files'].items():

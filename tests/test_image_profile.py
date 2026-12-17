@@ -124,6 +124,16 @@ class ImageProfile(unittest.TestCase):
         for name in ('mesa.json',prefix+'component.json'):
             self.put(name,json.dumps(state).encode())
         self.assertEqual(self.inspect(mesa_component=self.root/'mesa.json')['mesa']['id'],state['id'])
+        # A Mesa default is accepted only with the automatic stock fallback wired in.
+        self.put('etc/lumenos/graphics-profile',b'mesa-26.3.1-nv12-r1\n')
+        self.put('etc/systemd/system/lumenos-compositor.service',b'[Unit]\nDescription=x\n')
+        self.put('etc/systemd/system/lumenos-graphics-fallback.service',b'[Service]\nExecStart=/usr/local/sbin/lumenos-graphics-fallback run\n')
+        with self.assertRaisesRegex(ValueError,'OnFailure'):self.inspect(mesa_component=self.root/'mesa.json')
+        self.put('etc/systemd/system/lumenos-compositor.service',b'[Unit]\nOnFailure=lumenos-graphics-fallback.service\n')
+        self.assertEqual(self.inspect(mesa_component=self.root/'mesa.json')['mesa']['id'],state['id'])
+        self.put('etc/lumenos/graphics-profile',b'llvmpipe\n')
+        with self.assertRaisesRegex(ValueError,'graphics default'):self.inspect(mesa_component=self.root/'mesa.json')
+        self.put('etc/lumenos/graphics-profile',b'stock\n')
         spec=importlib.util.spec_from_file_location('profile_dependency_fixture',REPO/'image/audit-mesa-dependencies.py')
         policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
         report={'schema':1,'status':'static-dependency-version-pass','target_ELF_executed':False,

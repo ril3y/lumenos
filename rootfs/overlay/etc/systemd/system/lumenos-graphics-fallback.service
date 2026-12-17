@@ -1,0 +1,11 @@
+[Unit]
+Description=LumenOS: fall back to stock graphics after a candidate-Mesa compositor failure
+# Started only as lumenos-compositor.service's OnFailure= handler.
+After=lumenos-compositor.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumenos-graphics-fallback run
+StateDirectory=lumenos-graphics
+StateDirectoryMode=0755
+TimeoutStartSec=60

@@ -10,6 +10,24 @@ ID='mesa-26.3.1-nv12-r1'
 PREFIX=Path('/opt/lumenos/mesa/26.3.1-nv12-r1')
 MAPPINGS=('lib/libEGL_mesa.so.0.0.0','lib/libgbm.so.1.0.0',
           'lib/libgallium-26.3.1.so','lib/gbm/dri_gbm.so')
+# Written by lumenos-graphics-fallback after the compositor failed with a
+# candidate profile. It can only ever select stock (the safe direction).
+FALLBACK=Path('/var/lib/lumenos-graphics/fallback.json')
+STOCK={'id':'stock','environment':{},'mappings':{},'scope':'compositor only; playback unqualified'}
+
+
+def fallen_back(selected,marker=FALLBACK):
+    """True when a regular-file fallback record names this exact candidate profile."""
+    try:
+        info=marker.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return True   # anything odd at the marker path: fail safe to stock
+    try:
+        return json.loads(marker.read_text()).get('from')==selected
+    except (OSError,ValueError,AttributeError):
+        return True
 
 
 def trusted(path,owner=0,boundary=Path('/')):
@@ -23,11 +41,12 @@ def trusted(path,owner=0,boundary=Path('/')):
         path=path.parent
 
 
-def profile(config=Path('/etc/lumenos/graphics-profile'),prefix=PREFIX,owner=0,boundary=Path('/')):
+def profile(config=Path('/etc/lumenos/graphics-profile'),prefix=PREFIX,owner=0,boundary=Path('/'),marker=FALLBACK):
     trusted(config,owner,boundary)
     selected=config.read_text().strip()
-    if selected=='stock': return {'id':'stock','environment':{},'mappings':{},'scope':'compositor only; playback unqualified'}
+    if selected=='stock': return dict(STOCK)
     if selected!=ID: raise ValueError('unknown explicit graphics profile')
+    if fallen_back(selected,marker): return {**STOCK,'fallback_from':selected}
     receipt=prefix/'component.json';trusted(receipt,owner,boundary)
     record=json.loads(receipt.read_text())
     if record.get('id')!=ID or record.get('prefix')!=str(PREFIX) or record.get('archive_sha256')!='71de3e04dac44500128e1d004bad4f394394c05b18548c71cd9fe9ca5d0ae8ee':

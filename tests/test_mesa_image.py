@@ -26,6 +26,7 @@ PREP=load('mesa_prepare','image/prepare-mesa.py')
 PROFILE=load('graphics_profile','rootfs/overlay/usr/local/sbin/lumenos-graphics-profile')
 GATE=load('graphics_gate','rootfs/overlay/usr/local/sbin/mirror-compositor')
 UI=load('graphics_ui','rootfs/overlay/usr/local/sbin/lumenos-ui-launch')
+FALLBACK=load('graphics_fallback','rootfs/overlay/usr/local/sbin/lumenos-graphics-fallback')
 
 
 def fixture(extra=None):
@@ -151,6 +152,48 @@ class MesaImage(unittest.TestCase):
         self.assertEqual(result['environment']['LD_LIBRARY_PATH'],str(prefix/'lib'))
         (prefix/PREP.LIBRARIES[0]).write_bytes(b'tamper')
         with self.assertRaisesRegex(ValueError,'changed'):PROFILE.profile(config,prefix,os.geteuid(),self.root)
+
+    def test_fallback_record_selects_stock_only_for_the_named_candidate(self):
+        prefix,config=self.install()
+        marker=self.root/'fallback.json'
+        self.assertEqual(PROFILE.profile(config,prefix,os.geteuid(),self.root,marker)['id'],PROFILE.ID)
+        marker.write_text(json.dumps({'from':PROFILE.ID}))
+        result=PROFILE.profile(config,prefix,os.geteuid(),self.root,marker)
+        self.assertEqual((result['id'],result['environment'],result['fallback_from']),('stock',{},PROFILE.ID))
+        marker.write_text(json.dumps({'from':'mesa-27.0.0-other'}))
+        self.assertEqual(PROFILE.profile(config,prefix,os.geteuid(),self.root,marker)['id'],PROFILE.ID)
+        marker.unlink();marker.mkdir()
+        self.assertEqual(PROFILE.profile(config,prefix,os.geteuid(),self.root,marker)['id'],'stock')
+
+    def test_fallback_runs_once_per_candidate_and_never_loops(self):
+        config=self.root/'graphics-profile';marker=self.root/'state/fallback.json';status=self.root/'status.json'
+        calls=[];control=lambda *a:calls.append(a)
+        config.write_text('stock\n')
+        self.assertEqual(FALLBACK.run(config,marker,status,control),'stock-configured')
+        self.assertEqual(calls,[]);self.assertFalse(marker.exists())
+        config.write_text(PROFILE.ID+'\n')
+        status.write_text(json.dumps({'graphics_profile':PROFILE.ID,'error':'renderer/session readiness timed out'}))
+        self.assertEqual(FALLBACK.run(config,marker,status,control,clock=lambda:1),'fell-back')
+        record=json.loads(marker.read_text())
+        self.assertEqual((record['from'],record['to'],record['reason']),(PROFILE.ID,'stock','renderer/session readiness timed out'))
+        self.assertEqual(calls,[('reset-failed','lumenos-compositor.service'),
+                                ('start','--no-block','lumenos-compositor.service','lumenos-kiosk.service')])
+        calls.clear()
+        status.write_text(json.dumps({'graphics_profile':'stock','error':'stock failed too'}))
+        self.assertEqual(FALLBACK.run(config,marker,status,control),'already-fallen-back')
+        self.assertEqual(calls,[])
+
+    def test_fallback_ignores_a_failure_on_a_different_profile(self):
+        config=self.root/'graphics-profile';marker=self.root/'fallback.json';status=self.root/'status.json'
+        config.write_text(PROFILE.ID+'\n');status.write_text(json.dumps({'graphics_profile':'stock'}))
+        calls=[]
+        self.assertEqual(FALLBACK.run(config,marker,status,lambda *a:calls.append(a)),'failure-was-not-the-candidate')
+        self.assertEqual(calls,[]);self.assertFalse(marker.exists())
+
+    def test_compositor_unit_wires_the_fallback_and_image_defaults_to_candidate(self):
+        unit=(REPO/'rootfs/overlay/etc/systemd/system/lumenos-compositor.service').read_text().splitlines()
+        self.assertIn('OnFailure=lumenos-graphics-fallback.service',unit)
+        self.assertEqual((REPO/'rootfs/overlay/etc/lumenos/graphics-profile').read_text().strip(),PROFILE.ID)
 
     def test_writable_or_symlink_profile_refused(self):
         config=self.root/'config';config.write_text('stock');config.chmod(0o666)
