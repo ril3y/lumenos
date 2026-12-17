@@ -1,3 +1,27 @@
+# LumenOS
+
+**LumenOS** is a Debian-based OS for the lululemon Mirror v1.1 (NXP i.MX8MM). It
+runs a source-built mainline Linux 6.18 kernel, a web kiosk UI with signed
+over-the-air updates, Mesa 26 graphics with an automatic stock fallback, and
+GC520 video with a Hantro fallback. It is installed and recovered with
+[lemonshatter](https://github.com/ril3y/lemonshatter). Releases are on
+[this repository's releases page](https://github.com/ril3y/lumenos/releases).
+
+LumenOS is derived from
+**[LemonadeMirror](https://github.com/ikiiftekhar2/lemonademirror) by
+ikiiftekhar2**, the original Debian and mainline-kernel port of the Mirror. Its
+device tree, kernel patches and hardware bring-up are the foundation the kernel
+here is built on. That port was only possible because of
+**[gouda-percha](https://failedattempts.neocities.org/)**'s bootloader/root
+access work. The full lineage is in [CREDITS.md](CREDITS.md). Licensing is
+unchanged ([LICENSE](LICENSE)): kernel patches and the device tree are
+GPL-2.0-only; everything else is MIT unless noted.
+
+The original LemonadeMirror README follows; its download links refer to that
+project's own releases.
+
+---
+
 # 🍋 LemonadeMirror
 
 **Turn a Lululemon Mirror (the fitness one) into an open Linux device you fully control.**

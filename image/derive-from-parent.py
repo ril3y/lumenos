@@ -285,7 +285,7 @@ def derive(args):
         '--output', work / 'bundle', log=work / 'package-system.log')
     archive = work / f'lumenos-mirror-{args.tag}.tar'
     run(sys.executable, '-I', REPO / 'scripts/package-download.py', '--bundle', work / 'bundle', '--archive', archive,
-        '--repository', 'ril3y/lemonademirror', '--tag', args.tag, log=work / 'package-download.log')
+        '--repository', args.repository, '--tag', args.tag, log=work / 'package-download.log')
     shutil.rmtree(stage_root)
     # One checked descriptor for lemonshatter: where to fetch, and what every layer must hash to.
     release = json.loads((work / f'lumenos-mirror-{args.tag}.release.json').read_text())
@@ -324,6 +324,7 @@ def main():
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--parent-boot-sha256')
     parser.add_argument('--ui-cache')
+    parser.add_argument('--repository', default='ril3y/lumenos', help='GitHub repository of the release')
     parser.add_argument('--gc520-dist', help='reproducible GC520 rebuild (gc520-runtime/build.py output); '
                         'binaries must equal the parent, only the receipt may change')
     try:
