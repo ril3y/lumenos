@@ -7,7 +7,7 @@
 #
 # Needs root, debootstrap, qemu-user-static, dosfstools, e2fsprogs, xz-utils, internet.
 # Usage: sudo image/build-image.sh [work-dir] --kernel-dist PATH --gc520-sdk PATH
-# Legacy prebuilt inputs require an explicit --legacy-prebuilt opt-in.
+# The kernel is always the source-built set (--kernel-dist); there is no prebuilt input.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,12 +16,10 @@ if [[ ${1:-} != --* && $# -gt 0 ]]; then WORK_ARG=$1; shift; fi
 KERNEL_DIST=
 MESA_ARCHIVE=${LUMENOS_MESA_ARCHIVE:-$REPO/mesa-candidate/prebuilt/mesa-26.3.1-nv12-r1.arm64.tar.xz}
 GC520_SDK=${LUMENOS_GC520_SDK:-}
-LEGACY=0
 while (( $# )); do
     case "$1" in
         --kernel-dist) KERNEL_DIST="$(realpath -e "${2:?missing kernel dist}")"; shift 2 ;;
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?missing GC520 SDK}")"; shift 2 ;;
-        --legacy-prebuilt) LEGACY=1; shift ;;
         --mesa-archive) MESA_ARCHIVE="$(realpath -e "${2:?missing Mesa archive}")"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -45,7 +43,6 @@ python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --verify-sdk
 # Fail before debootstrap/image mutation on a missing/unpinned candidate input.
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --verify-only
 if [[ -n "$KERNEL_DIST" ]]; then
-    (( LEGACY == 0 )) || { echo "choose source kernel or legacy, not both" >&2; exit 2; }
     [[ "$KERNEL_DIST" != "$WORK" && "$KERNEL_DIST" != "$WORK"/* ]] || { echo "kernel dist must be outside image work" >&2; exit 2; }
     KERNEL_PROFILE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$KERNEL_DIST/kernel-build.json")"
     python3 "$REPO/scripts/check-kernel-build.py" --directory "$KERNEL_DIST" --profile "$KERNEL_PROFILE"
@@ -53,10 +50,7 @@ if [[ -n "$KERNEL_DIST" ]]; then
     KERNEL_IMAGE="$KERNEL_DIST/Image"
     KERNEL_DTB="$KERNEL_DIST/imx8mm-mirror.dtb"
 else
-    (( LEGACY == 1 )) || { echo "source kernel required: --kernel-dist PATH (or explicitly --legacy-prebuilt)" >&2; exit 2; }
-    KVER=6.18.60-dirty
-    KERNEL_IMAGE="$REPO/prebuilt/Image"
-    KERNEL_DTB="$REPO/prebuilt/imx8mm-mirror.dtb"
+    echo "source kernel required: --kernel-dist PATH" >&2; exit 2
 fi
 mapfile -t LOCKED_BUILD < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["debian_mirror"]); print(d["security_mirror"]); print(d["source_date_epoch"])' "$REPO/build/locks/userspace.json")
 MIRROR=${LOCKED_BUILD[0]}
@@ -143,8 +137,6 @@ mkdir -p "$ROOT/lib/modules"
 if [[ -n "$KERNEL_DIST" ]]; then
     cp -a --no-preserve=ownership "$KERNEL_DIST/modules/lib/modules/." "$ROOT/lib/modules/"
     cp "$KERNEL_DIST/kernel-build.json" "$KERNEL_DIST/kernel-checks.json" "$OUT/"
-else
-    tar xzf "$REPO/prebuilt/modules-$KVER.tar.gz" -C "$ROOT/lib/modules"
 fi
 rm -f "$ROOT/lib/modules/$KVER/build" "$ROOT/lib/modules/$KVER/source"
 in_root depmod -a "$KVER"

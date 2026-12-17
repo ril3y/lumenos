@@ -10,6 +10,5 @@ An optional one-script install on top of the [kernel package](../README.md#the-k
 
 For the LumenOS source-built pipeline, use [system-build-ci.md](../docs/system-build-ci.md).
 The lower-level builder now takes `--kernel-dist PATH` for the generated kernel,
-DTB/modules/helpers; historical prebuilt input requires explicit
-`--legacy-prebuilt`. The generic CI boot image still requires per-unit GPT and
+DTB/modules/helpers; there is no prebuilt kernel input. The generic CI boot image still requires per-unit GPT and
 settings personalization before installation.

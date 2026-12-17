@@ -38,8 +38,7 @@ sudo bash image/build-image.sh image-build \
   --kernel-dist build/out/kernel/dist
 ```
 
-`--legacy-prebuilt` is an explicit compatibility option for the historical set;
-it is never selected automatically when a source build fails. The root builder
+There is no prebuilt kernel input: the kernel is always the source-built set. The root builder
 derives kernelrelease from the source manifest, validates the set, installs its
 module tree and replaces the legacy overlay reboot `.ko` and button helper with
 the newly compiled versions. Firstboot networking/login and layout are unchanged.

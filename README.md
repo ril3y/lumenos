@@ -18,7 +18,8 @@ unchanged ([LICENSE](LICENSE)): kernel patches and the device tree are
 GPL-2.0-only; everything else is MIT unless noted.
 
 The original LemonadeMirror README follows; its download links refer to that
-project's own releases.
+project's own releases. Its `prebuilt/` kernel binaries are not part of LumenOS:
+LumenOS builds its kernel from source (see docs/source-kernel-build.md).
 
 ---
 
