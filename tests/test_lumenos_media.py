@@ -52,11 +52,13 @@ class Media(unittest.TestCase):
         self.spawned = []
         self.now = [0.0]
         self.marker = self.root / 'indeterminate'
+        self.active = self.root / 'active'
         self.m = self.manager()
 
     def manager(self):
         return M.Manager(self.registry, None, spawn=self.spawn, clock=lambda: self.now[0],
-                         registry_owner=os.geteuid(), registry_boundary=self.root, indeterminate=self.marker)
+                         registry_owner=os.geteuid(), registry_boundary=self.root, indeterminate=self.marker,
+                         active=self.active)
 
     def write_registry(self, assets):
         self.registry.write_text(json.dumps({'schema': 1, 'assets': assets}))
@@ -86,6 +88,7 @@ class Media(unittest.TestCase):
     def test_only_exact_pre_gpu_refusals_fall_back(self):
         for text in M.PRE_GPU_REFUSALS:
             with self.subTest(text=text):
+                self.active.unlink(missing_ok=True)    # previous subtest left its fallback in flight
                 self.spawned.clear(); self.m = self.manager()
                 self.m.start('r1', 'loop')
                 self.finish(2, None, text + '\n')
@@ -117,7 +120,8 @@ class Media(unittest.TestCase):
                  (-9, None), (7, {**self.CLEAN}))
         for code, report in cases:
             with self.subTest(code=code, report=report):
-                self.marker.unlink(missing_ok=True); self.spawned.clear(); self.m = self.manager()
+                self.marker.unlink(missing_ok=True); self.active.unlink(missing_ok=True)
+                self.spawned.clear(); self.m = self.manager()
                 self.m.start('r1', 'loop')
                 self.finish(code, report)
                 self.assertEqual(len(self.spawned), 1, 'no fallback or retry')
@@ -136,6 +140,34 @@ class Media(unittest.TestCase):
         for uid in (0, 1000):
             with self.assertRaisesRegex(M.Refused, 'unknown op'):
                 restarted.handle({'op': 'clear-indeterminate'}, uid)
+
+    def test_manager_death_mid_run_quarantines_on_restart(self):
+        self.m.start('r1', 'loop')
+        self.assertTrue(self.active.exists(), 'latch written before the child runs')
+        restarted = self.manager()      # previous manager died: no poll, no classification
+        self.assertEqual(restarted.status()['media'], 'indeterminate-until-reboot')
+        self.assertIn('restarted while a player run was active', restarted.status()['indeterminate_reason'])
+        with self.assertRaisesRegex(M.Refused, 'until reboot'):
+            restarted.start('r2', 'only-fallback')
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(self.active.exists())
+        self.assertEqual(self.manager().status()['media'], 'indeterminate-until-reboot')
+
+    def test_active_latch_kept_through_fallback_and_cleared_on_clean_end(self):
+        self.m.start('r1', 'loop')
+        self.finish(1, {**self.CLEAN, 'presented': 0})
+        self.assertTrue(self.active.exists(), 'fallback run is in flight')
+        self.finish(0)
+        self.assertFalse(self.active.exists())
+        self.assertEqual(self.manager().status()['media'], 'available')
+
+    def test_failed_spawn_leaves_no_latch(self):
+        def broken(path, clip):
+            raise OSError('exec failed')
+        self.m.spawn = broken
+        with self.assertRaises(OSError):
+            self.m.start('r1', 'loop')
+        self.assertFalse(self.active.exists())
 
     def test_user_stop_does_not_fall_back_and_never_kills_gc520(self):
         self.m.start('r1', 'loop')

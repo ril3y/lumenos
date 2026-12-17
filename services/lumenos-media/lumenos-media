@@ -42,6 +42,9 @@ import time
 CONTROL = Path('/run/lumenos-media/control')
 STATE = Path('/run/lumenos-media/state.json')
 INDETERMINATE = Path('/run/lumenos-media/indeterminate')
+# Present from before a player is spawned until its run is classified. Found at
+# start-up, it means the previous manager died mid-run: cleanup unproven.
+ACTIVE = Path('/run/lumenos-media/active')
 REGISTRY = Path('/etc/lumenos/media/assets.json')
 GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
 FALLBACK = '/usr/local/sbin/lumenos-media-play'
@@ -135,7 +138,8 @@ def last_report(output):
 
 class Manager:
     def __init__(self, registry=REGISTRY, state=STATE, spawn=None, clock=time.monotonic,
-                 registry_owner=0, registry_boundary=Path('/'), indeterminate=INDETERMINATE):
+                 registry_owner=0, registry_boundary=Path('/'), indeterminate=INDETERMINATE,
+                 active=ACTIVE):
         self.registry_path = registry
         self.registry_owner, self.registry_boundary = registry_owner, registry_boundary
         self.state_path = state
@@ -154,6 +158,16 @@ class Manager:
                 self.indeterminate = indeterminate.read_text()[:500] or 'earlier run ended uncertain'
             except OSError:
                 self.indeterminate = 'earlier run ended uncertain'
+        self.active_path = active
+        if active is not None and os.path.lexists(active):
+            try:
+                previous = active.read_text()[:200]
+            except OSError:
+                previous = 'unknown'
+            if not self.indeterminate:
+                self.mark_indeterminate('manager restarted while a player run was active (%s); '
+                                        'its cleanup was never proven' % previous)
+            active.unlink()
         self.last = None           # last finished playback summary
         self.seen_requests = {}    # request_id -> response (idempotency)
 
@@ -167,7 +181,14 @@ class Manager:
                                      'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'})
 
     def _launch(self, path, clip):
-        self.child = self.spawn(path, clip)
+        # Persist the in-flight latch before the player exists.
+        self._durable_write(self.active_path, '%s %s' % (path, clip))
+        try:
+            self.child = self.spawn(path, clip)
+        except BaseException:
+            if self.active_path is not None:
+                self.active_path.unlink(missing_ok=True)   # nothing was started
+            raise
         self.path = path
         self.output = bytearray()
         self.stopping_since = None
@@ -234,6 +255,9 @@ class Manager:
         self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
                      'request_id': request, 'report': report}
         self.path = self.asset = self.request = None
+        if self.active_path is not None:
+            # The outcome is recorded (any quarantine is already durable).
+            self.active_path.unlink(missing_ok=True)
         self._save()
         return True
 
@@ -243,16 +267,20 @@ class Manager:
 
     def mark_indeterminate(self, reason):
         self.indeterminate = reason
-        if self.indeterminate_path is not None:
-            fd = os.open(self.indeterminate_path,
-                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, 0o640)
-            try:
-                view = memoryview(reason.encode())
-                while view:
-                    view = view[os.write(fd, view):]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        self._durable_write(self.indeterminate_path, reason)
+
+    @staticmethod
+    def _durable_write(path, text):
+        if path is None:
+            return
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC | os.O_NOFOLLOW, 0o640)
+        try:
+            view = memoryview(text.encode())
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def status(self):
         return {'state': 'playing' if self.child and self.stopping_since is None
