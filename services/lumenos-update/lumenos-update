@@ -1,0 +1,414 @@
+#!/usr/bin/python3 -I
+"""LumenOS component updater (layer 1: the UI; layer 2: GPU userspace later).
+
+Fetches a SIGNED channel pointer, verifies it with OpenSSH signatures, then
+downloads the pinned release manifest and archive, verifies every byte, and
+installs the release side by side under /opt/lumenos/<component>/<version>.
+Activation is an atomic `current` symlink swap followed by a service restart
+and a health check; any failure switches back to the previous version.
+
+Never touches the OS image, the bootloader, per-unit firmware or user data.
+Whole-image (kernel/driver) updates are a separate A/B mechanism.
+
+Commands: status | check | apply [--now] | rollback
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path, PurePosixPath
+
+CONF = Path(os.environ.get('LUMENOS_UPDATE_CONF', '/etc/lumenos/update.conf'))
+PLATFORM = Path(os.environ.get('LUMENOS_UPDATE_PLATFORM', '/usr/share/lumenos/update/platform.json'))
+SIGNERS = Path(os.environ.get('LUMENOS_UPDATE_SIGNERS', '/usr/share/lumenos/update/allowed_signers'))
+STATE_DIR = Path(os.environ.get('LUMENOS_UPDATE_STATE', '/var/lib/lumenos-update'))
+OPT = Path(os.environ.get('LUMENOS_UPDATE_OPT', '/opt/lumenos'))
+IDENTITY = 'lumenos-release'
+NAMESPACE = 'lumenos-update'
+MAX_CHANNEL = 64 * 1024
+MAX_SIG = 16 * 1024
+MAX_MANIFEST = 1024 * 1024
+MAX_ARCHIVE = 64 * 1024 * 1024
+MAX_EXPANDED = 128 * 1024 * 1024
+MAX_FILES = 1024
+VERSION_RE = re.compile(r'^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.]+))?$')
+HEX64 = re.compile(r'^[0-9a-f]{64}$')
+
+# Per-component wiring. The image owns these contracts (paths and units).
+COMPONENTS = {
+    'ui': {
+        'channel_key': 'UI_CHANNEL_URL',
+        'api_key': 'ui_api',
+        'roots': ('www/', 'lib/'),
+        'restart': ('lumenos-web.service', 'lumenos-ui-state.service',
+                    'lumenos-conditions.service', 'lumenos-brief.service',
+                    'lumenos-kiosk.service'),
+        'must_be_active': ('lumenos-web.service', 'lumenos-kiosk.service'),
+        'health_url': 'http://127.0.0.1:8080/ui/lumenos-ui/index.html',
+        'health_file': 'www/index.html',
+    },
+}
+
+
+class UpdateError(Exception):
+    pass
+
+
+def log(event, **fields):
+    print(json.dumps({'event': event, **fields}, sort_keys=True), flush=True)
+
+
+def parse_version(text):
+    m = VERSION_RE.match(text or '')
+    if not m:
+        raise UpdateError('invalid version: %r' % (text,))
+    major, minor, patch, pre = m.groups()
+    # A release sorts after its prereleases (1.0.0-beta < 1.0.0).
+    return (int(major), int(minor), int(patch), pre is None, pre or '')
+
+
+def read_conf(path=CONF):
+    conf = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            key, sep, value = line.partition('=')
+            if not sep or not re.fullmatch(r'[A-Z][A-Z0-9_]*', key.strip()):
+                raise UpdateError('bad config line in %s' % path)
+            conf[key.strip()] = value.strip().strip('"')
+    return conf
+
+
+def fetch(url, limit):
+    if not url.startswith('https://'):
+        raise UpdateError('only https URLs are allowed: ' + url)
+    request = urllib.request.Request(url, headers={'User-Agent': 'lumenos-update/1'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise UpdateError('download exceeds size limit: ' + url)
+    return data
+
+
+def verify_signature(data, signature, signers=SIGNERS):
+    if not signers.exists():
+        raise UpdateError('no trusted signers installed at %s' % signers)
+    with tempfile.TemporaryDirectory() as tmp:
+        sig_path = Path(tmp) / 'channel.sig'
+        sig_path.write_bytes(signature)
+        result = subprocess.run(
+            ['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', IDENTITY,
+             '-n', NAMESPACE, '-s', str(sig_path)],
+            input=data, capture_output=True, timeout=30)
+    if result.returncode != 0:
+        raise UpdateError('channel signature verification failed')
+
+
+def strict_json(data, what):
+    def no_duplicates(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise UpdateError('duplicate key %r in %s' % (key, what))
+            out[key] = value
+        return out
+    try:
+        return json.loads(data.decode('utf-8'), object_pairs_hook=no_duplicates)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise UpdateError('invalid JSON in %s: %s' % (what, exc))
+
+
+def component_dir(component):
+    return OPT / component
+
+
+def installed_version(component):
+    link = component_dir(component) / 'current'
+    if not link.is_symlink():
+        return None
+    target = os.readlink(link)
+    try:
+        parse_version(target)
+    except UpdateError:
+        return None
+    return target
+
+
+def load_state():
+    path = STATE_DIR / 'state.json'
+    if path.exists():
+        return json.loads(path.read_text())
+    return {'schema': 1, 'components': {}}
+
+
+def save_state(state):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_DIR / 'state.json.tmp'
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + '\n')
+    os.replace(tmp, STATE_DIR / 'state.json')
+
+
+def check_channel(component, conf, platform, fetcher=fetch, signers=SIGNERS):
+    spec = COMPONENTS[component]
+    url = conf.get(spec['channel_key'])
+    if not url:
+        raise UpdateError('%s is not configured' % spec['channel_key'])
+    body = fetcher(url, MAX_CHANNEL)
+    signature = fetcher(url + '.sig', MAX_SIG)
+    verify_signature(body, signature, signers)
+    channel = strict_json(body, 'channel')
+    if channel.get('schema') != 1 or channel.get('component') != component:
+        raise UpdateError('channel is for a different component or schema')
+    parse_version(channel.get('version'))
+    supported = platform.get(spec['api_key'], [])
+    if channel.get('platform_api') not in supported:
+        raise UpdateError('release needs platform_api %r; this image supports %r'
+                          % (channel.get('platform_api'), supported))
+    for key in ('manifest', 'archive'):
+        ref = channel.get(key) or {}
+        if not HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
+            raise UpdateError('channel %s reference is malformed' % key)
+    return channel
+
+
+def safe_member_path(name, roots):
+    path = PurePosixPath(name)
+    if path.is_absolute() or '..' in path.parts or not name.startswith(roots) or name != path.as_posix():
+        raise UpdateError('unsafe archive path: %r' % name)
+    return path
+
+
+def stage_release(component, channel, fetcher=fetch):
+    spec = COMPONENTS[component]
+    manifest_bytes = fetcher(channel['manifest']['url'], MAX_MANIFEST)
+    if hashlib.sha256(manifest_bytes).hexdigest() != channel['manifest']['sha256']:
+        raise UpdateError('manifest hash does not match the signed channel')
+    manifest = strict_json(manifest_bytes, 'manifest')
+    if (manifest.get('component') != component or manifest.get('version') != channel['version']
+            or manifest.get('platform_api') != channel['platform_api']
+            or manifest.get('archive', {}).get('sha256') != channel['archive']['sha256']):
+        raise UpdateError('manifest disagrees with the signed channel')
+    expected = {}
+    for entry in manifest.get('files', []):
+        safe_member_path(entry['path'], spec['roots'])
+        if entry['path'] in expected or not HEX64.match(entry.get('sha256', '')):
+            raise UpdateError('manifest file list is malformed')
+        expected[entry['path']] = entry
+    if not expected or len(expected) > MAX_FILES:
+        raise UpdateError('manifest file count out of range')
+    archive = fetcher(channel['archive']['url'], MAX_ARCHIVE)
+    if hashlib.sha256(archive).hexdigest() != channel['archive']['sha256']:
+        raise UpdateError('archive hash does not match the signed channel')
+
+    base = component_dir(component)
+    base.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.staging-', dir=base))
+    try:
+        total = 0
+        seen = set()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
+            for member in tar:
+                if not member.isfile():
+                    raise UpdateError('archive may contain regular files only: %r' % member.name)
+                path = safe_member_path(member.name, spec['roots'])
+                entry = expected.get(member.name)
+                if entry is None or member.name in seen:
+                    raise UpdateError('archive file not in manifest: %r' % member.name)
+                total += member.size
+                if total > MAX_EXPANDED or member.size != entry['bytes']:
+                    raise UpdateError('archive size mismatch for %r' % member.name)
+                data = tar.extractfile(member).read()
+                if hashlib.sha256(data).hexdigest() != entry['sha256']:
+                    raise UpdateError('file hash mismatch for %r' % member.name)
+                target = staging.joinpath(*path.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(target, 'wb') as out:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.chmod(target, 0o644)
+                seen.add(member.name)
+        if seen != set(expected):
+            raise UpdateError('archive is missing files listed in the manifest')
+        (staging / 'manifest.json').write_bytes(manifest_bytes)
+        final = base / channel['version']
+        if final.exists():
+            shutil.rmtree(final)
+        os.chmod(staging, 0o755)
+        os.replace(staging, final)
+        return final
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def switch_current(component, version):
+    base = component_dir(component)
+    tmp = base / '.current.tmp'
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    os.symlink(version, tmp)
+    os.replace(tmp, base / 'current')
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def systemctl(*args):
+    return subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=60)
+
+
+def restart_and_check(component, version, settle=20, probe=None):
+    spec = COMPONENTS[component]
+    systemctl('try-restart', *spec['restart'])
+    if probe is not None:
+        return probe(component, version)
+    want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
+    deadline = time.monotonic() + settle
+    served_ok = False
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(spec['health_url'], timeout=3) as response:
+                served_ok = hashlib.sha256(response.read()).hexdigest() == want
+        except OSError:
+            served_ok = False
+        if served_ok:
+            break
+        time.sleep(1)
+    if not served_ok:
+        return False, 'web server does not serve the new release'
+    time.sleep(5)  # the kiosk must survive startup, not just launch
+    for unit in spec['must_be_active']:
+        if systemctl('is-active', '--quiet', unit).returncode != 0:
+            return False, unit + ' is not active'
+    return True, 'healthy'
+
+
+def prune(component, keep):
+    base = component_dir(component)
+    for child in base.iterdir():
+        if child.name in keep or child.name in ('current', '.current.tmp'):
+            continue
+        if child.is_dir() and not child.is_symlink():
+            try:
+                parse_version(child.name)
+            except UpdateError:
+                if not child.name.startswith('.staging-'):
+                    continue
+            shutil.rmtree(child, ignore_errors=True)
+
+
+def in_window(conf, now=None):
+    window = conf.get('INSTALL_HOURS', '')
+    if not window:
+        return True
+    start, _, end = window.partition('-')
+    hour = (now or time.localtime()).tm_hour
+    start, end = int(start), int(end)
+    return start <= hour < end if start <= end else (hour >= start or hour < end)
+
+
+def apply(component, conf, platform, now=False, fetcher=fetch, signers=SIGNERS, probe=None):
+    state = load_state()
+    record = state['components'].setdefault(component, {})
+    record['last_check'] = int(time.time())
+    try:
+        channel = check_channel(component, conf, platform, fetcher, signers)
+    except Exception as exc:
+        record['last_error'] = str(exc)
+        save_state(state)
+        raise
+    current = installed_version(component)
+    available = channel['version']
+    record['available'] = available
+    if current and parse_version(available) <= parse_version(current):
+        record.pop('last_error', None)
+        save_state(state)
+        log('up-to-date', component=component, version=current)
+        return 'up-to-date'
+    if available in record.get('bad_versions', []):
+        save_state(state)
+        log('skip-known-bad', component=component, version=available)
+        return 'known-bad'
+    if not now and not in_window(conf):
+        save_state(state)
+        log('deferred', component=component, version=available, reason='outside INSTALL_HOURS')
+        return 'deferred'
+    stage_release(component, channel, fetcher)
+    switch_current(component, available)
+    ok, reason = restart_and_check(component, available, probe=probe)
+    if ok:
+        record.update({'version': available, 'previous': current, 'last_error': None,
+                       'installed_at': int(time.time())})
+        prune(component, {available, current} - {None})
+        save_state(state)
+        log('installed', component=component, version=available, previous=current)
+        return 'installed'
+    record.setdefault('bad_versions', []).append(available)
+    record['last_error'] = 'health check failed for %s: %s' % (available, reason)
+    if current:
+        switch_current(component, current)
+        restart_and_check(component, current, probe=probe)
+    save_state(state)
+    log('rolled-back', component=component, version=available, reason=reason, restored=current)
+    return 'rolled-back'
+
+
+def rollback(component, probe=None):
+    state = load_state()
+    record = state['components'].get(component, {})
+    previous = record.get('previous')
+    if not previous or not (component_dir(component) / previous).is_dir():
+        raise UpdateError('no previous version is installed')
+    current = installed_version(component)
+    switch_current(component, previous)
+    restart_and_check(component, previous, probe=probe)
+    record.update({'version': previous, 'previous': current})
+    save_state(state)
+    log('rolled-back', component=component, version=previous, by='operator')
+    return previous
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('command', choices=('status', 'check', 'apply', 'rollback'))
+    parser.add_argument('--component', default='ui', choices=sorted(COMPONENTS))
+    parser.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
+    args = parser.parse_args(argv)
+    try:
+        conf = read_conf()
+        platform = json.loads(PLATFORM.read_text()) if PLATFORM.exists() else {}
+        if args.command == 'status':
+            print(json.dumps({'installed': installed_version(args.component),
+                              'state': load_state()['components'].get(args.component, {})},
+                             indent=1, sort_keys=True))
+        elif args.command == 'check':
+            channel = check_channel(args.component, conf, platform)
+            print(json.dumps({'installed': installed_version(args.component),
+                              'available': channel['version']}, sort_keys=True))
+        elif args.command == 'apply':
+            result = apply(args.component, conf, platform, now=args.now)
+            return 0 if result != 'rolled-back' else 2
+        else:
+            rollback(args.component)
+    except (UpdateError, OSError, subprocess.SubprocessError) as exc:
+        log('error', component=args.component, error=str(exc))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

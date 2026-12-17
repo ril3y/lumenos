@@ -1,0 +1,221 @@
+"""Host tests for services/lumenos-update (no device, no network, no systemd)."""
+import gzip
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / 'services/lumenos-update/lumenos-update'
+
+
+def load(tmp):
+    os.environ.update({
+        'LUMENOS_UPDATE_STATE': str(tmp / 'state'),
+        'LUMENOS_UPDATE_OPT': str(tmp / 'opt'),
+        'LUMENOS_UPDATE_SIGNERS': str(tmp / 'allowed_signers'),
+        'LUMENOS_UPDATE_CONF': str(tmp / 'update.conf'),
+    })
+    loader = importlib.machinery.SourceFileLoader('lumenos_update_' + tmp.name, str(SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def make_release(version, files, platform_api=1, extra_members=()):
+    raw = io.BytesIO()
+    entries = []
+    with tarfile.open(fileobj=raw, mode='w') as tar:
+        for path, data in sorted(files.items()):
+            info = tarfile.TarInfo(path)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+            entries.append({'path': path, 'bytes': len(data), 'mode': '0o644',
+                            'sha256': hashlib.sha256(data).hexdigest()})
+        for info, data in extra_members:
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+    archive = gzip.compress(raw.getvalue(), mtime=0)
+    name = f'lumenos-ui-{version}.tar.gz'
+    manifest = json.dumps({'schema': 1, 'component': 'ui', 'version': version,
+                           'platform_api': platform_api,
+                           'archive': {'name': name, 'bytes': len(archive),
+                                       'sha256': hashlib.sha256(archive).hexdigest()},
+                           'files': entries}).encode()
+    base = f'https://example.test/v{version}/'
+    channel = json.dumps({'schema': 1, 'channel': 'stable', 'component': 'ui',
+                          'version': version, 'platform_api': platform_api,
+                          'manifest': {'url': base + 'm.json', 'bytes': len(manifest),
+                                       'sha256': hashlib.sha256(manifest).hexdigest()},
+                          'archive': {'url': base + name, 'bytes': len(archive),
+                                      'sha256': hashlib.sha256(archive).hexdigest()}}).encode()
+    return channel, {base + 'm.json': manifest, base + name: archive}
+
+
+@unittest.skipIf(shutil.which('ssh-keygen') is None, 'ssh-keygen missing')
+class UpdaterTests(unittest.TestCase):
+    CHANNEL = 'https://example.test/ui-stable.json'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.key = self.tmp / 'key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)], check=True)
+        (self.tmp / 'allowed_signers').write_text(
+            'lumenos-release namespaces="lumenos-update" ' + (self.tmp / 'key.pub').read_text())
+        self.m = load(self.tmp)
+        self.conf = {'UI_CHANNEL_URL': self.CHANNEL}
+        self.platform = {'ui_api': [1]}
+        self.blobs = {}
+        self.healthy = True
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def sign(self, data, key=None):
+        path = self.tmp / 'to-sign'
+        path.write_bytes(data)
+        sig = Path(str(path) + '.sig')
+        if sig.exists():
+            sig.unlink()
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key or self.key),
+                        '-n', 'lumenos-update', str(path)], check=True)
+        return sig.read_bytes()
+
+    def publish(self, version, files=None, **kw):
+        files = files or {'www/index.html': f'<p>{version}</p>'.encode(), 'lib/feed.py': b'#'}
+        channel, blobs = make_release(version, files, **kw)
+        self.blobs.update(blobs)
+        self.blobs[self.CHANNEL] = channel
+        self.blobs[self.CHANNEL + '.sig'] = self.sign(channel)
+
+    def fetch(self, url, limit):
+        data = self.blobs[url]
+        if len(data) > limit:
+            raise self.m.UpdateError('too big')
+        return data
+
+    def probe(self, component, version):
+        return (self.healthy, 'probe')
+
+    def apply(self):
+        return self.m.apply('ui', self.conf, self.platform, now=True, fetcher=self.fetch,
+                            signers=self.tmp / 'allowed_signers', probe=self.probe)
+
+    def current(self):
+        return self.m.installed_version('ui')
+
+    def test_install_upgrade_and_up_to_date(self):
+        self.publish('1.0.0')
+        self.assertEqual(self.apply(), 'installed')
+        self.assertEqual(self.current(), '1.0.0')
+        self.assertEqual((self.tmp / 'opt/ui/current/www/index.html').read_bytes(), b'<p>1.0.0</p>')
+        self.assertEqual(self.apply(), 'up-to-date')
+        self.publish('1.1.0')
+        self.assertEqual(self.apply(), 'installed')
+        self.assertEqual(self.current(), '1.1.0')
+        self.assertTrue((self.tmp / 'opt/ui/1.0.0').is_dir(), 'previous kept for rollback')
+
+    def test_failed_health_check_rolls_back_and_marks_bad(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.healthy = False
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertEqual(self.current(), '1.0.0')
+        self.healthy = True
+        self.assertEqual(self.apply(), 'known-bad')
+        self.assertEqual(self.current(), '1.0.0')
+
+    def test_operator_rollback(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.2.0')
+        self.apply()
+        self.assertEqual(self.m.rollback('ui', probe=self.probe), '1.0.0')
+        self.assertEqual(self.current(), '1.0.0')
+
+    def test_refuses_downgrade_and_replay(self):
+        self.publish('2.0.0')
+        self.apply()
+        self.publish('1.9.9')
+        self.assertEqual(self.apply(), 'up-to-date')
+        self.assertEqual(self.current(), '2.0.0')
+
+    def test_rejects_bad_or_foreign_signature(self):
+        self.publish('1.0.0')
+        other = self.tmp / 'other'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(other)], check=True)
+        self.blobs[self.CHANNEL + '.sig'] = self.sign(self.blobs[self.CHANNEL], key=other)
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.publish('1.0.0')
+        self.blobs[self.CHANNEL] = self.blobs[self.CHANNEL].replace(b'1.0.0', b'9.0.0')
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.assertIsNone(self.current())
+
+    def test_rejects_tampered_archive_or_manifest(self):
+        self.publish('1.0.0')
+        url = [u for u in self.blobs if u.endswith('.tar.gz')][0]
+        self.blobs[url] = self.blobs[url] + b'x'
+        with self.assertRaisesRegex(self.m.UpdateError, 'archive hash'):
+            self.apply()
+        self.assertIsNone(self.current())
+        ui = self.tmp / 'opt/ui'
+        self.assertEqual(sorted(p.name for p in ui.iterdir()) if ui.exists() else [], [])
+
+    def test_rejects_incompatible_platform(self):
+        self.publish('1.0.0', platform_api=2)
+        with self.assertRaisesRegex(self.m.UpdateError, 'platform_api'):
+            self.apply()
+
+    def test_rejects_unsafe_archive_members(self):
+        for name in ('../evil', '/etc/passwd', 'www/../../x', 'other/file'):
+            with self.subTest(name=name):
+                with self.assertRaises(self.m.UpdateError):
+                    self.m.safe_member_path(name, ('www/', 'lib/'))
+        link = tarfile.TarInfo('www/link')
+        link.type = tarfile.SYMTYPE
+        link.linkname = '/etc/shadow'
+        self.publish('1.0.0', extra_members=[(link, None)])
+        with self.assertRaisesRegex(self.m.UpdateError, 'regular files'):
+            self.apply()
+        self.assertIsNone(self.current())
+
+    def test_rejects_files_not_in_manifest(self):
+        extra = tarfile.TarInfo('www/extra.js')
+        extra.size = 1
+        self.publish('1.0.0', extra_members=[(extra, b'x')])
+        with self.assertRaisesRegex(self.m.UpdateError, 'not in manifest'):
+            self.apply()
+
+    def test_only_https(self):
+        with self.assertRaisesRegex(self.m.UpdateError, 'https'):
+            self.m.fetch('http://example.test/x', 10)
+
+    def test_install_window(self):
+        import time as t
+        at = lambda h: t.struct_time((2026, 1, 1, h, 0, 0, 0, 1, -1))
+        conf = {'INSTALL_HOURS': '02-05'}
+        self.assertTrue(self.m.in_window(conf, at(3)))
+        self.assertFalse(self.m.in_window(conf, at(12)))
+        conf = {'INSTALL_HOURS': '23-04'}
+        self.assertTrue(self.m.in_window(conf, at(1)))
+        self.assertFalse(self.m.in_window(conf, at(10)))
+
+    def test_version_order(self):
+        v = self.m.parse_version
+        self.assertLess(v('1.0.0-beta.1'), v('1.0.0'))
+        self.assertLess(v('1.9.9'), v('1.10.0'))
+
+
+if __name__ == '__main__':
+    unittest.main()
