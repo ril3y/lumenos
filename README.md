@@ -21,6 +21,9 @@ The original LemonadeMirror README follows; its download links refer to that
 project's own releases. Its `prebuilt/` kernel binaries are not part of LumenOS:
 LumenOS builds its kernel from source (see docs/source-kernel-build.md).
 
+**Tools for your own Mirror** (partition, amp DSP and firmware extraction from your
+own backup; offline): see [docs/tools.md](docs/tools.md).
+
 ---
 
 # 🍋 LemonadeMirror

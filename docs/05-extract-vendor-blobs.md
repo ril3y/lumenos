@@ -22,19 +22,20 @@ cp brcmfmac43455-sdio.bin brcmfmac43455-sdio.txt brcmfmac43455-sdio.clm_blob BCM
 The `.txt` is the board NVRAM; `brcmfmac` loads it automatically next to the `.bin`.
 
 ## Amp DSP tables (from the vendor kernel)
-The amp "DSP program" is two 3264-byte `{reg,val}` tables compiled into the vendor kernel as the
-symbols `registers_tweeters` and `registers_woofers`. The helper script reads them out of an
-**unstripped vendor `vmlinux` ELF** (resolving the symbols via the kernel's `kallsyms`) and writes the
-firmware files:
+The amp "DSP program" is two `{reg,val}` tables compiled into the vendor kernel in `boot_a`, as
+`registers_tweeters` and `registers_woofers`. They are **per-unit tuning**, and their length differs
+between kernel builds: 3262 bytes on some, 3264 on others. Use the generic extractor, which decodes
+the vendor's own amp-init code. It learns each table's length and which amp it belongs to (`0x2c`
+tweeters, `0x2f` woofers), and needs no hand-built `vmlinux` and no hash list:
 ```sh
-scripts/extract-vendor-blobs.sh vmlinux  <rootfs>/lib/firmware/
-# writes tas5805m_dsp_tweeters.bin and tas5805m_dsp_woofers.bin, prints each table's sha256
+scripts/extract-partition.py mmcblk2.img boot_a boot_a.img
+scripts/amp/extract-amp-profile.py --boot-a boot_a.img \
+    --profile profiles/mirror-v1.1-tas5806.json --out-dir ./amp-out --capture-id my-mirror
+cp amp-out/current/tas5805m_dsp_*.bin <rootfs>/lib/firmware/
 ```
-To get a `vmlinux` with symbols from `boot_a.img`: unpack the Android boot image, decompress the
-kernel payload, then reconstruct an ELF from the built-in `kallsyms` (e.g.
-[`vmlinux-to-elf`](https://github.com/marin-m/vmlinux-to-elf)). The script header documents this. It
-prints each table's SHA-256 so you can confirm the extraction is intact. (See
-[D4](drivers/D4-speakers.md) for how these tables were identified.)
+Details, and the install helper for a flashed card, are in [tools.md](tools.md#2-speaker-amp-dsp-tables-scriptsampextract-amp-profilepy).
+The older `extract-vendor-blobs.sh` was removed: it assumed 3264-byte tables (it fails on
+3262-byte units) and needed a hand-reconstructed `vmlinux`.
 
 ## Why they're not in the repo
 These blobs are vendor/NXP/Broadcom-derived; redistributing them is a licensing grey area. Extracting
