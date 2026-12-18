@@ -89,6 +89,7 @@ def configure_text(base, required, profile):
     values.update(checks.config_values(required))
     values.update(CONFIG_LOCALVERSION=json.dumps(profile['localversion']),
                   CONFIG_CMA_SIZE_MBYTES=str(profile.get('cma_fallback_mib', profile['cma_mib'])))
+    values.update(checks.profile_config(profile))
     return ''.join(f'# {k} is not set\n' if v == 'n' else f'{k}={v}\n' for k, v in sorted(values.items()))
 
 

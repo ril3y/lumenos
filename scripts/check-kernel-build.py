@@ -34,11 +34,21 @@ def config_values(text):
     return values
 
 
+def profile_config(profile):
+    """A profile's own config assertions: {"CONFIG_X": "y" | "n" | "m" | value}."""
+    values = profile.get('config', {})
+    for key, value in values.items():
+        require(isinstance(key, str) and key.startswith('CONFIG_') and isinstance(value, str),
+                'invalid profile config entry %r' % key)
+    return dict(values)
+
+
 def check_config(actual, required, profile):
     got = config_values(actual)
     want = config_values(required)
     want.update(CONFIG_LOCALVERSION=json.dumps(profile['localversion']),
                 CONFIG_CMA_SIZE_MBYTES=str(profile.get('cma_fallback_mib', profile['cma_mib'])))
+    want.update(profile_config(profile))
     for key, value in want.items():
         require(got.get(key) == value, f'{key}: expected {value}, got {got.get(key)}')
     require(got.get('CONFIG_CMDLINE_FORCE', 'n') == 'n', 'forced kernel cmdline unsupported')

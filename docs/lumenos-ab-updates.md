@@ -30,9 +30,9 @@ lemonshatter writes at install stays the only environment ever written. All A/B 
 
 ```
 userdata (whole partition, any size) = ext4 "LUMENOS"
-  /slots/a/{Image, imx8mm-mirror.dtb, initrd, root.erofs, slot.json}
+  /slots/a/{Image, imx8mm-mirror.dtb, initrd, root.img, slot.json}
   /slots/b/{...}
-  /data/{etc-upper, var, home, opt-lumenos, firmware}   writable, per-unit
+  /data/<dir>/{upper,work}   for etc var home root opt/lumenos: writable, per-unit, shared by both slots
 ```
 
 - Size comes from the partition the Mirror actually has. There are no offsets and no nested
@@ -89,13 +89,30 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
 
 ### 4. Initramfs
 
-A small initramfs, built in our image pipeline from busybox plus our script:
-- mounts `userdata`;
-- loop-mounts `/slots/<x>/root.erofs` read-only (the slot comes from `lumenos.slot=` on the kernel
-  command line);
-- mounts the overlay for `/etc` with its upper directory in `/data/etc-upper`;
-- binds `/var`, `/home` and `/opt/lumenos` from `/data`;
-- runs `switch_root`.
+The initramfs is one static C program, `/init` (`image/ab/initramfs/init.c`), with no shell and no
+modules. `image/ab/build-initramfs.py` packs it reproducibly (same bytes every build). `/init`:
+- reads `lumenos.slot=a|b` (required) and `lumenos.datalabel=` (default `userdata`) from the kernel
+  command line;
+- waits up to 10 s for exactly one partition with that GPT name, and mounts it (ext4);
+- loop-mounts `/slots/<x>/root.img` read-only. It's erofs or squashfs; `/init` takes whichever the
+  kernel recognises;
+- overlays `etc`, `var`, `home`, `root` and `opt/lumenos` with their writable layers in
+  `/data/<dir>/`, so image defaults stay visible under local changes;
+- moves `userdata` to `/lumenos/userdata` in the new root, switches root and runs `/sbin/init`.
+
+On any failure it prints one `lumenos-init: FAILED ...` line and reboots after 10 s, so the boot
+counter moves a failing trial back to the active slot.
+
+The kernel profile `mirror-cma256-ab1` builds in everything `/init` needs: loop, overlay, squashfs
+with zstd, erofs and ext4.
+
+Tested in QEMU (`tests/test_ab_initramfs_qemu.py`, needs `LUMENOS_AB_KERNEL`): the real ab1 Mirror
+kernel boots on QEMU's virt machine because it has virtio, PCI and PL011 built in. The test boots
+each slot from a GPT disk and checks:
+- that the root is read-only;
+- that `/etc` and `/var` are writable;
+- that a change made under slot a persists across reboot and is seen by slot b;
+- that a missing slot argument or a missing data partition fails and reboots.
 
 First-boot configuration, the per-unit firmware and the UI and GPU layers (layers 1–2) all live in
 `/data`, so a new slot keeps them.
@@ -190,10 +207,10 @@ Still only checkable on the Mirror: whether the stock build includes `mmc write`
 ## Work plan
 
 1. Review this design: code-lulu.
-2. Kernel profile with `EROFS_FS=y` and `OVERLAY_FS=y`, plus the initramfs builder and its tests.
+2. Kernel profile `mirror-cma256-ab1`, the initramfs (`/init` in C) and its QEMU tests. Done.
 3. A `boot.scr` generator, with the control-block logic simulated in tests. The script logic is
    ported to Python and both run against the same vectors.
-4. A slot image builder (erofs root, slot.json) as an output of the image pipeline.
+4. A slot image builder (`root.img`, slot.json) as an output of the image pipeline.
 5. The `lumenos-update` image component, `lumenos-boot-ok`, and failure-path tests (power cut at
    each step).
 6. lemonshatter: `ab-1` install layout (code-lulu).

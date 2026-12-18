@@ -17,6 +17,25 @@
       "cma_fallback_mib": 32,
       "localversion": "-lumenos-cma256-r2",
       "qualification": "candidate with preserved mixed-case config, BT LE and checked DSP status; prior fdf16 source image booted, this distinct image requires separate target qualification"
+    },
+    "mirror-cma256-ab1": {
+      "cma_mib": 256,
+      "cma_fallback_mib": 32,
+      "localversion": "-lumenos-cma256-ab1",
+      "config": {
+        "CONFIG_BLK_DEV_INITRD": "y",
+        "CONFIG_BLK_DEV_LOOP": "y",
+        "CONFIG_OVERLAY_FS": "y",
+        "CONFIG_SQUASHFS": "y",
+        "CONFIG_SQUASHFS_ZSTD": "y",
+        "CONFIG_EROFS_FS": "y",
+        "CONFIG_EROFS_FS_ZIP": "y",
+        "CONFIG_EXT4_FS": "y",
+        "CONFIG_DEVTMPFS": "y",
+        "CONFIG_IMX2_WDT": "y",
+        "CONFIG_WATCHDOG": "y"
+      },
+      "qualification": "A/B layout ab-1 candidate: r2 plus everything the static initramfs needs built in (loop, overlay, squashfs zstd, erofs) and the i.MX watchdog built in for hung-trial recovery; requires target qualification"
     }
   },
   "cma_authority": "dynamic reusable /reserved-memory/linux,cma size; no fixed physical address or cma= cmdline override",
