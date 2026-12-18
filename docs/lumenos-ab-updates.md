@@ -128,6 +128,41 @@ These are read-only checks at the U-Boot prompt or on a RAM-booted helper, run w
 2. That `ext4load mmc 2:9` reads a file from an ext4 made by our `mkfs` (on a test card, or on
    userdata only with Riley's OK).
 
+## Testing in U-Boot
+
+`tests/test_ab_uboot_sandbox.py` runs the generated `boot.scr` in **real U-Boot 2020.04**: the
+same release as the Mirror's `2020.04-00004-gfbe316d`, built as U-Boot's host sandbox
+(`tests/uboot-sandbox/build.sh DIR`, then `LUMENOS_UBOOT_SANDBOX=DIR/src/u-boot`). Each scenario
+builds a GPT disk whose partition 9 is an ext4 made by `mkfs.ext4` with default features, holding
+both slots. For each one it checks that U-Boot's slot choice, and the exact bytes it writes, equal
+the Python model in `lumenos-abctl`. A deliberately broken script (one that skips the counter
+write) fails the test.
+
+The sandbox build differs from stock in test-only ways:
+- 1.5 GiB RAM, so the Mirror's real load addresses are used unchanged;
+- legacy script images enabled;
+- `host read/write`, since the sandbox's `mmc` stores nothing. These map their buffer with
+  `map_sysmem` like the real `mmc read/write`.
+
+Its `mmc` is `host 0` and it has no `booti`, so a successful load shows up as "booting slot X"
+followed by the fallback.
+
+Verified this way (2026-12-17):
+- **U-Boot 2020.04 reads our ext4.** It loaded files from an ext4 made by `mke2fs` 1.47.2 with
+  default features: `64bit`, `metadata_csum`, `metadata_csum_seed`, `orphan_file`, `flex_bg`,
+  `extent`, `huge_file`, `dir_nlink`, `extra_isize`, 256-byte inodes. The Mirror still needs to
+  confirm this on its own eMMC.
+- **On 64-bit 2020.04, `setexpr.l` reads 8 bytes, not 4.** Its `get_arg()` only special-cases
+  `.b` and `.w`. `itest.l` does read 4. The complement checks therefore use `.w`.
+- **`itest` parses words as hex.** `itest none == 0` is true, so every value compared with
+  `itest` is numeric.
+- The control-block read, validation, choice, decrement of the older copy, write, and the
+  missing-file fallback all match the model, including invalid copies at nine corruption points
+  and `seq` wrapping.
+
+Still only checkable on the Mirror: whether the stock build includes `mmc write`, `setexpr`,
+`itest`, `cp.b` and `mw.w`, and `mmc` timing and reliability.
+
 ## Work plan
 
 1. Review this design: code-lulu.

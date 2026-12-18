@@ -23,7 +23,7 @@ class BootScript(unittest.TestCase):
 
     def test_trial_is_booted_only_after_the_counter_write_succeeds(self):
         for sel in (0, 1):
-            body = self.text.split('if itest ${ab_sel} == %d; then' % sel)[1].split('\nfi\n')[0]
+            body = self.text.split('if itest ${ab_sel} == %d; then' % (sel + 1))[1].split('\nfi\n')[0]
             write = body.index('write ')
             self.assertLess(write, body.index('setenv ab_boot_hex ${ab_t}'))
             self.assertIn('else\n      echo "A/B: control block write failed', body)

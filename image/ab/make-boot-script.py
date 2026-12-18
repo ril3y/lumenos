@@ -33,10 +33,10 @@ def validate(base, flag):
     a = lambda off: '*0x%x' % (base + off)
     lines = ['setenv %s 0' % flag,
              'if itest.l %s == 0x42414d4c && itest.l %s == 0x42414d4c && itest.b %s == 1; then' % (a(0), a(0x1fc), a(4)),
-             '  setexpr.l ab_x0 %s ^ %s' % (a(0), a(0x1f0)),
-             '  setexpr.l ab_x1 %s ^ %s' % (a(4), a(0x1f4)),
-             '  setexpr.l ab_x2 %s ^ %s' % (a(8), a(0x1f8)),
-             '  if itest ${ab_x0} == ffffffff && itest ${ab_x1} == ffffffff && itest ${ab_x2} == ffffffff; then',
+             # 16-bit reads: on 64-bit U-Boot 2020.04, setexpr.l reads 8 bytes (get_arg only
+             # special-cases .b and .w), so .l would run into the tail magic.
+             ] + ['  setexpr.w ab_x%d %s ^ %s' % (i, a(2 * i), a(0x1f0 + 2 * i)) for i in range(6)] + [
+             '  if ' + ' && '.join('itest ${ab_x%d} == ffff' % i for i in range(6)) + '; then',
              '    setexpr.b ab_va %s' % a(5),
              '    setexpr.b ab_vt %s' % a(6),
              '    setexpr.b ab_vn %s' % a(7),
@@ -64,11 +64,13 @@ def branch(sel, iface, lba):
              '    cp.b %s %s 200' % (a(me, 0), a(other, 0)),
              '    setexpr ab_n ${ab_n} - 1',
              '    mw.b %s ${ab_n}' % a(other, 7),
+             # seq: setexpr.l reads 8 bytes here (bytes 12-15 ride along); mw.l stores the
+             # low 32 bits, so the result is (seq + 1) mod 2^32 as in lumenos-abctl.
              '    setexpr.l ab_s *%s + 1' % a(other, 8),
              '    mw.l %s ${ab_s}' % a(other, 8)]
-    for off in (0, 4, 8):
-        lines += ['    setexpr.l ab_c *%s ^ ffffffff' % a(other, off),
-                  '    mw.l %s ${ab_c}' % a(other, 0x1f0 + off)]
+    for off in range(0, 12, 2):
+        lines += ['    setexpr.w ab_c *%s ^ ffff' % a(other, off),
+                  '    mw.w %s ${ab_c}' % a(other, 0x1f0 + off)]
     lines += ['    if %s write %s 0x%x 1; then' % (iface, a(other, 0), other_lba),
               '      setenv ab_boot_hex ${ab_t}; setenv ab_fall_hex ${ab_a}',
               '    else',
@@ -90,20 +92,21 @@ def script(lba, iface='mmc', dev='2', part='9'):
              'setenv ab_fall_hex none',
              'setenv ab_ok0 0',
              'setenv ab_ok1 0',
-             'setenv ab_sel none',
+             # Numeric only: itest parses words as hex, so 'none' would equal 0.
+             'setenv ab_sel 0',
              '%s dev %s' % (iface, dev),
              'if %s read 0x%x 0x%x 2; then' % (iface, BUF, lba)]
     lines += ['  ' + l for l in validate(BUF, 'ab_ok0') + validate(BUF + 0x200, 'ab_ok1')]
     lines += ['fi',
               'if itest ${ab_ok0} == 1 && itest ${ab_ok1} == 1; then',
-              '  if itest.l *0x%x >= *0x%x; then setenv ab_sel 0; else setenv ab_sel 1; fi' % (BUF + 8, BUF + 0x208),
+              '  if itest.l *0x%x >= *0x%x; then setenv ab_sel 1; else setenv ab_sel 2; fi' % (BUF + 8, BUF + 0x208),
               'elif itest ${ab_ok0} == 1; then',
-              '  setenv ab_sel 0',
-              'elif itest ${ab_ok1} == 1; then',
               '  setenv ab_sel 1',
+              'elif itest ${ab_ok1} == 1; then',
+              '  setenv ab_sel 2',
               'fi']
     for sel in (0, 1):
-        lines += ['if itest ${ab_sel} == %d; then' % sel] + branch(sel, iface, lba) + ['fi']
+        lines += ['if itest ${ab_sel} == %d; then' % (sel + 1)] + branch(sel, iface, lba) + ['fi']
     # Map hex letters to slot names; the fallback is always the other slot.
     lines += ['if itest ${ab_boot_hex} == 62; then setenv ab_boot b; setenv ab_fall a; else setenv ab_boot a; setenv ab_fall b; fi']
     for var in ('ab_boot', 'ab_fall'):
