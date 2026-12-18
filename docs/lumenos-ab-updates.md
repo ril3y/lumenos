@@ -247,11 +247,17 @@ dependency without adding safety.
   - a staged copy changed after freezing is caught by the read-back;
   - real U-Boot 2020.04 runs the generated boot.scr and loads slot a;
   - QEMU boots the disk through the initramfs and sees the per-unit firmware file.
-- **The composition marker must move for ab-1** (code-lulu). lemonshatter's single-root marker
-  path, `/usr/share/lumenos/host-composition.json`, is inside the immutable slot, so the tool
-  refuses it. It has to move to a persisted directory such as `/var/lib/lumenos/`. The
-  producer, the receipt, the first-boot consumer and the acceptance check must all change
-  together.
+- **The composition receipt moves for ab-1** (code-lulu; path agreed 2026-12-18). On an ab-1
+  slot, `mirror-firstboot` reads `/var/lib/lumenos/host-composition.json`. It chooses the path
+  from `/usr/share/lumenos/layout`, which build-slot.py writes, with no fallback in either
+  direction:
+  - images without a layout file (single-root) keep `/usr/share/lumenos/host-composition.json`;
+  - an unknown layout refuses.
+
+  lemonshatter writes it with `--unit-file SRC=/var/lib/lumenos/host-composition.json`. Its
+  producer, readback receipt, attestation, probe and acceptance change together with its ab-1
+  installer integration. The builder refuses the old `/usr/share` path because it lies inside
+  the immutable slot.
 - The canonical `ab-1` descriptor must pin `slot.json`'s hash and the prepare-userdata tool and
   receipt schema. The per-unit receipt is an output, not authority: lemonshatter compares its
   fields (geometry, UUID, control offsets, input hashes, boot.scr hash) with its own plan and

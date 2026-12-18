@@ -188,3 +188,29 @@ class Composition(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class CompositionLayout(unittest.TestCase):
+    """The receipt path follows the image's install layout, with no fallback between them."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='composition-layout-')
+        self.addCleanup(self.temporary.cleanup)
+        loader = importlib.machinery.SourceFileLoader('layout_firstboot', str(SCRIPT))
+        self.m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.m)
+        self.layout = Path(self.temporary.name) / 'layout'
+
+    def test_single_root_images_keep_the_receipt_in_usr_share(self):
+        self.assertEqual(self.m.composition_path(str(self.layout)), '/usr/share/lumenos/host-composition.json')
+
+    def test_ab_slots_read_it_from_persisted_var_lib(self):
+        self.layout.write_text('ab-1\n')
+        self.assertEqual(self.m.composition_path(str(self.layout)), '/var/lib/lumenos/host-composition.json')
+
+    def test_an_unknown_layout_refuses_instead_of_guessing(self):
+        self.layout.write_text('ab-9\n')
+        self.assertIsNone(self.m.composition_path(str(self.layout)))
+        self.m.COMPOSITION = None
+        with self.assertRaisesRegex(RuntimeError, 'unknown install layout'):
+            self.m.verified_composition('critical')

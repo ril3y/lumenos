@@ -165,7 +165,27 @@ def is_done(path):
 
 # Public host-composition receipt: this is a byte-consistency record, not proof
 # of electrical compatibility, successful playback or authenticated live hardware.
-COMPOSITION = "/usr/share/lumenos/host-composition.json"
+LAYOUT_FILE = "/usr/share/lumenos/layout"
+# Where lemonshatter's receipt lives depends on the install layout, and never falls back:
+# single-root images keep it in the root; an A/B slot root is immutable and shared by every
+# Mirror, so ab-1 keeps it in the persisted /var/lib/lumenos (written to userdata at install).
+COMPOSITION_BY_LAYOUT = {
+    None: "/usr/share/lumenos/host-composition.json",
+    "ab-1": "/var/lib/lumenos/host-composition.json",
+}
+
+
+def composition_path(layout_file=LAYOUT_FILE):
+    """The composition receipt path for this image's layout; None for an unknown layout."""
+    try:
+        with open(layout_file) as f:
+            layout = f.read().strip()
+    except FileNotFoundError:
+        layout = None
+    return COMPOSITION_BY_LAYOUT.get(layout)
+
+
+COMPOSITION = composition_path()
 COMPOSITION_OWNER = 0
 PRODUCT_FILES = (
     "brcm/brcmfmac43455-sdio.bin", "brcm/brcmfmac43455-sdio.clm_blob",
@@ -228,6 +248,8 @@ def verified_composition(component="critical"):
     """
     if component not in ("critical", "audio", "bluetooth"):
         raise RuntimeError("unknown composition component")
+    if COMPOSITION is None:
+        raise RuntimeError("unknown install layout in %s: no composition receipt path" % LAYOUT_FILE)
     try:
         os.lstat(COMPOSITION)
     except FileNotFoundError:

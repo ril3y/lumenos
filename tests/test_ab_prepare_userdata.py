@@ -216,6 +216,59 @@ class PrepareUserdata(unittest.TestCase):
         receipt = json.loads((self.out / 'receipt.json').read_text())
         self.assertEqual(receipt['unit_files']['/etc/ssh/ssh_host_ed25519_key'], sha(b'PRIVATE KEY BYTES\n'))
 
+    def test_short_writes_are_completed_and_zero_writes_refused(self):
+        real = P.os.write
+        def short(fd, data):
+            return real(fd, bytes(data[:3]))           # the kernel may write less than asked
+        P.os.write = short
+        try:
+            self.assertEqual(self.run_tool(self.units()), 0)
+        finally:
+            P.os.write = real
+        receipt = json.loads((self.out / 'receipt.json').read_text())
+        self.assertEqual(receipt['boot_scr']['sha256'], sha((self.out / 'boot.scr').read_bytes()))
+        shutil.rmtree(self.out)
+        P.os.write = lambda fd, data: 0
+        try:
+            self.refused(self.units())
+        finally:
+            P.os.write = real
+
+    def test_an_image_that_ends_early_is_refused_not_hashed_forever(self):
+        real = P.used_extents
+        def truncate_then(image, fs_bytes):
+            extents = real(image, fs_bytes)
+            os.truncate(image, PART_BYTES - (2 << 20))
+            return extents
+        P.used_extents = truncate_then
+        try:
+            self.refused()
+        finally:
+            P.used_extents = real
+
+    def test_a_read_that_ends_early_raises_instead_of_looping(self):
+        # The image shrinks after the size check: every read past the new end returns b''.
+        import signal
+        image = self.tmp / 'short.img'
+        with open(image, 'wb') as f:
+            f.truncate(1 << 20)
+        real = P.os.fstat
+        P.os.fstat = lambda fd: type('S', (), {'st_size': PART_BYTES})()
+        signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError('looped')))
+        signal.alarm(10)
+        try:
+            with self.assertRaisesRegex(P.PrepareError, 'ended early'):
+                P.extent_rows(image, [(0, 2 << 20)], PART_BYTES)
+        finally:
+            signal.alarm(0)
+            P.os.fstat = real
+
+    def test_bad_extents_are_refused(self):
+        for bad in ([(0, 4096), (0, 4096)], [(100, 4096)], [(0, 0)], [(PART_BYTES - 4096, 8192)], [(8192, 4096), (0, 4096)]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(P.PrepareError):
+                    P.check_extents(bad, PART_BYTES)
+
     def test_persisted_directories_match_the_initramfs(self):
         P.check_init_matches_persist()
 

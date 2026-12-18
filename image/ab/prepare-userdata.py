@@ -99,6 +99,24 @@ def check_init_matches_persist():
         raise PrepareError('PERSIST differs from image/ab/initramfs/init.c')
 
 
+def write_all(fd, data):
+    """os.write until every byte is written; a zero-byte write is an error, never success."""
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0:
+            raise PrepareError('write made no progress')
+        view = view[n:]
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def freeze(src, dst, mode):
     """Copy src (no links, regular file) to a new dst while hashing; return (sha256, bytes)."""
     try:
@@ -122,7 +140,7 @@ def freeze(src, dst, mode):
                     break
                 h.update(chunk)
                 n += len(chunk)
-                os.write(out, chunk)
+                write_all(out, chunk)
             os.fchmod(out, mode)
             os.fsync(out)
         finally:
@@ -259,20 +277,34 @@ def read_back(image, size, fs_uuid, expect):
 def write_new(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
     try:
-        os.write(fd, data)
+        write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
-def extent_rows(image, extents):
+def check_extents(extents, size):
+    """Sorted, non-empty, block-aligned, non-overlapping and inside the partition."""
+    at = 0
+    for off, length in extents:
+        if off % BLOCK or length <= 0 or length % 512 or off < at or off + length > size:
+            raise PrepareError('bad write extent (%d, %d)' % (off, length))
+        at = off + length
+
+
+def extent_rows(image, extents, size):
+    check_extents(extents, size)
     rows = []
     with open(image, 'rb') as f:
+        if os.fstat(f.fileno()).st_size != size:
+            raise PrepareError('image size changed')
         for off, length in extents:
             f.seek(off)
             h, left = hashlib.sha256(), length
             while left:
                 chunk = f.read(min(left, 1 << 20))
+                if not chunk:
+                    raise PrepareError('image ended early at %d' % (off + length - left))
                 h.update(chunk)
                 left -= len(chunk)
             rows.append({'offset': off, 'bytes': length, 'sha256': h.hexdigest()})
@@ -315,7 +347,8 @@ def prepare(size, lba, part, slot_dir, unit_specs, fs_uuid, out, iface='mmc', de
         if A.main(['--device', str(image), 'init', '--active', 'a']) != 0:
             raise PrepareError('control block init failed')
         read_back(image, size, fs_uuid, expect)
-        rows = extent_rows(image, used_extents(image, fs_bytes) + [(size - A.CONTROL_RESERVE, A.CONTROL_RESERVE)])
+        rows = extent_rows(image, used_extents(image, fs_bytes) + [(size - A.CONTROL_RESERVE, A.CONTROL_RESERVE)],
+                           size)
         write_new(out / 'boot.scr', script)
         result = {
             'schema': SCHEMA, 'tool': TOOL, 'layout': LAYOUT,
@@ -334,6 +367,8 @@ def prepare(size, lba, part, slot_dir, unit_specs, fs_uuid, out, iface='mmc', de
         }
         write_new(out / '.receipt.json', (json.dumps(result, indent=2, sort_keys=True) + '\n').encode())
         os.rename(out / '.receipt.json', out / 'receipt.json')
+        fsync_dir(out)                                    # the receipt's name is durable
+        fsync_dir(out.resolve().parent)                   # and so is the directory's
         return result
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)            # no partial output is left to use
