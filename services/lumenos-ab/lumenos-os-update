@@ -1,0 +1,362 @@
+#!/usr/bin/python3 -I
+"""LumenOS whole-system updater for the A/B layout (ab-1).
+
+    lumenos-os-update status | check | apply [--now] [--no-reboot] | boot-ok
+
+apply: fetch the SIGNED channel (same keys and rules as lumenos-update), download
+the pinned slot into the inactive slot directory on userdata, verify every byte,
+then start a counted trial of it in the boot control block and reboot (inside
+INSTALL_HOURS, or at once with --now). Refuses while a trial is pending or when not
+running from the active slot.
+
+boot-ok (lumenos-boot-ok.service, every boot): on a trial boot, wait for the
+health units; if healthy, make the trial slot active. If not, reboot, which uses
+up a try; boot.scr falls back to the active slot when the tries run out. On the
+active slot after a failed trial, it clears the trial and records that version as
+bad so it is never retried.
+
+Never writes the bootloader, its environment, the GPT or vendor partitions; on
+userdata it writes only /slots/<inactive>, /os-update and the control block.
+"""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+
+def _load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+U = _load('lumenos_update', os.environ.get('LUMENOS_UPDATE_LIB', '/usr/local/sbin/lumenos-update'))
+A = _load('lumenos_abctl', os.environ.get('LUMENOS_ABCTL_LIB', '/usr/local/sbin/lumenos-abctl'))
+UpdateError = U.UpdateError
+
+USERDATA = Path(os.environ.get('LUMENOS_USERDATA', '/lumenos/userdata'))
+LAYOUT_FILE = Path(os.environ.get('LUMENOS_LAYOUT_FILE', '/usr/share/lumenos/layout'))
+DEVICE = os.environ.get('LUMENOS_AB_DEVICE', A.DEVICE)
+CMDLINE = os.environ.get('LUMENOS_CMDLINE', '/proc/cmdline')
+DEFAULTS = Path(os.environ.get('LUMENOS_OS_UPDATE_DEFAULTS', '/usr/share/lumenos/update/os-update.conf'))
+LAYOUT = 'ab-1'
+SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
+MAX_SLOT_JSON = 256 * 1024
+MAX_FILE = 4 * 1024 ** 3
+SPACE_MARGIN = 256 * 1024 ** 2
+TRIES = 3
+HEALTH_UNITS = ('lumenos-web.service', 'NetworkManager.service', 'ssh.service')
+HEALTH_WAIT = 300
+
+
+def log(event, **fields):
+    U.log(event, component='os', **fields)
+
+
+def read_conf():
+    conf = U.read_conf(DEFAULTS)
+    conf.update(U.read_conf())
+    return conf
+
+
+def slots_dir():
+    return USERDATA / 'slots'
+
+
+def state_path():
+    return USERDATA / 'os-update' / 'state.json'
+
+
+def load_state():
+    path = state_path()
+    if path.exists():
+        return U.strict_json(path.read_bytes(), 'os-update state')
+    return {'schema': 1, 'bad_versions': []}
+
+
+def save_state(state):
+    path = state_path()
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    U.durable_write(path, (json.dumps(state, indent=1, sort_keys=True) + '\n').encode(), 0o600)
+
+
+@contextlib.contextmanager
+def exclusive():
+    path = USERDATA / 'os-update' / 'lock'
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UpdateError('another lumenos-os-update is running') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def other(slot):
+    return b'b' if slot == b'a' else b'a'
+
+
+def control(writable=False):
+    return A.Transaction(DEVICE, writable=writable)
+
+
+def slot_version(slot):
+    """Version of what is in /slots/<slot>, from the signed channel saved with it."""
+    path = slots_dir() / slot.decode() / 'channel.json'
+    if not path.exists():
+        return None
+    return U.strict_json(path.read_bytes(), 'installed channel').get('version')
+
+
+def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
+    url = conf.get('OS_CHANNEL_URL')
+    if not url:
+        raise UpdateError('OS_CHANNEL_URL is not configured')
+    body = fetcher(url, U.MAX_CHANNEL)
+    signature = fetcher(url + '.sig', U.MAX_SIG)
+    U.verify_signature(body, signature, signers)
+    channel = U.strict_json(body, 'channel')
+    if channel.get('schema') != 1 or channel.get('component') != 'os':
+        raise UpdateError('channel is not an OS channel')
+    U.parse_version(channel.get('version'))
+    layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
+    if layout != LAYOUT or channel.get('layout') != LAYOUT:
+        raise UpdateError('channel layout %r does not match this system (%r)' % (channel.get('layout'), layout))
+    ref = channel.get('slot') or {}
+    base = str(channel.get('base_url', ''))
+    if (not U.HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://')
+            or not base.startswith('https://') or not base.endswith('/')):
+        raise UpdateError('channel slot reference is malformed')
+    return channel, body, signature
+
+
+def fetch_slot_manifest(channel, fetcher=U.fetch):
+    data = fetcher(channel['slot']['url'], MAX_SLOT_JSON)
+    if hashlib.sha256(data).hexdigest() != channel['slot']['sha256']:
+        raise UpdateError('slot.json hash does not match the signed channel')
+    slot = U.strict_json(data, 'slot.json')
+    files = slot.get('files') or {}
+    if slot.get('schema') != 1 or slot.get('layout') != LAYOUT or slot.get('tag') != channel.get('tag'):
+        raise UpdateError('slot.json disagrees with the signed channel')
+    if sorted(files) != sorted(SLOT_FILES):
+        raise UpdateError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
+    for name, row in files.items():
+        if (not U.HEX64.match(str(row.get('sha256', ''))) or not isinstance(row.get('bytes'), int)
+                or not 0 < row['bytes'] <= MAX_FILE):
+            raise UpdateError('slot.json entry for %s is malformed' % name)
+    return slot, data
+
+
+def stream(url, path, sha256, size, opener=None):
+    """Download url to a new file, hashing as it goes; exact size and hash or nothing."""
+    if not url.startswith('https://'):
+        raise UpdateError('only https URLs are allowed: ' + url)
+    opener = opener or (lambda u: urllib.request.urlopen(
+        urllib.request.Request(u, headers={'User-Agent': 'lumenos-os-update/1'}), timeout=60))
+    digest, got = hashlib.sha256(), 0
+    with opener(url) as response, open(path, 'xb') as out:
+        while True:
+            chunk = response.read(1 << 20)
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > size:
+                raise UpdateError('%s is larger than slot.json says' % path.name)
+            digest.update(chunk)
+            out.write(chunk)
+        out.flush()
+        os.fsync(out.fileno())
+    if got != size or digest.hexdigest() != sha256:
+        raise UpdateError('%s does not match slot.json (size or sha256)' % path.name)
+
+
+def in_window(conf):
+    return U.in_window(conf)
+
+
+def apply(conf, now=False, reboot=True, fetcher=U.fetch, opener=None, signers=U.SIGNERS, systemctl=None):
+    systemctl = systemctl or U.systemctl
+    state = load_state()
+    state['last_check'] = int(time.time())
+    booted = A.booted_slot(CMDLINE)
+    with control() as tx:
+        _, block = A.choose(tx.read())
+    if block is None:
+        raise UpdateError('no valid boot control block')
+    if block['trial'] != b'\0':
+        save_state(state)
+        log('trial-pending', trial=block['trial'].decode())
+        return 'trial-pending'
+    if booted != block['active']:
+        raise UpdateError('running slot %s is not the active slot' % booted.decode())
+    try:
+        channel, body, signature = check_channel(conf, fetcher, signers)
+    except Exception as exc:
+        state['last_error'] = str(exc)
+        save_state(state)
+        raise
+    current, available = slot_version(booted), channel['version']
+    state['available'] = available
+    if current and U.parse_version(available) <= U.parse_version(current):
+        state.pop('last_error', None)
+        save_state(state)
+        log('up-to-date', version=current)
+        return 'up-to-date'
+    if available in state['bad_versions']:
+        save_state(state)
+        log('skip-known-bad', version=available)
+        return 'known-bad'
+    if not now and not in_window(conf):
+        save_state(state)
+        log('deferred', version=available, reason='outside INSTALL_HOURS')
+        return 'deferred'
+    slot, slot_bytes = fetch_slot_manifest(channel, fetcher)
+
+    target = other(booted).decode()
+    staging = slots_dir() / ('.staging-' + target)
+    shutil.rmtree(staging, ignore_errors=True)
+    # The inactive slot is never booted while no trial points at it (checked above),
+    # so removing it can't affect the next boot. It also frees its space.
+    shutil.rmtree(slots_dir() / target, ignore_errors=True)
+    fsync_dir(slots_dir())
+    need = sum(row['bytes'] for row in slot['files'].values()) + SPACE_MARGIN
+    fs = os.statvfs(USERDATA)
+    if fs.f_bavail * fs.f_frsize < need:
+        raise UpdateError('not enough space on userdata: need %d bytes' % need)
+    staging.mkdir(mode=0o755)
+    try:
+        for name in SLOT_FILES:
+            row = slot['files'][name]
+            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener)
+        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature)):
+            with open(staging / name, 'xb') as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+        fsync_dir(staging)
+        os.rename(staging, slots_dir() / target)
+        fsync_dir(slots_dir())
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    with control(writable=True) as tx:
+        data = tx.read()
+        tx.write(*A.start_trial(data, target.encode(), TRIES), data)
+    state.update(pending={'version': available, 'slot': target, 'previous': current},
+                 last_error=None, staged_at=int(time.time()))
+    save_state(state)
+    log('staged', version=available, slot=target, tries=TRIES)
+    if reboot:
+        log('rebooting', into=target)
+        systemctl('reboot')
+    return 'staged'
+
+
+def healthy(units, wait, systemctl, clock=time.monotonic, sleep=time.sleep):
+    deadline = clock() + wait
+    while True:
+        bad = [u for u in units if systemctl('is-active', '--quiet', u).returncode != 0]
+        if not bad:
+            return True, []
+        if clock() >= deadline:
+            return False, bad
+        sleep(5)
+
+
+def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sleep):
+    systemctl = systemctl or U.systemctl
+    booted = A.booted_slot(CMDLINE)
+    state = load_state()
+    with control() as tx:
+        _, block = A.choose(tx.read())
+    if block is None:
+        raise UpdateError('no valid boot control block')
+    if block['trial'] == booted:
+        units = tuple(conf.get('OS_HEALTH_UNITS', ' '.join(HEALTH_UNITS)).split())
+        if wait is None:
+            wait = int(conf.get('OS_HEALTH_WAIT', HEALTH_WAIT))
+        ok, bad = healthy(units, wait, systemctl, clock, sleep)
+        if not ok:
+            log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
+            systemctl('reboot')
+            return 'unhealthy'
+    with control(writable=True) as tx:
+        data = tx.read()
+        write, outcome = A.boot_ok(data, booted)
+        if write:
+            tx.write(*write, data)
+    pending = state.get('pending') or {}
+    if outcome == 'committed':
+        state.update(version=slot_version(booted), previous=pending.get('previous'),
+                     installed_at=int(time.time()))
+        state.pop('pending', None)
+        save_state(state)
+        log('committed', slot=booted.decode(), version=state['version'])
+    elif outcome == 'trial-failed':
+        failed = pending.get('version') or slot_version(other(booted))
+        if failed and failed not in state['bad_versions']:
+            state['bad_versions'].append(failed)
+        state['last_error'] = 'trial of %s failed; still on %s' % (failed, booted.decode())
+        state.pop('pending', None)
+        save_state(state)
+        log('trial-failed', version=failed, active=booted.decode())
+    return outcome
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('command', choices=('status', 'check', 'apply', 'boot-ok'))
+    ap.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
+    ap.add_argument('--no-reboot', action='store_true', help='stage and arm the trial, but do not reboot')
+    a = ap.parse_args(argv)
+    try:
+        conf = read_conf()
+        if a.command == 'status':
+            with control() as tx:
+                index, block = A.choose(tx.read())
+            booted = A.booted_slot(CMDLINE)
+            print(json.dumps({'booted': booted.decode(), 'control': A.describe(block),
+                              'version': slot_version(booted), 'state': load_state()},
+                             indent=1, sort_keys=True))
+        elif a.command == 'check':
+            channel, _, _ = check_channel(conf)
+            print(json.dumps({'installed': slot_version(A.booted_slot(CMDLINE)),
+                              'available': channel['version']}, sort_keys=True))
+        elif a.command == 'apply':
+            with exclusive():
+                apply(conf, now=a.now, reboot=not a.no_reboot)
+        else:
+            with exclusive():
+                outcome = boot_ok(conf)
+            return 2 if outcome == 'unhealthy' else 0
+    except (UpdateError, A.ControlError, OSError, subprocess.SubprocessError) as exc:
+        log('error', error=str(exc))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

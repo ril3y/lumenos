@@ -49,11 +49,19 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
   only needs `boot.scr`. **To verify on hardware:** that this U-Boot reads an ext4 made with our
   `mkfs` features. Plan B: gzipped kernel sets on `boot_b` (`unzip`; two × ~18 MB fits).
 
-### 3. The boot counter is a raw control block in sectors 0–1 of `userdata`
+### 3. The boot counter is a raw control block in the last MiB of `userdata`
 
-- ext4 never uses the first 1024 bytes of its partition (the superblock starts at 1024). We put two
-  512-byte copies of a control block there, each with a sequence number. The copy that is valid and
-  has the higher sequence number wins.
+- The installer makes the ext4 **1 MiB smaller than the partition**. Two 512-byte copies of a
+  control block sit in that tail: copy 0 at partition end − 1 MiB, copy 1 at end − 512 KiB. They
+  are outside the filesystem, and far enough apart that one device write can't tear both. Each copy
+  has a sequence number, and the valid copy with the higher one wins.
+- **Not sectors 0–1** (the first design). On a 4 KiB-block ext4 those share block 0 with the
+  superblock, and Linux 6.18 writes that whole 4 KiB buffer on every superblock commit
+  (`ext4_load_super` keeps it, `ext4_commit_super` submits it). Found by code-lulu in the review of
+  d4bcf3b. The U-Boot sandbox test now also checks that `boot.scr` never writes the ext4's first
+  4 KiB.
+- The initramfs refuses a filesystem that reaches into the reserved tail. `mirror-firstboot` never
+  grows the filesystem on A/B.
 - Fields: magic `LMAB`, version, `active` (a/b), `trial` (none/a/b), `tries_left` and `seq`. Each
   copy ends with the bitwise complement of its 12-byte header and a second magic. A CRC was
   rejected because whether `crc32`'s destination is an address or a variable depends on
@@ -61,7 +69,8 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
   stock build. The complement needs only `setexpr` XOR and `itest`. Implemented:
   `services/lumenos-ab/lumenos-abctl` and `image/ab/make-boot-script.py`.
 - `boot.scr` does this:
-  1. `mmc read` both copies and validate them (both magics, the complement, field rules).
+  1. `mmc read` each copy on its own (one unreadable copy leaves the other usable), and validate
+     both (both magics, the complement, field rules).
   2. If `trial` is set and `tries_left > 0`: decrement it and `mmc write` the **older** copy (so
      the other copy stays intact). Boot the trial slot only if that write succeeded; otherwise boot
      `active`, so a slot whose tries can't be counted is never booted.
@@ -79,11 +88,10 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
 - Linux does every read-compute-write-read-back inside one `Transaction`: one fd under an exclusive
   `flock`. Before writing, it re-reads and refuses if the block changed since the decision. The
   updater, `lumenos-boot-ok` and status all go through it.
-- `mkfs` zeroes the first 1024 bytes (code-lulu, verified). The installer must therefore run
-  `lumenos-abctl init` **after** the final `mkfs` of `userdata`, and lemonshatter's attestation of
-  the userdata prefix must include these sectors.
-- **Assumption, unproven until hardware:** that a power cut during one 512-byte write can't damage
-  the adjacent sector.
+- The installer zero-fills the reserved tail, then runs `lumenos-abctl init`, which refuses
+  non-empty copies. lemonshatter's attestation of the prepared userdata must cover the tail.
+- **Assumption, unproven until hardware:** that a power cut during one 512-byte write damages
+  nothing 512 KiB away.
 - **To verify on hardware:** that `mmc read`/`mmc write`, `setexpr.b`/`setexpr.l` with `*addr`
   memory reads, and `crc32 … *addr` work in this U-Boot. If `mmc write` isn't available, the fallback
   is `ext4write` into a counter file, which is weaker because U-Boot does not replay the ext4
@@ -93,11 +101,15 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
 
 The initramfs is one static C program, `/init` (`image/ab/initramfs/init.c`), with no shell and no
 modules. `image/ab/build-initramfs.py` packs it reproducibly (same bytes every build). `/init`:
-- reads `lumenos.slot=a|b` (required) and `lumenos.datalabel=` (default `userdata`) from the kernel
-  command line;
-- waits up to 10 s for exactly one partition with that GPT name, and mounts it (ext4);
-- loop-mounts `/slots/<x>/root.img` read-only. It's erofs or squashfs; `/init` takes whichever the
-  kernel recognises;
+- reads `lumenos.slot=a|b` and `lumenos.datauuid=<ext4 UUID>` (both required) from the kernel
+  command line. `boot.scr` bakes in the UUID of the filesystem the installer made;
+- waits up to 10 s for exactly one partition holding an ext4 with that UUID, and mounts it. It
+  never takes "the first partition named userdata", because a removable disk could carry that
+  name and be seen first (code-lulu). Two matches, or a filesystem reaching into the control area,
+  fail;
+- opens `/slots/<x>/root.img` without following links or blocking, requires a non-empty regular
+  file (a FIFO used to hang the boot; code-lulu), and loop-mounts it read-only as squashfs or
+  erofs;
 - gives `/var` a writable layer **per slot** (`/slots/<x>/var`). A new slot then never sees the old
   slot's package database or caches, because the updater deletes that layer with the slot;
 - overlays the directories that carry over between slots, with their layers in `/data/<dir>/`:
@@ -124,25 +136,56 @@ each slot from a GPT disk and checks:
 - that a change made under slot a persists across reboot and is seen by slot b;
 - that `/var` is per slot (slot b doesn't see slot a's `/var/lib` file) while `/var/log` and
   `/var/lib/NetworkManager` carry over. A mutant `/init` with a shared `/var` fails this check;
-- that a missing slot argument or a missing data partition fails and reboots.
+- that a missing slot argument or a missing data partition fails and reboots;
+- that a decoy disk, seen first and holding a partition named `userdata`, is ignored. The old
+  name-based `/init` fails this test;
+- that a second filesystem with the same UUID, a filesystem reaching the control area, a FIFO
+  `root.img` and a symlinked `root.img` each fail and reboot.
 
 First-boot configuration, the per-unit firmware and the UI and GPU layers (layers 1–2) all live in
 `/data`, so a new slot keeps them.
 
-### 5. Updater: one more component in `lumenos-update`
+### 5. Updater: `lumenos-os-update` (implemented)
 
-The UI updater's trust model is reused unchanged: an ed25519-signed channel file, a manifest pinned
-by sha256, https only, no downgrades, a list of bad versions and a lock. The steps:
+`services/lumenos-ab/lumenos-os-update` imports the UI updater's trust code: the ed25519 channel
+signature (same keys and namespace), strict JSON, https only, no downgrades, a list of bad versions
+and a lock. Its state lives on userdata in `/os-update/`, outside both slots, so it survives a slot
+change. The steps:
 
-1. Fetch `image-stable.json` from `ril3y/lumenos` and check its signature and its `platform` field.
-2. Stream every artifact into `/slots/<inactive>/.staging`, checking each hash as it downloads, then
-   fsync and rename. Free space is checked before anything is written.
-3. Write the control block with `trial=<inactive>` and `tries_left=3`.
-4. Reboot inside `INSTALL_HOURS`, or immediately with `apply --now`.
-5. After boot, `lumenos-boot-ok.service` runs. Once Weston, `lumenos-web`, networking and sshd are
-   healthy, it sets `active=<trial>` and `trial=none`. If they aren't healthy, it reboots, which uses
-   up the remaining tries.
-6. A failed trial is recorded in `bad_versions` and its slot is reused for the next attempt.
+1. Refuse if a trial is pending, or if the running slot isn't the active one.
+2. Fetch the channel (`OS_CHANNEL_URL`, default `image-stable.json` on `ril3y/lumenos`) and its
+   signature. Require `component: os` and `layout: ab-1`, matching the slot's
+   `/usr/share/lumenos/layout`. Fetch the pinned `slot.json` and require exactly `Image`,
+   `imx8mm-mirror.dtb`, `initrd` and `root.img`, each with a sha256 and a size.
+3. Delete the inactive slot (nothing points at it), check free space, and stream each file into
+   `/slots/.staging-<x>`, hashing as it goes. Exact size and hash, or the staging is removed. Save
+   `slot.json`, the signed channel and its signature beside the files; the installed version is read
+   from there. fsync, then rename to `/slots/<x>`.
+4. Start a trial: `trial=<x>`, `tries_left=3`. Reboot inside `INSTALL_HOURS`, or at once with
+   `--now`.
+5. On every boot `lumenos-boot-ok.service` runs (`lumenos-os-update boot-ok`).
+   - On a trial boot it waits up to `OS_HEALTH_WAIT` (300 s) for `OS_HEALTH_UNITS`
+     (`lumenos-web`, `NetworkManager`, `ssh`). If they're healthy it makes the trial slot active. If
+     not, it reboots, which uses a try.
+   - On the active slot after a failed trial, it clears the trial and adds that version to
+     `bad_versions`, so it's never retried. A newer version is still taken.
+6. A hung trial: the slot sets systemd's `RuntimeWatchdogSec=60s` on the built-in i.MX watchdog.
+   That bounded recovery is a **hardware qualification item**; building the driver in doesn't prove
+   it (code-lulu).
+
+Tested:
+- `tests/test_lumenos_os_update.py` covers signed staging, commit, three unhealthy boots then
+  fallback and known-bad, a corrupt or oversized download, a bad signature or wrong layout, a
+  pending trial, and an interrupted staging. A mutant that skips the health check fails it.
+- In QEMU, the real slot with real systemd, from a disk whose control block says trial=b:
+  - with failing health units, `lumenos-boot-ok` rebooted and left the counter for `boot.scr`;
+  - with healthy units, it committed: `active=b`, no trial.
+
+**Shared data is not rolled back.** A fallback to the old slot returns the kernel and root, not
+`/etc`, `/home`, `/opt/lumenos` or the shared `/var/lib` state. Rule for image changes: whatever a
+new slot writes into shared state must stay readable by the previous slot (additive config, no
+in-place format migrations), or the change must wait until the previous slot can't be fallen back
+to. The UI under `/opt/lumenos` has its own updater and rollback.
 
 **RAUC is not used.** Its slots are block devices, and its U-Boot backend relies on the environment.
 With file slots, a single-copy environment and a signed channel we already run, it would add a
@@ -150,9 +193,19 @@ dependency without adding safety.
 
 ### 6. Install and migration (lemonshatter)
 
-- A clean install creates the ext4 `LUMENOS` filesystem on `userdata` and writes slot A plus the
-  control block (`active=a`). It writes the per-unit firmware into `/data/firmware`, then writes the
-  same approved environment record and a new `boot.scr`.
+- A clean install, in this order:
+  1. Create the ext4 on `userdata`, **1 MiB smaller than the partition**, with a fresh UUID.
+  2. Write slot A and its files.
+  3. Write the per-unit files into `/data/<dir>/upper` (see "Slot images").
+  4. Zero-fill the reserved tail, and run `lumenos-abctl init --active a`.
+  5. Write the same approved environment record, and a `boot.scr` generated from that unit's
+     userdata start LBA, size in sectors and the ext4 UUID
+     (`make-boot-script.py --userdata-lba --userdata-sectors --data-uuid`).
+- The canonical `ab-1` descriptor must pin the exact bytes and hashes of `Image`, the DTB, `initrd`,
+  `root.img` and `slot.json`, and name their reviewed producers. The immutable slot (identical on
+  every Mirror) is separate from the per-unit userdata volume lemonshatter prepares: the filesystem
+  geometry, UUID, per-unit seeds and control block. Neither is the single-root `rootfs` artifact
+  under a new name (code-lulu).
 - No Mirror runs the single-root candidate (Riley, 2026-12-17), so there is no migration. A/B
   becomes the only layout once it's qualified.
 - lemonshatter's descriptor gains `layout: "ab-1"`. The single-root layout stays importable until
@@ -251,7 +304,7 @@ because userdata is made full size at install.
 3. A `boot.scr` generator, with the control-block logic simulated in tests. The script logic is
    ported to Python and both run against the same vectors.
 4. A slot image builder (`root.img`, slot.json). Done; see "Slot images" below.
-5. The `lumenos-update` image component, `lumenos-boot-ok`, and failure-path tests (power cut at
-   each step).
+5. `lumenos-os-update` and `lumenos-boot-ok`. Done; QEMU end-to-end. Still to do: power-cut
+   tests at each step, and a release workflow that publishes a signed `image-stable.json`.
 6. lemonshatter: `ab-1` install layout (code-lulu).
 7. Hardware: the checks above, then the first A/B install and a forced-failure trial boot.

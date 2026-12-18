@@ -1,0 +1,232 @@
+"""services/lumenos-ab/lumenos-os-update: signed staging, counted trial, commit or fallback."""
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'services/lumenos-ab/lumenos-os-update'
+CHANNEL = 'https://example.test/image-stable.json'
+BASE = 'https://example.test/files/'
+SIZE = 8 << 20                                   # control-block device stand-in
+COPIES = (SIZE - (1 << 20), SIZE - (1 << 19))
+
+
+def load(tmp):
+    env = {
+        'LUMENOS_UPDATE_LIB': str(ROOT / 'services/lumenos-update/lumenos-update'),
+        'LUMENOS_ABCTL_LIB': str(ROOT / 'services/lumenos-ab/lumenos-abctl'),
+        'LUMENOS_USERDATA': str(tmp / 'userdata'),
+        'LUMENOS_LAYOUT_FILE': str(tmp / 'layout'),
+        'LUMENOS_AB_DEVICE': str(tmp / 'control'),
+        'LUMENOS_CMDLINE': str(tmp / 'cmdline'),
+        'LUMENOS_UPDATE_SIGNERS': str(tmp / 'allowed_signers'),
+        'LUMENOS_UPDATE_CONF': str(tmp / 'update.conf'),
+        'LUMENOS_UPDATE_STATE': str(tmp / 'ui-state'),
+        'LUMENOS_OS_UPDATE_DEFAULTS': str(tmp / 'defaults.conf'),
+    }
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        loader = importlib.machinery.SourceFileLoader('os_update_' + tmp.name, str(SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k)
+            else:
+                os.environ[k] = v
+
+
+@unittest.skipIf(shutil.which('ssh-keygen') is None, 'ssh-keygen missing')
+class OsUpdate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.key = self.tmp / 'key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)], check=True)
+        (self.tmp / 'allowed_signers').write_text(
+            'lumenos-release namespaces="lumenos-update" ' + (self.tmp / 'key.pub').read_text())
+        (self.tmp / 'layout').write_text('ab-1\n')
+        (self.tmp / 'defaults.conf').write_text('OS_CHANNEL_URL=%s\n' % CHANNEL)
+        (self.tmp / 'userdata/slots/a').mkdir(parents=True)
+        self.m = load(self.tmp)
+        self.A = self.m.A
+        self.set_control(self.A.pack(b'a', b'\0', 0, 1))
+        self.boot_into('a')
+        self.blobs, self.calls, self.down = {}, [], set()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    # -- fakes ---------------------------------------------------------------
+    def boot_into(self, slot):
+        (self.tmp / 'cmdline').write_text('console=ttymxc1 lumenos.slot=%s\n' % slot)
+
+    def set_control(self, copy0, copy1=bytes(512)):
+        data = bytearray(SIZE)
+        for off, copy in zip(COPIES, (copy0, copy1)):
+            data[off:off + 512] = copy
+        (self.tmp / 'control').write_bytes(bytes(data))
+
+    def copies(self):
+        data = (self.tmp / 'control').read_bytes()
+        return b''.join(data[off:off + 512] for off in COPIES)
+
+    def fetch(self, url, limit):
+        data = self.blobs[url]
+        if len(data) > limit:
+            raise self.m.UpdateError('too big')
+        return data
+
+    def opener(self, url):
+        return io.BytesIO(self.blobs[url])
+
+    def systemctl(self, *args):
+        self.calls.append(args)
+        code = 3 if args[:1] == ('is-active',) and args[-1] in self.down else 0
+        return subprocess.CompletedProcess(args, code, '', '')
+
+    def sign(self, data, key=None):
+        path = self.tmp / 'to-sign'
+        path.write_bytes(data)
+        Path(str(path) + '.sig').unlink(missing_ok=True)
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key or self.key), '-n', 'lumenos-update',
+                        str(path)], check=True)
+        return Path(str(path) + '.sig').read_bytes()
+
+    def publish(self, version, layout='ab-1', corrupt=None, grow=None):
+        tag = 'lumenos-' + version
+        files = {name: ('%s %s\n' % (name, version)).encode() * 100 for name in self.m.SLOT_FILES}
+        slot = {'schema': 1, 'layout': layout, 'tag': tag,
+                'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()}}
+        slot_bytes = json.dumps(slot).encode()
+        channel = json.dumps({'schema': 1, 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
+                              'base_url': BASE,
+                              'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(slot_bytes).hexdigest()}}
+                             ).encode()
+        self.blobs.update({CHANNEL: channel, CHANNEL + '.sig': self.sign(channel), BASE + 'slot.json': slot_bytes})
+        for name, data in files.items():
+            if name == corrupt:
+                data = data[:-1] + bytes([data[-1] ^ 1])      # same size, one bit off
+            self.blobs[BASE + name] = data + b'X' if name == grow else data
+        return files
+
+    def control(self):
+        _, block = self.A.choose(self.copies())
+        return self.A.describe(block)
+
+    def conf(self):
+        return self.m.read_conf()
+
+    def apply(self, **kw):
+        return self.m.apply(self.conf(), now=True, fetcher=self.fetch, opener=self.opener,
+                            signers=self.tmp / 'allowed_signers', systemctl=self.systemctl, **kw)
+
+    def boot_ok(self):
+        return self.m.boot_ok(self.conf(), systemctl=self.systemctl, wait=0, sleep=lambda s: None)
+
+    def uboot(self):
+        """What boot.scr does on power-up (same model the U-Boot sandbox tests check)."""
+        path = self.tmp / 'control'
+        data = bytearray(path.read_bytes())
+        slot, writes, _ = self.A.plan_boot(self.copies())
+        for index, sector in writes:
+            data[COPIES[index]:COPIES[index] + 512] = sector
+        path.write_bytes(bytes(data))
+        self.boot_into(slot.decode())
+        return slot.decode()
+
+    # -- tests ---------------------------------------------------------------
+    def test_stage_trial_commit(self):
+        files = self.publish('1.1.0')
+        self.assertEqual(self.apply(), 'staged')
+        for name, data in files.items():
+            self.assertEqual((self.tmp / 'userdata/slots/b' / name).read_bytes(), data)
+        self.assertEqual(self.control(), {'active': 'a', 'trial': 'b', 'tries_left': 3, 'seq': 2})
+        self.assertIn(('reboot',), self.calls)
+        self.assertEqual(self.uboot(), 'b')
+        self.assertEqual(self.boot_ok(), 'committed')
+        self.assertEqual(self.control()['active'], 'b')
+        self.assertIsNone(self.control()['trial'])
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
+        self.assertEqual(self.apply(), 'up-to-date', 'the committed slot carries its signed version')
+
+    def test_unhealthy_trial_reboots_until_tries_run_out_then_is_marked_bad(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.down = {'lumenos-web.service'}
+        seen = []
+        for _ in range(4):
+            seen.append(self.uboot())
+            seen.append(self.boot_ok())
+        self.assertEqual(seen, ['b', 'unhealthy', 'b', 'unhealthy', 'b', 'unhealthy', 'a', 'trial-failed'])
+        self.assertEqual(self.control(), {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 6})
+        self.assertEqual(self.apply(), 'known-bad', 'a failed version is never retried')
+        self.publish('1.2.0')
+        self.down = set()
+        self.assertEqual(self.apply(), 'staged', 'a newer version is still taken, into the same slot')
+
+    def test_a_corrupt_download_stages_nothing(self):
+        self.publish('1.1.0', corrupt='root.img')
+        with self.assertRaisesRegex(self.m.UpdateError, 'root.img does not match'):
+            self.apply()
+        self.assertEqual(sorted(p.name for p in (self.tmp / 'userdata/slots').iterdir()), ['a'])
+        self.assertIsNone(self.control()['trial'])
+        self.assertNotIn(('reboot',), self.calls)
+        self.publish('1.1.0', grow='initrd')
+        with self.assertRaisesRegex(self.m.UpdateError, 'initrd is larger'):
+            self.apply()
+        self.assertEqual(sorted(p.name for p in (self.tmp / 'userdata/slots').iterdir()), ['a'])
+
+    def test_bad_signature_and_wrong_layout_are_refused(self):
+        self.publish('1.1.0')
+        other = self.tmp / 'other'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(other)], check=True)
+        self.blobs[CHANNEL + '.sig'] = self.sign(self.blobs[CHANNEL], other)
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.publish('1.1.0', layout='single-1')
+        with self.assertRaisesRegex(self.m.UpdateError, 'layout'):
+            self.apply()
+        self.assertIsNone(self.control()['trial'])
+
+    def test_nothing_is_staged_while_a_trial_is_pending_or_off_the_active_slot(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.blobs.clear()
+        self.assertEqual(self.apply(), 'trial-pending')
+        self.set_control(self.A.pack(b'a', b'\0', 0, 9))
+        self.boot_into('b')
+        with self.assertRaisesRegex(self.m.UpdateError, 'not the active slot'):
+            self.apply()
+
+    def test_boot_ok_on_a_plain_boot_changes_nothing(self):
+        before = (self.tmp / 'control').read_bytes()
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertEqual((self.tmp / 'control').read_bytes(), before)
+
+    def test_old_inactive_slot_is_replaced_and_interrupted_staging_is_cleaned(self):
+        (self.tmp / 'userdata/slots/b').mkdir()
+        (self.tmp / 'userdata/slots/b/old-file').write_text('old')
+        (self.tmp / 'userdata/slots/.staging-b').mkdir()
+        (self.tmp / 'userdata/slots/.staging-b/partial').write_text('x')
+        self.publish('1.1.0')
+        self.apply(reboot=False)
+        self.assertFalse((self.tmp / 'userdata/slots/b/old-file').exists())
+        self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
+        self.assertNotIn(('reboot',), self.calls)
+
+
+if __name__ == '__main__':
+    unittest.main()

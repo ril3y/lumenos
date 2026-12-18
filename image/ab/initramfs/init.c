@@ -2,11 +2,14 @@
  * LumenOS A/B initramfs /init (layout ab-1). Static, no shell.
  *
  *  1. mount /proc /sys /dev
- *  2. read lumenos.slot=a|b (required) and lumenos.datalabel= (default "userdata")
- *     from the kernel command line
- *  3. wait for exactly one block device whose PARTNAME is the data label, mount it
- *     (ext4, rw) at /userdata
- *  4. attach /userdata/slots/<slot>/root.img to a loop device read-only and mount it
+ *  2. read lumenos.slot=a|b and lumenos.datauuid=<ext4 UUID> (both required) from the
+ *     kernel command line; boot.scr bakes the UUID of the filesystem the installer made
+ *  3. wait for exactly one partition holding an ext4 with that UUID (never just the first
+ *     partition named "userdata": a removable disk could carry that name), require the
+ *     filesystem to end at least 1 MiB before the partition end (the boot control copies
+ *     live there), and mount it (ext4, rw) at /userdata
+ *  4. open /userdata/slots/<slot>/root.img without following links or blocking, require a
+ *     regular file, attach it to a loop device read-only and mount it
  *     at /newroot (squashfs or erofs, whichever the kernel recognises)
  *  5. overlay each persistent directory (etc var home root opt/lumenos) with its
  *     upper/work in /userdata/data/<name>/, shared across slots
@@ -17,11 +20,13 @@
  * the boot counter in boot.scr then moves a failing trial back to the active slot.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/loop.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,8 +117,30 @@ static char *cmdline_value(const char *cmdline, const char *key)
 	return NULL;
 }
 
-/* /dev/<name> of the single block device whose uevent has PARTNAME=<label>. */
-static int find_partition(const char *label, char *out, size_t outlen)
+#define CONTROL_RESERVE (1ULL << 20)   /* lumenos-abctl: the last MiB is the boot counter's */
+
+static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static int parse_uuid(const char *text, unsigned char out[16])
+{
+	int n = 0;
+	for (const char *p = text; *p; p++) {
+		if (*p == '-')
+			continue;
+		if (n == 32 || !isxdigit((unsigned char)p[0]))
+			return -1;
+		int v = isdigit((unsigned char)*p) ? *p - '0' : (tolower((unsigned char)*p) - 'a' + 10);
+		out[n / 2] = n % 2 ? out[n / 2] | v : v << 4;
+		n++;
+	}
+	return n == 32 && strlen(text) == 36 ? 0 : -1;
+}
+
+/*
+ * Count partitions holding an ext4 whose UUID is `uuid`; the last match goes to out.
+ * *overlap is set if that filesystem reaches into the partition's last CONTROL_RESERVE bytes.
+ */
+static int find_filesystem(const unsigned char uuid[16], char *out, size_t outlen, int *overlap)
 {
 	DIR *d = opendir("/sys/class/block");
 	int found = 0;
@@ -122,35 +149,64 @@ static int find_partition(const char *label, char *out, size_t outlen)
 		return -1;
 	while ((e = readdir(d))) {
 		char path[300], buf[1024], devname[128] = "";
-		int named = 0;
+		unsigned char sb[1024];
 		if (e->d_name[0] == '.')
 			continue;
+		snprintf(path, sizeof path, "/sys/class/block/%s/partition", e->d_name);
+		if (access(path, F_OK))
+			continue;                      /* whole disks are never the data filesystem */
 		snprintf(path, sizeof path, "/sys/class/block/%s/uevent", e->d_name);
 		FILE *f = fopen(path, "r");
 		if (!f)
 			continue;
 		while (fgets(buf, sizeof buf, f)) {
 			buf[strcspn(buf, "\n")] = 0;
-			if (!strncmp(buf, "DEVNAME=", 8)) {
-				if (strlen(buf + 8) >= sizeof devname)
-					continue;          /* never truncate a device name */
+			if (!strncmp(buf, "DEVNAME=", 8) && strlen(buf + 8) < sizeof devname)
 				memcpy(devname, buf + 8, strlen(buf + 8) + 1);
-			} else if (!strncmp(buf, "PARTNAME=", 9)) {
-				named = !strcmp(buf + 9, label);   /* compared whole, never copied */
-			}
 		}
 		fclose(f);
-		if (devname[0] && named) {
-			found++;
-			snprintf(out, outlen, "/dev/%s", devname);
-		}
+		if (!devname[0])
+			continue;
+		char node[160];
+		snprintf(node, sizeof node, "/dev/%s", devname);
+		int fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		ssize_t got = pread(fd, sb, sizeof sb, 1024);
+		close(fd);
+		if (got != (ssize_t)sizeof sb || sb[0x38] != 0x53 || sb[0x39] != 0xef || memcmp(sb + 0x68, uuid, 16))
+			continue;
+		unsigned long long blocks = le32(sb + 0x04);
+		if (le32(sb + 0x60) & 0x80)                    /* INCOMPAT_64BIT */
+			blocks |= (unsigned long long)le32(sb + 0x150) << 32;
+		unsigned long long fs_bytes = blocks << (10 + le32(sb + 0x18));
+		unsigned long long sectors = 0;
+		snprintf(path, sizeof path, "/sys/class/block/%s/size", e->d_name);
+		f = fopen(path, "r");
+		if (!f || fscanf(f, "%llu", &sectors) != 1)
+			sectors = 0;
+		if (f)
+			fclose(f);
+		*overlap = sectors * 512 < CONTROL_RESERVE || fs_bytes > sectors * 512 - CONTROL_RESERVE;
+		found++;
+		snprintf(out, outlen, "%s", node);
 	}
 	closedir(d);
 	return found;
 }
 
-static void loop_mount_root(const char *image)
+static int open_beneath(int dir, const char *name, int flags)
 {
+	int fd = openat(dir, name, flags | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		fail("open %s (no links allowed)", name);
+	return fd;
+}
+
+static void loop_mount_root(const char *slot)
+{
+	char image[64];
+	snprintf(image, sizeof image, USERDATA "/slots/%s/root.img", slot);
 	int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
 	if (ctl < 0)
 		fail("open /dev/loop-control");
@@ -160,9 +216,15 @@ static void loop_mount_root(const char *image)
 	close(ctl);
 	char dev[32];
 	snprintf(dev, sizeof dev, "/dev/loop%d", n);
-	int backing = open(image, O_RDONLY | O_CLOEXEC);
-	if (backing < 0)
-		fail("open %s", image);
+	/* Walk the path without following links; never block on a FIFO or device. */
+	int top = open_beneath(AT_FDCWD, USERDATA, O_RDONLY | O_DIRECTORY);
+	int slots = open_beneath(top, "slots", O_RDONLY | O_DIRECTORY);
+	int dir = open_beneath(slots, slot, O_RDONLY | O_DIRECTORY);
+	int backing = open_beneath(dir, "root.img", O_RDONLY | O_NONBLOCK);
+	close(top); close(slots); close(dir);
+	struct stat st;
+	if (fstat(backing, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
+		fail("%s is not a non-empty regular file", image);
 	int loop = open(dev, O_RDONLY | O_CLOEXEC);
 	if (loop < 0)
 		fail("open %s", dev);
@@ -235,31 +297,32 @@ int main(void)
 		fail("read /proc/cmdline");
 	close(fd);
 	char *slot = cmdline_value(cmdline, "lumenos.slot");
-	char *label = cmdline_value(cmdline, "lumenos.datalabel");
+	char *uuid_text = cmdline_value(cmdline, "lumenos.datauuid");
+	unsigned char uuid[16];
 	if (!slot || (strcmp(slot, "a") && strcmp(slot, "b")))
 		fail("lumenos.slot=a|b missing from the kernel command line");
-	if (!label)
-		label = "userdata";
-	note("slot %s, data partition label %s", slot, label);
+	if (!uuid_text || parse_uuid(uuid_text, uuid))
+		fail("lumenos.datauuid=<ext4 UUID> missing or malformed on the kernel command line");
+	note("slot %s, data filesystem %s", slot, uuid_text);
 
 	char dev[160];
-	int found = 0;
+	int found = 0, overlap = 0;
 	for (int i = 0; i < 100 && found == 0; i++) {   /* like rootwait: up to 10 s */
-		found = find_partition(label, dev, sizeof dev);
+		found = find_filesystem(uuid, dev, sizeof dev, &overlap);
 		if (found == 0)
 			usleep(100000);
 	}
 	if (found != 1)
-		fail("%d partitions named %s (need exactly one)", found, label);
+		fail("%d filesystems with UUID %s (need exactly one)", found, uuid_text);
+	if (overlap)
+		fail("data filesystem on %s reaches into the boot control area (last 1 MiB)", dev);
 
 	mkdirs(USERDATA, 0755);
 	if (mount(dev, USERDATA, "ext4", MS_NOATIME | MS_NODEV, NULL))
 		fail("mount %s (ext4) at " USERDATA, dev);
 
-	char image[256];
-	snprintf(image, sizeof image, USERDATA "/slots/%s/root.img", slot);
 	mkdirs(NEWROOT, 0755);
-	loop_mount_root(image);
+	loop_mount_root(slot);
 
 	{
 		char layer[256];

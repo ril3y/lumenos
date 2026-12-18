@@ -123,32 +123,52 @@ class Rules(unittest.TestCase):
             A.boot_ok(bytes(disk(A.pack(b'a', b'\0', 0, 5))), b'b')
 
 
+SIZE = 8 << 20                       # an 8 MiB userdata stand-in
+COPY0, COPY1 = SIZE - (1 << 20), SIZE - (1 << 19)
+
+
+def device(copy0=bytes(512), copy1=bytes(512)):
+    dev = Path(tempfile.mkdtemp()) / 'userdata'
+    data = bytearray(SIZE)
+    data[COPY0:COPY0 + 512], data[COPY1:COPY1 + 512] = copy0, copy1
+    dev.write_bytes(bytes(data))
+    return dev
+
+
 class Device(unittest.TestCase):
+    def test_copies_sit_outside_the_filesystem_at_the_partition_end(self):
+        self.assertEqual(A.copy_offsets(SIZE), (COPY0, COPY1))
+        self.assertGreaterEqual(COPY1 - COPY0, 512 * 1024, 'one device write cannot tear both')
+        self.assertLessEqual(SIZE - A.CONTROL_RESERVE, COPY0, 'both copies are in the reserved tail')
+        for bad in (SIZE + 1, 1 << 20):
+            with self.assertRaises(A.ControlError):
+                A.copy_offsets(bad)
+
     def test_cli_on_a_file_backed_device(self):
-        dev = Path(tempfile.mkdtemp()) / 'userdata'
-        dev.write_bytes(bytes(4096))
+        dev = device()
         self.assertEqual(A.main(['--device', str(dev), 'init', '--active', 'a']), 0)
         self.assertNotEqual(A.main(['--device', str(dev), 'init', '--active', 'a']), 0, 'never re-initialise')
         self.assertEqual(A.main(['--device', str(dev), 'trial', 'b', '--tries', '2']), 0)
-        state = A.choose(dev.read_bytes()[:1024])[1]
+        data = dev.read_bytes()
+        state = A.choose(data[COPY0:COPY0 + 512] + data[COPY1:COPY1 + 512])[1]
         self.assertEqual((state['trial'], state['tries_left']), (b'b', 2))
-        self.assertEqual(dev.read_bytes()[1024:], bytes(3072), 'only sectors 0-1 are touched')
+        rest = bytearray(data)
+        rest[COPY0:COPY0 + 512] = rest[COPY1:COPY1 + 512] = bytes(512)
+        self.assertEqual(bytes(rest), bytes(SIZE), 'only the two copies are touched; sectors 0-1 stay zero')
 
     def test_transaction_refuses_a_write_computed_from_stale_data(self):
-        dev = Path(tempfile.mkdtemp()) / 'userdata'
-        dev.write_bytes(A.pack(b'a', b'\0', 0, 1) + bytes(3584))
+        dev = device(A.pack(b'a', b'\0', 0, 1))
         with A.Transaction(str(dev)) as tx:
             data = tx.read()
             index, sector = A.start_trial(data, b'b', 2)
             with open(dev, 'r+b') as other:          # someone else changes the block mid-operation
-                other.seek(512); other.write(A.pack(b'b', b'\0', 0, 9))
+                other.seek(COPY1); other.write(A.pack(b'b', b'\0', 0, 9))
             with self.assertRaisesRegex(A.ControlError, 'changed during'):
                 tx.write(index, sector, data)
 
     def test_transactions_exclude_each_other(self):
         import fcntl
-        dev = Path(tempfile.mkdtemp()) / 'userdata'
-        dev.write_bytes(bytes(4096))
+        dev = device()
         with A.Transaction(str(dev)):
             fd = os.open(dev, os.O_RDONLY)
             try:

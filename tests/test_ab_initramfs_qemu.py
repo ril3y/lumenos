@@ -25,6 +25,10 @@ U = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(U)
 _spec = importlib.util.spec_from_file_location('initramfs', ROOT / 'image/ab/build-initramfs.py')
 I = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(I)
 SECTOR = 512
+PART_BYTES = 64 << 20
+UUID = '2f1c0d4e-8a3b-4c5d-9e6f-0123456789ab'
+OTHER = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+DATA = 'lumenos.datauuid=' + UUID
 
 
 @unittest.skipUnless(KERNEL and Path(KERNEL).is_file() and all(shutil.which(t) for t in TOOLS)
@@ -50,27 +54,40 @@ class InitramfsQemu(unittest.TestCase):
             (tree / 'slots' / slot).mkdir(parents=True)
             subprocess.run(['mksquashfs', str(rootdir), str(tree / 'slots' / slot / 'root.img'),
                             '-comp', 'zstd', '-all-root', '-noappend', '-quiet'], check=True)
-        cls.part = cls.tmp / 'p9'
-        with open(cls.part, 'wb') as f:
-            f.truncate(U.DATA_SECTORS * SECTOR * 4)
-        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-L', 'LUMENOS', '-d', str(tree), str(cls.part)], check=True)
+        cls.tree = tree
+        cls.part = cls.make_part(tree, UUID)
 
-    def disk(self):
+    @classmethod
+    def make_part(cls, tree, uuid, reserve=True):
+        """A userdata partition image: ext4 with `uuid`, then (normally) the 1 MiB control reserve."""
+        part = Path(tempfile.mkdtemp(dir=cls.tmp)) / 'p9'
+        fs_bytes = PART_BYTES - (1 << 20 if reserve else 0)
+        with open(part, 'wb') as f:
+            f.truncate(fs_bytes)
+        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-L', 'LUMENOS', '-U', uuid, '-d', str(tree), str(part)],
+                       check=True)
+        with open(part, 'r+b') as f:
+            f.truncate(PART_BYTES)
+        return part
+
+    def disk(self, part=None):
         work = Path(tempfile.mkdtemp(dir=self.tmp))
         disk = work / 'disk.img'
         old = U.DATA_SECTORS
-        U.DATA_SECTORS = old * 4
+        U.DATA_SECTORS = PART_BYTES // SECTOR
         try:
-            U.gpt_disk(disk, self.part)
+            U.gpt_disk(disk, part or self.part)
         finally:
             U.DATA_SECTORS = old
         return disk
 
-    def boot(self, disk, cmdline):
+    def boot(self, disk, cmdline, extra=()):
+        drives = []
+        for d in (*extra, disk):          # extra disks first: they enumerate before the real one
+            drives += ['-drive', 'file=%s,if=virtio,format=raw' % d]
         result = subprocess.run(
             ['qemu-system-aarch64', '-M', 'virt', '-cpu', 'cortex-a53', '-smp', '2', '-m', '1024',
-             '-nographic', '-no-reboot', '-kernel', KERNEL, '-initrd', str(self.initrd),
-             '-drive', 'file=%s,if=virtio,format=raw' % disk,
+             '-nographic', '-no-reboot', '-kernel', KERNEL, '-initrd', str(self.initrd), *drives,
              '-append', 'console=ttyAMA0 panic=-1 ' + cmdline],
             capture_output=True, text=True, timeout=180)
         out = result.stdout
@@ -81,7 +98,7 @@ class InitramfsQemu(unittest.TestCase):
 
     def test_boots_each_slot_with_read_only_root_and_shared_persistent_etc(self):
         disk = self.disk()
-        out, p, mounts = self.boot(disk, 'lumenos.slot=a lumenos.datalabel=userdata')
+        out, p, mounts = self.boot(disk, 'lumenos.slot=a ' + DATA)
         self.assertEqual(p.get('slot-id'), 'a', out[-3000:])
         self.assertEqual(p['etc-marker-before'], '<missing>')
         self.assertEqual(p['etc-write'], 'ok')
@@ -93,11 +110,11 @@ class InitramfsQemu(unittest.TestCase):
         self.assertTrue(any(m.split()[1] == '/etc' and m.split()[2] == 'overlay' for m in mounts), mounts)
         self.assertIn('lumenos.slot=a', p['cmdline'])
         # Second boot of a sees its own marker; then slot b shares the same /etc data.
-        _, p2, _ = self.boot(disk, 'lumenos.slot=a')
+        _, p2, _ = self.boot(disk, 'lumenos.slot=a ' + DATA)
         self.assertEqual(p2['etc-marker-before'], 'written-by-slot-a')
         self.assertEqual((p2['var-slot-before'], p2['varlog-before'], p2['nm-before']),
                          ('slot-local', 'shared', 'wifi'))
-        _, p3, _ = self.boot(disk, 'lumenos.slot=b')
+        _, p3, _ = self.boot(disk, 'lumenos.slot=b ' + DATA)
         self.assertEqual((p3['slot-id'], p3['etc-marker-before']), ('b', 'written-by-slot-a'))
         # /var is per slot (no old package state leaks); the listed subdirectories carry over.
         self.assertEqual(p3['var-slot-before'], '<missing>')
@@ -105,13 +122,48 @@ class InitramfsQemu(unittest.TestCase):
 
     def test_failures_are_reported_and_reboot(self):
         disk = self.disk()
-        out, p, _ = self.boot(disk, 'lumenos.datalabel=userdata')
+        out, p, _ = self.boot(disk, DATA)
         self.assertIn('lumenos-init: FAILED lumenos.slot=a|b missing', out)
         self.assertNotIn('slot-id', p)
-        out, p, _ = self.boot(disk, 'lumenos.slot=a lumenos.datalabel=nosuchlabel')
-        self.assertIn('lumenos-init: FAILED 0 partitions named nosuchlabel', out)
-        out, p, _ = self.boot(disk, 'lumenos.slot=b')
+        out, p, _ = self.boot(disk, 'lumenos.slot=a')
+        self.assertIn('lumenos-init: FAILED lumenos.datauuid=<ext4 UUID> missing', out)
+        out, p, _ = self.boot(disk, 'lumenos.slot=a lumenos.datauuid=' + OTHER)
+        self.assertIn('lumenos-init: FAILED 0 filesystems with UUID ' + OTHER, out)
+        out, p, _ = self.boot(disk, 'lumenos.slot=b ' + DATA)
         self.assertEqual(p.get('slot-id'), 'b')
+
+    def test_a_decoy_partition_named_userdata_is_ignored(self):
+        # Another disk, seen first, with a partition also named "userdata" and its own ext4.
+        decoy = self.disk(self.make_part(self.tree, OTHER))
+        out, p, mounts = self.boot(self.disk(), 'lumenos.slot=a ' + DATA, extra=(decoy,))
+        self.assertEqual(p.get('slot-id'), 'a', out[-2000:])
+        self.assertTrue(any(m.startswith('/dev/vdb9 /lumenos/userdata ') for m in mounts), mounts)
+
+    def test_a_second_filesystem_with_the_same_uuid_is_refused(self):
+        twin = self.disk()
+        out, p, _ = self.boot(self.disk(), 'lumenos.slot=a ' + DATA, extra=(twin,))
+        self.assertIn('lumenos-init: FAILED 2 filesystems with UUID ' + UUID, out)
+        self.assertNotIn('slot-id', p)
+
+    def test_a_filesystem_reaching_the_control_area_is_refused(self):
+        whole = self.disk(self.make_part(self.tree, UUID, reserve=False))
+        out, p, _ = self.boot(whole, 'lumenos.slot=a ' + DATA)
+        self.assertIn('reaches into the boot control area', out)
+        self.assertNotIn('slot-id', p)
+
+    def test_a_special_root_img_fails_and_reboots_instead_of_hanging(self):
+        tree = Path(tempfile.mkdtemp(dir=self.tmp)) / 'tree'
+        shutil.copytree(self.tree, tree)
+        (tree / 'slots/a/root.img').unlink()
+        os.mkfifo(tree / 'slots/a/root.img')
+        (tree / 'slots/b/root.img').unlink()
+        (tree / 'slots/b/root.img').symlink_to('../a/root.img')
+        disk = self.disk(self.make_part(tree, UUID))
+        out, p, _ = self.boot(disk, 'lumenos.slot=a ' + DATA)
+        self.assertIn('lumenos-init: FAILED /userdata/slots/a/root.img is not a non-empty regular file', out)
+        out, p, _ = self.boot(disk, 'lumenos.slot=b ' + DATA)
+        self.assertIn('lumenos-init: FAILED open root.img (no links allowed)', out)
+        self.assertNotIn('slot-id', p)
 
 
 if __name__ == '__main__':

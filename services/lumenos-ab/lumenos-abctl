@@ -1,8 +1,13 @@
 #!/usr/bin/python3
 """LumenOS A/B control block: the boot counter shared by boot.scr and Linux.
 
-Two 512-byte copies live in sectors 0 and 1 of the userdata partition (ext4 never
-uses its first 1024 bytes). Layout of each copy, little-endian:
+Two 512-byte copies live in the last MiB of the userdata partition, OUTSIDE the ext4
+filesystem: copy 0 at (partition end - 1 MiB), copy 1 at (partition end - 512 KiB).
+The installer makes the ext4 1 MiB smaller than the partition (CONTROL_RESERVE), and
+the initramfs refuses a filesystem that reaches into that area. Not sectors 0-1:
+on a 4 KiB-block ext4 those share block 0 with the superblock, which ext4 rewrites
+as a whole (code-lulu, review of d4bcf3b). The copies are 512 KiB apart so one
+device write can't tear both. Layout of each copy, little-endian:
 
     0   4  magic      b'LMAB'
     4   1  version    1
@@ -46,6 +51,8 @@ DEVICE = '/dev/disk/by-partlabel/userdata'
 # seq never wraps: a write that would pass SEQ_MAX is refused, and boot.scr does not
 # advance a counter that is at SEQ_MAX (so it boots the active slot). With one write per
 # trial boot this limit is unreachable in practice; it exists so ordering is total.
+CONTROL_RESERVE = 1 << 20          # bytes at the end of userdata that ext4 must not use
+COPY_FROM_END = (1 << 20, 1 << 19)  # copy 0, copy 1: distance of each from the partition end
 SEQ_MAX = 0xffffffff
 # Linux refuses to start a trial this close to the limit, leaving room to commit or clear.
 SEQ_TRIAL_LIMIT = SEQ_MAX - 1024
@@ -172,6 +179,7 @@ class Transaction:
             if not (stat.S_ISBLK(st.st_mode) or stat.S_ISREG(st.st_mode)):
                 raise ControlError('%s is not a block device' % device)
             self.identity = (st.st_dev, st.st_ino, st.st_rdev)
+            self.offsets = copy_offsets(os.lseek(self.fd, 0, os.SEEK_END))
         except BaseException:
             os.close(self.fd)
             raise
@@ -183,7 +191,7 @@ class Transaction:
         os.close(self.fd)
 
     def read(self):
-        data = os.pread(self.fd, 2 * SECTOR, 0)
+        data = b''.join(os.pread(self.fd, SECTOR, off) for off in self.offsets)
         if len(data) != 2 * SECTOR:
             raise ControlError('short read')
         return data
@@ -194,11 +202,18 @@ class Transaction:
             raise ControlError('bad write')
         if self.read() != expected_before:
             raise ControlError('control block changed during the operation')
-        if os.pwrite(self.fd, sector, index * SECTOR) != SECTOR:
+        if os.pwrite(self.fd, sector, self.offsets[index]) != SECTOR:
             raise ControlError('short write')
         os.fsync(self.fd)
         if self.read()[index * SECTOR:(index + 1) * SECTOR] != sector:
             raise ControlError('read-back mismatch after write')
+
+
+def copy_offsets(size):
+    """Byte offsets of copy 0 and copy 1 in a userdata partition of `size` bytes."""
+    if size % SECTOR or size < 4 * CONTROL_RESERVE:
+        raise ControlError('userdata partition size %d is not usable' % size)
+    return tuple(size - d for d in COPY_FROM_END)
 
 
 def read_device(device):
@@ -237,9 +252,9 @@ def main(argv=None):
             with Transaction(a.device) as tx:
                 data = tx.read()
                 if a.op == 'init':
-                    # Run after the final mkfs: mkfs zeroes these sectors.
+                    # The installer zero-fills the reserved area after its final mkfs.
                     if any(data):
-                        raise ControlError('sectors 0-1 are not empty; refusing to initialise over existing data')
+                        raise ControlError('control copies are not empty; refusing to initialise over existing data')
                     tx.write(0, pack(a.active.encode(), b'\0', 0, 1), data)
                     result = {'initialised': a.active}
                 elif a.op == 'trial':

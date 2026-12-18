@@ -1,0 +1,14 @@
+[Unit]
+Description=LumenOS system update (A/B; signed, counted trial boot, automatic fallback)
+Wants=network-online.target
+After=network-online.target time-sync.target lumenos-boot-ok.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumenos-os-update apply
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0022

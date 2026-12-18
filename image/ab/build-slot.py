@@ -12,6 +12,8 @@ No mounts, no root, no target code run:
  2. Extract it with debugfs rdump under fakeroot (owners kept) and read every
     extended attribute with debugfs ea_list (rdump drops them).
  3. Adapt the tree for a read-only slot root:
+    - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
+      and the systemd watchdog setting (services/lumenos-ab);
     - kernel modules, mirror-buttond and the reboot module come from --kernel-dist
       (an ab1-profile kernel: everything the initramfs needs is built in);
     - /etc/fstab no longer mounts / (the initramfs did; a remount would fail);
@@ -36,6 +38,15 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DEBUGFS = '/usr/sbin/debugfs'
 LAYOUT = 'ab-1'
+AB = 'services/lumenos-ab/'
+# The A/B runtime: control-block tool, system updater, its units and the watchdog setting.
+AB_FILES = ((AB + 'lumenos-abctl', 'usr/local/sbin/lumenos-abctl', 0o755),
+            (AB + 'lumenos-os-update', 'usr/local/sbin/lumenos-os-update', 0o755),
+            (AB + 'lumenos-os-update.service', 'etc/systemd/system/lumenos-os-update.service', 0o644),
+            (AB + 'lumenos-os-update.timer', 'etc/systemd/system/lumenos-os-update.timer', 0o644),
+            (AB + 'lumenos-boot-ok.service', 'etc/systemd/system/lumenos-boot-ok.service', 0o644),
+            (AB + 'lumenos-watchdog.conf', 'etc/systemd/system.conf.d/lumenos-watchdog.conf', 0o644),
+            (AB + 'os-update.conf', 'usr/share/lumenos/update/os-update.conf', 0o644))
 FSTAB = 'tmpfs  /tmp  tmpfs  defaults,nosuid,nodev,mode=1777  0 0\n'
 _spec = importlib.util.spec_from_file_location('derive', REPO / 'image/derive-from-parent.py')
 D = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(D)
@@ -100,6 +111,25 @@ def adapt(root, kdist, kver):
     for path in ('lumenos', 'lumenos/userdata'):
         (root / path).mkdir(mode=0o755, exist_ok=True)
         os.chown(root / path, 0, 0)
+    for source, rel, mode in AB_FILES:
+        target = root / rel
+        for parent in reversed(Path(rel).parents[:-1]):
+            if not (root / parent).is_dir():
+                (root / parent).mkdir(mode=0o755)
+                os.chown(root / parent, 0, 0)
+        shutil.copyfile(REPO / source, target)
+        os.chown(target, 0, 0)
+        target.chmod(mode)
+    for wants, unit in (('timers.target', 'lumenos-os-update.timer'),
+                        ('multi-user.target', 'lumenos-boot-ok.service')):
+        directory = root / 'etc/systemd/system' / (wants + '.wants')
+        if not directory.is_dir():
+            directory.mkdir(mode=0o755)
+            os.chown(directory, 0, 0)
+        link = directory / unit
+        if not os.path.lexists(link):
+            link.symlink_to('/etc/systemd/system/' + unit)
+            os.lchown(link, 0, 0)
     marker = root / 'usr/share/lumenos/layout'
     marker.write_text(LAYOUT + '\n')
     os.chown(marker, 0, 0)

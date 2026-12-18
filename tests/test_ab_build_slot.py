@@ -83,6 +83,12 @@ class BuildSlot(unittest.TestCase):
         self.assertNotIn(b'MIRRORROOT', cat('etc/fstab'))
         self.assertEqual(cat('usr/local/sbin/mirror-buttond'), b'new-buttond')
         self.assertEqual(cat('usr/share/lumenos/layout'), b'ab-1\n')
+        self.assertEqual(cat('usr/local/sbin/lumenos-os-update'),
+                         (ROOT / 'services/lumenos-ab/lumenos-os-update').read_bytes())
+        for path in ('etc/systemd/system/multi-user.target.wants/lumenos-boot-ok.service',
+                     'etc/systemd/system/timers.target.wants/lumenos-os-update.timer',
+                     'etc/systemd/system.conf.d/lumenos-watchdog.conf', 'usr/local/sbin/lumenos-abctl'):
+            self.assertIn('squashfs-root/' + path, listing)
 
     def test_refuses_a_wrong_digest_and_a_non_ab1_kernel(self):
         tmp = Path(tempfile.mkdtemp())

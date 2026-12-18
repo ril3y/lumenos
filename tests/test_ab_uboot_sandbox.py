@@ -31,7 +31,10 @@ B = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(B)
 
 SECTOR = 512
 DATA_LBA = 4096            # partition 9 start
-DATA_SECTORS = 32768       # 16 MiB ext4
+DATA_SECTORS = 32768       # 16 MiB partition: 15 MiB ext4 + the 1 MiB control reserve
+FS_SECTORS = DATA_SECTORS - 2048
+UUID = '2f1c0d4e-8a3b-4c5d-9e6f-0123456789ab'
+COPY_OFFSETS = tuple((DATA_LBA + DATA_SECTORS - d) * 512 for d in (2048, 1024))   # absolute, on the disk
 
 
 def gpt_disk(path, part9_image):
@@ -69,8 +72,9 @@ class SandboxBootScript(unittest.TestCase):
                 (d / name).write_bytes(('%s-%s\n' % (slot, name)).encode() * 64)
         cls.ext4 = cls.tmp / 'userdata.ext4'
         with open(cls.ext4, 'wb') as f:
-            f.truncate(DATA_SECTORS * SECTOR)
-        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-L', 'LUMENOS', '-d', str(tree), str(cls.ext4)], check=True)
+            f.truncate(FS_SECTORS * SECTOR)
+        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-L', 'LUMENOS', '-U', UUID, '-d', str(tree), str(cls.ext4)],
+                       check=True)
         cls.features = subprocess.run(['/usr/sbin/dumpe2fs', '-h', str(cls.ext4)], capture_output=True, text=True).stdout
 
     def make_disk(self, sectors, drop=()):
@@ -81,18 +85,26 @@ class SandboxBootScript(unittest.TestCase):
             subprocess.run(['/usr/sbin/debugfs', '-w', '-R', 'rm /slots/%s/Image' % slot, str(part)],
                            check=True, capture_output=True)
         with open(part, 'r+b') as f:
-            f.write(sectors)
+            f.truncate(DATA_SECTORS * SECTOR)            # the control reserve after the ext4
         disk = work / 'disk.img'
         gpt_disk(disk, part)
+        with open(disk, 'r+b') as f:
+            for i, off in enumerate(COPY_OFFSETS):
+                f.seek(off); f.write(sectors[i * SECTOR:(i + 1) * SECTOR])
         scr = work / 'boot.scr'
-        scr.write_bytes(B.legacy_image(B.script(DATA_LBA, iface='host', dev='0', part='9'), epoch=0))
+        scr.write_bytes(B.legacy_image(B.script(B.control_lbas(DATA_LBA, DATA_SECTORS), UUID, iface='host', dev='0',
+                                                part='9'), epoch=0))
         return disk, scr
 
     def boot_once(self, disk, scr, write_fails=False):
         pre = 'setenv host_write_fail 1; ' if write_fails else ''
+        head_before = disk.read_bytes()[DATA_LBA * SECTOR:DATA_LBA * SECTOR + 4096]
         out = subprocess.run([UBOOT, '-c', '%shost bind 0 %s; load hostfs - 0x40800000 %s; source 0x40800000'
                               % (pre, disk, scr)], capture_output=True, text=True, timeout=60).stdout
-        block = disk.read_bytes()[DATA_LBA * SECTOR:DATA_LBA * SECTOR + 2 * SECTOR]
+        data = disk.read_bytes()
+        block = b''.join(data[off:off + SECTOR] for off in COPY_OFFSETS)
+        head = data[DATA_LBA * SECTOR:DATA_LBA * SECTOR + 4096]
+        self.assertEqual(head, head_before, 'U-Boot never writes the ext4 superblock block')
         return out, block
 
     def run_uboot(self, sectors, drop=()):
