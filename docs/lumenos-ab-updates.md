@@ -85,6 +85,14 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
   6. **`seq` never wraps.** `boot.scr` doesn't advance a counter at `ffffffff`, so that boot uses
      `active`. Linux refuses a write past it, and refuses to start a trial within 1024 of it. The
      earlier wrap to 0 made the new copy always lose (code-lulu, real sandbox).
+- On the running system, Linux finds the control block from the **mounted** `/lumenos/userdata`:
+  the partition whose device number backs that mount (via `/sys/dev/block`), never a
+  `by-partlabel` alias, which another disk could own (code-lulu). On the open fd it then checks:
+  that this fd is that block device, that its ext4 UUID equals `lumenos.datauuid`, and that the
+  filesystem stops short of the reserved tail. `--device` is only for the installer
+  (`init` requires it) and diagnostics. In QEMU, with a decoy disk attached first whose partition is
+  also named `userdata` and whose control block is in the same trial state, a healthy boot committed
+  the real disk and left the decoy unchanged.
 - Linux does every read-compute-write-read-back inside one `Transaction`: one fd under an exclusive
   `flock`. Before writing, it re-reads and refuses if the block changed since the decision. The
   updater, `lumenos-boot-ok` and status all go through it.

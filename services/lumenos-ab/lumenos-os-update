@@ -48,7 +48,8 @@ UpdateError = U.UpdateError
 
 USERDATA = Path(os.environ.get('LUMENOS_USERDATA', '/lumenos/userdata'))
 LAYOUT_FILE = Path(os.environ.get('LUMENOS_LAYOUT_FILE', '/usr/share/lumenos/layout'))
-DEVICE = os.environ.get('LUMENOS_AB_DEVICE', A.DEVICE)
+# Tests and diagnostics may name a device; the product binds to the mounted userdata's own one.
+DEVICE = os.environ.get('LUMENOS_AB_DEVICE')
 CMDLINE = os.environ.get('LUMENOS_CMDLINE', '/proc/cmdline')
 DEFAULTS = Path(os.environ.get('LUMENOS_OS_UPDATE_DEFAULTS', '/usr/share/lumenos/update/os-update.conf'))
 LAYOUT = 'ab-1'
@@ -122,7 +123,9 @@ def other(slot):
 
 
 def control(writable=False):
-    return A.Transaction(DEVICE, writable=writable)
+    if DEVICE:
+        return A.Transaction(DEVICE, writable=writable)
+    return A.booted(writable, userdata=str(USERDATA), cmdline=CMDLINE)
 
 
 def slot_version(slot):

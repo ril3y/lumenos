@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 import unittest
+import shutil
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,6 +178,67 @@ class Device(unittest.TestCase):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(fd)
+
+
+class Binding(unittest.TestCase):
+    """The running system's control block is the mounted userdata's own partition, never a name."""
+    UUID = uuid.UUID('2f1c0d4e-8a3b-4c5d-9e6f-0123456789ab')
+    SIZE = 64 << 20
+
+    def superblock(self, uuid_=None, fs_bytes=None):
+        sb = bytearray(1024)
+        sb[0x38:0x3a] = b'\x53\xef'
+        sb[0x68:0x78] = (uuid_ or self.UUID).bytes
+        sb[0x18:0x1c] = (2).to_bytes(4, 'little')                     # 4 KiB blocks
+        sb[0x04:0x08] = ((fs_bytes or self.SIZE - (1 << 20)) // 4096).to_bytes(4, 'little')
+        return bytes(sb)
+
+    def st(self, rdev=0x10309, mode=0o60600):
+        return type('S', (), {'st_mode': mode, 'st_rdev': rdev})()
+
+    def test_the_mounted_partition_with_the_right_uuid_and_reserve_is_accepted(self):
+        A.check_binding(self.st(), self.superblock(), self.SIZE, 0x10309, self.UUID)
+
+    def test_another_disk_is_refused(self):
+        with self.assertRaisesRegex(A.ControlError, 'not the one backing'):
+            A.check_binding(self.st(rdev=0x10319), self.superblock(), self.SIZE, 0x10309, self.UUID)
+
+    def test_a_regular_file_is_refused(self):
+        with self.assertRaisesRegex(A.ControlError, 'not the one backing'):
+            A.check_binding(self.st(mode=0o100600), self.superblock(), self.SIZE, 0x10309, self.UUID)
+
+    def test_a_different_filesystem_is_refused(self):
+        other = uuid.UUID('9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d')
+        with self.assertRaisesRegex(A.ControlError, 'UUID does not match'):
+            A.check_binding(self.st(), self.superblock(other), self.SIZE, 0x10309, self.UUID)
+
+    def test_a_filesystem_over_the_control_area_is_refused(self):
+        with self.assertRaisesRegex(A.ControlError, 'reaches into'):
+            A.check_binding(self.st(), self.superblock(fs_bytes=self.SIZE), self.SIZE, 0x10309, self.UUID)
+
+    def test_the_device_is_named_from_the_mount_not_a_partition_label(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        node = tmp / 'sys/dev/block/259:9'
+        node.mkdir(parents=True)
+        (node / 'partition').write_text('9\n')
+        (node / 'uevent').write_text('MAJOR=259\nMINOR=9\nDEVNAME=mmcblk2p9\nPARTNAME=userdata\n')
+        mount, parent = os.makedev(259, 9), os.makedev(0, 33)
+        real = A.os.stat
+        def fake(path, *args, **kw):
+            path = str(path)
+            if path in ('/lumenos/userdata', '/lumenos'):
+                return type('S', (), {'st_dev': mount if path.endswith('userdata') else parent})()
+            return real(path, *args, **kw)
+        A.os.stat = fake
+        self.addCleanup(setattr, A.os, 'stat', real)
+        self.assertEqual(A.mounted_device(sysfs=str(tmp / 'sys')), ('/dev/mmcblk2p9', mount))
+        parent = mount                                    # userdata not mounted: same device as its parent
+        with self.assertRaisesRegex(A.ControlError, 'not a mount point'):
+            A.mounted_device(sysfs=str(tmp / 'sys'))
+
+    def test_the_cli_init_needs_an_explicit_device(self):
+        self.assertEqual(A.main(['init', '--active', 'a']), 1)
 
 
 if __name__ == '__main__':
