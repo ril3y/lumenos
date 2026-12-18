@@ -164,11 +164,16 @@ change. The steps:
 4. Start a trial: `trial=<x>`, `tries_left=3`. Reboot inside `INSTALL_HOURS`, or at once with
    `--now`.
 5. On every boot `lumenos-boot-ok.service` runs (`lumenos-os-update boot-ok`).
-   - On a trial boot it waits up to `OS_HEALTH_WAIT` (300 s) for `OS_HEALTH_UNITS`
-     (`lumenos-web`, `NetworkManager`, `ssh`). If they're healthy it makes the trial slot active. If
-     not, it reboots, which uses a try.
+   - On a trial boot it waits up to `OS_HEALTH_WAIT` (300 s) for `OS_HEALTH_UNITS`: the screen path
+     (`lumenos-compositor`, `lumenos-kiosk`), plus `lumenos-web`, `NetworkManager` and `ssh`. If
+     they're healthy it makes the trial slot active. If not, it reboots, which uses a try. code-lulu
+     showed that the first version kept a trial with a dead compositor and kiosk.
    - On the active slot after a failed trial, it clears the trial and adds that version to
      `bad_versions`, so it's never retried. A newer version is still taken.
+   - Power-loss order: a failure is saved to `bad_versions` **before** the trial is cleared from the
+     control block. A cut in between repeats the step on the next boot (code-lulu reproduced the
+     opposite order losing the record). A commit writes the block first, and the next boot
+     reconciles a commit whose state save was cut off.
 6. A hung trial: the slot sets systemd's `RuntimeWatchdogSec=60s` on the built-in i.MX watchdog.
    That bounded recovery is a **hardware qualification item**; building the driver in doesn't prove
    it (code-lulu).

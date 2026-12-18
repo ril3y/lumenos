@@ -57,7 +57,9 @@ MAX_SLOT_JSON = 256 * 1024
 MAX_FILE = 4 * 1024 ** 3
 SPACE_MARGIN = 256 * 1024 ** 2
 TRIES = 3
-HEALTH_UNITS = ('lumenos-web.service', 'NetworkManager.service', 'ssh.service')
+# The screen path is part of health: a trial with a dead compositor or kiosk is not kept.
+HEALTH_UNITS = ('lumenos-compositor.service', 'lumenos-kiosk.service', 'lumenos-web.service',
+                'NetworkManager.service', 'ssh.service')
 HEALTH_WAIT = 300
 
 
@@ -303,26 +305,32 @@ def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sl
             log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
             systemctl('reboot')
             return 'unhealthy'
+    # Order matters for power loss. Record a failure in our state BEFORE clearing it from the
+    # control block: if power is cut between the two, the block still shows the failed trial,
+    # the next boot repeats this step, and the bad version is already on record. A commit
+    # writes the block first; an interrupted commit's stale `pending` is reconciled below.
     with control(writable=True) as tx:
         data = tx.read()
         write, outcome = A.boot_ok(data, booted)
+        pending = state.get('pending') or {}
+        if outcome == 'trial-failed':
+            failed = pending.get('version') or slot_version(other(booted))
+            if failed and failed not in state['bad_versions']:
+                state['bad_versions'].append(failed)
+            state['last_error'] = 'trial of %s failed; still on %s' % (failed, booted.decode())
+            state.pop('pending', None)
+            save_state(state)
         if write:
             tx.write(*write, data)
-    pending = state.get('pending') or {}
-    if outcome == 'committed':
+    if outcome == 'trial-failed':
+        log('trial-failed', version=failed, active=booted.decode())
+    elif outcome == 'committed' or (outcome == 'unchanged' and pending.get('slot') == booted.decode()):
+        # committed now, or committed before a power cut that came before this state save
         state.update(version=slot_version(booted), previous=pending.get('previous'),
                      installed_at=int(time.time()))
         state.pop('pending', None)
         save_state(state)
         log('committed', slot=booted.decode(), version=state['version'])
-    elif outcome == 'trial-failed':
-        failed = pending.get('version') or slot_version(other(booted))
-        if failed and failed not in state['bad_versions']:
-            state['bad_versions'].append(failed)
-        state['last_error'] = 'trial of %s failed; still on %s' % (failed, booted.decode())
-        state.pop('pending', None)
-        save_state(state)
-        log('trial-failed', version=failed, active=booted.decode())
     return outcome
 
 

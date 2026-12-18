@@ -1,6 +1,6 @@
 [Unit]
 Description=LumenOS: commit a healthy trial boot, or record a failed one
-After=lumenos-web.service NetworkManager.service ssh.service network-online.target
+After=lumenos-compositor.service lumenos-kiosk.service lumenos-web.service NetworkManager.service ssh.service network-online.target
 
 [Service]
 Type=oneshot

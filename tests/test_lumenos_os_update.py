@@ -177,6 +177,57 @@ class OsUpdate(unittest.TestCase):
         self.down = set()
         self.assertEqual(self.apply(), 'staged', 'a newer version is still taken, into the same slot')
 
+    def test_a_dead_screen_path_is_unhealthy(self):
+        for unit in ('lumenos-compositor.service', 'lumenos-kiosk.service'):
+            self.setUp()
+            self.publish('1.1.0')
+            self.apply()
+            self.uboot()
+            self.down = {unit}
+            self.assertEqual(self.boot_ok(), 'unhealthy', unit)
+            self.assertEqual(self.control()['trial'], 'b', 'nothing committed')
+
+    def fail_writes(self, count):
+        """Power loss right AFTER each of the next `count` control-block writes lands."""
+        real, left = self.A.Transaction.write, [count]
+        def write(tx, *args):
+            real(tx, *args)
+            if left[0]:
+                left[0] -= 1
+                raise OSError('power cut')
+        self.A.Transaction.write = write
+        self.addCleanup(setattr, self.A.Transaction, 'write', real)
+
+    def test_power_cut_while_clearing_a_failed_trial_keeps_it_known_bad(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.down = {'lumenos-web.service'}
+        for _ in range(3):
+            self.uboot(); self.boot_ok()
+        self.assertEqual(self.uboot(), 'a')
+        self.fail_writes(1)
+        with self.assertRaises(OSError):
+            self.boot_ok()                        # the clear landed; power went before anything after it
+        self.assertIsNone(self.control()['trial'])
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertEqual(self.apply(), 'known-bad', 'the failed version is never staged again')
+
+    def test_power_cut_after_a_commit_is_reconciled(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.uboot()
+        real = self.m.save_state
+        def cut(state):
+            raise OSError('power cut')
+        self.m.save_state = cut
+        with self.assertRaises(OSError):
+            self.boot_ok()                        # block committed, state not saved
+        self.m.save_state = real
+        self.assertEqual(self.control()['active'], 'b')
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual((state.get('version'), 'pending' in state), ('1.1.0', False))
+
     def test_a_corrupt_download_stages_nothing(self):
         self.publish('1.1.0', corrupt='root.img')
         with self.assertRaisesRegex(self.m.UpdateError, 'root.img does not match'):
