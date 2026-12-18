@@ -7,7 +7,7 @@ are used unchanged). See docs/lumenos-ab-updates.md, "Testing in U-Boot".
 
 Each scenario builds a GPT disk whose partition 9 is an ext4 made by mkfs.ext4 with the
 host's default features, holding /slots/{a,b}/{Image,imx8mm-mirror.dtb,initrd}, and
-writes the control block into partition 9's sectors 0-1.
+writes the two control-block copies into the last MiB of partition 9, outside the ext4.
 """
 import importlib.machinery
 import importlib.util

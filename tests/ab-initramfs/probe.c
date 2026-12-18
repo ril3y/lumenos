@@ -44,6 +44,7 @@ int main(void)
 	printf("PROBE begin pid=%d\n", getpid());
 	cat_line("slot-id", "/slot-id");
 	cat_line("etc-marker-before", "/etc/ab-test-marker");
+	cat_line("unit-firmware", "/usr/lib/firmware/lumenos-unit-test.txt");
 	try_write("etc-write", "/etc/ab-test-marker", "written-by-slot-");
 	{
 		char id[8] = "?";

@@ -214,6 +214,23 @@ dependency without adding safety.
   5. Write the same approved environment record, and a `boot.scr` generated from that unit's
      userdata start LBA, size in sectors and the ext4 UUID
      (`make-boot-script.py --userdata-lba --userdata-sectors --data-uuid`).
+- **Reference implementation of steps 1-4 and the boot.scr:** `image/ab/prepare-userdata.py`.
+  lemonshatter's root worker can run it or port it. Its inputs are the slot directory, the unit's
+  userdata partition (as a held device), that partition's start LBA and number from the parsed GPT,
+  and the per-unit files as `SRC=/path/in/the/os[:mode]`. A per-unit file is accepted only inside
+  a persisted directory: the list is checked against the initramfs, no setuid modes, regular
+  sources only. The partition size comes from the device, and it must hold two slots plus the
+  updater's 256 MiB margin. Before writing, it verifies the slot against `slot.json`. It reads
+  back everything it writes (e2fsck, superblock UUID and size, every file's hash and owner, the
+  control block) and writes a JSON receipt: sizes, UUID, control offsets, slot and per-unit
+  hashes, and the boot.scr hash. Tests (`tests/test_ab_prepare_userdata.py`):
+  - refusals leave the partition untouched;
+  - old data and stale control copies are replaced;
+  - the real U-Boot 2020.04 runs the generated boot.scr from a GPT disk and loads slot a;
+  - QEMU boots that disk through the initramfs and sees a per-unit firmware file in
+    `/usr/lib/firmware`.
+  It writes only the partition, boot.scr and the receipt. Putting boot.scr on the FAT boot
+  partition and the environment record stay with lemonshatter's existing writer.
 - The canonical `ab-1` descriptor must pin the exact bytes and hashes of `Image`, the DTB, `initrd`,
   `root.img` and `slot.json`, and name their reviewed producers. The immutable slot (identical on
   every Mirror) is separate from the per-unit userdata volume lemonshatter prepares: the filesystem
