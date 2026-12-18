@@ -34,7 +34,19 @@
 #define USERDATA "/userdata"
 #define NEWROOT "/newroot"
 
-static const char *const PERSIST[] = {"etc", "var", "home", "root", "opt/lumenos"};
+/*
+ * /var as a whole is per slot: its writable layer lives in /slots/<x>/var, which the
+ * updater deletes with the rest of the slot directory, so a new slot never sees the old
+ * slot's package database or caches. Only these directories carry over between slots
+ * (layer in /data/<dir>/). The var/... entries sit on top of the per-slot /var and are
+ * created there if the image lacks them, so a service that makes them later still
+ * persists.
+ */
+static const char *const PERSIST[] = {
+	"etc", "home", "root", "opt/lumenos",
+	"var/log", "var/lib/lumenos", "var/lib/NetworkManager", "var/lib/bluetooth",
+	"var/lib/systemd",
+};
 
 static void fail(const char *fmt, ...)
 {
@@ -170,21 +182,31 @@ static void loop_mount_root(const char *image)
 	fail("mount %s (neither erofs nor squashfs)", dev);
 }
 
-static void persist(const char *name)
+static void overlay(const char *name, const char *layer)
 {
 	char lower[256], upper[256], work[256], opts[1024];
 	snprintf(lower, sizeof lower, NEWROOT "/%s", name);
 	if (!is_dir(lower)) {
-		note("no /%s in this root; not overlaid", name);
-		return;
+		if (strncmp(name, "var/", 4)) {
+			note("no /%s in this root; not overlaid", name);
+			return;
+		}
+		mkdirs(lower, 0755);   /* inside the writable per-slot /var */
 	}
-	snprintf(upper, sizeof upper, USERDATA "/data/%s/upper", name);
-	snprintf(work, sizeof work, USERDATA "/data/%s/work", name);
+	snprintf(upper, sizeof upper, "%s/upper", layer);
+	snprintf(work, sizeof work, "%s/work", layer);
 	mkdirs(upper, 0755);
 	mkdirs(work, 0700);
 	snprintf(opts, sizeof opts, "lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work);
 	if (mount("overlay", lower, "overlay", MS_NODEV, opts))
 		fail("overlay /%s", name);
+}
+
+static void persist(const char *name)
+{
+	char layer[256];
+	snprintf(layer, sizeof layer, USERDATA "/data/%s", name);
+	overlay(name, layer);
 }
 
 static void move(const char *from, const char *to)
@@ -237,6 +259,11 @@ int main(void)
 	mkdirs(NEWROOT, 0755);
 	loop_mount_root(image);
 
+	{
+		char layer[256];
+		snprintf(layer, sizeof layer, USERDATA "/slots/%s/var", slot);
+		overlay("var", layer);
+	}
 	for (size_t i = 0; i < sizeof PERSIST / sizeof *PERSIST; i++)
 		persist(PERSIST[i]);
 

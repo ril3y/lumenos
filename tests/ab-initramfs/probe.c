@@ -55,6 +55,12 @@ int main(void)
 	}
 	try_write("usr-write", "/usr/ab-test-should-fail", "x");
 	try_write("var-write", "/var/ab-test", "x");
+	cat_line("var-slot-before", "/var/lib/ab-slot-file");
+	try_write("var-slot-write", "/var/lib/ab-slot-file", "slot-local");
+	cat_line("varlog-before", "/var/log/ab-shared");
+	try_write("varlog-write", "/var/log/ab-shared", "shared");
+	cat_line("nm-before", "/var/lib/NetworkManager/ab-shared");
+	try_write("nm-write", "/var/lib/NetworkManager/ab-shared", "wifi");
 	struct stat st;
 	printf("PROBE userdata-mounted=%s\n", stat("/lumenos/userdata/slots", &st) == 0 ? "yes" : "no");
 	FILE *m = fopen("/proc/mounts", "r");

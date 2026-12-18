@@ -95,8 +95,13 @@ class InitramfsQemu(unittest.TestCase):
         # Second boot of a sees its own marker; then slot b shares the same /etc data.
         _, p2, _ = self.boot(disk, 'lumenos.slot=a')
         self.assertEqual(p2['etc-marker-before'], 'written-by-slot-a')
+        self.assertEqual((p2['var-slot-before'], p2['varlog-before'], p2['nm-before']),
+                         ('slot-local', 'shared', 'wifi'))
         _, p3, _ = self.boot(disk, 'lumenos.slot=b')
         self.assertEqual((p3['slot-id'], p3['etc-marker-before']), ('b', 'written-by-slot-a'))
+        # /var is per slot (no old package state leaks); the listed subdirectories carry over.
+        self.assertEqual(p3['var-slot-before'], '<missing>')
+        self.assertEqual((p3['varlog-before'], p3['nm-before']), ('shared', 'wifi'))
 
     def test_failures_are_reported_and_reboot(self):
         disk = self.disk()

@@ -32,7 +32,9 @@ lemonshatter writes at install stays the only environment ever written. All A/B 
 userdata (whole partition, any size) = ext4 "LUMENOS"
   /slots/a/{Image, imx8mm-mirror.dtb, initrd, root.img, slot.json}
   /slots/b/{...}
-  /data/<dir>/{upper,work}   for etc var home root opt/lumenos: writable, per-unit, shared by both slots
+  /slots/a/var/{upper,work}  /var's writable layer for slot a only; deleted with the slot
+  /data/<dir>/{upper,work}   writable, per-unit, shared by both slots: etc home root opt/lumenos
+                             var/log var/lib/{lumenos,NetworkManager,bluetooth,systemd}
 ```
 
 - Size comes from the partition the Mirror actually has. There are no offsets and no nested
@@ -96,9 +98,17 @@ modules. `image/ab/build-initramfs.py` packs it reproducibly (same bytes every b
 - waits up to 10 s for exactly one partition with that GPT name, and mounts it (ext4);
 - loop-mounts `/slots/<x>/root.img` read-only. It's erofs or squashfs; `/init` takes whichever the
   kernel recognises;
-- overlays `etc`, `var`, `home`, `root` and `opt/lumenos` with their writable layers in
-  `/data/<dir>/`, so image defaults stay visible under local changes;
+- gives `/var` a writable layer **per slot** (`/slots/<x>/var`). A new slot then never sees the old
+  slot's package database or caches, because the updater deletes that layer with the slot;
+- overlays the directories that carry over between slots, with their layers in `/data/<dir>/`:
+  `etc`, `home`, `root`, `opt/lumenos`, `var/log`, and `var/lib/{lumenos,NetworkManager,bluetooth,
+  systemd}`. Image defaults stay visible under local changes. The `var/...` ones are created if
+  the image lacks them, so a service that makes them later still persists;
 - moves `userdata` to `/lumenos/userdata` in the new root, switches root and runs `/sbin/init`.
+
+Known limit: local edits in `/etc` keep shadowing that file in a new slot (no three-way merge).
+Image-managed settings should therefore live under `/etc/*.d/` drop-ins or `/opt/lumenos`, not in
+edited copies of image files.
 
 On any failure it prints one `lumenos-init: FAILED ...` line and reboots after 10 s, so the boot
 counter moves a failing trial back to the active slot.
@@ -112,6 +122,8 @@ each slot from a GPT disk and checks:
 - that the root is read-only;
 - that `/etc` and `/var` are writable;
 - that a change made under slot a persists across reboot and is seen by slot b;
+- that `/var` is per slot (slot b doesn't see slot a's `/var/lib` file) while `/var/log` and
+  `/var/lib/NetworkManager` carry over. A mutant `/init` with a shared `/var` fails this check;
 - that a missing slot argument or a missing data partition fails and reboots.
 
 First-boot configuration, the per-unit firmware and the UI and GPU layers (layers 1–2) all live in
