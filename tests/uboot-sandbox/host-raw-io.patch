@@ -1,19 +1,21 @@
 Test-only: give the sandbox `host` block device raw `read`/`write` (hex addr blk cnt),
 mapping the buffer through map_sysmem() as the real `mmc read/write` command does, so a
-boot script can be run against a disk image. Not applied to any real U-Boot.
+boot script can be run against a disk image. Setting the variable host_write_fail makes
+writes fail, to test failed counter writes. Not applied to any real U-Boot.
 diff --git a/cmd/host.c b/cmd/host.c
-index eefc4f25..5d713f6b 100644
+index eefc4f25..a406d98d 100644
 --- a/cmd/host.c
 +++ b/cmd/host.c
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
   */
  
  #include <common.h>
++#include <env.h>
 +#include <mapmem.h>
  #include <dm.h>
  #include <fs.h>
  #include <part.h>
-@@ -140,6 +141,39 @@ static int do_host_dev(cmd_tbl_t *cmdtp, int flag, int argc,
+@@ -140,6 +142,43 @@ static int do_host_dev(cmd_tbl_t *cmdtp, int flag, int argc,
  	return 0;
  }
  
@@ -32,6 +34,10 @@ index eefc4f25..5d713f6b 100644
 +	addr = simple_strtoul(argv[1], NULL, 16);
 +	blk = simple_strtoul(argv[2], NULL, 16);
 +	cnt = simple_strtoul(argv[3], NULL, 16);
++	if (is_write && env_get("host_write_fail")) {
++		printf("host write: block " LBAF " count %lu: ERROR (injected)\n", blk, cnt);
++		return CMD_RET_FAILURE;
++	}
 +	buf = map_sysmem(addr, cnt * desc->blksz);
 +	n = is_write ? blk_dwrite(desc, blk, cnt, buf) : blk_dread(desc, blk, cnt, buf);
 +	unmap_sysmem(buf);
@@ -53,7 +59,7 @@ index eefc4f25..5d713f6b 100644
  static cmd_tbl_t cmd_host_sub[] = {
  	U_BOOT_CMD_MKENT(load, 7, 0, do_host_load, "", ""),
  	U_BOOT_CMD_MKENT(ls, 3, 0, do_host_ls, "", ""),
-@@ -148,6 +182,8 @@ static cmd_tbl_t cmd_host_sub[] = {
+@@ -148,6 +187,8 @@ static cmd_tbl_t cmd_host_sub[] = {
  	U_BOOT_CMD_MKENT(bind, 3, 0, do_host_bind, "", ""),
  	U_BOOT_CMD_MKENT(info, 3, 0, do_host_info, "", ""),
  	U_BOOT_CMD_MKENT(dev, 0, 1, do_host_dev, "", ""),

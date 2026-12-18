@@ -1,6 +1,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,7 @@ class Choice(unittest.TestCase):
         self.assertEqual(A.choose(bytes(disk())), (None, None))
 
     def test_no_block_boots_a_without_writing(self):
-        self.assertEqual(A.plan_boot(bytes(disk())), (b'a', [], b'b'))
+        self.assertEqual(A.plan_boot(bytes(disk())), (b'a', [], None))
 
 
 class Lifecycle(unittest.TestCase):
@@ -100,6 +101,28 @@ class Lifecycle(unittest.TestCase):
             A.start_trial(bytes(disk()), b'b')
 
 
+class Rules(unittest.TestCase):
+    def test_only_a_counted_trial_has_a_fallback(self):
+        self.assertEqual(A.plan_boot(bytes(disk(A.pack(b'a', b'b', 2, 5))))[2], b'a')
+        for block in (A.pack(b'a', b'\0', 0, 5), A.pack(b'a', b'b', 0, 5)):
+            self.assertIsNone(A.plan_boot(bytes(disk(block)))[2])
+        slot, writes, fallback = A.plan_boot(bytes(disk(A.pack(b'a', b'b', 2, 5))), write_ok=False)
+        self.assertEqual((slot, fallback), (b'a', None), 'uncounted trial is never booted')
+
+    def test_seq_never_wraps(self):
+        top = bytes(disk(A.pack(b'a', b'b', 3, 0xffffffff)))
+        self.assertEqual(A.plan_boot(top), (b'a', [], None))
+        self.assertEqual(A.boot_ok(top, b'a'), (None, 'unchanged'), 'no write is needed, none made')
+        with self.assertRaisesRegex(A.ControlError, 'exhausted'):
+            A.boot_ok(bytes(disk(A.pack(b'a', b'b', 0, 0xffffffff))), b'a')   # clearing needs a write
+        with self.assertRaisesRegex(A.ControlError, 'too close'):
+            A.start_trial(bytes(disk(A.pack(b'a', b'\0', 0, A.SEQ_TRIAL_LIMIT))), b'b')
+
+    def test_boot_ok_refuses_a_slot_boot_scr_would_never_boot(self):
+        with self.assertRaisesRegex(A.ControlError, 'neither active nor on trial'):
+            A.boot_ok(bytes(disk(A.pack(b'a', b'\0', 0, 5))), b'b')
+
+
 class Device(unittest.TestCase):
     def test_cli_on_a_file_backed_device(self):
         dev = Path(tempfile.mkdtemp()) / 'userdata'
@@ -110,6 +133,29 @@ class Device(unittest.TestCase):
         state = A.choose(dev.read_bytes()[:1024])[1]
         self.assertEqual((state['trial'], state['tries_left']), (b'b', 2))
         self.assertEqual(dev.read_bytes()[1024:], bytes(3072), 'only sectors 0-1 are touched')
+
+    def test_transaction_refuses_a_write_computed_from_stale_data(self):
+        dev = Path(tempfile.mkdtemp()) / 'userdata'
+        dev.write_bytes(A.pack(b'a', b'\0', 0, 1) + bytes(3584))
+        with A.Transaction(str(dev)) as tx:
+            data = tx.read()
+            index, sector = A.start_trial(data, b'b', 2)
+            with open(dev, 'r+b') as other:          # someone else changes the block mid-operation
+                other.seek(512); other.write(A.pack(b'b', b'\0', 0, 9))
+            with self.assertRaisesRegex(A.ControlError, 'changed during'):
+                tx.write(index, sector, data)
+
+    def test_transactions_exclude_each_other(self):
+        import fcntl
+        dev = Path(tempfile.mkdtemp()) / 'userdata'
+        dev.write_bytes(bytes(4096))
+        with A.Transaction(str(dev)):
+            fd = os.open(dev, os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
 
 
 if __name__ == '__main__':

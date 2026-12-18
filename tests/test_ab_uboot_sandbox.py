@@ -73,12 +73,12 @@ class SandboxBootScript(unittest.TestCase):
         subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-L', 'LUMENOS', '-d', str(tree), str(cls.ext4)], check=True)
         cls.features = subprocess.run(['/usr/sbin/dumpe2fs', '-h', str(cls.ext4)], capture_output=True, text=True).stdout
 
-    def run_uboot(self, sectors, drop=()):
+    def make_disk(self, sectors, drop=()):
         work = Path(tempfile.mkdtemp(dir=self.tmp))
         part = work / 'p9'
         shutil.copy(self.ext4, part)
-        if drop:   # remove a slot's kernel so ext4load fails for it
-            subprocess.run(['/usr/sbin/debugfs', '-w', '-R', 'rm /slots/%s/Image' % drop, str(part)],
+        for slot in drop:   # remove a slot's kernel so ext4load fails for it
+            subprocess.run(['/usr/sbin/debugfs', '-w', '-R', 'rm /slots/%s/Image' % slot, str(part)],
                            check=True, capture_output=True)
         with open(part, 'r+b') as f:
             f.write(sectors)
@@ -86,45 +86,82 @@ class SandboxBootScript(unittest.TestCase):
         gpt_disk(disk, part)
         scr = work / 'boot.scr'
         scr.write_bytes(B.legacy_image(B.script(DATA_LBA, iface='host', dev='0', part='9'), epoch=0))
-        out = subprocess.run([UBOOT, '-c', 'host bind 0 %s; load hostfs - 0x40800000 %s; source 0x40800000' % (disk, scr)],
-                             capture_output=True, text=True, timeout=60).stdout
-        after = disk.read_bytes()[DATA_LBA * SECTOR:DATA_LBA * SECTOR + 2 * SECTOR]
-        return out, after
+        return disk, scr
+
+    def boot_once(self, disk, scr, write_fails=False):
+        pre = 'setenv host_write_fail 1; ' if write_fails else ''
+        out = subprocess.run([UBOOT, '-c', '%shost bind 0 %s; load hostfs - 0x40800000 %s; source 0x40800000'
+                              % (pre, disk, scr)], capture_output=True, text=True, timeout=60).stdout
+        block = disk.read_bytes()[DATA_LBA * SECTOR:DATA_LBA * SECTOR + 2 * SECTOR]
+        return out, block
+
+    def run_uboot(self, sectors, drop=()):
+        disk, scr = self.make_disk(sectors, drop)
+        return self.boot_once(disk, scr)
+
+    def expected_loads(self, slot, fallback, drop):
+        """Slots U-Boot reaches 'booting slot X' for (sandbox has no booti, so it continues)."""
+        order = [slot.decode()] + ([fallback.decode()] if fallback else [])
+        return [s for s in order if s not in drop]
+
+    def boots(self, sectors, count, drop=(), write_fails=False):
+        """Boot `count` times on one disk; each boot must match the model exactly."""
+        disk, scr = self.make_disk(bytes(sectors), drop)
+        model = bytearray(sectors)
+        history = []
+        for n in range(count):
+            out, block = self.boot_once(disk, scr, write_fails)
+            slot, writes, fallback = A.plan_boot(bytes(model), write_ok=not write_fails)
+            if not write_fails:
+                for i, s in writes:
+                    model[i * SECTOR:(i + 1) * SECTOR] = s
+            self.assertEqual(block, bytes(model), 'boot %d: U-Boot wrote exactly what the model writes' % n)
+            loaded = re.findall(r'A/B: booting slot ([ab])', out)
+            self.assertEqual(loaded, self.expected_loads(slot, fallback, drop), 'boot %d\n%s' % (n, out[-1500:]))
+            history.append(loaded[0] if loaded else None)
+        return history
 
     def check(self, sectors, drop=()):
-        out, after = self.run_uboot(bytes(sectors), drop)
-        booted = re.findall(r'A/B: booting slot ([ab])', out)
-        self.assertTrue(booted, out[-2000:])
-        slot, writes, fallback = A.plan_boot(bytes(sectors))
-        expect = bytearray(sectors)
-        for i, s in writes:
-            expect[i * SECTOR:(i + 1) * SECTOR] = s
-        self.assertEqual(after, bytes(expect), 'U-Boot wrote exactly what the model writes')
-        expected_order = [slot.decode()] if not drop or drop != slot.decode() else []
-        expected_order += [fallback.decode()]
-        self.assertEqual(booted[0], expected_order[0], out[-2000:])
-        return booted, out
+        return self.boots(sectors, 1, drop)
 
     def test_ext4_features_are_readable(self):
         out, _ = self.run_uboot(bytes(1024))
         self.assertIn('booting slot a', out, 'U-Boot 2020.04 read our mkfs.ext4 (%s)'
                       % re.search(r'Filesystem features:(.*)', self.features).group(1).strip())
 
-    def test_no_control_block_boots_a(self):
+    def test_no_control_block_boots_a_only(self):
         self.check(bytearray(1024))
+        self.assertEqual(self.boots(bytearray(1024), 1, drop=('a',)), [None])
 
     def test_active_without_trial(self):
         for active in (b'a', b'b'):
             self.check(bytearray(A.pack(active, b'\0', 0, 5) + bytes(512)))
 
-    def test_trial_decrements_into_the_other_copy_and_boots_the_trial(self):
-        for first, second in ((A.pack(b'a', b'b', 3, 9), A.pack(b'a', b'\0', 0, 8)),
-                              (A.pack(b'a', b'\0', 0, 8), A.pack(b'a', b'b', 1, 9)),
-                              (A.pack(b'b', b'a', 255, 0xffffffff), bytes(512))):
-            booted, _ = self.check(bytearray(first + second))
+    def test_trial_counts_down_then_falls_back_to_active(self):
+        start = A.pack(b'a', b'b', 3, 9) + A.pack(b'a', b'\0', 0, 8)
+        self.assertEqual(self.boots(bytearray(start), 5), ['b', 'b', 'b', 'a', 'a'])
 
-    def test_exhausted_trial_boots_active(self):
-        self.check(bytearray(A.pack(b'a', b'b', 0, 4) + A.pack(b'a', b'b', 1, 3)))
+    def test_exhausted_trial_with_broken_active_never_boots_the_trial(self):
+        # code-lulu P1: active a's kernel missing, trial b exhausted -> must not boot b.
+        start = A.pack(b'a', b'b', 0, 4) + A.pack(b'a', b'b', 1, 3)
+        self.assertEqual(self.boots(bytearray(start), 3, drop=('a',)), [None, None, None])
+
+    def test_failed_counter_write_never_boots_the_trial_even_if_active_is_broken(self):
+        # code-lulu P1: counter write fails and active a's kernel is missing -> must not boot b.
+        start = A.pack(b'a', b'b', 3, 4) + bytes(512)
+        self.assertEqual(self.boots(bytearray(start), 3, write_fails=True), ['a', 'a', 'a'])
+        self.assertEqual(self.boots(bytearray(start), 3, drop=('a',), write_fails=True), [None, None, None])
+
+    def test_trial_with_missing_files_falls_back_to_active_and_still_counts(self):
+        start = A.pack(b'a', b'b', 2, 1) + bytes(512)
+        self.assertEqual(self.boots(bytearray(start), 4, drop=('b',)), ['a', 'a', 'a', 'a'])
+
+    def test_seq_never_wraps(self):
+        # code-lulu P2: seq ffffffff must not advance (old behaviour: wrap to 0 and lose).
+        start = A.pack(b'a', b'b', 3, 0xffffffff) + bytes(512)
+        self.assertEqual(self.boots(bytearray(start), 5), ['a'] * 5)
+        near = A.pack(b'a', b'b', 3, 0xfffffffe) + bytes(512)
+        self.assertEqual(self.boots(bytearray(near), 3), ['b', 'a', 'a'])
 
     def test_invalid_copies_are_ignored_exactly_like_the_model(self):
         good = A.pack(b'b', b'\0', 0, 3)
@@ -136,11 +173,6 @@ class SandboxBootScript(unittest.TestCase):
         semantic[6:7] = b'a'                                   # trial == active, fix the check
         semantic[496:508] = bytes(b ^ 0xff for b in semantic[:12])
         self.check(bytearray(bytes(semantic) + good))
-
-    def test_missing_slot_files_fall_back_to_the_other_slot(self):
-        booted, out = self.check(bytearray(A.pack(b'a', b'b', 2, 1) + bytes(512)), drop='b')
-        self.assertEqual(booted[0], 'a', out[-1500:])
-
 
 if __name__ == '__main__':
     unittest.main()

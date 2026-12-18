@@ -66,8 +66,22 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
   3. If `trial` is set and `tries_left == 0`: boot `active`. Linux sees the failed trial and records
      it.
   4. Otherwise boot `active`.
-  5. If ext4load fails for the chosen slot, try the other slot in the same boot.
-- Linux (`lumenos-update`) writes the block with `O_DIRECT` and `fsync`, alternating copies.
+  5. **Fallback is only trial → active.** If a counted trial's files fail to load, boot `active` in
+     the same boot. The active slot **never** falls back to the other slot, because that slot may be
+     an exhausted trial, one whose counter write failed, or a cleared failed one. If the active slot
+     can't load, nothing boots. (code-lulu reproduced the earlier "either slot falls back" rule
+     booting an uncounted trial forever.)
+  6. **`seq` never wraps.** `boot.scr` doesn't advance a counter at `ffffffff`, so that boot uses
+     `active`. Linux refuses a write past it, and refuses to start a trial within 1024 of it. The
+     earlier wrap to 0 made the new copy always lose (code-lulu, real sandbox).
+- Linux does every read-compute-write-read-back inside one `Transaction`: one fd under an exclusive
+  `flock`. Before writing, it re-reads and refuses if the block changed since the decision. The
+  updater, `lumenos-boot-ok` and status all go through it.
+- `mkfs` zeroes the first 1024 bytes (code-lulu, verified). The installer must therefore run
+  `lumenos-abctl init` **after** the final `mkfs` of `userdata`, and lemonshatter's attestation of
+  the userdata prefix must include these sectors.
+- **Assumption, unproven until hardware:** that a power cut during one 512-byte write can't damage
+  the adjacent sector.
 - **To verify on hardware:** that `mmc read`/`mmc write`, `setexpr.b`/`setexpr.l` with `*addr`
   memory reads, and `crc32 … *addr` work in this U-Boot. If `mmc write` isn't available, the fallback
   is `ext4write` into a counter file, which is weaker because U-Boot does not replay the ext4
@@ -123,10 +137,20 @@ dependency without adding safety.
 
 ## Verify on hardware before building on it
 
-These are read-only checks at the U-Boot prompt or on a RAM-booted helper, run with Riley present:
-1. Which of `mmc read`, `mmc write`, `setexpr` with `*addr`, `crc32` and `unzip` exist.
-2. That `ext4load mmc 2:9` reads a file from an ext4 made by our `mkfs` (on a test card, or on
-   userdata only with Riley's OK).
+With Riley present, at the U-Boot prompt:
+1. **Read-only:** which of `mmc read`, `setexpr` with `*addr` (`.b`/`.w`/`.l`), `itest`, `cp.b`
+   and `mw` exist, and that `ext4load mmc 2:9` reads from our ext4.
+2. **A write, so it needs Riley's explicit OK:** `mmc write`. Probing it writes. It would be done
+   only to sectors we own, after the A/B install, and never to anything vendor-owned.
+
+## lemonshatter contract (from code-lulu's review)
+
+- The A/B `boot.scr` is about 5741 bytes. lemonshatter's current boot-script slot (`BOOT_SLOT`) is
+  2048 bytes, so the A/B layout needs a new FAT placement and a layout profile (`ab-1`) in
+  lemonshatter.
+- The generator stays a pinned LumenOS host tool. lemonshatter passes the unit's actual
+  userdata GPT start LBA and partition number as typed, plan-bound inputs at install. It does not
+  depend on `part start`, which may not exist in the stock build.
 
 ## Testing in U-Boot
 
