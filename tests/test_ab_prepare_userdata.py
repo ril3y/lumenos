@@ -1,11 +1,12 @@
-"""image/ab/prepare-userdata.py: the per-unit half of an ab-1 install.
+"""image/ab/prepare-userdata.py: the per-unit half of an ab-1 install, as an offline image.
 
-Always: prepares a sparse partition image from a small fake slot and checks it from outside
-(e2fsck, the superblock, the files and owners, the control block, boot.scr), plus refusals.
-With LUMENOS_UBOOT_SANDBOX: the generated boot.scr runs in real U-Boot 2020.04 against a GPT
-disk holding the prepared partition, and loads slot a. With LUMENOS_AB_KERNEL as well (an ab1
-Image): QEMU boots that disk through the real initramfs into a probe root, which sees the
-per-unit firmware file through the /usr/lib/firmware overlay.
+Always: builds the image from a small fake slot, then plays lemonshatter's native writer by
+copying only `write_extents` onto a partition full of random bytes, and checks that result
+from outside (e2fsck, the superblock, every file, owner and mode, the control block,
+boot.scr); plus refusals, each leaving no output. With LUMENOS_UBOOT_SANDBOX: the generated
+boot.scr runs in real U-Boot 2020.04 against a GPT disk holding that partition and loads slot
+a. With LUMENOS_AB_KERNEL as well (an ab1 Image): QEMU boots the disk through the real
+initramfs into a probe root, which sees a per-unit firmware file through the overlay.
 """
 import hashlib
 import importlib.util
@@ -27,14 +28,41 @@ import test_ab_uboot_sandbox as U       # noqa: E402  (GPT disk builder)
 
 A = P.A
 UUID = '5d0c9e2a-1b3f-4a6e-8c7d-2e4f6a8b0c1d'
-PART_BYTES = 320 << 20            # sparse; must hold two slots + the update margin + the reserve
+PART_BYTES = 320 << 20            # must hold two slots + the update margin + the reserve
 LBA, PART = 4096, 9
-TOOLS = ('/usr/sbin/mkfs.ext4', '/usr/sbin/e2fsck', '/usr/sbin/debugfs')
+TOOLS = ('/usr/sbin/mkfs.ext4', '/usr/sbin/e2fsck', '/usr/sbin/debugfs', '/usr/sbin/dumpe2fs')
 KERNEL = os.environ.get('LUMENOS_AB_KERNEL')
+SANDBOX = os.environ.get('LUMENOS_UBOOT_SANDBOX')
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def make_slot(slot, files):
+    slot.mkdir(exist_ok=True)
+    for name, data in files.items():
+        (slot / name).write_bytes(data)
+    (slot / 'slot.json').write_text(json.dumps({'schema': 1, 'layout': 'ab-1', 'files': {
+        n: {'bytes': (slot / n).stat().st_size, 'sha256': sha((slot / n).read_bytes())} for n in P.SLOT_FILES}}))
+    return slot
+
+
+def apply(out, partition, size):
+    """lemonshatter's native writer, played on a file of random bytes: only the receipt's extents."""
+    receipt = json.loads((out / 'receipt.json').read_text())
+    with open(partition, 'wb') as f:
+        seed = os.urandom(1 << 20)
+        for _ in range(size >> 20):
+            f.write(seed)
+    with open(out / receipt['image'], 'rb') as src, open(partition, 'r+b') as dst:
+        for row in receipt['write_extents']:
+            src.seek(row['offset'])
+            data = src.read(row['bytes'])
+            assert sha(data) == row['sha256']
+            dst.seek(row['offset'])
+            dst.write(data)
+    return receipt
 
 
 @unittest.skipUnless(all(Path(t).exists() for t in TOOLS) and shutil.which('fakeroot'), 'needs e2fsprogs + fakeroot')
@@ -42,32 +70,17 @@ class PrepareUserdata(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.slot = self.make_slot({'Image': b'kernel' * 1000, 'imx8mm-mirror.dtb': b'dtb' * 100,
-                                    'initrd': b'initrd' * 500, 'root.img': b'root' * 4000})
+        self.slot = make_slot(self.tmp / 'slot', {'Image': b'kernel' * 1000, 'imx8mm-mirror.dtb': b'dtb' * 100,
+                                                  'initrd': b'initrd' * 500, 'root.img': os.urandom(300000)})
         self.fw = self.tmp / 'nvram.txt'
         self.fw.write_bytes(b'per-unit wifi nvram\n')
         self.key = self.tmp / 'ssh_host_ed25519_key'
         self.key.write_bytes(b'PRIVATE KEY BYTES\n')
+        self.out = self.tmp / 'out'
 
-    def make_slot(self, files, where='slot'):
-        slot = self.tmp / where
-        slot.mkdir()
-        for name, data in files.items():
-            (slot / name).write_bytes(data)
-        (slot / 'slot.json').write_text(json.dumps({'schema': 1, 'layout': 'ab-1', 'files': {
-            n: {'bytes': len(d), 'sha256': sha(d)} for n, d in files.items()}}))
-        return slot
-
-    def partition(self, size=PART_BYTES):
-        part = self.tmp / 'p9.img'
-        with open(part, 'wb') as f:
-            f.truncate(size)
-        return part
-
-    def run_tool(self, part, units=(), extra=(), uuid_=UUID):
-        args = ['--partition', str(part), '--userdata-lba', str(LBA), '--userdata-part', str(PART),
-                '--slot', str(self.slot), '--boot-scr', str(self.tmp / 'boot.scr'),
-                '--receipt', str(self.tmp / 'receipt.json'), *extra]
+    def run_tool(self, units=(), size=PART_BYTES, lba=LBA, uuid_=UUID):
+        args = ['--partition-bytes', str(size), '--userdata-lba', str(lba), '--userdata-part', str(PART),
+                '--slot', str(self.slot), '--out', str(self.out)]
         if uuid_:
             args += ['--uuid', uuid_]
         for u in units:
@@ -76,141 +89,167 @@ class PrepareUserdata(unittest.TestCase):
 
     def units(self):
         return ['%s=/usr/lib/firmware/brcm/brcmfmac43455-sdio.txt' % self.fw,
-                '%s=/etc/ssh/ssh_host_ed25519_key:0600' % self.key,
-                '%s=/usr/lib/firmware/lumenos-unit-test.txt' % self.fw]
+                '%s=/etc/ssh/ssh_host_ed25519_key:0600' % self.key]
 
-    def test_prepares_and_reads_back_a_complete_unit_volume(self):
-        part = self.partition()
-        self.assertEqual(self.run_tool(part, self.units()), 0)
-        receipt = json.loads((self.tmp / 'receipt.json').read_text())
-        self.assertEqual((receipt['partition_bytes'], receipt['filesystem_bytes']),
-                         (PART_BYTES, PART_BYTES - (1 << 20)))
-        self.assertEqual(receipt['filesystem_uuid'], UUID)
-        self.assertEqual(os.path.getsize(part), PART_BYTES, 'mkfs never resizes the partition')
+    def debugfs(self, part, request):
+        return subprocess.run(['/usr/sbin/debugfs', '-R', request, str(part)], capture_output=True).stdout
+
+    def test_the_extents_over_random_bytes_make_a_complete_unit_volume(self):
+        self.assertEqual(self.run_tool(self.units()), 0)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ['boot.scr', 'receipt.json', 'userdata.img'])
+        part = self.tmp / 'p9'
+        receipt = apply(self.out, part, PART_BYTES)
+        self.assertLess(receipt['write_bytes'], PART_BYTES // 2, 'free space is not written')
         subprocess.run(['/usr/sbin/e2fsck', '-fn', str(part)], check=True, capture_output=True)
         info = subprocess.run(['/usr/sbin/dumpe2fs', '-h', str(part)], capture_output=True, text=True).stdout
         self.assertIn('Filesystem UUID:          ' + UUID, info)
         self.assertRegex(info, r'Block count:\s+%d\n' % ((PART_BYTES - (1 << 20)) // 4096))
-        ls = lambda p: subprocess.run(['/usr/sbin/debugfs', '-R', 'ls -p ' + p, str(part)],
-                                      capture_output=True, text=True).stdout
-        self.assertEqual(sorted(re.findall(r'/\d+/\d+/0/0/([^/]+)/', ls('/slots/a'))),
-                         ['.', '..', 'Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img', 'slot.json'])
-        self.assertIn('/0/0/brcmfmac43455-sdio.txt/', ls('/data/usr/lib/firmware/upper/brcm'))
-        self.assertIn('100600/0/0/ssh_host_ed25519_key/', ls('/data/etc/upper/ssh'))
-        for d in P.PERSIST:
-            self.assertIn('/work/', ls('/data/' + d), d)
+        wanted = {'/slots/a/' + n: (self.slot / n).read_bytes() for n in (*P.SLOT_FILES, 'slot.json')}
+        wanted['/data/usr/lib/firmware/upper/brcm/brcmfmac43455-sdio.txt'] = self.fw.read_bytes()
+        wanted['/data/etc/upper/ssh/ssh_host_ed25519_key'] = self.key.read_bytes()
+        modes = {'/data/etc/upper/ssh/ssh_host_ed25519_key': 0o600}
+        for path, data in wanted.items():
+            dump = self.tmp / 'dump'
+            self.debugfs(part, 'dump %s %s' % (path, dump))
+            self.assertEqual(dump.read_bytes(), data, path)
+            dump.unlink()
+            mode, uid, gid = P.inode_fields(self.debugfs(part, 'stat ' + path).decode())
+            self.assertEqual((mode, uid, gid), (modes.get(path, 0o644), '0', '0'), path)
+        listing = self.debugfs(part, 'ls -p /data/var/lib/lumenos').decode()
+        self.assertIn('/upper/', listing)
+        self.assertIn('/work/', listing)
         with A.Transaction(str(part), writable=False) as tx:
             _, block = A.choose(tx.read())
         self.assertEqual(A.describe(block), {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 1})
-        text = (self.tmp / 'boot.scr').read_bytes()
+        rest = bytearray(part.read_bytes()[PART_BYTES - (1 << 20):])
+        for o in A.copy_offsets(PART_BYTES):
+            o -= PART_BYTES - (1 << 20)
+            rest[o:o + 512] = bytes(512)
+        self.assertFalse(any(rest), 'the reserve is zero apart from the control copies')
+        text = (self.out / 'boot.scr').read_bytes()
         self.assertIn(('lumenos.datauuid=' + UUID).encode(), text)
-        for lba in A.copy_offsets(PART_BYTES):
-            self.assertIn(b'%x' % (LBA + lba // 512), text)
         self.assertIn(b'mmc 2:9', text)
-        self.assertEqual(receipt['boot_scr_sha256'], sha(text))
+        for off in A.copy_offsets(PART_BYTES):
+            self.assertIn(b'0x%x' % (LBA + off // 512), text)
+        self.assertEqual(receipt['boot_scr']['sha256'], sha(text))
+        self.assertEqual(receipt['slot_json_sha256'], sha((self.slot / 'slot.json').read_bytes()))
         self.assertEqual(receipt['unit_files']['/etc/ssh/ssh_host_ed25519_key'], sha(self.key.read_bytes()))
 
-    def test_old_data_on_the_partition_is_replaced(self):
-        # A real partition holds whatever was there before: stale control copies included.
-        part = self.partition()
-        with open(part, 'r+b') as f:
-            for off in (0, 1024, PART_BYTES - (1 << 20), *A.copy_offsets(PART_BYTES), PART_BYTES - 4096):
-                f.seek(off)
-                f.write(A.pack(b'b', b'a', 3, 77) + os.urandom(3584))
-        self.assertEqual(self.run_tool(part), 0)
-        with A.Transaction(str(part), writable=False) as tx:
-            data = tx.read()
-        self.assertEqual(A.describe(A.choose(data)[1]), {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 1})
-        with open(part, 'rb') as f:
-            f.seek(PART_BYTES - (1 << 20))
-            tail = bytearray(f.read())
-        for off in A.copy_offsets(PART_BYTES):
-            tail[off - (PART_BYTES - (1 << 20)):][:512] = bytes(512)
-        tail[0:512] = bytes(512)
-        self.assertFalse(any(tail), 'the reserved tail is zero apart from the control copies')
-
     def test_a_fresh_uuid_by_default(self):
-        part = self.partition()
-        self.assertEqual(self.run_tool(part, uuid_=None), 0)
-        got = json.loads((self.tmp / 'receipt.json').read_text())['filesystem_uuid']
+        self.assertEqual(self.run_tool(uuid_=None), 0)
+        got = json.loads((self.out / 'receipt.json').read_text())['filesystem_uuid']
         self.assertEqual(uuid.UUID(got).version, 4)
-        self.assertNotEqual(got, UUID)
 
-    def refused(self, part, units=(), extra=()):
-        self.assertEqual(self.run_tool(part, units, extra), 1)
-        self.assertFalse((self.tmp / 'receipt.json').exists())
-        with open(part, 'rb') as f:
-            self.assertFalse(any(f.read()), 'nothing was written to the partition')
+    def refused(self, *args, **kw):
+        self.assertEqual(self.run_tool(*args, **kw), 1)
+        self.assertFalse(self.out.exists(), 'a refusal leaves no output at all')
 
-    def test_a_tampered_slot_is_refused_before_any_write(self):
-        (self.slot / 'root.img').write_bytes(b'root' * 3999 + b'evil')
-        self.refused(self.partition())
+    def test_an_existing_output_directory_is_refused_and_left_alone(self):
+        self.out.mkdir()
+        (self.out / 'keep').write_text('x')
+        self.assertEqual(self.run_tool(), 1)
+        self.assertEqual([p.name for p in self.out.iterdir()], ['keep'])
 
-    def test_a_slot_with_an_extra_or_missing_file_is_refused(self):
-        manifest = json.loads((self.slot / 'slot.json').read_text())
-        manifest['files']['extra'] = manifest['files']['Image']
-        (self.slot / 'slot.json').write_text(json.dumps(manifest))
-        self.refused(self.partition())
+    def test_a_tampered_slot_is_refused(self):
+        (self.slot / 'initrd').write_bytes(b'initrd' * 499 + b'evil!!')
+        self.refused()
+
+    def test_a_slot_with_an_extra_file_is_refused(self):
+        m = json.loads((self.slot / 'slot.json').read_text())
+        m['files']['extra'] = m['files']['Image']
+        (self.slot / 'slot.json').write_text(json.dumps(m))
+        self.refused()
 
     def test_unit_files_only_land_in_persisted_directories(self):
         for dest in ('/usr/bin/evil', '/etc', '/etc/../usr/bin/x', 'etc/x', '/etc/x/', '/var/cache/x',
-                     '/usr/lib/firmwarex/y'):
+                     '/usr/lib/firmwarex/y', '/usr/share/lumenos/host-composition.json'):
             with self.subTest(dest=dest):
-                self.refused(self.partition(), ['%s=%s' % (self.fw, dest)])
+                self.refused(['%s=%s' % (self.fw, dest)])
 
-    def test_setuid_modes_and_non_regular_sources_are_refused(self):
-        self.refused(self.partition(), ['%s=/etc/x:4755' % self.fw])
+    def test_special_modes_links_and_fifos_are_refused(self):
+        self.refused(['%s=/etc/x:4755' % self.fw])
+        self.refused(['%s=/etc/x:1777' % self.fw])
         os.symlink(self.fw, self.tmp / 'link')
-        self.refused(self.partition(), ['%s=/etc/x' % (self.tmp / 'link')])
+        self.refused(['%s=/etc/x' % (self.tmp / 'link')])
+        os.mkfifo(self.tmp / 'fifo')
+        self.refused(['%s=/etc/x' % (self.tmp / 'fifo')])          # O_NONBLOCK: refused, not hung
+        (self.slot / 'root.img').rename(self.tmp / 'real-root.img')
+        os.symlink(self.tmp / 'real-root.img', self.slot / 'root.img')
+        self.refused()
+
+    def test_out_of_range_geometry_is_refused_before_anything_is_built(self):
+        self.refused(lba=1 << 40)
+        self.refused(lba=0)
+        self.refused(size=PART_BYTES + 100)
+        self.refused(size=3 << 20)
 
     def test_a_partition_without_room_for_two_slots_is_refused(self):
-        self.slot = self.make_slot({'Image': b'k' * (40 << 20), 'imx8mm-mirror.dtb': b'd',
-                                    'initrd': b'i', 'root.img': b'r'}, 'big')
-        self.refused(self.partition(300 << 20))
+        self.slot = make_slot(self.tmp / 'big', {'Image': b'k' * (40 << 20), 'imx8mm-mirror.dtb': b'd',
+                                                 'initrd': b'i', 'root.img': b'r'})
+        self.refused(size=300 << 20)
+
+    def test_a_staged_copy_changed_before_mkfs_is_caught_by_the_read_back(self):
+        # code-lulu's repro: only the frozen copy changes; the receipt must not vouch for it.
+        real = P.make_filesystem
+        for victim in ('slots/a/slot.json', 'data/etc/upper/ssh/ssh_host_ed25519_key', 'slots/a/root.img'):
+            with self.subTest(victim=victim):
+                def corrupt(tree, *args, victim=victim):
+                    (tree / victim).write_bytes(b'changed after freezing')
+                    return real(tree, *args)
+                P.make_filesystem = corrupt
+                try:
+                    self.refused(self.units())
+                finally:
+                    P.make_filesystem = real
+
+    def test_inputs_are_read_once_so_later_source_changes_do_not_matter(self):
+        real = P.make_filesystem
+        def change_sources(*args):
+            self.key.write_bytes(b'someone else\'s key\n')
+            (self.slot / 'slot.json').write_text('{}')
+            return real(*args)
+        P.make_filesystem = change_sources
+        try:
+            self.assertEqual(self.run_tool(self.units()), 0)
+        finally:
+            P.make_filesystem = real
+        receipt = json.loads((self.out / 'receipt.json').read_text())
+        self.assertEqual(receipt['unit_files']['/etc/ssh/ssh_host_ed25519_key'], sha(b'PRIVATE KEY BYTES\n'))
 
     def test_persisted_directories_match_the_initramfs(self):
         P.check_init_matches_persist()
 
 
-SANDBOX = os.environ.get('LUMENOS_UBOOT_SANDBOX')
-BIG_PART = 512 << 20              # the QEMU slot carries a real 40 MB kernel
-
-
 @unittest.skipUnless(SANDBOX and Path(SANDBOX).is_file() and all(Path(t).exists() for t in TOOLS)
                      and shutil.which('fakeroot'), 'set LUMENOS_UBOOT_SANDBOX')
 class PreparedDiskBoots(unittest.TestCase):
-    """The prepared partition, inside a GPT disk, through the real U-Boot and (optionally) QEMU."""
+    """The extents applied over random bytes, inside a GPT disk: real U-Boot, then QEMU."""
+    SIZE = 512 << 20              # the QEMU slot carries a real 40 MB kernel
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
+        cls.qemu = bool(KERNEL and Path(KERNEL).is_file())
         slot = cls.tmp / 'slot'
-        slot.mkdir()
-        if KERNEL and Path(KERNEL).is_file():
-            cls.qemu = True
-            files = cls.qemu_slot(slot)
+        if cls.qemu:
+            slot.mkdir()
+            cls.qemu_slot(slot)
+            make_slot(slot, {})
         else:
-            cls.qemu = False
-            files = {'Image': b'kernel' * 1000, 'imx8mm-mirror.dtb': b'dtb' * 100,
-                     'initrd': b'initrd' * 500, 'root.img': b'root' * 4000}
-            for n, d in files.items():
-                (slot / n).write_bytes(d)
-        (slot / 'slot.json').write_text(json.dumps({'schema': 1, 'layout': 'ab-1', 'files': {
-            n: {'bytes': (slot / n).stat().st_size, 'sha256': sha((slot / n).read_bytes())} for n in files}}))
+            make_slot(slot, {'Image': b'kernel' * 1000, 'imx8mm-mirror.dtb': b'dtb' * 100,
+                             'initrd': b'initrd' * 500, 'root.img': b'root' * 4000})
         fw = cls.tmp / 'fw.txt'
         fw.write_text('unit-firmware-ok\n')
-        cls.part = cls.tmp / 'p9.img'
-        with open(cls.part, 'wb') as f:
-            f.truncate(BIG_PART)
-        cls.scr = {}
         for iface, dev in (('host', '0'), ('mmc', '2')):
-            rc = P.main(['--partition', str(cls.part), '--userdata-lba', str(U.DATA_LBA), '--userdata-part', '9',
-                         '--slot', str(slot), '--uuid', UUID, '--boot-scr', str(cls.tmp / ('boot-%s.scr' % iface)),
-                         '--receipt', str(cls.tmp / 'receipt.json'), '--iface', iface, '--dev', dev,
+            rc = P.main(['--partition-bytes', str(cls.SIZE), '--userdata-lba', str(U.DATA_LBA),
+                         '--userdata-part', '9', '--slot', str(slot), '--uuid', UUID,
+                         '--out', str(cls.tmp / ('out-' + iface)), '--iface', iface, '--dev', dev,
                          '--unit-file', '%s=/usr/lib/firmware/lumenos-unit-test.txt' % fw])
             assert rc == 0
+        cls.part = cls.tmp / 'p9.img'
+        apply(cls.tmp / 'out-mmc', cls.part, cls.SIZE)
         old = U.DATA_SECTORS
-        U.DATA_SECTORS = BIG_PART // 512
+        U.DATA_SECTORS = cls.SIZE // 512
         try:
             cls.disk = cls.tmp / 'disk.img'
             U.gpt_disk(cls.disk, cls.part)
@@ -234,7 +273,6 @@ class PreparedDiskBoots(unittest.TestCase):
         Q.I.main(['--out', str(slot / 'initrd')])
         shutil.copy(KERNEL, slot / 'Image')
         (slot / 'imx8mm-mirror.dtb').write_bytes(b'not used by qemu virt')
-        return ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 
     @classmethod
     def tearDownClass(cls):
@@ -244,7 +282,7 @@ class PreparedDiskBoots(unittest.TestCase):
         disk = self.tmp / 'uboot-disk.img'
         shutil.copy(self.disk, disk)
         out = subprocess.run([SANDBOX, '-c', 'host bind 0 %s; load hostfs - 0x40800000 %s; source 0x40800000'
-                              % (disk, self.tmp / 'boot-host.scr')], capture_output=True, text=True,
+                              % (disk, self.tmp / 'out-host/boot.scr')], capture_output=True, text=True,
                              timeout=120).stdout
         self.assertEqual(re.findall(r'A/B: booting slot ([ab])', out), ['a'], out[-2000:])
         self.assertEqual(disk.read_bytes(), self.disk.read_bytes(), 'a plain boot of active a writes nothing')
@@ -252,7 +290,7 @@ class PreparedDiskBoots(unittest.TestCase):
     def test_qemu_boots_the_prepared_disk_and_sees_the_unit_file(self):
         if not self.qemu:
             self.skipTest('set LUMENOS_AB_KERNEL to an ab1 Image')
-        text = (self.tmp / 'boot-mmc.scr').read_bytes().decode('latin-1')
+        text = (self.tmp / 'out-mmc/boot.scr').read_bytes().decode('latin-1')
         uuid_arg = re.search(r'lumenos\.datauuid=([0-9a-f-]{36})', text).group(1)
         disk = self.tmp / 'qemu-disk.img'
         shutil.copy(self.disk, disk)

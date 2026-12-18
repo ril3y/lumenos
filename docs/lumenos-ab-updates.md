@@ -214,24 +214,49 @@ dependency without adding safety.
   5. Write the same approved environment record, and a `boot.scr` generated from that unit's
      userdata start LBA, size in sectors and the ext4 UUID
      (`make-boot-script.py --userdata-lba --userdata-sectors --data-uuid`).
-- **Reference implementation of steps 1-4 and the boot.scr:** `image/ab/prepare-userdata.py`.
-  lemonshatter's root worker can run it or port it. Its inputs are the slot directory, the unit's
-  userdata partition (as a held device), that partition's start LBA and number from the parsed GPT,
-  and the per-unit files as `SRC=/path/in/the/os[:mode]`. A per-unit file is accepted only inside
-  a persisted directory: the list is checked against the initramfs, no setuid modes, regular
-  sources only. The partition size comes from the device, and it must hold two slots plus the
-  updater's 256 MiB margin. Before writing, it verifies the slot against `slot.json`. It reads
-  back everything it writes (e2fsck, superblock UUID and size, every file's hash and owner, the
-  control block) and writes a JSON receipt: sizes, UUID, control offsets, slot and per-unit
-  hashes, and the boot.scr hash. Tests (`tests/test_ab_prepare_userdata.py`):
-  - refusals leave the partition untouched;
-  - old data and stale control copies are replaced;
-  - the real U-Boot 2020.04 runs the generated boot.scr from a GPT disk and loads slot a;
-  - QEMU boots that disk through the initramfs and sees a per-unit firmware file in
-    `/usr/lib/firmware`.
-  It writes only the partition, boot.scr and the receipt. Putting boot.scr on the FAT boot
-  partition and the environment record stay with lemonshatter's existing writer.
-- The canonical `ab-1` descriptor must pin the exact bytes and hashes of `Image`, the DTB, `initrd`,
+- **Reference for steps 1-4 and the boot.scr: `image/ab/prepare-userdata.py`, an offline image
+  builder.** It never opens a device. Per code-lulu's review of aa0d859: a Python tool that
+  reopens a device by path can't keep the native writer's held-target, cancellation and plan
+  guarantees, and its outputs could alias the target. It takes:
+  - the slot directory;
+  - the unit's userdata size, start LBA and partition number, from the parsed GPT;
+  - the per-unit files, as `SRC=/path/in/the/os[:mode]`.
+
+  It validates everything, including the complete boot.scr, before building. It then freezes
+  each input (no links, regular files only, copied while hashed) into a private staging tree,
+  and builds a new private output directory holding:
+  - `userdata.img`: sparse, partition-sized;
+  - `boot.scr`;
+  - `receipt.json`: written last.
+
+  It reads back the image against the frozen hashes: e2fsck, superblock, every slot and
+  per-unit file with its owner and mode, and the control block. Any failure removes the
+  output. The receipt lists `write_extents`: every block the ext4 marks used, plus the whole
+  reserved tail, each with a sha256 (about 0.9 GB for a 15 GB userdata). **lemonshatter's
+  native writer writes exactly those ranges**, with its existing held-target, plan, cancel and
+  read-back rules, and puts `boot.scr` on the FAT boot partition. Free blocks are never read,
+  so the partition is not erased first. The test applies the extents over random bytes, and
+  the result passes e2fsck and boots.
+
+  A per-unit file is accepted only inside a persisted directory (the list is checked against
+  the initramfs). No setuid, setgid or sticky modes are allowed.
+
+  Tests (`tests/test_ab_prepare_userdata.py`, 14), with mutation checks on each guard:
+  - refusals (bad geometry, tampered or extra slot file, links, FIFOs, bad destinations or
+    modes, an existing output directory, no room for two slots) leave no output;
+  - a staged copy changed after freezing is caught by the read-back;
+  - real U-Boot 2020.04 runs the generated boot.scr and loads slot a;
+  - QEMU boots the disk through the initramfs and sees the per-unit firmware file.
+- **The composition marker must move for ab-1** (code-lulu). lemonshatter's single-root marker
+  path, `/usr/share/lumenos/host-composition.json`, is inside the immutable slot, so the tool
+  refuses it. It has to move to a persisted directory such as `/var/lib/lumenos/`. The
+  producer, the receipt, the first-boot consumer and the acceptance check must all change
+  together.
+- The canonical `ab-1` descriptor must pin `slot.json`'s hash and the prepare-userdata tool and
+  receipt schema. The per-unit receipt is an output, not authority: lemonshatter compares its
+  fields (geometry, UUID, control offsets, input hashes, boot.scr hash) with its own plan and
+  capture. A receipt can never grant a device or a range. It must also pin the exact bytes and
+  hashes of `Image`, the DTB, `initrd`,
   `root.img` and `slot.json`, and name their reviewed producers. The immutable slot (identical on
   every Mirror) is separate from the per-unit userdata volume lemonshatter prepares: the filesystem
   geometry, UUID, per-unit seeds and control block. Neither is the single-root `rootfs` artifact

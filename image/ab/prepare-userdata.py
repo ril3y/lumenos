@@ -1,31 +1,43 @@
 #!/usr/bin/env python3
-"""Prepare a Mirror's userdata partition for LumenOS layout ab-1 (the reference install step).
+"""Build a Mirror's userdata volume image for LumenOS layout ab-1, offline (no device access).
 
 This is the per-unit half of an A/B install. The immutable half is one slot built by
 image/ab/build-slot.py (Image, imx8mm-mirror.dtb, initrd, root.img, slot.json): the same
-bytes on every Mirror. This tool takes that slot plus this unit's facts and writes:
+bytes on every Mirror. From that slot and this unit's facts the tool makes, in a NEW private
+output directory:
 
-  1. an ext4 on the partition, 1 MiB smaller than it, with a fresh (or given) UUID, holding
-     /slots/a/<the five slot files> and the per-unit files under /data/<dir>/upper/...;
-  2. zeroes over the reserved last MiB, then the boot control block (active=a), exactly as
-     `lumenos-abctl --device PART init --active a`;
-  3. a boot.scr for this unit (its userdata start LBA, size, partition number and the new
-     UUID) for the installer to put on the FAT boot partition the approved environment loads.
+  userdata.img  sparse, exactly --partition-bytes long: an ext4 1 MiB smaller than the
+                partition with a fresh (or given) UUID, holding /slots/a/<five slot files>
+                and the per-unit files under /data/<dir>/upper/..., then the reserved last
+                MiB: zeros and the boot control block (active=a), as `lumenos-abctl init`.
+  boot.scr      for this unit: its userdata start LBA, size, partition number and the UUID.
+  receipt.json  written last, after every check: sizes, UUID, control offsets, the frozen
+                input hashes, and `write_extents`.
 
-Then it reads everything back: e2fsck, the superblock (UUID, and that the filesystem stops
-short of the reserve), every slot file and per-unit file by hash, and the control block. It
-writes a JSON receipt. Nothing about a particular Mirror is built in: the partition size
-comes from the device itself, and its start LBA and number from the caller's parsed GPT.
+It never opens a device. lemonshatter's native writer, which holds the target, enforces the
+approved plan, cancels per I/O and reads back, writes the image: every `write_extents` range
+(offset and length within the partition, with its sha256) and nothing else. Those ranges are
+every block the ext4 marks used (superblocks, group tables, bitmaps, inode tables, journal,
+directories, files) plus the whole reserved tail. The other blocks are free space and are
+never read, so the writer need not erase the partition first (tested: the extents applied
+over random bytes pass e2fsck and every file reads back).
 
-    image/ab/prepare-userdata.py --partition /dev/sdX9 --userdata-lba LBA --userdata-part 9 \\
+Inputs are frozen first: each slot file and per-unit file is opened without following links,
+must be a regular file, and is copied into the private staging tree while it is hashed; the
+copies are what gets checked against slot.json, built and read back. The boot script and
+every argument are validated before anything is built. Any failure removes the output
+directory, so no partial result is left to use.
+
+    image/ab/prepare-userdata.py --partition-bytes N --userdata-lba LBA --userdata-part 9 \\
         --slot SLOTDIR [--unit-file SRC=/usr/lib/firmware/brcm/x.txt[:0644] ...] \\
-        [--uuid UUID] --boot-scr OUT --receipt OUT.json
+        [--uuid UUID] --out NEWDIR
 
-It writes only to --partition, --boot-scr and --receipt. It never touches the GPT, another
-partition, the environment or the boot areas. Run as root for a real device; as a normal
-user (for image files) it builds the filesystem under fakeroot so every file is owned by root.
+--partition-bytes, --userdata-lba and --userdata-part come from this unit's parsed GPT;
+nothing about a particular Mirror is built in. As a normal user it builds under fakeroot so
+every file in the image is owned by root.
 """
 import argparse
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -50,15 +62,20 @@ B = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(B)
 
 LAYOUT = 'ab-1'
+TOOL = 'image/ab/prepare-userdata.py'
+SCHEMA = 1
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
+FILE_MODE = 0o644
 # Directories the initramfs overlays from /data/<dir>/ (image/ab/initramfs/init.c PERSIST).
 PERSIST = ('etc', 'home', 'root', 'opt/lumenos', 'usr/lib/firmware', 'var/log', 'var/lib/lumenos',
            'var/lib/NetworkManager', 'var/lib/bluetooth', 'var/lib/systemd')
 BLOCK = 4096
-UPDATE_MARGIN = 256 << 20
+UPDATE_MARGIN = 256 << 20           # lumenos-os-update's free-space margin for staging slot b
+MAX_LBA = (1 << 32) - 1             # the stock U-Boot's mmc read/write take 32-bit block numbers
 MKFS = os.environ.get('LUMENOS_MKFS', '/usr/sbin/mkfs.ext4')
 E2FSCK = os.environ.get('LUMENOS_E2FSCK', '/usr/sbin/e2fsck')
 DEBUGFS = os.environ.get('LUMENOS_DEBUGFS', '/usr/sbin/debugfs')
+DUMPE2FS = os.environ.get('LUMENOS_DUMPE2FS', '/usr/sbin/dumpe2fs')
 
 
 class PrepareError(Exception):
@@ -82,189 +99,267 @@ def check_init_matches_persist():
         raise PrepareError('PERSIST differs from image/ab/initramfs/init.c')
 
 
-def load_slot(slot_dir):
-    """slot.json must list exactly the four slot files, and each must match its size and hash."""
+def freeze(src, dst, mode):
+    """Copy src (no links, regular file) to a new dst while hashing; return (sha256, bytes)."""
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise PrepareError('%s does not exist' % src)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise PrepareError('%s is a symbolic link' % src)
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PrepareError('%s is not a regular file' % src)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        h, n = hashlib.sha256(), 0
+        try:
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+                n += len(chunk)
+                os.write(out, chunk)
+            os.fchmod(out, mode)
+            os.fsync(out)
+        finally:
+            os.close(out)
+    finally:
+        os.close(fd)
+    return h.hexdigest(), n
+
+
+def parse_unit_file(spec):
+    """SRC=/abs/dest[:mode] -> (src, path in the image, dest, mode). Only persisted dirs."""
+    src, sep, rest = spec.partition('=')
+    if not sep or not src:
+        raise PrepareError('--unit-file wants SRC=/path/in/the/os[:mode]: %r' % spec)
+    dest, _, mode = rest.partition(':')
+    mode = int(mode, 8) if mode else FILE_MODE
+    if mode & ~0o777:
+        raise PrepareError('unit file mode %o not allowed (no setuid, setgid or sticky)' % mode)
+    path = PurePosixPath(dest)
+    if not path.is_absolute() or '..' in path.parts or str(path) != dest or dest.endswith('/'):
+        raise PrepareError('unit file destination must be a normalised absolute path: %r' % dest)
+    rel = PurePosixPath(*path.parts[1:])
+    owner = max((d for d in PERSIST if PurePosixPath(d) in rel.parents), key=len, default=None)
+    if owner is None:
+        raise PrepareError('%s is not inside a persisted directory (%s)' % (dest, ', '.join(PERSIST)))
+    return src, PurePosixPath('data', owner, 'upper', rel.relative_to(owner)), dest, mode
+
+
+def freeze_inputs(tree, slot_dir, unit_specs):
+    """Freeze the slot and the per-unit files into the staging tree; check the copies."""
     slot_dir = Path(slot_dir)
-    manifest = json.loads((slot_dir / 'slot.json').read_text())
+    expect = {}
+    sha, n = freeze(slot_dir / 'slot.json', tree / 'slots/a/slot.json', FILE_MODE)
+    expect['/slots/a/slot.json'] = (sha, n, FILE_MODE)
+    manifest = json.loads((tree / 'slots/a/slot.json').read_text())
     if manifest.get('layout') != LAYOUT:
         raise PrepareError('slot.json layout is %r, need %r' % (manifest.get('layout'), LAYOUT))
     files = manifest.get('files')
     if not isinstance(files, dict) or sorted(files) != sorted(SLOT_FILES):
         raise PrepareError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
     for name in SLOT_FILES:
-        entry, path = files[name], slot_dir / name
-        st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size != entry['bytes'] or sha256_file(path) != entry['sha256']:
+        sha, n = freeze(slot_dir / name, tree / 'slots/a' / name, FILE_MODE)
+        if (sha, n) != (files[name].get('sha256'), files[name].get('bytes')):
             raise PrepareError('slot file %s does not match slot.json' % name)
-    return manifest
-
-
-def parse_unit_file(spec):
-    """SRC=/abs/dest[:mode] -> (src, data path under /data, dest, mode). Only persisted dirs."""
-    src, sep, rest = spec.partition('=')
-    if not sep or not src:
-        raise PrepareError('--unit-file wants SRC=/path/in/the/os[:mode]: %r' % spec)
-    dest, _, mode = rest.partition(':')
-    mode = int(mode, 8) if mode else 0o644
-    if mode & ~0o7777 or mode & 0o6000:
-        raise PrepareError('unit file mode %o not allowed' % mode)
-    path = PurePosixPath(dest)
-    if not path.is_absolute() or '..' in path.parts or str(path) != dest or dest.endswith('/'):
-        raise PrepareError('unit file destination must be a normalised absolute path: %r' % dest)
-    rel = PurePosixPath(*path.parts[1:])
-    owner = max((d for d in PERSIST if rel == PurePosixPath(d) or PurePosixPath(d) in rel.parents),
-                key=len, default=None)
-    if owner is None or rel == PurePosixPath(owner):
-        raise PrepareError('%s is not inside a persisted directory (%s)' % (dest, ', '.join(PERSIST)))
-    st = os.lstat(src)
-    if not stat.S_ISREG(st.st_mode):
-        raise PrepareError('unit file source %s is not a regular file' % src)
-    inner = rel.relative_to(owner)
-    return src, PurePosixPath('data', owner, 'upper', inner), dest, mode
-
-
-def stage(tree, slot_dir, unit_files):
-    for name in (*SLOT_FILES, 'slot.json'):
-        dst = tree / 'slots/a' / name
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(slot_dir) / name, dst)
-        dst.chmod(0o644)
+        expect['/slots/a/' + name] = (sha, n, FILE_MODE)
+    units = {}
+    for spec in unit_specs:
+        src, data_path, dest, mode = parse_unit_file(spec)
+        if '/' + str(data_path) in expect:
+            raise PrepareError('unit file %s given twice' % dest)
+        sha, n = freeze(src, tree / data_path, mode)
+        expect['/' + str(data_path)] = (sha, n, mode)
+        units[dest] = sha
     for d in PERSIST:
         for sub in ('upper', 'work'):
             (tree / 'data' / d / sub).mkdir(parents=True, exist_ok=True)
-    seen = set()
-    for src, data_path, dest, mode in unit_files:
-        if data_path in seen:
-            raise PrepareError('unit file %s given twice' % dest)
-        seen.add(data_path)
-        dst = tree / data_path
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dst)
-        dst.chmod(mode)
     for p in [tree, *tree.rglob('*')]:
         if p.is_dir():
             p.chmod(0o755)
+    return manifest, expect, units
 
 
-def make_filesystem(tree, partition, fs_bytes, fs_uuid):
-    """mkfs.ext4 -d over exactly fs_bytes, every staged file owned 0:0."""
+def make_filesystem(tree, image, fs_bytes, fs_uuid):
+    """mkfs.ext4 -d over exactly fs_bytes of the image, every staged file owned 0:0."""
     mkfs = [MKFS, '-q', '-F', '-b', str(BLOCK), '-L', 'LUMENOS', '-U', fs_uuid, '-d', str(tree),
-            str(partition), str(fs_bytes // BLOCK)]
+            str(image), str(fs_bytes // BLOCK)]
     if os.geteuid() == 0:
         subprocess.run(['chown', '-R', '0:0', str(tree)], check=True)
-        subprocess.run(mkfs, check=True)
+        subprocess.run(mkfs, check=True, capture_output=True)
     else:
         if not shutil.which('fakeroot'):
             raise PrepareError('not root and no fakeroot: files would keep the caller\'s uid')
         subprocess.run(['fakeroot', 'sh', '-ec', 'chown -R 0:0 "$1"; shift; exec "$@"', 'sh', str(tree), *mkfs],
-                       check=True)
+                       check=True, capture_output=True)
 
 
-def debugfs(partition, request):
-    return subprocess.run([DEBUGFS, '-R', request, str(partition)], capture_output=True, check=True).stdout
+def used_extents(image, fs_bytes):
+    """Byte ranges of every block the ext4 marks used, from its block bitmaps."""
+    out = subprocess.run([DUMPE2FS, str(image)], capture_output=True, text=True, check=True).stdout
+    total = fs_bytes // BLOCK
+    groups = re.findall(r'^Group \d+: \(Blocks (\d+)-(\d+)\)[^\n]*\n(?:  (?!Free blocks)[^\n]*\n)*'
+                        r'  Free blocks: ([^\n]*)', out, re.M)
+    if not groups or int(groups[-1][1]) != total - 1:
+        raise PrepareError('could not read every block group from dumpe2fs')
+    free = []
+    for _, _, ranges in groups:
+        for part in filter(None, (s.strip() for s in ranges.split(','))):
+            lo, _, hi = part.partition('-')
+            free.append((int(lo), int(hi or lo) + 1))
+    used, at = [], 0
+    for lo, hi in sorted(free):
+        if lo > at:
+            used.append((at, lo))
+        at = max(at, hi)
+    if at < total:
+        used.append((at, total))
+    return [(lo * BLOCK, (hi - lo) * BLOCK) for lo, hi in used]
 
 
-def read_back(partition, size, fs_uuid, manifest, unit_files):
-    subprocess.run([E2FSCK, '-fn', str(partition)], check=True, capture_output=True)
-    with open(partition, 'rb') as f:
+def debugfs(image, request):
+    return subprocess.run([DEBUGFS, '-R', request, str(image)], capture_output=True, check=True).stdout
+
+
+def inode_fields(meta):
+    mode = re.search(r'Mode:\s+0?([0-7]+)', meta)
+    owner = re.search(r'User:\s+(\d+)\s+Group:\s+(\d+)', meta)
+    if not mode or not owner:
+        raise PrepareError('cannot read inode metadata')
+    return int(mode.group(1), 8), owner.group(1), owner.group(2)
+
+
+def read_back(image, size, fs_uuid, expect):
+    subprocess.run([E2FSCK, '-fn', str(image)], check=True, capture_output=True)
+    with open(image, 'rb') as f:
         f.seek(1024)
         sb = f.read(1024)
     fake = type('S', (), {'st_mode': stat.S_IFBLK, 'st_rdev': 1})()
     A.check_binding(fake, sb, size, 1, uuidlib.UUID(fs_uuid))      # UUID, magic, clear of the reserve
-    checked = {}
     with tempfile.TemporaryDirectory() as tmp:
-        wanted = [('/slots/a/' + n, manifest['files'][n]['sha256'], None) for n in SLOT_FILES]
-        wanted += [('/' + str(p), sha256_file(src), mode) for src, p, _, mode in unit_files]
-        for path, digest, mode in wanted:
-            out = Path(tmp) / 'f'
-            debugfs(partition, 'dump %s %s' % (shlex.quote(path), shlex.quote(str(out))))
-            if not out.exists() or sha256_file(out) != digest:
-                raise PrepareError('read-back of %s does not match' % path)
-            meta = debugfs(partition, 'stat %s' % shlex.quote(path)).decode()
-            m = re.search(r'User:\s+(\d+)\s+Group:\s+(\d+)', meta)
-            if not m or m.groups() != ('0', '0'):
-                raise PrepareError('%s is not owned by root' % path)
-            if mode is not None and not re.search(r'Mode:\s+0?%o\b' % mode, meta):
-                raise PrepareError('%s mode is not %o' % (path, mode))
+        out = Path(tmp) / 'f'
+        for path, (digest, nbytes, mode) in sorted(expect.items()):
+            debugfs(image, 'dump %s %s' % (shlex.quote(path), shlex.quote(str(out))))
+            if not out.exists() or out.stat().st_size != nbytes or sha256_file(out) != digest:
+                raise PrepareError('read-back of %s does not match its frozen input' % path)
             out.unlink()
-            checked[path] = digest
-    with A.Transaction(str(partition), writable=False) as tx:
+            if inode_fields(debugfs(image, 'stat %s' % shlex.quote(path)).decode()) != (mode, '0', '0'):
+                raise PrepareError('%s is not root-owned with mode %o' % (path, mode))
+    with A.Transaction(str(image), writable=False) as tx:
         _, block = A.choose(tx.read())
     if A.describe(block) != {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 1}:
         raise PrepareError('control block read-back is %r' % A.describe(block))
-    return checked
 
 
-def prepare(partition, lba, part, slot_dir, unit_specs, fs_uuid, boot_scr, receipt, iface='mmc', dev='2'):
-    check_init_matches_persist()
-    manifest = load_slot(slot_dir)
-    unit_files = [parse_unit_file(s) for s in unit_specs]
-    fs_uuid = str(uuidlib.UUID(fs_uuid)) if fs_uuid else str(uuidlib.uuid4())
-    if lba <= 0 or part <= 0:
-        raise PrepareError('--userdata-lba and --userdata-part come from this unit\'s GPT')
-    fd = os.open(partition, os.O_RDWR | os.O_CLOEXEC)
+def write_new(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
     try:
-        size = os.lseek(fd, 0, os.SEEK_END)
-    finally:
-        os.close(fd)
-    A.copy_offsets(size)                                  # >= 4 MiB, sector aligned
-    fs_bytes = (size - A.CONTROL_RESERVE) // BLOCK * BLOCK
-    payload = sum(os.path.getsize(Path(slot_dir) / n) for n in SLOT_FILES)
-    # Room for slot b beside slot a, plus the updater's own margin (lumenos-os-update).
-    if 2 * payload + UPDATE_MARGIN > fs_bytes:
-        raise PrepareError('partition too small: %d bytes cannot hold two %d-byte slots' % (size, payload))
-    with tempfile.TemporaryDirectory() as tmp:
-        tree = Path(tmp) / 'tree'
-        tree.mkdir()
-        stage(tree, slot_dir, unit_files)
-        make_filesystem(tree, partition, fs_bytes, fs_uuid)
-    fd = os.open(partition, os.O_RDWR | os.O_CLOEXEC)
-    try:
-        if os.lseek(fd, 0, os.SEEK_END) != size:
-            raise PrepareError('mkfs changed the partition size')
-        os.pwrite(fd, bytes(A.CONTROL_RESERVE), size - A.CONTROL_RESERVE)
+        os.write(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
-    if A.main(['--device', str(partition), 'init', '--active', 'a']) != 0:
-        raise PrepareError('control block init failed')
-    checked = read_back(partition, size, fs_uuid, manifest, unit_files)
-    text = B.script(B.control_lbas(lba, size // 512), fs_uuid, iface=iface, dev=dev, part=str(part))
-    Path(boot_scr).write_bytes(B.legacy_image(text, epoch=0))
-    result = {
-        'schema': 1, 'layout': LAYOUT, 'partition_bytes': size, 'filesystem_bytes': fs_bytes,
-        'filesystem_uuid': fs_uuid, 'userdata_lba': lba, 'userdata_part': part,
-        'control': {'copy_offsets': list(A.copy_offsets(size)), 'active': 'a', 'seq': 1},
-        'slot': {'a': {n: manifest['files'][n] for n in SLOT_FILES},
-                 'slot_json_sha256': sha256_file(Path(slot_dir) / 'slot.json')},
-        'unit_files': {dest: checked['/' + str(p)] for _, p, dest, _ in unit_files},
-        'boot_scr_sha256': sha256_file(boot_scr),
-        'read_back': 'e2fsck, superblock, every file hash and owner, control block',
-    }
-    Path(receipt).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
-    return result
+
+
+def extent_rows(image, extents):
+    rows = []
+    with open(image, 'rb') as f:
+        for off, length in extents:
+            f.seek(off)
+            h, left = hashlib.sha256(), length
+            while left:
+                chunk = f.read(min(left, 1 << 20))
+                h.update(chunk)
+                left -= len(chunk)
+            rows.append({'offset': off, 'bytes': length, 'sha256': h.hexdigest()})
+    return rows
+
+
+def prepare(size, lba, part, slot_dir, unit_specs, fs_uuid, out, iface='mmc', dev='2'):
+    # Everything is validated before anything is built.
+    check_init_matches_persist()
+    A.copy_offsets(size)                                  # >= 4 MiB, sector aligned
+    if not (0 < lba and lba + size // 512 - 1 <= MAX_LBA) or not 0 < part < 129:
+        raise PrepareError('userdata LBA %d, %d sectors, partition %d: out of range' % (lba, size // 512, part))
+    fs_uuid = str(uuidlib.UUID(fs_uuid)) if fs_uuid else str(uuidlib.uuid4())
+    script = B.legacy_image(B.script(B.control_lbas(lba, size // 512), fs_uuid, iface=iface, dev=dev,
+                                     part=str(part)), epoch=0)
+    for spec in unit_specs:
+        parse_unit_file(spec)                             # syntax and placement, before any copy
+    fs_bytes = (size - A.CONTROL_RESERVE) // BLOCK * BLOCK
+    out = Path(out)
+    os.mkdir(out, 0o700)                                  # new and private: no output can alias anything
+    try:
+        staging = out / '.staging'
+        tree = staging / 'tree'
+        os.mkdir(staging, 0o700)
+        os.mkdir(tree, 0o755)
+        manifest, expect, units = freeze_inputs(tree, slot_dir, unit_specs)
+        payload = sum(manifest['files'][n]['bytes'] for n in SLOT_FILES)
+        if 2 * payload + UPDATE_MARGIN > fs_bytes:
+            raise PrepareError('partition too small: %d bytes cannot hold two %d-byte slots' % (size, payload))
+        image = out / 'userdata.img'
+        fd = os.open(image, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.ftruncate(fd, size)
+        finally:
+            os.close(fd)
+        make_filesystem(tree, image, fs_bytes, fs_uuid)
+        shutil.rmtree(staging)
+        if os.path.getsize(image) != size:
+            raise PrepareError('mkfs changed the image size')
+        if A.main(['--device', str(image), 'init', '--active', 'a']) != 0:
+            raise PrepareError('control block init failed')
+        read_back(image, size, fs_uuid, expect)
+        rows = extent_rows(image, used_extents(image, fs_bytes) + [(size - A.CONTROL_RESERVE, A.CONTROL_RESERVE)])
+        write_new(out / 'boot.scr', script)
+        result = {
+            'schema': SCHEMA, 'tool': TOOL, 'layout': LAYOUT,
+            'partition_bytes': size, 'filesystem_bytes': fs_bytes, 'filesystem_uuid': fs_uuid,
+            'userdata_lba': lba, 'userdata_part': part,
+            'control': {'copy_offsets': list(A.copy_offsets(size)), 'active': 'a', 'seq': 1},
+            'slot_json_sha256': expect['/slots/a/slot.json'][0],
+            'slot': {n: manifest['files'][n] for n in SLOT_FILES},
+            'unit_files': units,
+            'image': 'userdata.img',
+            'write_extents': rows,
+            'write_bytes': sum(r['bytes'] for r in rows),
+            'boot_scr': {'file': 'boot.scr', 'sha256': hashlib.sha256(script).hexdigest()},
+            'read_back': 'e2fsck; superblock UUID and size; every slot and per-unit file: bytes, hash, '
+                         'owner 0:0, mode; control block active=a seq 1',
+        }
+        write_new(out / '.receipt.json', (json.dumps(result, indent=2, sort_keys=True) + '\n').encode())
+        os.rename(out / '.receipt.json', out / 'receipt.json')
+        return result
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)            # no partial output is left to use
+        raise
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--partition', required=True, help='the userdata partition (block device or image file)')
-    ap.add_argument('--userdata-lba', type=int, required=True, help='its start LBA, from this unit\'s GPT')
+    ap.add_argument('--partition-bytes', type=int, required=True, help='userdata size, from this unit\'s GPT')
+    ap.add_argument('--userdata-lba', type=int, required=True, help='its start LBA, from the GPT')
     ap.add_argument('--userdata-part', type=int, required=True, help='its partition number, from the GPT')
     ap.add_argument('--slot', required=True, help='a build-slot.py output directory')
     ap.add_argument('--unit-file', action='append', default=[], metavar='SRC=/PATH[:MODE]')
     ap.add_argument('--uuid', help='filesystem UUID (default: a fresh random one)')
-    ap.add_argument('--boot-scr', required=True)
-    ap.add_argument('--receipt', required=True)
+    ap.add_argument('--out', required=True, help='a new directory for userdata.img, boot.scr, receipt.json')
     ap.add_argument('--iface', default='mmc', help=argparse.SUPPRESS)    # tests: U-Boot sandbox "host"
     ap.add_argument('--dev', default='2', help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     try:
-        result = prepare(a.partition, a.userdata_lba, a.userdata_part, a.slot, a.unit_file, a.uuid,
-                         a.boot_scr, a.receipt, a.iface, a.dev)
+        result = prepare(a.partition_bytes, a.userdata_lba, a.userdata_part, a.slot, a.unit_file, a.uuid,
+                         a.out, a.iface, a.dev)
     except (PrepareError, A.ControlError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         print(json.dumps({'error': str(e)}), file=sys.stderr)
         return 1
-    print(json.dumps({'filesystem_uuid': result['filesystem_uuid'], 'receipt': a.receipt}))
+    print(json.dumps({'filesystem_uuid': result['filesystem_uuid'], 'write_bytes': result['write_bytes'],
+                      'out': a.out}))
     return 0
 
 
