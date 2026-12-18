@@ -82,7 +82,7 @@ class FakeProc:
                 return subprocess.CompletedProcess(args, 255, "", "privsep dir")
         out = ""
         if args[0] == "findmnt":
-            out = "/dev/mmcblk2p9\n"
+            out = (getattr(self, "root_fstype", "ext4") if "FSTYPE" in args else "/dev/mmcblk2p9") + "\n"
         if args[:2] == ["ssh-keygen", "-l"]:
             # validate the key file: accept only plausible OpenSSH public keys
             keyfile = args[args.index("-f") + 1]
@@ -437,6 +437,13 @@ class OptionalPhase(unittest.TestCase):
         self.mod.optional_dispatch()
         self.assertTrue(self.opt_status("amp").startswith("deferred"))
         self.assertFalse(self.amp_installed())
+
+    def test_resize_is_skipped_on_a_read_only_slot_root(self):
+        self.proc.root_fstype = "squashfs"     # A/B layout ab-1
+        fake_vendor(self.mod, have_bt=True)
+        self.mod.optional_dispatch()
+        self.assertEqual(self.opt_status("resize").strip(), "done: not needed: read-only slot root")
+        self.assertFalse(any(c and c[0] == "resize2fs" for c in self.proc.calls))
 
     def test_optional_failures_do_not_touch_critical_or_reboot(self):
         self.proc.fail.add("resize2fs")

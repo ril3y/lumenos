@@ -1,0 +1,105 @@
+"""image/ab/build-slot.py on a small synthetic root: tree, owners and xattrs survive."""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ('fakeroot', 'mksquashfs', 'unsquashfs', 'aarch64-linux-gnu-gcc')
+KVER = '6.18.60-lumenos-cma256-ab1'
+
+
+def have_user_xattrs(path):
+    probe = Path(path) / 'x'
+    probe.write_text('')
+    try:
+        os.setxattr(probe, 'user.lumenos-test', b'1')
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.unlink()
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in TOOLS) and Path('/usr/sbin/mkfs.ext4').exists()
+                     and Path('/usr/sbin/debugfs').exists(), 'needs fakeroot, squashfs-tools, e2fsprogs')
+class BuildSlot(unittest.TestCase):
+    def test_slot_from_synthetic_root(self):
+        tmp = Path(tempfile.mkdtemp())
+        if not have_user_xattrs(tmp):
+            self.skipTest('no user xattrs on the temp filesystem')
+        src = tmp / 'src'
+        for d in ('usr/lib/modules/6.18.60-old/kernel', 'usr/local/sbin', 'usr/local/lib/mirror-reboot',
+                  'usr/share/lumenos', 'etc', 'sbin-real'):
+            (src / d).mkdir(parents=True)
+        (src / 'lib').symlink_to('usr/lib')
+        (src / 'usr/lib/modules/6.18.60-old/kernel/old.ko').write_bytes(b'old')
+        (src / 'usr/local/sbin/mirror-buttond').write_bytes(b'old-buttond')
+        (src / 'usr/local/lib/mirror-reboot/mirror_reset_now.ko').write_bytes(b'old-reboot')
+        (src / 'etc/fstab').write_text('LABEL=MIRRORROOT / ext4 defaults 0 1\n')
+        helper = src / 'usr/local/sbin/helper'
+        helper.write_bytes(b'#!/bin/sh\n')
+        os.setxattr(helper, 'user.lumenos-test', bytes.fromhex('01000002'))
+        ext4 = tmp / 'rootfs.img'
+        with open(ext4, 'wb') as f:
+            f.truncate(64 << 20)
+        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-d', str(src), str(ext4)], check=True)
+        kdist = tmp / 'kdist'
+        (kdist / 'modules/lib/modules' / KVER / 'extra').mkdir(parents=True)
+        (kdist / 'modules/lib/modules' / KVER / 'extra/mirror_reset_now.ko').write_bytes(b'new-reboot')
+        (kdist / 'modules/lib/modules' / KVER / 'modules.dep').write_text('')
+        (kdist / 'mirror-buttond').write_bytes(b'new-buttond')
+        (kdist / 'kernelrelease').write_text(KVER + '\n')
+        (kdist / 'Image').write_bytes(b'kernel')
+        (kdist / 'imx8mm-mirror.dtb').write_bytes(b'dtb')
+        out = tmp / 'slot'
+        digest = hashlib.sha256(ext4.read_bytes()).hexdigest()
+        subprocess.run(['python3', str(ROOT / 'image/ab/build-slot.py'), '--rootfs', str(ext4),
+                        '--rootfs-sha256', digest, '--kernel-dist', str(kdist), '--tag', 'test',
+                        '--out', str(out)], check=True, capture_output=True)
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ['Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img', 'slot.json'])
+        slot = json.loads((out / 'slot.json').read_text())
+        self.assertEqual(slot['layout'], 'ab-1')
+        self.assertEqual(slot['xattrs'], {'usr/local/sbin/helper': {'user.lumenos-test': '01000002'}})
+        for name, row in slot['files'].items():
+            self.assertEqual(row['sha256'], hashlib.sha256((out / name).read_bytes()).hexdigest())
+        listing = subprocess.run(['unsquashfs', '-lln', str(out / 'root.img')], capture_output=True,
+                                 text=True, check=True).stdout
+        self.assertIn('usr/lib/modules/%s/extra/mirror_reset_now.ko' % KVER, listing)
+        self.assertNotIn('6.18.60-old', listing)
+        self.assertIn('squashfs-root/lumenos/userdata', listing)
+        owner = lambda path: next(l.split()[1] for l in listing.splitlines() if l.endswith('squashfs-root/' + path))
+        self.assertEqual(owner('usr/local/sbin/helper'), '%d/%d' % (os.getuid(), os.getgid()), 'owners kept')
+        self.assertEqual(owner('usr/lib/modules/%s/extra/mirror_reset_now.ko' % KVER), '0/0')
+        self.assertEqual(owner('lumenos/userdata'), '0/0')
+        cat = lambda p: subprocess.run(['unsquashfs', '-cat', str(out / 'root.img'), p], capture_output=True,
+                                       check=True).stdout
+        self.assertNotIn(b'MIRRORROOT', cat('etc/fstab'))
+        self.assertEqual(cat('usr/local/sbin/mirror-buttond'), b'new-buttond')
+        self.assertEqual(cat('usr/share/lumenos/layout'), b'ab-1\n')
+
+    def test_refuses_a_wrong_digest_and_a_non_ab1_kernel(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / 'img').write_bytes(b'x')
+        kdist = tmp / 'k'
+        kdist.mkdir()
+        (kdist / 'kernelrelease').write_text('6.18.60-lumenos-cma256-r2\n')
+        r = subprocess.run(['python3', str(ROOT / 'image/ab/build-slot.py'), '--rootfs', str(tmp / 'img'),
+                            '--rootfs-sha256', '0' * 64, '--kernel-dist', str(kdist), '--tag', 't',
+                            '--out', str(tmp / 'o')], capture_output=True, text=True)
+        self.assertIn('not an ab1-profile build', r.stderr)
+        (kdist / 'kernelrelease').write_text(KVER + '\n')
+        r = subprocess.run(['python3', str(ROOT / 'image/ab/build-slot.py'), '--rootfs', str(tmp / 'img'),
+                            '--rootfs-sha256', '0' * 64, '--kernel-dist', str(kdist), '--tag', 't',
+                            '--out', str(tmp / 'o2')], capture_output=True, text=True)
+        self.assertIn('sha256 mismatch', r.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -34,7 +34,7 @@ userdata (whole partition, any size) = ext4 "LUMENOS"
   /slots/b/{...}
   /slots/a/var/{upper,work}  /var's writable layer for slot a only; deleted with the slot
   /data/<dir>/{upper,work}   writable, per-unit, shared by both slots: etc home root opt/lumenos
-                             var/log var/lib/{lumenos,NetworkManager,bluetooth,systemd}
+                             usr/lib/firmware var/log var/lib/{lumenos,NetworkManager,bluetooth,systemd}
 ```
 
 - Size comes from the partition the Mirror actually has. There are no offsets and no nested
@@ -101,7 +101,7 @@ modules. `image/ab/build-initramfs.py` packs it reproducibly (same bytes every b
 - gives `/var` a writable layer **per slot** (`/slots/<x>/var`). A new slot then never sees the old
   slot's package database or caches, because the updater deletes that layer with the slot;
 - overlays the directories that carry over between slots, with their layers in `/data/<dir>/`:
-  `etc`, `home`, `root`, `opt/lumenos`, `var/log`, and `var/lib/{lumenos,NetworkManager,bluetooth,
+  `etc`, `home`, `root`, `opt/lumenos`, `usr/lib/firmware` (the per-unit Wi-Fi/BT files), `var/log`, and `var/lib/{lumenos,NetworkManager,bluetooth,
   systemd}`. Image defaults stay visible under local changes. The `var/...` ones are created if
   the image lacks them, so a service that makes them later still persists;
 - moves `userdata` to `/lumenos/userdata` in the new root, switches root and runs `/sbin/init`.
@@ -216,13 +216,41 @@ Verified this way (2026-12-17):
 Still only checkable on the Mirror: whether the stock build includes `mmc write`, `setexpr`,
 `itest`, `cp.b` and `mw.w`, and `mmc` timing and reliability.
 
+## Slot images
+
+`image/ab/build-slot.py` turns a verified generic root image (the release's `mirror-rootfs.img`)
+plus an ab1 kernel into one slot: `Image`, `imx8mm-mirror.dtb`, `initrd`, `root.img` (squashfs,
+zstd) and `slot.json`, which lists each file's sha256. It needs no mounts and no root. It:
+- extracts the image under fakeroot with debugfs, and reads every extended attribute with
+  `ea_list`. The published image has exactly one: the capability on `gst-ptp-helper`;
+- swaps in the ab1 kernel's modules, `mirror-buttond` and the reboot module;
+- stops `fstab` mounting `/`, and adds `/lumenos/userdata` and `/usr/share/lumenos/layout`;
+- builds `root.img`, re-attaching each xattr by pseudo definition;
+- extracts `root.img` again and requires the whole tree (bytes, modes, owners, links) and every
+  xattr to equal what it staged.
+
+From the published 8a36227 image this gives a 514 MB `root.img` covering all 32,212 paths, plus
+the xattr. Booted in QEMU with the ab1 kernel, full LumenOS reaches the login prompt:
+- the root remount, the persistent journal and tmpfiles are all clean;
+- `mirror-firstboot` and `ssh` fail as expected, because a generic slot has no per-unit
+  composition or host keys.
+
+The install contract for lemonshatter's `ab-1` layout follows. Per-unit files (Wi-Fi/BT firmware,
+SSH host key, settings, composition marker) are written into the shared `/data/<dir>/upper/` trees
+on userdata, at the path they have in the root (for example
+`/data/usr/lib/firmware/upper/brcm/...`), not into `root.img`. That keeps one `root.img` byte for
+byte the published one on every Mirror.
+
+`mirror-firstboot` skips `resize2fs` when `/` isn't ext4. On a slot root there is nothing to grow,
+because userdata is made full size at install.
+
 ## Work plan
 
 1. Review this design: code-lulu.
 2. Kernel profile `mirror-cma256-ab1`, the initramfs (`/init` in C) and its QEMU tests. Done.
 3. A `boot.scr` generator, with the control-block logic simulated in tests. The script logic is
    ported to Python and both run against the same vectors.
-4. A slot image builder (`root.img`, slot.json) as an output of the image pipeline.
+4. A slot image builder (`root.img`, slot.json). Done; see "Slot images" below.
 5. The `lumenos-update` image component, `lumenos-boot-ok`, and failure-path tests (power cut at
    each step).
 6. lemonshatter: `ab-1` install layout (code-lulu).

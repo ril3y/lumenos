@@ -38,12 +38,14 @@
  * /var as a whole is per slot: its writable layer lives in /slots/<x>/var, which the
  * updater deletes with the rest of the slot directory, so a new slot never sees the old
  * slot's package database or caches. Only these directories carry over between slots
- * (layer in /data/<dir>/). The var/... entries sit on top of the per-slot /var and are
+ * (layer in /data/<dir>/). usr/lib/firmware carries the per-unit Wi-Fi and Bluetooth
+ * files lemonshatter composes at install. The var/... entries sit on top of the per-slot /var and are
  * created there if the image lacks them, so a service that makes them later still
  * persists.
  */
 static const char *const PERSIST[] = {
 	"etc", "home", "root", "opt/lumenos",
+	"usr/lib/firmware",    /* per-unit Wi-Fi/BT firmware composed at install */
 	"var/log", "var/lib/lumenos", "var/lib/NetworkManager", "var/lib/bluetooth",
 	"var/lib/systemd",
 };
@@ -171,7 +173,7 @@ static void loop_mount_root(const char *image)
 	if (ioctl(loop, LOOP_CONFIGURE, &cfg))
 		fail("LOOP_CONFIGURE %s", dev);
 	close(backing);
-	static const char *const types[] = {"erofs", "squashfs"};
+	static const char *const types[] = {"squashfs", "erofs"};
 	for (size_t i = 0; i < sizeof types / sizeof *types; i++) {
 		if (!mount(dev, NEWROOT, types[i], MS_RDONLY | MS_NODEV, NULL)) {
 			note("root %s (%s on %s, read-only)", image, types[i], dev);

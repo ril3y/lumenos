@@ -754,6 +754,10 @@ def optional_resize():
     if _opt_done("resize"):
         return
     try:
+        if run("findmnt", "-n", "-o", "FSTYPE", "/").strip() != "ext4":
+            # A/B layout: / is a read-only slot image; userdata is made full size at install.
+            _opt_record("resize", True, "not needed: read-only slot root")
+            return
         root = run("findmnt", "-n", "-o", "SOURCE", "/").strip()
         run("resize2fs", root, timeout=600)
         _opt_record("resize", True)
