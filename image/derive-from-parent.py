@@ -134,6 +134,10 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         shutil.copyfile(source, root / rel)
         os.chown(root / rel, 0, 0)
         (root / rel).chmod(mode)
+    # A parent that already carries the pinned UI release (any image derived
+    # since 8a36227) is re-installed from the lock, like gc520 above.
+    if (root / 'opt/lumenos/ui').is_dir() and not (root / 'opt/lumenos/ui').is_symlink():
+        shutil.rmtree(root / 'opt/lumenos/ui')
     for script, extra in (('image/prepare-web-kiosk.py', ['--receipt', out / 'web-component.json']),
                           ('image/prepare-ui-release.py', ['--lock', REPO / 'build/locks/lumenos-ui.json',
                                                            '--receipt', out / 'ui-component.json']
