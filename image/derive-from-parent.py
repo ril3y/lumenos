@@ -141,6 +141,7 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         run(sys.executable, '-I', REPO / script, '--root', root, *extra)
     # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
     for target, unit in (('timers.target', 'lumenos-update.timer'),
+                         ('timers.target', 'lumenos-debug-status.timer'),  # DEBUG build only
                          ('lumenos-compositor.service', 'lumenos-gc520-session.service'),
                          ('lumenos-compositor.service', 'lumenos-media.service')):
         wants = root / 'etc/systemd/system' / (target + '.wants')
