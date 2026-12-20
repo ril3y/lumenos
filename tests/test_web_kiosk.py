@@ -312,5 +312,15 @@ class CurrentRelease(unittest.TestCase):
             self.assertEqual(release, base / '0.1.0'); self.assertEqual(manifest, b'{}')
 
 
+class SandboxProfile(unittest.TestCase):
+    def test_share_paths_the_web_sandbox_cannot_see_are_dropped(self):
+        prefix = '/opt/lumenos/mesa/x'
+        env = LAUNCH.sandbox_profile_environment({
+            'LD_LIBRARY_PATH': prefix + '/lib', 'GBM_BACKENDS_PATH': prefix + '/lib/gbm',
+            '__EGL_VENDOR_LIBRARY_FILENAMES': prefix + '/share/glvnd/egl_vendor.d/50_mesa.json',
+            'DRIRC_CONFIGDIR': prefix + '/share/drirc.d'})
+        self.assertEqual(env, {'LD_LIBRARY_PATH': prefix + '/lib', 'GBM_BACKENDS_PATH': prefix + '/lib/gbm'})
+
+
 if __name__ == '__main__':
     unittest.main()

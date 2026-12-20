@@ -39,6 +39,18 @@ def client_environment(health, uid, home, cache, data, runtime_info=None):
             'XDG_DATA_HOME': data}
 
 
+# WebKit's bubblewrap sandbox for the web process mounts the library directories
+# named by LD_LIBRARY_PATH/GBM_BACKENDS_PATH but not the profile's share/ tree, so
+# an EGL vendor file or drirc path under /opt/.../share does not exist in there and
+# EGL fails ("Could not create WPE EGL display"). The stock glvnd vendor file names
+# the same libEGL_mesa.so.0, which LD_LIBRARY_PATH resolves to the profile's Mesa.
+SANDBOX_UNREACHABLE = ('__EGL_VENDOR_LIBRARY_FILENAMES', 'DRIRC_CONFIGDIR')
+
+
+def sandbox_profile_environment(environment):
+    return {k: v for k, v in environment.items() if k not in SANDBOX_UNREACHABLE}
+
+
 def registry_ready(output):
     # wayland-info's registry interface records, not incidental error text.
     return re.search(r"^interface: 'xdg_wm_base',\s+version:\s+[1-9][0-9]*,",
@@ -87,7 +99,7 @@ def main():
     profile = json.loads(command(['/usr/local/sbin/lumenos-graphics-profile']))
     if profile['id'] != health.get('graphics_profile', 'stock'):
         raise ValueError('Cog/compositor graphics profiles differ; restart session')
-    env.update(profile['environment'])
+    env.update(sandbox_profile_environment(profile['environment']))
     wait_ready(env, hashlib.sha256(receipt).hexdigest())
     # Recheck process generation/seat/device health immediately before exec.
     final = json.loads(command(['/usr/local/sbin/mirror-compositor', '--health']))
