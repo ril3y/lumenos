@@ -13,6 +13,8 @@ correctness; GC520 playback stays hardware_qualified=false until qualified.
 """
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import stat
 import sys
@@ -43,17 +45,52 @@ def process_uids(pid, proc=Path('/proc')):
     raise ValueError('no Uid line for process')
 
 
-def in_unit_cgroup(pid, proc=Path('/proc')):
-    # cgroup v2: "0::/system.slice/lumenos-compositor.service" (possibly a sub-cgroup of it)
+SESSION_SCOPE = re.compile(r'/user\.slice/user-%d\.slice/session-[0-9]+\.scope' % UID)
+
+
+def cgroup_path(pid, proc=Path('/proc')):
     for line in (proc / str(pid) / 'cgroup').read_text().splitlines():
         hierarchy, _, path = line.partition('::')
-        if hierarchy == '0' and (path == UNIT_CGROUP or path.startswith(UNIT_CGROUP + '/')):
-            return True
-    return False
+        if hierarchy == '0':
+            return path
+    raise ValueError('no cgroup v2 line for process')
+
+
+def parent_pid(pid, proc=Path('/proc')):
+    for line in (proc / str(pid) / 'status').read_text().splitlines():
+        if line.startswith('PPid:'):
+            return int(line.split()[1])
+    raise ValueError('no PPid line for process')
+
+
+def unit_main_pid():
+    """The compositor unit's MainPID as systemd (not the session) records it."""
+    out = subprocess.run(['systemctl', 'show', '--property=MainPID', '--value', 'lumenos-compositor.service'],
+                         check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
+def in_unit_cgroup(pid, proc=Path('/proc'), main_pid=None):
+    # cgroup v2: "0::/system.slice/lumenos-compositor.service" (possibly a sub-cgroup of it)
+    path = cgroup_path(pid, proc)
+    if path == UNIT_CGROUP or path.startswith(UNIT_CGROUP + '/'):
+        return True
+    # The unit runs a PAMName=login session, so pam_systemd moves its main process
+    # (and Weston) into that logind session's scope. Accept that scope only when
+    # it is the unit's own: Weston's parent is the unit MainPID recorded by systemd
+    # and both share exactly one mirror-user session scope. An SSH or other login
+    # session of the mirror user has a different leader and is still refused.
+    if not SESSION_SCOPE.fullmatch(path):
+        return False
+    if main_pid is None:
+        main_pid = unit_main_pid()
+    if main_pid <= 1 or parent_pid(pid, proc) != main_pid:
+        return False
+    return cgroup_path(main_pid, proc) == path
 
 
 def current_identity(status=STATUS, proc=Path('/proc'), weston=WESTON,
-                     boot_id=Path('/proc/sys/kernel/random/boot_id'), socket_path=SOCKET):
+                     boot_id=Path('/proc/sys/kernel/random/boot_id'), socket_path=SOCKET, main_pid=None):
     """Bind the receipt to the ACTUAL managed Weston, not just what status.json says.
 
     status.json is written by the (unprivileged) compositor supervisor, so every
@@ -79,7 +116,7 @@ def current_identity(status=STATUS, proc=Path('/proc'), weston=WESTON,
         raise ValueError('recorded compositor process is not Weston')
     if set(process_uids(pid, proc)) != {UID}:
         raise ValueError('Weston does not actually run as the mirror user')
-    if not in_unit_cgroup(pid, proc):
+    if not in_unit_cgroup(pid, proc, main_pid):
         raise ValueError('Weston is not in the lumenos-compositor.service cgroup')
     sock = socket_path.lstat()
     if not stat.S_ISSOCK(sock.st_mode) or sock.st_uid != UID:

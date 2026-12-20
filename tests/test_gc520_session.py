@@ -24,7 +24,9 @@ class Session(unittest.TestCase):
         (self.proc / '4242/stat').write_text('4242 (weston (x) y) ' + ' '.join(fields) + ' 0 0\n')
         self.weston = self.root / 'weston'; self.weston.write_text('')
         (self.proc / '4242/exe').symlink_to(self.weston)
-        (self.proc / '4242/status').write_text('Name:\tweston\nUid:\t1000\t1000\t1000\t1000\n')
+        (self.proc / '4242/status').write_text('Name:\tweston\nPPid:\t362\nUid:\t1000\t1000\t1000\t1000\n')
+        (self.proc / '362').mkdir()
+        (self.proc / '362/cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n')
         (self.proc / '4242/cgroup').write_text('0::/system.slice/lumenos-compositor.service\n')
         import socket as so
         self.sock = self.root / 'wayland-lumenos'
@@ -35,9 +37,22 @@ class Session(unittest.TestCase):
         self.status.write_text(json.dumps(self.record))
         self.receipt = self.root / 'run/lumenos/gc520/session'
 
-    def write(self):
+    def write(self, main_pid=0):
         return S.write(self.receipt, status=self.status, proc=self.proc, weston=self.weston, boot_id=self.boot,
-                       socket_path=self.sock)
+                       socket_path=self.sock, main_pid=main_pid)
+
+    def test_accepts_only_the_units_own_pam_session_scope(self):
+        # PAMName=login: pam_systemd moves MainPID 362 and its Weston into session-1.scope.
+        scope = '0::/user.slice/user-1000.slice/session-1.scope\n'
+        (self.proc / '4242/cgroup').write_text(scope)
+        self.assertTrue(S.in_unit_cgroup(4242, self.proc, 362))
+        self.assertFalse(S.in_unit_cgroup(4242, self.proc, 0), 'no unit MainPID')
+        self.assertFalse(S.in_unit_cgroup(4242, self.proc, 999), 'Weston parent is not the unit MainPID')
+        (self.proc / '362/cgroup').write_text('0::/user.slice/user-1000.slice/session-3.scope\n')
+        self.assertFalse(S.in_unit_cgroup(4242, self.proc, 362), 'leader in another session')
+        for other in ('0::/user.slice/user-0.slice/session-1.scope\n', '0::/user.slice/user-1000.slice/user@1000.service\n'):
+            (self.proc / '4242/cgroup').write_text(other); (self.proc / '362/cgroup').write_text(other)
+            self.assertFalse(S.in_unit_cgroup(4242, self.proc, 362), other)
 
     def test_writes_exact_policy_format_durably(self):
         self.assertEqual(self.write(), (4242, 987654))

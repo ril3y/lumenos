@@ -221,5 +221,17 @@ class GenerationSocket(unittest.TestCase):
             GATE.remove_generation_socket(path)
             self.assertTrue(path.exists())
 
+
+class AmbientCapabilities(unittest.TestCase):
+    def test_weston_launch_clears_pam_ambient_capabilities_first(self):
+        source = (ROOT / "rootfs/overlay/usr/local/sbin/mirror-compositor").read_text()
+        body = source[source.index("def supervise("):]
+        self.assertLess(body.index("clear_ambient_capabilities()"), body.index("subprocess.Popen(command"))
+        GATE.clear_ambient_capabilities()
+        import subprocess
+        status = subprocess.run(["cat", "/proc/self/status"], capture_output=True, text=True, check=True).stdout
+        self.assertIn("CapAmb:\t0000000000000000", status)
+
+
 if __name__ == "__main__":
     unittest.main()
