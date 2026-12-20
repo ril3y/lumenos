@@ -239,6 +239,24 @@ def remove_generation_socket(path):
             candidate.unlink(missing_ok=True)
 
 
+PR_CAP_AMBIENT = 47
+PR_CAP_AMBIENT_CLEAR_ALL = 4
+
+
+def clear_ambient_capabilities():
+    """Weston must start with no capabilities.
+
+    PAMName=login runs pam_systemd, which (systemd >= 254) gives the session
+    CAP_WAKE_ALARM as an ambient capability. Inherited by Weston, it makes the
+    unprivileged kiosk's --health read of /proc/<weston>/maps fail with EACCES
+    (a reader must hold every capability the target holds). Weston needs none.
+    """
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0:
+        raise RuntimeError("could not clear ambient capabilities: errno %d" % ctypes.get_errno())
+
+
 def supervise(directory=STATE):
     # Fail closed if the unit did not provide its private RuntimeDirectory.
     info = directory.lstat()
@@ -278,6 +296,7 @@ def supervise(directory=STATE):
         if os.path.lexists(socket_path) or os.path.lexists(str(socket_path) + ".lock"):
             raise RuntimeError("compositor socket or lock appeared before launch; refusing")
         owned_socket = socket_path
+        clear_ambient_capabilities()
         child = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, bufsize=0)
         record.update(pid=child.pid, starttime=process_start(child.pid), kms=str(kms), socket=str(socket_path))
