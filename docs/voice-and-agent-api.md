@@ -70,6 +70,41 @@ There is also a thin MCP server so MCP-capable agents get it as tools.
 - **Limits:** rate limits, a maximum card count, and a full audit log of which client did what.
   A capability scope is set per token (for example cards:write, state:read).
 
+## Settings website on the Mirror (Riley, 2026-12-21)
+
+The problem: after a lemonshatter install the owner has weather and tides, but no way to see or change
+anything. The UI already ships `settings.html`/`settings.js` (sleep schedule, display style, units,
+gestures), but they only save to the browser's localStorage. They are waiting for an "on-mirror
+settings writer".
+
+The proposal is one **control service**, `lumenos-control`, with two front doors that share one
+permission model:
+
+- **People, through a web page.** Browse to `https://mirror.local` (or to its IP) from any device on the
+  home network. Log in with the **Mirror account password** set at install (the same one used for SSH),
+  checked through PAM; no second password to remember.
+  - The page covers: location, weather and tides; sleep and wake schedule; display; voice and wake word
+    on or off; Wi-Fi; apps (enable or disable, add signed apps); paired agents (approve or revoke Hermes
+    and others); updates (OS and UI release status, and check now).
+- **Agents, through the API above.** Scoped bearer tokens, approved from the web page.
+
+Security requirements:
+- Network: listen on LAN only. Bind to private addresses, refuse non-RFC1918 or link-local peers,
+  and never use UPnP or port forwarding.
+- HTTPS: a per-Mirror self-signed certificate generated at first boot. lemonshatter shows its
+  fingerprint (and a QR code) after install so the owner can check it; plain HTTP only redirects.
+- Login: rate limiting and lockout backoff; session cookies that are HttpOnly, Secure and
+  SameSite=Strict; CSRF tokens; re-enter the password to change Wi-Fi, pair agents or install apps.
+- Privilege: the web process runs unprivileged. A minimal privileged helper writes only an allowlisted
+  set of files (`/etc/lumenos/settings.json`, `location.conf`, NetworkManager profiles) with schema
+  validation, atomic writes and an audit log.
+- Apps are signed UI-release components (same signing key and pinning as `lumenos-ui`). There is
+  no arbitrary code upload.
+- Off-switch: the bottom-button hold, or lemonshatter, can disable remote settings.
+
+lemonshatter's last step becomes: "Your Mirror is ready. Open its settings: https://mirror.local
+(fingerprint …)."
+
 ## Hermes ("hey hermes, show me important emails")
 
 Hermes runs on the owner's machine, not on the Mirror. It needs the Mirror API, as an MCP
