@@ -141,3 +141,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         await entered.wait();self.service.sessions.clear();release.set()
         with self.assertRaises(R.Refused)as cm:await pending
         self.assertEqual(cm.exception.status,401)
+
+    async def test_four_text_scale_presets_persist_but_arbitrary_scales_refuse(self):
+        owner=await self.login();revision=0
+        for scale in (.85,1.,1.25,1.5):
+            resp,_=await self.request('PUT','/owner/settings',{'revision':revision,'settings':{'units':'C','idleSleepSec':60,'textScale':scale}},owner)
+            self.assertEqual(resp.status,200);revision+=1
+            _,state=await self.request('GET','/owner/state',headers=owner);self.assertEqual(state['settings']['textScale'],scale)
+        for scale in (.5,2,True,'large'):
+            resp,_=await self.request('PUT','/owner/settings',{'revision':revision,'settings':{'units':'C','idleSleepSec':60,'textScale':scale}},owner)
+            self.assertEqual(resp.status,400)
