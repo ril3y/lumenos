@@ -39,6 +39,19 @@ and widget and card sizes for the idle face and for agent content (the Display A
 
 Body measure at 36 px over 960 px is about 45–50 characters per line.
 
+### Text size setting (Riley, 2026-12-21: reads row 5 / 36 px at 2 m; wants this adjustable)
+- The ladder is a set of **tokens times one scale factor**. The setting has four steps: Compact 0.85, **Default 1.0**, Large 1.25, Extra large 1.5. It lives on the settings page, with a voice command ("bigger text") later.
+  At **Auto**, the factor follows the viewer's distance, estimated on the device from the presence camera (face size); nothing leaves the Mirror. Auto lands after the presence camera is qualified.
+- The 28 px floor scales with the factor. Text never shrinks below the chosen size to fit.
+- When content does not fit at the chosen size, apply these in order:
+  1. Show fewer items (a list in glance size goes 5, then 4, then 3 rows; a table drops its lowest-priority columns, so agents mark a priority per column).
+  2. Clamp lines with an ellipsis (headline 2 lines, body to its card height).
+  3. Page (dots plus auto-advance).
+
+  Full text is always one step away: next page, or the QR code.
+- Top band at Large or bigger: the clock and weather keep their positions, and the face gap (columns 6–8) stays reserved. The greeting and date drop before anything enters the gap.
+- Every layout is tested at all four factors with the longest realistic content (renderer tests).
+
 ## 5. Idle face (adaptive: the frame around the reflection)
 
 ```
