@@ -123,5 +123,17 @@ class Owner(unittest.TestCase):
         self.control.logout(**self.args())
         self.fail(401,lambda:self.control.read_settings(self.login['session']))
 
+    def test_expired_sessions_are_pruned_before_new_logins(self):
+        for _ in range(20):
+            self.now+=901
+            self.control.login('mirror','synthetic-password',origin=ORIGIN)
+        self.assertEqual(len(self.control.sessions),1)
+
+    def test_pam_helper_failure_never_creates_a_session_or_exposes_its_error(self):
+        def unavailable(user,password):raise OSError('private helper diagnostic')
+        self.pam.authenticate=unavailable;before=len(self.control.sessions)
+        self.fail(503,lambda:self.control.login('mirror','synthetic-password',origin=ORIGIN))
+        self.assertEqual(len(self.control.sessions),before)
+
 
 if __name__=='__main__':unittest.main()
