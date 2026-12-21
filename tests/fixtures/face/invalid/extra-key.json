@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "add", "path": "/containers/2/color", "value": "#ffffff"}], "expect": {"error": "face_fields", "at": "containers[2].color"}}

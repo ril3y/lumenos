@@ -3,6 +3,7 @@
 <symbol id="i-mirror" viewBox="0 0 24 24"><rect x="6" y="2.75" width="12" height="18.5" rx="2.25"/><path d="M9.5 6.5h5"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20H4z"/><path d="M10 20v-5h4v5"/></symbol>
 <symbol id="i-display" viewBox="0 0 24 24"><path d="M5 18 9.5 6h1L15 18"/><path d="M6.6 14h6.8"/><path d="M16.5 18l2-5.2 2 5.2M17.2 16.4h2.6"/></symbol>
+<symbol id="i-face" viewBox="0 0 24 24"><rect x="6" y="2.75" width="12" height="18.5" rx="2.25"/><path d="M8.75 6h4v3.5h-4zM8.75 12.5h6.5M8.75 15.5h6.5"/></symbol>
 <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="3.5"/><path d="M11.5 12H20v3M17 12v2.5"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
 <symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
@@ -27,6 +28,7 @@
     <nav aria-label="Sections">
       <a href="#home" data-view="home"><svg class="icon"><use href="#i-home"/></svg>Home</a>
       <a href="#display" data-view="display"><svg class="icon"><use href="#i-display"/></svg>Display</a>
+      <a href="#face" data-view="face"><svg class="icon"><use href="#i-face"/></svg>Face</a>
       <a href="#agents" data-view="agents"><svg class="icon"><use href="#i-key"/></svg>Agents</a>
       <a href="#connect" data-view="connect"><svg class="icon"><use href="#i-link"/></svg>Connect</a>
       <p class="rail-group" id="planned-label">Planned</p>
@@ -66,6 +68,11 @@
         <label class="field">Requested idle timeout<span class="suffix"><input name="sleep" type="number" min="10" max="3600" required><span>seconds</span></span><small class="hint">Saved now. The Mirror will use it once backlight control is connected.</small></label>
         <div class="actions"><button class="primary">Save settings</button></div>
       </form>
+    </section>
+
+    <section id="view-face" class="view" aria-labelledby="h-face" hidden>
+      <header class="view-head"><h1 id="h-face">Face</h1><p class="lede">Arrange what the Mirror shows between your agents' cards. Drag boxes on the glass; nothing changes on the Mirror until you save.</p></header>
+      <div id="fe" class="fe" aria-busy="true"><p class="hint">Loading the face editor…</p></div>
     </section>
 
     <section id="view-agents" class="view" aria-labelledby="h-agents" hidden>

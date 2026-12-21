@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lumenos:face/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "canvas", "theme", "containers"],
+  "properties": {
+    "schema": {"const": 1},
+    "canvas": {
+      "type": "object", "additionalProperties": false, "required": ["w", "h"],
+      "properties": {"w": {"const": 1080}, "h": {"const": 1920}}
+    },
+    "theme": {"$ref": "#/$defs/theme"},
+    "containers": {"type": "array", "minItems": 2, "maxItems": 12, "items": {"$ref": "#/$defs/container"}}
+  },
+  "$defs": {
+    "hex": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+    "theme": {
+      "type": "object", "additionalProperties": false,
+      "required": ["preset", "colors", "font", "clockWeight", "tint"],
+      "properties": {
+        "preset": {"enum": ["scene", "warm", "cool", "amber", "mono", "custom"]},
+        "colors": {"oneOf": [
+          {"type": "null"},
+          {"type": "object", "additionalProperties": false, "required": ["ink", "soft", "accent"],
+           "properties": {"ink": {"$ref": "#/$defs/hex"}, "soft": {"$ref": "#/$defs/hex"}, "accent": {"$ref": "#/$defs/hex"}}}
+        ]},
+        "font": {"enum": ["manrope"]},
+        "clockWeight": {"enum": [200, 250, 300, 400, 500, 600]},
+        "tint": {"oneOf": [
+          {"type": "null"},
+          {"type": "object", "additionalProperties": false, "required": ["color", "alphaPct"],
+           "properties": {"color": {"$ref": "#/$defs/hex"}, "alphaPct": {"type": "integer", "minimum": 1, "maximum": 8}}}
+        ]}
+      }
+    },
+    "container": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "x", "y", "w", "h", "z", "mode", "align", "cycle", "visibility", "apps"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}$"},
+        "x": {"type": "integer", "minimum": 60, "maximum": 900},
+        "y": {"type": "integer", "minimum": 60, "maximum": 1804},
+        "w": {"type": "integer", "minimum": 120, "maximum": 960},
+        "h": {"type": "integer", "minimum": 56, "maximum": 1800},
+        "z": {"type": "integer", "minimum": 0, "maximum": 20},
+        "mode": {"enum": ["stack", "cycle"]},
+        "align": {"enum": ["start", "center", "end"]},
+        "cycle": {"oneOf": [
+          {"type": "null"},
+          {"type": "object", "additionalProperties": false, "required": ["dwellS", "crossfadeMs"],
+           "properties": {
+             "dwellS": {"type": "integer", "minimum": 3, "maximum": 600},
+             "crossfadeMs": {"type": "integer", "minimum": 0, "maximum": 2000, "multipleOf": 100}}}
+        ]},
+        "visibility": {
+          "type": "object", "additionalProperties": false,
+          "required": ["when", "holdS", "fadeInMs", "fadeOutMs", "onUnknown"],
+          "properties": {
+            "when": {"enum": ["always", "presence"]},
+            "holdS": {"type": "integer", "minimum": 5, "maximum": 3600},
+            "fadeInMs": {"type": "integer", "minimum": 0, "maximum": 10000, "multipleOf": 100},
+            "fadeOutMs": {"type": "integer", "minimum": 0, "maximum": 10000, "multipleOf": 100},
+            "onUnknown": {"enum": ["show", "hide"]}
+          }
+        },
+        "apps": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "#/$defs/app"}}
+      }
+    },
+    "app": {"oneOf": [
+      {"$ref": "#/$defs/a-clock"}, {"$ref": "#/$defs/a-greeting"}, {"$ref": "#/$defs/a-date"},
+      {"$ref": "#/$defs/a-brief"}, {"$ref": "#/$defs/a-weather-now"}, {"$ref": "#/$defs/a-forecast"},
+      {"$ref": "#/$defs/a-tides"}, {"$ref": "#/$defs/a-wordmark"}, {"$ref": "#/$defs/a-agent-main"},
+      {"$ref": "#/$defs/a-toasts"}, {"$ref": "#/$defs/a-keep-clear"}
+    ]},
+    "a-clock": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "clock"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["size", "format"], "properties": {
+        "size": {"enum": ["display", "hero", "title"]}, "format": {"enum": ["locale", "12h", "24h"]}}}}},
+    "a-greeting": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "greeting"}, "opts": {"type": "object", "additionalProperties": false, "maxProperties": 0}}},
+    "a-date": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "date"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["style"], "properties": {
+        "style": {"enum": ["long", "short"]}}}}},
+    "a-brief": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "brief"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["lines"], "properties": {
+        "lines": {"type": "integer", "minimum": 1, "maximum": 3}}}}},
+    "a-weather-now": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "weather-now"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["showRange", "showDescription"], "properties": {
+        "showRange": {"type": "boolean"}, "showDescription": {"type": "boolean"}}}}},
+    "a-forecast": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "forecast"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["days"], "properties": {
+        "days": {"type": "integer", "minimum": 3, "maximum": 5}}}}},
+    "a-tides": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "tides"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["showCurve"], "properties": {
+        "showCurve": {"type": "boolean"}}}}},
+    "a-wordmark": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "wordmark"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["show"], "properties": {
+        "show": {"enum": ["onwake", "always", "never"]}}}}},
+    "a-agent-main": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "agent-main"}, "opts": {"type": "object", "additionalProperties": false, "maxProperties": 0}}},
+    "a-toasts": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "toasts"},
+      "opts": {"type": "object", "additionalProperties": false, "required": ["max"], "properties": {
+        "max": {"type": "integer", "minimum": 1, "maximum": 3}}}}},
+    "a-keep-clear": {"type": "object", "additionalProperties": false, "required": ["app", "opts"], "properties": {
+      "app": {"const": "keep-clear"}, "opts": {"type": "object", "additionalProperties": false, "maxProperties": 0}}}
+  }
+}

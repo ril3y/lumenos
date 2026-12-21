@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/theme/preset", "value": "custom"}], "expect": {"error": "face_fields", "at": "theme.colors"}}

@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/theme/preset", "value": "custom"}, {"op": "replace", "path": "/theme/colors", "value": {"ink": "#555555", "soft": "#a9a6a0", "accent": "#e8c27a"}}], "expect": {"error": "face_contrast", "at": "theme.colors.ink"}}

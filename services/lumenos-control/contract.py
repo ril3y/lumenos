@@ -19,9 +19,9 @@ SCOPES = frozenset({'cards:write', 'notify:write', 'state:read', 'presence:read'
 
 
 class Refused(Exception):
-    def __init__(self, status, code):
+    def __init__(self, status, code, at=None):
         super().__init__(code)
-        self.status, self.code = status, code
+        self.status, self.code, self.at = status, code, at  # at: optional field pointer, e.g. containers[2].w
 
 
 def need(ok, status, code):
@@ -294,14 +294,18 @@ import stat
 DISPLAY_SCOPES=frozenset({'cards:write','state:read'})
 hashed=digest
 
-def _schema_module():
+def _schema_module(name='schema.py',module_name='lumenos_display_schema'):
     here=Path(__file__).resolve().parent
-    path=here/'schema.py'
-    if not path.is_file():path=here/'server/schema.py' # source-tree layout; installed files are flat
-    spec=importlib.util.spec_from_file_location('lumenos_display_schema',path)
+    path=here/name
+    if not path.is_file():path=here/'server'/name # source-tree layout; installed files are flat
+    spec=importlib.util.spec_from_file_location(module_name,path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
 _DISPLAY_SCHEMA=_schema_module()
+FACE=_schema_module('face.py','lumenos_face')
+def validate_face(value):
+    try:return FACE.validate(value)
+    except FACE.Refused as exc:raise Refused(exc.status,exc.code,exc.at) from None
 def validate_display(value):
     try:return _DISPLAY_SCHEMA.display(value)
     except _DISPLAY_SCHEMA.Refused as exc:raise Refused(exc.status,exc.code) from None
@@ -329,7 +333,10 @@ class GrantStore:
         CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER, value TEXT);
         INSERT OR IGNORE INTO settings VALUES(1,0,'{"units":"F","idleSleepSec":60}');
         CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY CHECK(id=1), utc REAL);
-        CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, ts REAL, event TEXT, subject TEXT);''')
+        CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, ts REAL, event TEXT, subject TEXT);
+        CREATE TABLE IF NOT EXISTS face(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, value TEXT);
+        INSERT OR IGNORE INTO face VALUES(1,0,NULL);
+        CREATE TABLE IF NOT EXISTS face_history(revision INTEGER PRIMARY KEY, ts REAL NOT NULL, value TEXT);''')
         self.db.commit()
     def audit(self,utc,event,subject=''):
         self.db.execute('INSERT INTO audit(ts,event,subject) VALUES(?,?,?)',(utc,event,subject))
@@ -369,6 +376,7 @@ class DisplayCore:
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
         self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={};self.peer_buckets={}
         self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.face_layout=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
+        self.face_preview=None;self.face_preview_seq=0;self.face_preview_audit=None
     def clock_ready(self):
         now=self._utc()
         return math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high
@@ -518,7 +526,7 @@ class DisplayCore:
     @policy_entry
     def save_settings(self,principal,value,revision):
         need(principal is self.owner_principal,403,'owner_required')
-        need(type(revision)is int,400,'settings_revision_invalid')
+        need(type(revision)is int,400,'settings_revision_invalid');need(-2**63<=revision<2**63,409,'settings_revision_changed') # sqlite INTEGER range
         need(isinstance(value,dict)and {'units','idleSleepSec'}<=set(value) and set(value)<={'units','idleSleepSec','textScale'}and value['units']in ('F','C')and type(value['idleSleepSec'])is int and 10<=value['idleSleepSec']<=3600,400,'settings_invalid')
         settings=copy.deepcopy(value);scale=settings.get('textScale',1)
         need(type(scale)in (int,float) and scale in (.85,1,1.25,1.5),400,'text_scale_invalid');settings['textScale']=scale
@@ -527,6 +535,68 @@ class DisplayCore:
             row=self.tokens.db.execute('UPDATE settings SET revision=revision+1,value=? WHERE id=1 AND revision=?',(canonical(settings),revision))
             need(row.rowcount==1,409,'settings_revision_changed');self.tokens.audit(now,'settings.saved')
         return {'revision':revision+1}
+
+    # Owner face layout: its own revision (never 409s against settings), newest 10 kept in history.
+    # NULL value = built-in DEFAULT. Audit subjects are revision numbers, never document contents.
+    @policy_entry
+    def read_face(self,principal):
+        need(principal is self.owner_principal or principal is self.kiosk_principal,403,'local_owner_required')
+        revision,value=self.tokens.db.execute('SELECT revision,value FROM face WHERE id=1').fetchone()
+        return revision,None if value is None else json.loads(value)
+    @policy_entry
+    def face_history(self,principal):
+        need(principal is self.owner_principal,403,'owner_required')
+        return [{'revision':r,'ts':t}for r,t in self.tokens.db.execute('SELECT revision,ts FROM face_history ORDER BY revision DESC')]
+    def _write_face(self,revision,value,event):
+        need(type(revision)is int,400,'face_fields');need(-2**63<=revision<2**63,409,'face_revision_changed');now=self.utc()
+        with self.tokens.db:
+            row=self.tokens.db.execute('UPDATE face SET revision=revision+1,value=? WHERE id=1 AND revision=?',(value,revision))
+            need(row.rowcount==1,409,'face_revision_changed')
+            self.tokens.db.execute('INSERT OR REPLACE INTO face_history VALUES(?,?,?)',(revision+1,now,value))
+            self.tokens.db.execute('DELETE FROM face_history WHERE revision NOT IN (SELECT revision FROM face_history ORDER BY revision DESC LIMIT 10)')
+            self.tokens.audit(now,event,str(revision+1))
+        self.face_preview=None # a stored write shows at once, not after the preview expires
+        return {'revision':revision+1}
+    @policy_entry
+    def save_face(self,principal,value,revision):
+        need(principal is self.owner_principal,403,'owner_required')
+        return self._write_face(revision,canonical(validate_face(value)),'face.saved')
+    @policy_entry
+    def reset_face(self,principal,revision):
+        need(principal is self.owner_principal,403,'owner_required')
+        return self._write_face(revision,None,'face.reset')
+    @policy_entry
+    def revert_face(self,principal,revision,to):
+        need(principal is self.owner_principal,403,'owner_required');need(type(to)is int,400,'face_fields');need(-2**63<=to<2**63,400,'face_history_unknown')
+        row=self.tokens.db.execute('SELECT value FROM face_history WHERE revision=?',(to,)).fetchone()
+        need(row is not None,400,'face_history_unknown')
+        # Revalidate: a catalog change since that save must not resurrect a now-invalid face.
+        return self._write_face(revision,None if row[0]is None else canonical(validate_face(json.loads(row[0]))),'face.reverted')
+    @policy_entry
+    def preview_face(self,principal,value):
+        """One volatile 120 s slot; newest replaces it, restart clears it. Never persisted."""
+        need(principal is self.owner_principal,403,'owner_required');value=validate_face(value);now=self.clock()
+        if self.face_preview_audit is None or now-self.face_preview_audit>=10:
+            with self.tokens.db:self.tokens.audit(self.utc(),'face.previewed',str(self.face_preview_seq+1))
+            self.face_preview_audit=now
+        self.face_preview_seq+=1;self.face_preview={'seq':self.face_preview_seq,'value':value,'expires':now+120}
+        return {'expiresInS':120}
+    @policy_entry
+    def clear_preview(self,principal):
+        need(principal is self.owner_principal,403,'owner_required');self.face_preview=None
+        return {}
+    def preview_state(self):
+        if self.face_preview and self.face_preview['expires']<=self.clock():self.face_preview=None
+        return {'active':True,'expiresInS':max(1,math.ceil(self.face_preview['expires']-self.clock()))}if self.face_preview else {'active':False,'expiresInS':0}
+    def face_tag(self):
+        if self.preview_state()['active']:return 'p%d'%self.face_preview['seq']
+        return 'r%d'%self.tokens.db.execute('SELECT revision FROM face WHERE id=1').fetchone()[0]
+    @policy_entry
+    def face_document(self,principal):
+        """Kiosk delivery: (tag, document). The preview wins while active; NULL resolves to DEFAULT."""
+        revision,value=self.read_face(principal)
+        if self.preview_state()['active']:return 'p%d'%self.face_preview['seq'],copy.deepcopy(self.face_preview['value'])
+        return 'r%d'%revision,FACE.resolve(value)
 
     @policy_entry
     def create_key(self,principal,name,scopes,expiry):

@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/containers/5/visibility/when", "value": "presence"}], "expect": {"error": "face_slot_invalid", "at": "containers[5].visibility.when"}}

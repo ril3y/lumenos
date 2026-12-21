@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory()as folder:
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 expect(page.locator('#view-home')).to_be_visible();expect(page.locator('#face-state')).to_be_visible()
+                expect(page.locator('.rail nav a[data-view="face"]')).to_have_count(1);expect(page.get_by_role('link',name='Face',exact=True)).to_have_attribute('href','#face')
                 page.get_by_role('link',name='Agents',exact=True).click()
                 page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
                 page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')

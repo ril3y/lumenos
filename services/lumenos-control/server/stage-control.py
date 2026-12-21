@@ -11,7 +11,7 @@ from pathlib import Path
 import shutil
 
 BASE=Path(__file__).resolve().parent
-FILES=['contract.py','entry.py','runtime.py','schema.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/agent.html','site/skill.md','site/openapi.json']
+FILES=['contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/face.js','site/face-model.js','site/face.css','site/agent.html','site/skill.md','site/openapi.json']
 UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
