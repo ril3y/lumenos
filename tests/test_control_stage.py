@@ -107,3 +107,31 @@ int main(int argc,char **argv){
             self.assertTrue((BASE/Path(target).name).is_file())
             self.assertNotIn('multi-user.target.wants',name)
         self.assertEqual(len(policy.LINKS),2)
+    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    def test_native_lock_contention_waits_without_false_authentication_failure(self):
+        with tempfile.TemporaryDirectory()as folder:
+            folder=Path(folder);driver=folder/'locks.c';binary=folder/'locks'
+            driver.write_text('#define main original_helper_main\n#include "'+str(BASE/'pam-helper.c')+'"\n#undef main\n#include <assert.h>\n#include <poll.h>\n#include <sys/wait.h>\n'+r'''
+static void run(int fd,const char *name,int which,const uint64_t epoch[7],unsigned char secret[32]){
+ int p[2];assert(pipe(p)==0);pid_t pid=fork();assert(pid>=0);
+ if(pid==0){alarm(3);close(fd);close(p[0]);int other=open(name,O_RDWR);assert(other>=0);int rc;
+  if(which==0){struct gate g;rc=gate_begin(other,100,&g);}
+  else if(which==1)rc=permit_valid(other,100,epoch,secret)?0:1;
+  else rc=permit_issue(other,100,epoch,secret);
+  assert(write(p[1],"x",1)==1);close(other);_exit(rc==0?0:2);
+ }
+ close(p[1]);struct pollfd ready={p[0],POLLIN,0};assert(poll(&ready,1,100)==0);
+ assert(flock(fd,LOCK_UN)==0);char c;assert(read(p[0],&c,1)==1);int status;assert(waitpid(pid,&status,0)==pid);
+ assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);close(p[0]);
+}
+int main(int argc,char **argv){
+ alarm(4);assert(argc==2);int fd=open(argv[1],O_RDWR|O_CREAT|O_EXCL,0600);struct gate g;
+ assert(gate_begin(fd,100,&g)==0);assert(gate_finish(fd,100,&g,1)==0);
+ uint64_t epoch[7]={1,2,3,4,5,6,7};unsigned char secret[32];run(fd,argv[1],0,epoch,secret);close(fd);
+ char name[1024];snprintf(name,sizeof(name),"%s-permit",argv[1]);fd=open(name,O_RDWR|O_CREAT|O_EXCL,0600);
+ assert(permit_issue(fd,100,epoch,secret)==0);assert(flock(fd,LOCK_EX)==0);run(fd,name,1,epoch,secret);
+ assert(flock(fd,LOCK_SH)==0);run(fd,name,2,epoch,secret);close(fd);return 0;
+}
+''')
+            subprocess.run(['cc','-Wall','-Wextra','-Werror','-O2',str(driver),'-lpam','-o',str(binary)],check=True,capture_output=True)
+            subprocess.run([str(binary),str(folder/'synthetic-locks')],check=True,capture_output=True,timeout=6)

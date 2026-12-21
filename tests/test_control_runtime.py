@@ -233,3 +233,23 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         _,headers=await self.key()
         _,state=await self.request('GET','/v1/state',headers=headers)
         self.assertEqual(state['docs']['openapi'],ORIGIN+'/openapi.json')
+    async def test_successful_login_evicts_oldest_session_but_wrong_password_does_not(self):
+        async def immediate(_):pass
+        self.service.sleep=immediate
+        for i in range(16):self.service.sessions['old-'+str(i)]={'epoch':self.auth.epoch,'created':self.now-i,'seen':self.now-i,'auth_ticket':None}
+        before=set(self.service.sessions)
+        resp,_=await self.request('POST','/owner/login',{'password':'wrong'},self.host)
+        self.assertEqual(resp.status,401);self.assertEqual(set(self.service.sessions),before)
+        owner=await self.login();self.assertEqual(len(self.service.sessions),16)
+        self.assertNotIn('old-15',self.service.sessions)
+        self.assertIn('old-0',self.service.sessions)
+        resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,200)
+    async def test_missing_skill_returns_explicit_unavailable(self):
+        from unittest.mock import patch
+        original=Path.read_bytes
+        def read(path):
+            if path.name in ('SKILL.md','skill.md'):raise FileNotFoundError('synthetic missing doc')
+            return original(path)
+        with patch.object(Path,'read_bytes',read):
+            resp=await self.client.get('/agent/skill.md',headers={'Host':'mirror.test:8443'})
+            self.assertEqual(resp.status,503);self.assertEqual((await resp.json())['error'],'documentation_unavailable')
