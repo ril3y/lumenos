@@ -1,0 +1,3 @@
+# Dedicated policy: no PAM login/session stack, no shared SSH failure lockout.
+auth required pam_unix.so nodelay
+account required pam_unix.so

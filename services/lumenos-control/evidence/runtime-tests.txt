@@ -1,0 +1,31 @@
+.............Error on transport creation for incoming connection
+handle_traceback: Handle created at (most recent call last):
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
+    handle._run()
+  File "/usr/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 962, in _read_ready
+    self._read_ready_cb()
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 990, in _read_ready__get_buffer
+    self._read_ready__on_eof()
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 1031, in _read_ready__on_eof
+    keep_open = self._protocol.eof_received()
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 467, in eof_received
+    self._on_handshake_complete(ConnectionResetError)
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 592, in _on_handshake_complete
+    self._wakeup_waiter(exc)
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
+    self._waiter.set_exception(exc)
+protocol: <RequestHandler disconnected>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x74195267f170>
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
+    await waiter
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 581, in _on_handshake_complete
+    raise handshake_exc
+ConnectionResetError
+.
+----------------------------------------------------------------------
+Ran 14 tests in 0.465s
+
+OK

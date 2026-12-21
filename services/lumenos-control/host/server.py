@@ -34,7 +34,10 @@ def main():
         def request(self,*args,**kwargs):
             try:return client.request(*args,**kwargs)
             except https.Refused as e:raise ToolError(str(e)) from None
-    local('mcp_tools').register(server,API(),include_requests=args.requests)
+    if args.requests:
+        local('mcp_tools').register(server,API(),include_requests=True) # Legacy transcript prototype only.
+    else:
+        local('display_tools').register(server,API())
     server.run(transport='stdio')
     return 0
 

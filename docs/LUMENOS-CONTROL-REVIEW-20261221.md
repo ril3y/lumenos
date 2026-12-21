@@ -1,0 +1,91 @@
+# lumenos-control build review packet
+
+Local review candidate only; no device/host install, account/password change,
+root execution, real key issuance or Hermes registration. All test credentials
+are synthetic. Base: `cce2085` on `feat/mirror-agent-api-code-lulu` (which includes
+`d811535`). Test-first runtime commit: `b6e4ea8`.
+
+## Implemented
+
+- Runnable aiohttp HTTPS owner site and Display API. The web process refuses root.
+- Dedicated root socket-activated PAM helper in C: fixed `mirror` account,
+  kernel peer credentials for only the control user, bounded input and runtime,
+  authenticate + account checks, locked/empty/expired password refusal. No login
+  session, password change, generic command or privileged writer endpoint.
+- Owner cookie/CSRF/Origin/Host separation, reauthentication for key changes,
+  logout/account-change/idle/max-age invalidation, including a slow-PAM/logout race.
+- Persistent per-key name/scopes/expiry/created/last-used, one-time key text/QR,
+  hash-only token storage and revocation. No default credentials.
+- Typed POST show/notify/clear, DELETE own show/id, GET state. Request IDs are
+  payload-bound; replay doesn't renew TTL. Per-key namespaces, quotas, rates,
+  monotonic TTL and revision-bound owner dismissal. State says kiosk_unavailable
+  when the local face hasn't polled recently; no camera/audio state is exposed.
+- FULL-sync SQLite settings/grants and bounded redacted audit. Clock rollback
+  refuses rather than extending expired grants. Audit failure rolls back volatile
+  publication. Peer subnet checks and exact Host reject rebinding/proxy headers.
+- Separate kernel-UID-checked Unix kiosk feed and dismissal; fixed lumenos-web
+  proxy routes. Its new GET path requires its exact loopback Host as well.
+- Default MCP tools now show/notify/clear/get_state using the typed API. The old
+  --requests profile is explicitly the legacy offline prototype, not implemented
+  by this runtime. No playback tools falsely advertised.
+- Offline NEW-overlay staging/receipt, ARM64 helper check, systemd/PAM policies,
+  and explicit NEW per-unit TLS provisioning with fingerprint output.
+
+## Companion UI
+
+Repo `/fast-pool/projects/lumenos-ui-code-lulu-display`, branch
+`feat/typed-display-code-lulu`, tip `0986142` (base `19b4933`).
+Tests-first commits `f81dbe2`, `2837b10`, `92516d1`; implementation `18bafc5`,
+`f49ada1`; platform compatibility `0986142`.
+
+Eight typed content shapes, schema + executable validator, plain component DOM,
+local QR generation, no agent HTML/JS/CSS/navigation/remote image URLs. The real
+kiosk polls the fixed bridge, applies owner units, expires messages and posts
+observed-revision dismissal with no LAN credential. Stage at x60/y200–x1020/y1860,
+black background, glance/read hints and 150/120/64/48/36/28 tokens on the physical
+canvas. Context clock/weather stays above it. Idle widget redesign is not part of
+this change. Existing API-1 images must refuse the new UI: platform_api is now 2.
+Do not advertise API 2 in an image until this component, permissions and proxy
+are packaged and validated together. No UI release was published here.
+
+Schema copy in the image service and the UI export are byte-equal. Eight
+`tests/fixtures/control-display-cases.json` values were normalized through the
+Python validator and Node's actual UI validator and compared equal.
+
+## Evidence / tests
+
+`services/lumenos-control/evidence/` contains results and owner screenshots
+1120×860/DPR1 and 540×960/DPR2 (one-time secret hidden before capture).
+
+- Runtime/core + real local TLS/Unix: 14 tests.
+- Offline staging + helper warnings-as-errors compile/non-root refusal: 3 tests.
+- Existing kiosk + new fixed proxy/rebinding check: 19 tests.
+- Agent model/MCP registration: 32; owner model: 17; HTTPS client: 8;
+  real SDK stdio/TLS for all four typed tools: 2; reference DOM: 3.
+- Owner browser walkthrough: sign in, create key/QR/hide, save, revoke, sign out
+  at both viewports. Real PAM is injected, never called during browser tests.
+- UI: 43 Node tests, 6 reproducible release tests, 24 browser type/viewports,
+  plus full kiosk show/close/revision-bound dismiss with approved Stage tokens.
+  UI screenshots/logs in its `evidence/display-v1/`.
+
+Commands and image assembly details: `services/lumenos-control/server/README.md`.
+SDK tests use the isolated `lumenos-control-mcp-test-env`; no Hermes environment
+or config was modified. TLS client verification remains mandatory. Only the
+synthetic browser fixture ignores its own temporary cert; the real TLS/MCP client
+refuses a wrong cert before Authorization.
+
+## Review / integration limits
+
+Actual PAM on the target, its account policy, ARM64 helper build and packaging,
+certificate provisioning/fingerprint delivery through lemonshatter, LAN binding,
+startup permissions and device rendering need review/qualification with Riley.
+The stage script does not enable services or create accounts/secrets. No automatic
+image-builder hook or API-2 advertisement is added before that review.
+
+Image/gallery are typed but asset admission is not yet implemented: capability
+is false and the renderer visibly refuses. Native video/audio/volume/pause are
+also unavailable; no playback or speaker safety claim is made. Persistent units
+are applied to the UI; idleSleepSec is labeled requested/pending because physical
+backlight integration is not implemented. Updates/app installation are visibly
+unavailable rather than unsafe generic root endpoints. No production credential
+can be handed to the voice bridge until owner provisioning and device approval.

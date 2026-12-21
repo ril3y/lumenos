@@ -25,3 +25,14 @@ and peer rate limits, local face bridge, keyed/focus-preserving face updates and
 TTL scheduler, visual/accessibility tests, and a reviewed image/package contract.
 The model's per-client rate limit is not a substitute for transport resource bounds.
 Do not deploy the model or treat an arbitrary `peer_uid` parameter as proof of identity.
+
+## Runnable build checkpoint (2026-12-21)
+
+See [server/README.md](server/README.md): an unprivileged HTTPS implementation,
+separate socket-activated fixed-account PAM helper, persistent hash-only grants,
+owner site, typed Display API and kernel-peer-checked kiosk bridge now exist.
+They are **not installed or enabled**. `contract.py` and `owner_contract.py` remain
+models, not the daemon. The default MCP entry point now registers the typed
+`show`, `notify`, `clear`, `get_state` tools in `host/display_tools.py`;
+`--requests` retains the old offline transcript prototype and is not a route set
+implemented by the new runtime. No Hermes configuration has been edited.

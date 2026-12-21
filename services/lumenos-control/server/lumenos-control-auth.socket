@@ -1,0 +1,11 @@
+[Unit]
+Description=LumenOS fixed-account authentication socket
+[Socket]
+ListenStream=/run/lumenos-control-auth.sock
+SocketUser=lumenos-control
+SocketGroup=lumenos-control
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+[Install]
+WantedBy=sockets.target

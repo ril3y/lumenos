@@ -1,0 +1,32 @@
+[Unit]
+Description=LumenOS owner settings and typed Display API
+After=network.target lumenos-control-auth.socket
+Requires=lumenos-control-auth.socket
+ConditionPathExists=/etc/lumenos/control.json
+[Service]
+Type=exec
+User=lumenos-control
+Group=mirror
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/entry.py --config /etc/lumenos/control.json
+StateDirectory=lumenos-control
+StateDirectoryMode=0700
+RuntimeDirectory=lumenos-control
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=256
+[Install]
+WantedBy=multi-user.target

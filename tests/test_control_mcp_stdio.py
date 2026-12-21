@@ -62,7 +62,7 @@ class Stdio(unittest.TestCase):
                                                  env={'PATH':os.environ.get('PATH','/usr/bin:/bin')})
                     async with Client(params,read_timeout_seconds=10) as client:
                         tools=await client.list_tools()
-                        self.assertEqual({t.name for t in tools.tools},{'show_card','notify','clear','get_state'})
+                        self.assertEqual({t.name for t in tools.tools},{'show','notify','clear','get_state'})
                         result=await client.call_tool('get_state')
                         self.assertFalse(result.is_error)
                         value=result.structured_content
@@ -70,17 +70,16 @@ class Stdio(unittest.TestCase):
                             value=json.loads(''.join(c.text for c in result.content if c.type=='text'))
                         self.assertEqual(value['display']['page'],'home')
                         for name,args in [
-                            ('show_card',dict(title='Emails',body='<b>literal text</b>',items=['Synthetic item'],
-                                              ttl_seconds=60,priority='normal',idempotency_key='sdk-card')),
-                            ('notify',dict(text='Synthetic reminder',idempotency_key='sdk-notify')),
-                            ('clear',dict(card_id='fixture-card'))]:
+                            ('show',dict(message={'schema':1,'id':'emails','type':'text','content':{'body':'<b>literal text</b>'}},idempotency_key='sdk-card')),
+                            ('notify',dict(message={'schema':1,'id':'notice','type':'notify','content':{'text':'Synthetic reminder'}},idempotency_key='sdk-notify')),
+                            ('clear',dict(id='fixture-card'))]:
                             result=await client.call_tool(name,args)
                             self.assertFalse(result.is_error,name)
                 asyncio.run(asyncio.wait_for(check(),20))
                 self.assertEqual([(m,p) for m,p,_ in calls],
-                                 [('GET','/v1/state'),('POST','/v1/cards'),('POST','/v1/notify'),('DELETE','/v1/cards/fixture-card')])
+                                 [('GET','/v1/state'),('POST','/v1/show'),('POST','/v1/notify'),('DELETE','/v1/show/fixture-card')])
                 self.assertTrue(all(a=='Bearer '+'a'*43 for _,_,a in calls))
-                self.assertEqual(posted[0]['body'],'<b>literal text</b>')
+                self.assertEqual(posted[0]['content']['body'],'<b>literal text</b>')
                 # A different self-signed certificate must not receive our bearer,
                 # even with identical host/SAN and a working HTTPS server.
                 wrong=d/'wrong.pem'

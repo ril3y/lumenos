@@ -75,8 +75,8 @@ def allowed_peer(address,allow_loopback):
 
 def route(method,path):
     if method=='GET':return path=='/v1/state' or bool(re.fullmatch(r'/v1/requests\?wait=(?:[0-9]|1[0-9]|2[0-5])',path))
-    if method=='DELETE':return bool(re.fullmatch(r'/v1/cards/[A-Za-z0-9_-]{1,64}',path))
-    if method=='POST':return path in ('/v1/cards','/v1/notify') or bool(re.fullmatch(r'/v1/requests/[A-Za-z0-9_-]{1,64}/(?:answer|lease)',path))
+    if method=='DELETE':return bool(re.fullmatch(r'/v1/(?:cards|show)/[A-Za-z0-9_-]{1,64}',path))
+    if method=='POST':return path in ('/v1/cards','/v1/show','/v1/notify','/v1/clear') or bool(re.fullmatch(r'/v1/requests/[A-Za-z0-9_-]{1,64}/(?:answer|lease)',path))
     return False
 
 
@@ -113,7 +113,7 @@ class Client:
         need(key is None or isinstance(key,str) and re.fullmatch('[A-Za-z0-9_-]{1,64}',key),'invalid_idempotency_key')
         try:payload=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
         except (ValueError,UnicodeError,TypeError):raise Refused('invalid_request_body') from None
-        need(payload is None or len(payload)<=16384,'request_too_large')
+        need(payload is None or len(payload)<=(65536 if path=='/v1/show' else 16384),'request_too_large')
         connection=self.connection_factory(self.host,self.port,context=self.context,timeout=30 if path.startswith('/v1/requests?') else 10)
         try:
             connection.connect()

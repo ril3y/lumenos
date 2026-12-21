@@ -106,3 +106,38 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status,200)
         resp,_=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'F','idleSleepSec':60}},owner)
         self.assertEqual(resp.status,409)
+
+    async def test_oversize_duplicate_json_proxy_origin_and_rate_are_refused(self):
+        _,headers=await self.key()
+        for extra in ({'Origin':'https://evil.test'},{'X-Forwarded-For':'127.0.0.1'}):
+            resp,_=await self.request('GET','/v1/state',headers=dict(headers,**extra));self.assertEqual(resp.status,403)
+        resp=await self.client.post('/v1/show',data=b'{"schema":1,"schema":1}',headers=dict(headers,**{'Content-Type':'application/json'}))
+        self.assertEqual(resp.status,400)
+        resp=await self.client.post('/v1/show',data=b'x'*65537,headers=dict(headers,**{'Content-Type':'application/json'}))
+        self.assertEqual(resp.status,413)
+        statuses=[]
+        for _ in range(32):
+            resp,_=await self.request('GET','/v1/state',headers=headers);statuses.append(resp.status)
+        self.assertIn(429,statuses)
+
+    async def test_clock_rollback_refuses_and_audit_failure_does_not_publish(self):
+        original=self.service.tokens.audit
+        def fail(*_):raise OSError('synthetic disk full')
+        key,_=await self.key();self.service.tokens.audit=fail
+        with self.assertRaises(OSError):self.service.action(key['id'],'disk-full','show',self.message())
+        self.assertEqual(self.service.frame()['entries'],[])
+        self.service.tokens.audit=original;self.service._utc=lambda:1000000000.
+        with self.assertRaises(R.Refused):self.service.utc()
+
+    async def test_logout_during_slow_account_check_cannot_authorize_late_mutation(self):
+        import asyncio
+        from types import SimpleNamespace
+        owner=await self.login();token=owner['Cookie'].split('=',1)[1]
+        entered=asyncio.Event();release=asyncio.Event()
+        async def blocked(password=None):entered.set();await release.wait();return 'synthetic-account-1'
+        self.auth.check=blocked
+        request=SimpleNamespace(cookies={R.COOKIE:token},headers=owner,app={R.ORIGIN:ORIGIN})
+        pending=asyncio.create_task(self.service.owner(request,True))
+        await entered.wait();self.service.sessions.clear();release.set()
+        with self.assertRaises(R.Refused)as cm:await pending
+        self.assertEqual(cm.exception.status,401)

@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""Create a NEW offline image overlay + receipt; never installs or enables a host.
+The ARM64 PAM helper must be built separately from pam-helper.c against the image SDK.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+
+BASE=Path(__file__).resolve().parent
+FILES=['entry.py','runtime.py','schema.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js']
+UNITS=['lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service']
+def stage(output,helper):
+    output=Path(output);helper=Path(helper);data=helper.read_bytes()
+    if not(data[:6]==b'\x7fELF\x02\x01'and int.from_bytes(data[18:20],'little')==183):raise ValueError('ARM64 ELF helper required')
+    output.mkdir(mode=0o700)
+    try:
+        def write(name,data,mode=0o644):
+            path=output/name;path.parent.mkdir(parents=True,exist_ok=True)
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
+            try:
+                view=memoryview(data)
+                while view:
+                    n=os.write(fd,view)
+                    if n<=0:raise OSError('short output write')
+                    view=view[n:]
+                os.fchmod(fd,mode);os.fsync(fd)
+            finally:os.close(fd)
+        for f in FILES:write('usr/local/lib/lumenos-control/'+f,(BASE/f).read_bytes())
+        for f in UNITS:write('etc/systemd/system/'+f,(BASE/f).read_bytes())
+        write('usr/local/libexec/lumenos-control-pam',data,0o755)
+        write('etc/pam.d/lumenos-control',(BASE/'lumenos-control.pam').read_bytes())
+        write('usr/lib/sysusers.d/lumenos-control.conf',b'u lumenos-control - "LumenOS control" /var/lib/lumenos-control /usr/sbin/nologin\n')
+        records={str(p.relative_to(output)):{'bytes':p.stat().st_size,'mode':oct(p.stat().st_mode&0o777),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}for p in output.rglob('*')if p.is_file()}
+        write('control-component.json',(json.dumps({'schema':1,'state':'staged-not-enabled','files':records,'dependencies':['python3-aiohttp','libpam0g'],'pam_source_sha256':hashlib.sha256((BASE/'pam-helper.c').read_bytes()).hexdigest(),'hardware_qualified':False},sort_keys=True,indent=2)+'\n').encode())
+        return records
+    except BaseException:shutil.rmtree(output);raise
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--output',required=True);p.add_argument('--pam-helper',required=True);a=p.parse_args();print(json.dumps(stage(a.output,a.pam_helper),sort_keys=True))

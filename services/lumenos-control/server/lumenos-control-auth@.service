@@ -1,0 +1,18 @@
+[Unit]
+Description=LumenOS fixed-account PAM check
+[Service]
+ExecStart=/usr/local/libexec/lumenos-control-pam
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=15
+RuntimeMaxSec=15
+MemoryMax=32M
+LimitNOFILE=64
