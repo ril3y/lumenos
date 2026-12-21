@@ -86,7 +86,7 @@ int main(int argc,char **argv){
     assert(argc==2);int fd=open(argv[1],O_RDWR|O_CREAT|O_EXCL,0600);assert(fd>=0);
     uint64_t epoch[7]={1,2,3,4,5,6,7};unsigned char secret[32],bad[32]={0};
     assert(permit_issue(fd,100,epoch,secret)==0);assert(permit_valid(fd,101,epoch,secret));
-    assert(!permit_valid(fd,101,epoch,bad));assert(!permit_valid(fd,28900,epoch,secret));
+    assert(!permit_valid(fd,101,epoch,bad));assert(!permit_valid(fd,86500,epoch,secret));
     epoch[3]++;assert(!permit_valid(fd,101,epoch,secret));epoch[3]--;
     char anon[1024],owner[1024];snprintf(anon,sizeof(anon),"%s-anon",argv[1]);snprintf(owner,sizeof(owner),"%s-owner",argv[1]);
     int a=open(anon,O_RDWR|O_CREAT|O_EXCL,0600),o=open(owner,O_RDWR|O_CREAT|O_EXCL,0600);struct gate g,h;

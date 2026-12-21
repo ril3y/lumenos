@@ -305,3 +305,24 @@ No Mirror or renderer changes. Claude's separate polish branch is untouched.
 
 Agent-docs overlay: /fast-pool/projects/lumenos-control-agent-docs-offline-20261221/lumenos-control-overlay.tar
 245760 bytes, SHA-256 39fd664a2a646b0541fe0abe8c8d8542a12ed83286cc5b69a77ef90d64afb2a3.
+
+## Owner-session reload fix (20261221T145956-281e1828)
+
+Owner/state now recovers a process-secret HMAC-SHA256 CSRF token bound to the
+existing cookie, only after exact Host + Origin or Sec-Fetch-Site:same-origin and
+PAM account checks. No CORS and Cache-Control:no-store remain enforced. Browser
+bootstrap restores the session before showing sign-in, without localStorage or
+password caching. Re-entry for key creation/revocation is unchanged. Session policy
+chosen for the home device:12h idle,24h absolute; root permit now24h too. Logout,
+account-generation changes, expiry and service restart invalidate sessions.
+
+Tests cover same-origin recovery, absent/wrong/cross-site refusal, logout reuse,
+wrong-password key operation after resume,11h idle survival,12h idle and24h absolute
+expiry, account changes, and two real browser reloads before/after key creation.
+Browser cannot recover a hidden one-time key.78 control tests run,3 optional skips;
+94 integration tests pass. Two-viewport owner browser passes. Rebuilt helper twice:
+774483981ada57050779f1ee02ae70c5fd44e1ff006152399f214e63097c357a.
+No device or running-service changes by code-lulu; this is a new review artifact.
+
+Session overlay: /fast-pool/projects/lumenos-control-session-offline-20261221/lumenos-control-overlay.tar
+245760 bytes, SHA-256 49bbc0b8f331b26336f279c720cc9fa58cc82c451812bbf05a43377e0b2975a5.

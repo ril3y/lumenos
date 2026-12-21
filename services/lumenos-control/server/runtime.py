@@ -5,6 +5,7 @@ No device, shell, remote fetch, media playback or arbitrary file-write endpoints
 import argparse
 import asyncio
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -22,6 +23,8 @@ from aiohttp import web
 
 
 COOKIE='__Host-lumenos'
+OWNER_IDLE_SECONDS=12*3600
+OWNER_MAX_SECONDS=24*3600
 ORIGIN=web.AppKey('origin',str)
 def hashed(value):return hashlib.sha256(value.encode()).hexdigest()
 
@@ -59,10 +62,12 @@ Refused,need,identifier,canonical,parse=CORE.Refused,CORE.need,CORE.identifier,C
 class Control(CORE.DisplayCore):
     """HTTPS owner sessions and credential adapter; agent policy is inherited core."""
     def __init__(self,path,*,auth,sleep=asyncio.sleep,**kwargs):
-        super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0
+        super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0;self.csrf_secret=secrets.token_bytes(32)
     def expire(self):
         super().expire();now=self.clock()
-        self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<900 and now-v['created']<28800}
+        self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<OWNER_IDLE_SECONDS and now-v['created']<OWNER_MAX_SECONDS}
+    def csrf_for(self,token):
+        return hmac.new(self.csrf_secret,token.encode(),'sha256').hexdigest()
     async def password(self,password,*,peer='owner-reauth',priority=None,receipt=False,owner=False):
         self.utc()
         self.rate_peer('owner-passwords'if owner else 'passwords',peer,6 if owner else 4,300)
@@ -92,7 +97,7 @@ class Control(CORE.DisplayCore):
         need(self.sessions.get(hashed(token)) is row,401,'owner_session_expired')
         if epoch is None or epoch!=row['epoch']:
             self.sessions.pop(hashed(token),None);raise Refused(401,'owner_session_expired')
-        if mutation:need(request.headers.get('Origin')==request.app[ORIGIN] and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),row['csrf']),403,'csrf_required')
+        if mutation:need(request.headers.get('Origin')==request.app[ORIGIN] and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(self.csrf_for(token))),403,'csrf_required')
         row['seen']=self.clock();return row
     def agent(self,request):
         need(not request.headers.get('Origin') and not request.headers.get('Cookie'),403,'agent_credentials_only')
@@ -141,14 +146,16 @@ def create_app(control,*,origin,networks):
         control.expire();previous=request.cookies.get(COOKIE,'')
         if len(previous)==43:control.sessions.pop(hashed(previous),None)
         need(len(control.sessions)<16,429,'session_limit')
-        token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(32);now=control.clock()
-        control.sessions[hashed(token)]={'epoch':epoch,'csrf':hashed(csrf),'created':now,'seen':now,'auth_ticket':ticket}
+        token=secrets.token_urlsafe(32);csrf=control.csrf_for(token);now=control.clock()
+        control.sessions[hashed(token)]={'epoch':epoch,'created':now,'seen':now,'auth_ticket':ticket}
         with control.tokens.db:control.tokens.audit(control.utc(),'owner.login')
         response=web.json_response({'csrf':csrf});response.set_cookie(COOKIE,token,secure=True,httponly=True,samesite='Strict',path='/');return response
     async def owner_state(request):
+        sent_origin=request.headers.get('Origin')
+        need(sent_origin==origin or sent_origin is None and request.headers.get('Sec-Fetch-Site')=='same-origin',403,'same_origin_required')
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
-        return web.json_response({'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
+        return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
                                   'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False}})
     async def logout(request):
         await control.owner(request,True);control.sessions.pop(hashed(request.cookies[COOKIE]),None)

@@ -36,7 +36,7 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
    --lib-dir IMAGE_ARM64_LIB_DIR --headers PAM_ABI_HEADERS`. The build freezes its
    inputs, checks ARM64 PIE/interpreter/dependencies and emits `helper-build.json`.
    It never executes the target ELF. Two local builds produced byte-identical
-   helper SHA-256 `22379446d9dbee9b416645641eea8990e9b5d0f963a2cfbaa12a7eafe9b5dbc9`.
+   helper SHA-256 `774483981ada57050779f1ee02ae70c5fd44e1ff006152399f214e63097c357a`.
 2. Fresh-image builds require `--control-dist NEW_DIST` (or LUMENOS_CONTROL_DIST).
    The container maps it read-only. `image/prepare-control.py` validates the dist,
    installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
@@ -249,3 +249,21 @@ private token-file guidance and nested mcp_client_config. The block never contai
 the key. The owner saves the separate key in a mode-0600 host file and verifies the
 certificate through the trusted channel. URLs/docs never carry credentials; reading
 the instructions does not authorize registration or device changes.
+
+## Session resume on reload
+
+The browser first fetches GET /owner/state and restores a live session before
+showing the sign-in form. This cookie-authenticated route requires exact Host
+plus exact Origin, or absent Origin with Sec-Fetch-Site:same-origin. No CORS,
+no-store, and the ordinary PAM account-generation check still apply. It returns a
+CSRF token derived with the process-random HMAC-SHA256 secret and the HttpOnly
+session cookie. A reload recovers the same binding without storing credentials
+or CSRF in localStorage. A different session has a different token; logout and
+account changes invalidate it. The server does not persist owner sessions.
+
+Home-device policy is now 12 hours idle and 24 hours absolute. Browser-close may
+clear its session cookie; daemon restart always ends sessions. Key create/revoke
+still require password re-entry, and the root permit lifetime matches 24 hours.
+This is not a password-free key-management session. The UI hides the login form
+while checking the cookie, then either restores Settings or gives the sign-in
+reason; a lost one-time key is never recovered on reload.

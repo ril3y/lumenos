@@ -85,7 +85,7 @@ static int permit_issue(int fd,uint64_t now,const uint64_t epoch[7],unsigned cha
             n+=(size_t)got;
         }
     }
-    p.until=now+28800;size_t n=0;
+    p.until=now+86400;size_t n=0;
     while(n<sizeof(p)){
         ssize_t w=pwrite(fd,(const char *)&p+n,sizeof(p)-n,(off_t)n);
         if(w<0&&errno==EINTR)continue;

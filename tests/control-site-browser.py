@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory()as folder:
                 errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 page.goto(origin);page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
                 page.wait_for_selector('#owner:not([hidden])')
+                page.reload();page.wait_for_selector('#owner:not([hidden])')
+                expect(page.locator('#login')).to_be_hidden()
                 page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
                 page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
@@ -60,6 +62,9 @@ with tempfile.TemporaryDirectory()as folder:
                 copied=page.evaluate('navigator.clipboard.readText()')
                 assert copied==page.locator('#agent-setup').input_value() and secret not in copied
                 page.get_by_role('button',name='I saved it — hide key').click();assert page.locator('#key').inner_text()==''
+                page.reload();page.wait_for_selector('#owner:not([hidden])')
+                expect(page.locator('#login')).to_be_hidden()
+                assert page.locator('#key').inner_text()==''
                 page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
                 expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
@@ -70,6 +75,6 @@ with tempfile.TemporaryDirectory()as folder:
                 assert not errors,errors
                 page.close()
             browser.close()
-        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout, public skill and secret-free setup copy at 2 viewports')
+        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout, public skill, secret-free setup copy and reload/resume at 2 viewports')
     finally:stop.set();worker.join(5)
     assert not failures,failures
