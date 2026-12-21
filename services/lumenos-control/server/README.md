@@ -82,3 +82,12 @@ to 1. The UI applies it to its reading tokens. Table columns support
 2. `LS_DISPLAY_UI=/ABS/UI_WORKTREE python3 -m unittest discover -s tests -p
  test_control_display_schema.py` replays all nine producer fixtures through the
 actual JavaScript validator and checks byte-equal schema artifacts.
+
+Placement defaults are ambient: notify→toast, video/media→stage, everything else
+(including gallery/audio)→card. show/notify accept the named enum only; arbitrary
+geometry refuses. Accepted responses report the normalized placement and state
+advertises the supported placements. The kiosk stacks and measures ambient cards
+inside the middle field and reports oldest evictions through its revision-bound
+Unix dismissal path (now audited). MCP exposes optional named placement too.
+For the Riley-present dev walkthrough use `host/demo-display.py` and
+`host/DEV-CALLS.md` in the parent directory. No actual device calls were made here.

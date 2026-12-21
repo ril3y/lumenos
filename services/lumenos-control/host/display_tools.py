@@ -2,6 +2,14 @@
 Registered local media is a separate native capability, not a side effect of show.
 """
 import re
+from typing import Literal
+
+Placement=Literal['toast','card','half','stage']
+def placed(message,placement):
+    if placement is None:return message
+    if placement not in ('toast','card','half','stage'):raise ValueError('invalid Mirror placement')
+    if 'placement'in message and message['placement']!=placement:raise ValueError('conflicting Mirror placement')
+    return {**message,'placement':placement}
 
 def identifier(value):
     if not isinstance(value,str)or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',value):raise ValueError('invalid Mirror identifier')
@@ -13,22 +21,24 @@ def register(server,client):
         """Read display capabilities/status, never camera or microphone data."""
         return client.request('GET','/v1/state')
     @server.tool()
-    def show(message:dict,idempotency_key:str)->dict:
-        """Display v1 typed data: schema/id/type/content; optional title/source/size/ttl_s/replace.
+    def show(message:dict,idempotency_key:str,placement:Placement|None=None)->dict:
+        """Display v1 typed data: schema/id/type/content; optional title/source/size/placement/ttl_s/replace.
 
         Types: text, list, image/gallery (admitted asset IDs), table, media/audio
         (registered IDs, no autoplay), notify. No HTML/JS/CSS or remote asset URL.
+        Placement: toast/card/half/stage. Card is the normal ambient default; notify
+        defaults toast, video stage. Request stage explicitly only for takeover.
         Lists have <=20 items; HTTPS links become QR codes. Only own IDs can replace.
         Accepted is not proof a person saw it. Reuse the same key for a retry.
         """
-        return client.request('POST','/v1/show',message,identifier(idempotency_key))
+        return client.request('POST','/v1/show',placed(message,placement),identifier(idempotency_key))
     @server.tool()
-    def notify(message:dict,idempotency_key:str)->dict:
+    def notify(message:dict,idempotency_key:str,placement:Placement|None=None)->dict:
         """Show a typed notify message, e.g. {schema:1,id:'notice',type:'notify',content:{text:'Ready'}}.
 
         Does not wake the display or start playback. Keep the same key on retry.
         """
-        return client.request('POST','/v1/notify',message,identifier(idempotency_key))
+        return client.request('POST','/v1/notify',placed(message,placement),identifier(idempotency_key))
     @server.tool()
     def clear(id:str)->dict:
         """Dismiss this key's message ID. Cannot remove another publisher's content."""

@@ -1,5 +1,36 @@
-..............Executing <Task pending name='Task-296' coro=<Transport.test_verified_tls_owner_site_and_agent_flow() running at /fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime_transport.py:53> wait_for=<_GatheringFuture pending cb=[Task.task_wakeup()] created at /usr/lib/python3.13/asyncio/tasks.py:765> cb=[_run_until_complete_cb() at /usr/lib/python3.13/asyncio/base_events.py:181] created at /usr/lib/python3.13/asyncio/runners.py:100> took 0.104 seconds
-Error on transport creation for incoming connection
+.............Error on transport creation for incoming connection
+handle_traceback: Handle created at (most recent call last):
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
+    handle._run()
+  File "/usr/lib/python3.13/asyncio/events.py", line 89, in _run
+    self._context.run(self._callback, *self._args)
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 962, in _read_ready
+    self._read_ready_cb()
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 994, in _read_ready__get_buffer
+    self._protocol.buffer_updated(nbytes)
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 442, in buffer_updated
+    self._do_handshake()
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 567, in _do_handshake
+    self._on_handshake_complete(exc)
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 592, in _on_handshake_complete
+    self._wakeup_waiter(exc)
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
+    self._waiter.set_exception(exc)
+protocol: <RequestHandler disconnected>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x733aacf5b5f0>
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
+    await waiter
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 581, in _on_handshake_complete
+    raise handshake_exc
+  File "/usr/lib/python3.13/asyncio/sslproto.py", line 563, in _do_handshake
+    self._sslobj.do_handshake()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.13/ssl.py", line 951, in do_handshake
+    self._sslobj.do_handshake()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^
+ssl.SSLError: [SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca (_ssl.c:1029)
+..Error on transport creation for incoming connection
 handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
     handle._run()
@@ -18,7 +49,7 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7499c068ab10>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x733aac5dad50>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
@@ -27,6 +58,6 @@ Traceback (most recent call last):
 ConnectionResetError
 .
 ----------------------------------------------------------------------
-Ran 15 tests in 0.559s
+Ran 16 tests in 2.722s
 
 OK

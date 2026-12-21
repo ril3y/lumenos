@@ -67,7 +67,8 @@ def display(raw):
     v=validate(common,raw)
     branch=next(b for b in SCHEMA['oneOf'] if b['properties']['type']['const']==v['type'])
     v['content']=validate(branch['properties']['content'],raw['content'])
-    if 'size'not in v:v['size']='read'if (v['type']=='text'and len(v['content']['body'])>600 or v['type']=='list'and len(v['content']['items'])>5)else 'glance'
+    if 'placement'not in v:v['placement']='toast'if v['type']=='notify'else 'stage'if v['type']=='media'else 'card'
+    if 'size'not in v:v['size']='read'if v['type']=='notify'else 'read'if (v['type']=='text'and len(v['content']['body'])>600 or v['type']=='list'and len(v['content']['items'])>5)else 'glance'
     if v['type']=='table':v['content']['columns']=[{'label':c,'priority':2}if isinstance(c,str)else c for c in v['content']['columns']]
     if v['type']=='table':need(all(len(row)==len(v['content']['columns'])for row in v['content']['rows']),400,'row_width')
     if v['type']=='text':need(len(v['content']['body'].split('\n'))<=128,400,'line_count')

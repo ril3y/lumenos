@@ -23,3 +23,12 @@ class DisplaySchema(unittest.TestCase):
         script='import {normalizeDisplay} from '+json.dumps((ui/'apps/display-schema.js').as_uri())+';let text="";for await(const chunk of process.stdin)text+=chunk;process.stdout.write(JSON.stringify(JSON.parse(text).map(normalizeDisplay)));'
         result=subprocess.check_output(['node','--input-type=module','-e',script],input=FIXTURE.read_bytes(),timeout=10)
         self.assertEqual(json.loads(result),[display(x)for x in json.loads(FIXTURE.read_text())])
+
+    def test_placement_defaults_and_only_named_geometry_are_allowed(self):
+        self.assertEqual(display({'schema':1,'id':'text','type':'text','content':{'body':'Sample'}})['placement'],'card')
+        self.assertEqual(display({'schema':1,'id':'notice','type':'notify','content':{'text':'Sample'}})['placement'],'toast')
+        self.assertEqual(display({'schema':1,'id':'video','type':'media','content':{'asset_id':'registered'}})['placement'],'stage')
+        for placement in ('toast','card','half','stage'):
+            self.assertEqual(display({'schema':1,'id':'text','type':'text','placement':placement,'content':{'body':'Sample'}})['placement'],placement)
+        for placement in ('fullscreen',True,{'x':0}):
+            with self.assertRaises(Refused):display({'schema':1,'id':'text','type':'text','placement':placement,'content':{'body':'Sample'}})

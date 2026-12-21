@@ -159,7 +159,9 @@ class Control:
              'message':r['message']}for r in self.messages.values()]}
     def dismiss(self,publisher,id,revision):
         k=(publisher,id);row=self.messages.get(k)
-        if row and row['revision']==revision:del self.messages[k];self.seq+=1
+        if row and row['revision']==revision:
+            with self.tokens.db:self.tokens.audit(self.utc(),'display.dismiss',publisher)
+            del self.messages[k];self.seq+=1
     def action(self,client,key,operation,payload):
         need(identifier(key),400,'idempotency_key_required');cache=(client,key);fingerprint=hashed(canonical([operation,payload]))
         old=self.idempotency.get(cache)
@@ -176,7 +178,7 @@ class Control:
             need(k in self.revisions or len(self.revisions)<4096,429,'revision_limit_restart_required')
             rev=self.revisions.get(k,0)+1;self.revisions[k]=rev
             self.messages[k]={'publisher':client,'revision':rev,'expires':self.clock()+value['ttl_s'],'message':value}
-            response={'schema':1,'id':value['id'],'revision':rev,'status':'accepted','ttl_s':value['ttl_s']}
+            response={'schema':1,'id':value['id'],'revision':rev,'status':'accepted','ttl_s':value['ttl_s'],'placement':value['placement']}
         elif operation=='clear':
             need(payload=={},400,'clear_fields');self.messages={k:r for k,r in self.messages.items()if k[0]!=client}
             response={'schema':1,'status':'cleared'}
@@ -272,7 +274,7 @@ def create_app(control,*,origin,networks):
     async def state(request):
         key=control.agent(request,'state:read')
         with control.tokens.db:control.tokens.audit(control.utc(),'state.read',key['id'])
-        return web.json_response({'schema':1,'capabilities':{'display':True,'assets':False,'media':False,'audio':False},'status':'connected'if control.face_seen is not None and control.clock()-control.face_seen<5 else 'kiosk_unavailable'})
+        return web.json_response({'schema':1,'capabilities':{'display':True,'placements':['toast','card','half','stage'],'assets':False,'media':False,'audio':False},'status':'connected'if control.face_seen is not None and control.clock()-control.face_seen<5 else 'kiosk_unavailable'})
     async def static(request):
         name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
         need(name is not None,404,'route_not_found')

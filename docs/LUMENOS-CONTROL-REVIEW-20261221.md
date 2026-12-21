@@ -109,3 +109,28 @@ conversion; its reserved reflection gap is unchanged here.
 Runtime/TLS/Unix tests now total 15, plus 2 cross-validator/schema tests; owner
 browser walkthrough also selects and persists Extra large. Evidence files have
 been refreshed. No device actions.
+
+## Ambient placement correction
+
+Default content no longer takes over. Placement enum toast/card/half/stage is
+shared by both validators and exposed as a named MCP argument. notify defaults
+to toast, media/video to stage, and other types to card. Normalized acknowledgments
+include placement. The UI now has a placement manager + keyed per-card renderer,
+measures content-sized windows, stacks them, and dismisses the oldest for space.
+An arriving snapshot is bound before overflow callbacks, preventing lost eviction
+reports. The settings scale is applied atomically with the snapshot. Single-page
+ambient cards omit the pager; Stage still requires an explicit request except
+video. Ambient clock/weather remain visible. Root dismissal events are audited.
+
+`host/demo-display.py --config PRIVATE_CONFIG --mode both --pause 3` makes real
+curl + actual stdio MCP show/notify/clear/state calls; sample headlines are clearly
+labeled. --include-stage explicitly opts into a takeover then clears it. Credentials
+stay in private files/stdin, not argv/env/temp files. The actual demo was replayed
+against a local synthetic TLS runtime; a wrong certificate refused before key use.
+Nothing ran against the Mirror. Instructions: host/DEV-CALLS.md.
+
+UI tests now 49 Node +6 release; card and Stage maximum-content matrices each
+96 states (4528 +3143 pages), plus four-factor stacking/toast/half/Stage/eviction
+walkthrough and full-kiosk show/dismiss. The old forced-Stage previews remain
+historical evidence, not the default product behavior. Idle conversion and native
+media/asset qualification remain the previously stated limits.
