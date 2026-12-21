@@ -1,0 +1,71 @@
+"""Real SDK stdio + local synthetic HTTPS fixture; never Hermes/LLM/Mirror.
+
+Run with the separate host test environment containing pinned mcp==2.3.0.
+Certificates and test tokens are temporary; no trust store is modified.
+"""
+import asyncio
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+SERVER=ROOT/'services/lumenos-control/host/server.py'
+
+
+@unittest.skipUnless(importlib.util.find_spec('mcp') and shutil.which('openssl'),'isolated mcp SDK and openssl required')
+class Stdio(unittest.TestCase):
+    def test_sdk_stdio_discovers_four_tools_and_uses_verified_https(self):
+        from mcp import Client
+        from mcp.client.stdio import StdioServerParameters
+        calls=[]
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                calls.append((self.command,self.path,self.headers.get('Authorization')))
+                body=b'{"schema":1,"display":{"awake":true,"page":"home"}}'
+                self.send_response(200);self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);cert=d/'cert.pem';key=d/'key.pem';token=d/'token';cfg=d/'config'
+            subprocess.run(['openssl','req','-x509','-newkey','ed25519','-nodes',
+                            '-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost',
+                            '-addext','subjectAltName=IP:127.0.0.1'],check=True,capture_output=True,timeout=10)
+            cert.chmod(0o644);token.write_text('a'*43+'\n');token.chmod(0o600)
+            http=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+            context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+            http.socket=context.wrap_socket(http.socket,server_side=True)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                cfg.write_text(json.dumps(dict(schema=1,base_url=f'https://127.0.0.1:{http.server_port}',
+                                               ca_file=str(cert),token_file=str(token),allow_loopback=True)))
+                cfg.chmod(0o600)
+                async def check():
+                    params=StdioServerParameters(command=sys.executable,args=['-I',str(SERVER),'--config',str(cfg)],
+                                                 env={'PATH':os.environ.get('PATH','/usr/bin:/bin')})
+                    async with Client(params,read_timeout_seconds=10) as client:
+                        tools=await client.list_tools()
+                        self.assertEqual({t.name for t in tools.tools},{'show_card','notify','clear','get_state'})
+                        result=await client.call_tool('get_state')
+                        self.assertFalse(result.is_error)
+                        self.assertEqual(result.structured_content['display']['page'],'home')
+                asyncio.run(asyncio.wait_for(check(),20))
+                self.assertEqual(calls,[('GET','/v1/state','Bearer '+'a'*43)])
+            finally:http.shutdown();http.server_close();thread.join(2)
+
+    def test_invalid_private_config_fails_without_protocol_or_secret_output(self):
+        p=subprocess.run([sys.executable,'-I',str(SERVER),'--config','/no/such/private-config'],
+                         capture_output=True,text=True,timeout=10)
+        self.assertNotEqual(p.returncode,0);self.assertEqual(p.stdout,'')
+        self.assertNotIn('Traceback',p.stderr)
+
+
+if __name__=='__main__':unittest.main()
