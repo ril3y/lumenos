@@ -23,6 +23,10 @@ import uuid
 STATE = Path("/run/lumenos-compositor")
 CONFIG = "/etc/xdg/weston/weston.ini"
 SOCKET = "wayland-lumenos"
+# DEBUG images only ship this marker. With it, Weston runs with --debug, which also
+# lets any local Wayland client take screenshots (weston-screenshooter); release
+# images never have it, so their screen cannot be captured.
+DEBUG_SCREENSHOTS = "/etc/lumenos/debug-screenshots"
 STARTUP_SECONDS = 25
 LOG_LIMIT = 256 * 1024
 
@@ -287,6 +291,8 @@ def supervise(directory=STATE):
             raise RuntimeError("compositor socket or lock already exists; refusing another/stale session")
         command = ["/usr/bin/weston", "--backend=drm", "--renderer=gl", "--shell=kiosk-shell.so",
                    "--config=" + CONFIG, "--drm-device=" + kms.name, "--socket=" + SOCKET]
+        if os.path.isfile(DEBUG_SCREENSHOTS) and not os.path.islink(DEBUG_SCREENSHOTS):
+            command.append("--debug")
         selected=read_graphics_profile()
         record['graphics_profile']=selected['id']
         environment=clean_environment(runtime)
