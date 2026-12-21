@@ -111,6 +111,23 @@ Build order:
 
 We do not build news or email fetchers. Agents bring those as their own tools or MCP servers.
 
+## One core, many transports (Riley, 2026-12-21)
+The Mirror API is meant to grow beyond LAN HTTPS: phone/desktop apps, other agents, and possibly
+Bluetooth. So the **contract core** (schema validation, size limits, grants/scopes, placement, TTL,
+rate limits, audit) is a single transport-neutral module. Each transport is a thin adapter that
+only authenticates its peer and maps it to a grant set:
+
+| Transport | Identity → grants | Status |
+|---|---|---|
+| HTTPS (LAN, pinned cert) | owner-created bearer key | first |
+| MCP | wraps HTTPS on the agent host (zeus) | built (host wrapper) |
+| Voice | `/run/lumenos-control/voice.sock`, the voice service's identity | planned |
+| Bluetooth LE (GATT) | a bonded device the owner approved on the settings page | later; radio verified, pairing untested |
+
+Rules: no transport gets a shortcut around the core; content renders identically regardless of
+transport; adding a transport adds no new content types. "Apps sending content" (this API) is
+distinct from "apps installed on the Mirror" (signed UI apps, managed by the settings site).
+
 ## Settings website on the Mirror (Riley, 2026-12-21)
 
 The problem: after a lemonshatter install the owner has weather and tides, but no way to see or change
