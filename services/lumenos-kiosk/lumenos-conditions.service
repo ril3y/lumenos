@@ -1,7 +1,13 @@
 [Unit]
 Description=LumenOS configured weather and tide data
-After=systemd-tmpfiles-setup.service network.target
-# Network ordering only. Never gate NetworkManager, SSH or firstboot.
+Wants=network-online.target
+After=systemd-tmpfiles-setup.service network-online.target time-sync.target
+# Ordering only: this unit waits for the network, nothing waits for it. Never gate
+# NetworkManager, SSH or firstboot. A Mirror has no battery clock, so it boots in
+# 1970 and Wi-Fi comes up seconds after this unit could start; fetching before
+# both are ready failed with no DNS and stamped data with a 1970 time, and the
+# next attempt was a full refresh period later (blank weather and tides for ten
+# minutes after every boot).
 
 [Service]
 Type=exec
@@ -9,6 +15,10 @@ User=mirror
 Group=mirror
 EnvironmentFile=-/etc/lumenos/kiosk.conf
 Environment=CONDITIONS_OUT=/run/lumenos/ui/conditions.json
+# Wait up to two minutes for the first NTP sync, then start anyway (offline Mirrors
+# still get a conditions file saying the data is unavailable).
+ExecStartPre=-/bin/sh -c 'i=0; while [ ! -e /run/systemd/timesync/synchronized ] && [ $$i -lt 120 ]; do sleep 1; i=$$((i+1)); done'
+TimeoutStartSec=180
 ExecStart=/usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-conditions.py
 Restart=no
 TimeoutStopSec=5
