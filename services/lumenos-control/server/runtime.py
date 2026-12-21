@@ -179,13 +179,23 @@ def create_app(control,*,origin,networks):
         return web.json_response(control.delete(grant,request.match_info['id']))
     async def state(request):
         grant=control.agent(request)
-        return web.json_response(control.state(grant))
+        value=control.state(grant);value['docs']={'skill':origin+'/agent/skill.md'}
+        return web.json_response(value)
     async def health(request):
         return web.json_response({'schema':1,'clock':'ready'if control.clock_ready()else 'waiting_for_time_sync'})
+    async def agent_docs(request):
+        if request.path=='/agent/skill.md':
+            source=Path(__file__).with_name('site')/'skill.md'
+            here=Path(__file__).resolve().parent
+            if not source.is_file() and here.name=='server' and here.parent.name=='lumenos-control' and here.parent.parent.name=='services':
+                source=here.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'
+            return web.Response(body=source.read_bytes(),content_type='text/markdown',charset='utf-8')
+        return web.Response(body=Path(__file__).with_name('site').joinpath('agent.html').read_bytes(),content_type='text/html',charset='utf-8')
     async def static(request):
         name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
         need(name is not None,404,'route_not_found')
         return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript'}[name])
+    app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
     app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static)
     app.router.add_post('/owner/login',login);app.router.add_post('/owner/logout',logout);app.router.add_get('/owner/state',owner_state)

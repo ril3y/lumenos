@@ -44,7 +44,21 @@ with tempfile.TemporaryDirectory()as folder:
                 page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
                 page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
-                assert len(page.locator('#key').inner_text())==43
+                secret=page.locator('#key').inner_text();assert len(secret)==43
+                import json
+                setup=json.loads(page.locator('#agent-setup').input_value())
+                assert setup['base_url']==origin and setup['skill_url']==origin+'/agent/skill.md'
+                assert setup['certificate_sha256']=='synthetic-test-fingerprint'
+                assert setup['mcp_client_config']['token_file'].startswith('/')
+                assert secret not in page.locator('#agent-setup').input_value()
+                public=page.request.get(origin+'/agent/skill.md');assert public.status==200
+                assert secret not in public.text()
+                assert page.get_by_role('button',name='Copy agent setup',exact=True).is_visible()
+                page.context.grant_permissions(['clipboard-read','clipboard-write'],origin=origin)
+                page.get_by_role('button',name='Copy agent setup',exact=True).click()
+                expect(page.locator('#status')).to_contain_text('Agent setup copied')
+                copied=page.evaluate('navigator.clipboard.readText()')
+                assert copied==page.locator('#agent-setup').input_value() and secret not in copied
                 page.get_by_role('button',name='I saved it — hide key').click();assert page.locator('#key').inner_text()==''
                 page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
                 expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
@@ -56,6 +70,6 @@ with tempfile.TemporaryDirectory()as folder:
                 assert not errors,errors
                 page.close()
             browser.close()
-        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout at 2 viewports')
+        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout, public skill and secret-free setup copy at 2 viewports')
     finally:stop.set();worker.join(5)
     assert not failures,failures

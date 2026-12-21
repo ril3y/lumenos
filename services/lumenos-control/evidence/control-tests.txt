@@ -1,10 +1,10 @@
-...........s............ss......................./usr/lib/python3.13/email/message.py:983: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x706edc4b25c0>
-  def __init__(self, policy=None):
+...........s............ss......................./usr/lib/python3.13/email/feedparser.py:158: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7e9ed77a65c0>
+  _factory(policy=self.policy)
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
-/usr/lib/python3.13/email/message.py:983: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x706edc4b2890>
-  def __init__(self, policy=None):
+/usr/lib/python3.13/email/feedparser.py:158: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7e9ed77a6890>
+  _factory(policy=self.policy)
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
-...............Error on transport creation for incoming connection
+................Error on transport creation for incoming connection
 handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
     handle._run()
@@ -23,7 +23,7 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x706edc0b2570>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7e9ed73b7350>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
@@ -55,7 +55,7 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x706edb7351f0>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7e9ed6a3e510>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
@@ -64,6 +64,6 @@ Traceback (most recent call last):
 ConnectionResetError
 .........
 ----------------------------------------------------------------------
-Ran 75 tests in 4.171s
+Ran 76 tests in 4.231s
 
 OK (skipped=3)

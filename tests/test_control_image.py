@@ -21,6 +21,7 @@ class Image(unittest.TestCase):
             receipt=P.install(root,Path(os.environ['LS_CONTROL_DIST']))
             P.validate(root,receipt,owner=os.getuid())
             self.assertIn('usr/local/lib/lumenos-control/contract.py',receipt['files'])
+            self.assertEqual((root/'usr/local/lib/lumenos-control/site/skill.md').read_bytes(),(ROOT/'agents/skills/lumenos-mirror/SKILL.md').read_bytes())
             entry=root/'usr/local/lib/lumenos-control'
             replay=subprocess.run([sys.executable,'-I','-c', 'import sys;sys.path.insert(0,sys.argv[1]);import runtime;assert runtime.Control.__mro__[1].__name__ == "DisplayCore"',str(entry)],capture_output=True,text=True)
             self.assertEqual(replay.returncode,0,replay.stderr)

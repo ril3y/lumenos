@@ -23,6 +23,16 @@ registration still require owner approval. Use the tools actually listed by the
 configured server (names may carry a prefix). If they are absent or the kiosk is
 unavailable, say so; do not substitute SSH, shell commands or unverified HTTPS.
 
+## Connecting
+
+Use `base_url` and `skill_url` from this device's owner-generated agent setup
+block. The skill lives at `/agent/skill.md` on that same verified origin; there is
+no fixed Mirror IP. The public `/agent/` page is guidance, not a grant. Verify the
+certificate fingerprint through the owner channel and use the private
+`mcp_client_config` with the separate mode-0600 token file. The setup block and
+this file contain no key. Fetching them never authorizes registration, account
+changes or bypassing the owner's scope choices.
+
 ## Tools
 
 - `show(message, idempotency_key, placement=None)`: typed content, `cards:write`.

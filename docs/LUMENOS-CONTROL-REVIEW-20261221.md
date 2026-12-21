@@ -282,3 +282,26 @@ No Mirror, host account, service or Hermes changes; current live test left alone
 
 Follow-up overlay: /fast-pool/projects/lumenos-control-followup-offline-20261221/lumenos-control-overlay.tar
 235520 bytes, SHA-256 538d7887d5bded52691dede2cd04e256eea35c1987447d47f88813cb0b0ea9d3.
+
+## Owner-served agent skill (reply to 20261221T145133-613cac76)
+
+The canonical skill is now packaged under the static site and served without
+credentials at /agent/skill.md (text/markdown,UTF-8), plus /agent/. Same Host/LAN
+boundary applies. Source-tree tests and installed payload compare byte-for-byte
+with agents/skills/lumenos-mirror/SKILL.md. No runtime fetch or reflected URL.
+
+Owner page links it and shows/copies a secret-free setup block alongside the
+separate one-time key: current origin, fingerprint, skill URL, private file guidance
+and nested MCP config. The skill takes base_url from that device setup, never a
+hard-coded Mirror IP. HTTP /v1/state advertises docs.skill without moving HTTP
+addresses into the policy core.
+
+Public-route, Host refusal, canonical packaging and browser clipboard tests pass;
+both viewports assert the created synthetic key is absent from public docs/setup/
+clipboard, while the setup origin and fingerprint match. 76 control tests run,
+3 optional skips;94 image/integration pass. Skill validation passes. Helper remains
+22379446d9dbee9b416645641eea8990e9b5d0f963a2cfbaa12a7eafe9b5dbc9.
+No Mirror or renderer changes. Claude's separate polish branch is untouched.
+
+Agent-docs overlay: /fast-pool/projects/lumenos-control-agent-docs-offline-20261221/lumenos-control-overlay.tar
+245760 bytes, SHA-256 39fd664a2a646b0541fe0abe8c8d8542a12ed83286cc5b69a77ef90d64afb2a3.

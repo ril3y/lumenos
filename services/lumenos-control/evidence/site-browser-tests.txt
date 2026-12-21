@@ -1,1 +1,1 @@
-Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout at 2 viewports
+Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout, public skill and secret-free setup copy at 2 viewports

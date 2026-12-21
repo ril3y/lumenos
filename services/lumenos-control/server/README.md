@@ -233,3 +233,19 @@ and adds socket/timer links. The shipped image overlay carries only the installe
 receipt. An always-running source test validates link targets without an ARM64
 dist; exact installed-role replay additionally requires LS_CONTROL_DIST and is
 mandatory for the review/package command, not an implied default-test result.
+
+## Public agent instructions and owner setup
+
+GET /agent/skill.md serves the exact shipped canonical Mirror skill as
+text/markdown; charset=utf-8. GET /agent/ is a short guide. Both are unauthenticated
+but retain the same Host, LAN peer and request limits; neither contains secrets.
+The skill is packaged in the validated static component, not fetched from a remote
+repository at runtime. /v1/state adds the origin-bound docs.skill URL at the HTTPS
+adapter, leaving the core independent of HTTP addresses.
+
+The owner page links these instructions and, beside each one-time key/QR, offers a
+copyable agent setup block: device-origin base_url, certificate SHA-256, skill_url,
+private token-file guidance and nested mcp_client_config. The block never contains
+the key. The owner saves the separate key in a mode-0600 host file and verifies the
+certificate through the trusted channel. URLs/docs never carry credentials; reading
+the instructions does not authorize registration or device changes.
