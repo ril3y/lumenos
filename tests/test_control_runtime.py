@@ -1,0 +1,108 @@
+"""Runnable control service: synthetic passwords/keys and loopback only."""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from aiohttp.test_utils import TestClient, TestServer
+
+ROOT=Path(__file__).resolve().parents[1]
+BASE=ROOT/'services/lumenos-control/server'
+sys.path.insert(0,str(BASE))
+import runtime as R
+
+ORIGIN='https://mirror.test:8443'
+class Auth:
+    epoch='synthetic-account-1'
+    calls=0
+    async def check(self,password=None):
+        self.calls+=1
+        return self.epoch if password is None or password=='synthetic-password' else None
+
+class Runtime(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.auth=Auth()
+        self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,auth=self.auth)
+        self.client=TestClient(TestServer(R.create_app(self.service,origin=ORIGIN,networks=['127.0.0.0/8'])))
+        await self.client.start_server()
+        self.host={'Host':'mirror.test:8443','Origin':ORIGIN}
+    async def asyncTearDown(self):
+        await self.client.close();self.service.close();self.tmp.cleanup()
+    async def request(self,method,path,data=None,headers=None):
+        resp=await self.client.request(method,path,json=data,headers=headers or {'Host':'mirror.test:8443'})
+        return resp,await resp.json()
+    async def login(self):
+        resp,body=await self.request('POST','/owner/login',{'password':'synthetic-password'},self.host)
+        self.assertEqual(resp.status,200)
+        return {**self.host,'Cookie':resp.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':body['csrf']}
+    async def key(self,scopes=None,name='sample-agent'):
+        owner=await self.login()
+        resp,body=await self.request('POST','/owner/keys',{'name':name,'scopes':scopes or ['cards:write','state:read'],
+             'expires_at':None,'password':'synthetic-password'},owner)
+        self.assertEqual(resp.status,201,body)
+        return body,{'Host':'mirror.test:8443','Authorization':'Bearer '+body['key'],'Idempotency-Key':'sample-request'}
+    def message(self,**kw):
+        return {'schema':1,'id':'headlines','type':'list','title':'Sample headlines',
+                'content':{'items':[{'title':'Sample title','link':'https://example.org/story'}]},**kw}
+    async def test_no_default_key_owner_csrf_origin_and_host_are_separate(self):
+        resp,_=await self.request('GET','/v1/state');self.assertEqual(resp.status,401)
+        resp,_=await self.request('POST','/owner/login',{'password':'synthetic-password'});self.assertEqual(resp.status,403)
+        resp,_=await self.request('POST','/owner/login',{'password':'synthetic-password'},dict(self.host,Host='evil.test'));self.assertEqual(resp.status,403)
+        owner=await self.login();owner.pop('X-CSRF-Token')
+        resp,_=await self.request('POST','/owner/keys',{},owner);self.assertEqual(resp.status,403)
+    async def test_typed_show_idempotency_namespaces_and_expiry(self):
+        _,headers=await self.key();value=self.message(ttl_s=5)
+        resp,first=await self.request('POST','/v1/show',value,headers);self.assertEqual(resp.status,201,first)
+        self.now+=2
+        resp,again=await self.request('POST','/v1/show',value,headers);self.assertEqual(first,again)
+        self.assertLessEqual(self.service.frame()['entries'][0]['remaining_ms'],3000)
+        resp,_=await self.request('POST','/v1/show',self.message(title='Changed'),headers);self.assertEqual(resp.status,409)
+        self.now+=4;self.assertEqual(self.service.frame()['entries'],[])
+    async def test_revoke_persists_and_removes_published_messages(self):
+        key,headers=await self.key();await self.request('POST','/v1/show',self.message(),headers)
+        owner=await self.login();resp,_=await self.request('DELETE','/owner/keys/'+key['id'],{'password':'synthetic-password'},owner)
+        self.assertEqual(resp.status,200);self.assertEqual(self.service.frame()['entries'],[])
+        resp,_=await self.request('GET','/v1/state',headers=headers);self.assertEqual(resp.status,401)
+        self.service.close();self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,auth=self.auth)
+        self.assertIsNone(self.service.tokens.lookup(key['key'],2000000000.))
+        self.assertNotIn(key['key'],(Path(self.tmp.name)/'control.sqlite').read_bytes().decode('latin1'))
+    async def test_scope_and_other_key_cannot_clear_card(self):
+        _,one=await self.key();_,two=await self.key(name='other-agent')
+        await self.request('POST','/v1/show',self.message(),one)
+        resp,_=await self.request('DELETE','/v1/show/headlines',headers=two);self.assertEqual(resp.status,200)
+        self.assertEqual(len(self.service.frame()['entries']),1)
+        _,read=await self.key(['state:read'],'reader')
+        resp,_=await self.request('POST','/v1/show',self.message(),read);self.assertEqual(resp.status,403)
+    async def test_invalid_content_never_publishes_and_cannot_fetch_urls(self):
+        _,headers=await self.key()
+        for value in [self.message(html='<script>x</script>'),self.message(type='image',content={'url':'http://127.0.0.1/'}),
+                      self.message(type='table',content={'columns':['a','b'],'rows':[['a']]}),self.message(schema=True)]:
+            resp,_=await self.request('POST','/v1/show',value,headers);self.assertEqual(resp.status,400)
+        self.assertEqual(self.service.frame()['entries'],[])
+    async def test_owner_dismissal_cannot_be_replayed_and_feed_is_not_lan_accessible(self):
+        _,headers=await self.key();await self.request('POST','/v1/show',self.message(),headers)
+        frame=self.service.frame();row=frame['entries'][0]
+        self.service.dismiss(row['publisher'],row['message']['id'],row['revision'])
+        await self.request('POST','/v1/show',self.message(),headers)
+        self.assertEqual(self.service.frame()['entries'],[])
+        resp,_=await self.request('GET','/internal/display',headers=headers);self.assertEqual(resp.status,404)
+    async def test_account_change_expires_session_and_sensitive_key_creation_needs_password(self):
+        owner=await self.login();self.auth.epoch='changed'
+        resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
+        owner=await self.login()
+        resp,_=await self.request('POST','/owner/keys',{'name':'x','scopes':['cards:write'],'expires_at':None,'password':'wrong'},owner)
+        self.assertEqual(resp.status,401)
+    async def test_notify_clear_state_and_settings_revision(self):
+        _,headers=await self.key()
+        msg={'schema':1,'id':'notice','type':'notify','content':{'text':'Sample notice'}}
+        resp,_=await self.request('POST','/v1/notify',msg,headers);self.assertEqual(resp.status,201)
+        resp,state=await self.request('GET','/v1/state',headers=headers)
+        self.assertEqual(resp.status,200);self.assertFalse(state['capabilities']['audio'])
+        self.assertNotIn('camera',state);self.assertNotIn('messages',state)
+        resp,_=await self.request('POST','/v1/clear',{},dict(headers,**{'Idempotency-Key':'clear-request'}));self.assertEqual(resp.status,200)
+        owner=await self.login()
+        resp,_=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'C','idleSleepSec':120}},owner)
+        self.assertEqual(resp.status,200)
+        resp,_=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'F','idleSleepSec':60}},owner)
+        self.assertEqual(resp.status,409)
