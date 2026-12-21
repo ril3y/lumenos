@@ -3,7 +3,7 @@ name: lumenos-mirror
 description: Display answers, lists, tables and notifications on a LumenOS Mirror through its configured MCP tools. Use for requests to show something on the Mirror or replies to a Mirror-originated voice request.
 license: MIT
 metadata:
-  version: 0.2.0
+  version: 0.3.0
   author: LumenOS
   platforms: [linux]
   hermes:
@@ -55,14 +55,20 @@ and a type-specific `content` object. Optional fields:
 
 - `title` ≤120 UTF-8 bytes, `source` ≤80 bytes; make the title the answer.
 - `ttl_s`: 5–3600, default 120. Prefer 30 for short answers, 60–120 for lists.
-- `priority`: normal (default) or attention. Attention is ordering, not an alarm.
+- `priority`: normal (default) or attention. Attention orders toasts only, not an alarm or foreground priority.
 - `replace:true`: replace your existing message with the same id. Default false
   refuses an existing id. Use a fresh idempotency key for a changed message.
 - `size`: glance or read. Owner text scaling applies; text is paged, not shrunk.
 - `placement`: toast, card, half or stage. Default is card except notify -> toast
   and media/video -> stage. Keep ordinary answers in cards; use stage only when
   requested. The separate tool argument may set placement, but must not conflict
-  with message.placement. Several cards may coexist; overflow can evict the oldest.
+  with message.placement. Only one foreground is visible. A newer accepted card/stage retires the previous
+  foreground, including another agent's; clear/expiry never resurrects it. A retry
+  with the original idempotency key cannot reclaim it. Use toast for a
+  noninterrupting notice (separate lane, at most three). half is a deprecated
+  alias normalized to card. Stage uses Main+Footer with a compact Header; clock
+  and weather remain. get_state advertises layout:regions-v2 only while the
+  matching renderer heartbeat is fresh.
 
 Content choices currently useful on the face:
 

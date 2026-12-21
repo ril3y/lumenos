@@ -246,7 +246,7 @@ def create_kiosk_app(control,*,uid):
         except Refused as exc:return web.json_response({'error':exc.code},status=exc.status)
     app=web.Application(middlewares=[peer],client_max_size=4096)
     async def feed(request):
-        control.touch_surface(control.kiosk_principal)
+        control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
         return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision},headers={'Cache-Control':'no-store'})
     async def dismiss(request):

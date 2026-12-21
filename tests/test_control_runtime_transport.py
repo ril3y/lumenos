@@ -36,8 +36,11 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         key=self.control.tokens.create('sample',['cards:write'],None,self.control.utc())
         self.control.action(key['id'],'sample-request','show',{'schema':1,'id':'sample','type':'text','content':{'body':'Sample'}})
         async with ClientSession(connector=UnixConnector(path=str(socket)))as c:
-            async with c.get('http://localhost/display')as r:
+            async with c.get('http://localhost/display?layout=regions-v2')as r:
                 frame=(await r.json())['display'];self.assertEqual(len(frame['entries']),1)
+            self.assertEqual(self.control.face_layout,'regions-v2')
+            async with c.get('http://localhost/display')as r:self.assertEqual(r.status,200)
+            self.assertIsNone(self.control.face_layout)
             row=frame['entries'][0]
             async with c.post('http://localhost/dismiss',json={'publisher':row['publisher'],'id':'sample','revision':row['revision']})as r:self.assertEqual(r.status,200)
         self.assertEqual(self.control.frame(self.control.kiosk_principal)['entries'],[])
@@ -90,8 +93,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             result=await asyncio.to_thread(subprocess.run,[os.environ['LS_MCP_PYTHON'],'-I',str(ROOT/'services/lumenos-control/host/demo-display.py'),'--config',str(config),'--mode','both','--pause','0'],capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr);self.assertIn('curl POST /v1/show',result.stdout);self.assertIn('MCP show',result.stdout);self.assertIn('"placement": "card"',result.stdout);self.assertIn('"placement": "toast"',result.stdout)
             self.assertNotIn(grant['key'],result.stdout+result.stderr)
-            rows=self.control.frame(self.control.kiosk_principal)['entries'];self.assertEqual(len(rows),4)
-            self.assertEqual({r['message']['placement']for r in rows},{'card','toast'})
+            rows=self.control.frame(self.control.kiosk_principal)['entries'];self.assertEqual(len(rows),2)
+            self.assertEqual({r['message']['placement']for r in rows},{'toast'})
             before=self.control.tokens.db.execute('SELECT last_used FROM keys WHERE id=?',(grant['id'],)).fetchone()
             wrong=self.root/'wrong-demo.pem'
             subprocess.run(['openssl','req','-x509','-newkey','ed25519','-nodes','-keyout',str(self.root/'wrong-demo.key'),'-out',str(wrong),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],check=True,capture_output=True)

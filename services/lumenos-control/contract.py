@@ -368,7 +368,7 @@ class DisplayCore:
         old=self.tokens.db.execute('SELECT utc FROM metadata WHERE id=1').fetchone()
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
         self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={};self.peer_buckets={}
-        self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
+        self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.face_layout=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
     def clock_ready(self):
         now=self._utc()
         return math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high
@@ -444,6 +444,12 @@ class DisplayCore:
             need(old or len(self.messages)<16 and sum(r['publisher']==client for r in self.messages.values())<8,409,'display_limit')
             need(k in self.revisions or len(self.revisions)<4096,429,'revision_limit_restart_required')
             rev=self.revisions.get(k,0)+1;self.revisions[k]=rev
+            self.messages.pop(k,None)
+            if value['placement']!='toast':
+                self.messages={key:row for key,row in self.messages.items()if row['message']['placement']=='toast'}
+            else:
+                toasts=[key for key,row in self.messages.items()if row['message']['placement']=='toast']
+                while len(toasts)>=3:self.messages.pop(toasts.pop(0))
             self.messages[k]={'publisher':client,'revision':rev,'expires':self.clock()+value['ttl_s'],'message':value}
             response={'schema':1,'id':value['id'],'revision':rev,'status':'accepted','ttl_s':value['ttl_s'],'placement':value['placement']}
         elif operation=='clear':
@@ -452,7 +458,11 @@ class DisplayCore:
         else:raise Refused(404,'route_not_found')
         self.seq+=1
         try:
-            with self.tokens.db:self.tokens.audit(self.utc(),'display.'+operation,client)
+            now=self.utc()
+            with self.tokens.db:
+                for retired in before_messages.keys()-self.messages.keys():
+                    if operation in ('show','notify'):self.tokens.audit(now,'display.retire',retired[0]+'/'+retired[1])
+                self.tokens.audit(now,'display.'+operation,client)
         except Exception:
             self.messages=before_messages;self.revisions=before_revisions;self.seq=before_seq;raise
         self.idempotency[cache]={'fingerprint':fingerprint,'response':response,'expires':self.clock()+3600}
@@ -484,13 +494,13 @@ class DisplayCore:
         self.messages.pop((grant,id),None);self.seq+=1
         return {'status':'cleared'}
     @policy_entry
-    def touch_surface(self,principal):
-        need(principal is self.kiosk_principal,403,'local_surface_required');self.face_seen=self.clock()
+    def touch_surface(self,principal,layout=None):
+        need(principal is self.kiosk_principal,403,'local_surface_required');self.face_seen=self.clock();self.face_layout=layout if layout=='regions-v2'else None
     @policy_entry
     def state(self,grant):
         self.require_grant(grant,'state:read')
         with self.tokens.db:self.tokens.audit(self.utc(),'state.read',grant)
-        return {'schema':1,'capabilities':{'display':True,'text_formats':['plain','markdown'],'placements':['toast','card','half','stage'],'assets':False,'media':False,'audio':False},'status':'connected'if self.face_seen is not None and self.clock()-self.face_seen<5 else 'kiosk_unavailable'}
+        return {'schema':1,'capabilities':{'display':True,'text_formats':['plain','markdown'],'placements':['toast','card','stage'],'placement_aliases':{'half':'card'},**({'layout':'regions-v2'}if self.face_layout=='regions-v2'and self.face_seen is not None and self.clock()-self.face_seen<5 else {}),'assets':False,'media':False,'audio':False},'status':'connected'if self.face_seen is not None and self.clock()-self.face_seen<5 else 'kiosk_unavailable'}
     @policy_entry
     def read_settings(self,principal):
         need(principal is self.owner_principal or principal is self.kiosk_principal,403,'local_owner_required')

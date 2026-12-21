@@ -120,9 +120,16 @@ actual JavaScript validator and checks byte-equal schema artifacts.
 Placement defaults are ambient: notify→toast, video/media→stage, everything else
 (including gallery/audio)→card. show/notify accept the named enum only; arbitrary
 geometry refuses. Accepted responses report the normalized placement and state
-advertises the supported placements. The kiosk stacks and measures ambient cards
-inside the middle field and reports oldest evictions through its revision-bound
-Unix dismissal path (now audited). MCP exposes optional named placement too.
+advertises toast/card/stage with half as a deprecated card alias. Regions-v2 keeps
+one foreground: newest acceptance retires the previous one atomically with audit,
+including another publisher's foreground. Clear, expiry or an idempotent retry
+cannot resurrect it. This is owner display policy, not cross-publisher DELETE.
+At most three toasts have an independent reserved lane; attention orders only
+toasts. Stage uses Main+Footer with a compact clock/weather Header. The kiosk
+reports X-LumenOS-Layout: regions-v2 through the trusted local web bridge; state
+advertises that layout only for a fresh matching heartbeat. Old renderer heartbeats
+clear the advertisement. The existing trusted-local HTTP limitation still applies.
+MCP exposes optional named placement too.
 For the Riley-present dev walkthrough use `host/demo-display.py` and
 `host/DEV-CALLS.md` in the parent directory. No actual device calls were made here.
 

@@ -1,7 +1,7 @@
-# Display regions v2 — proposal for the layout brief
+# Display regions v2 — implementation contract
 
-Direction from Riley, 2026-12-21. This proposes the next renderer/core contract;
-it does not describe the currently installed stack layout or change code yet.
+Direction from Riley, 2026-12-21. Implemented in the next coordinated core/renderer build; the installed version
+remains unchanged until owner-approved deployment.
 
 ## One foreground, separate toasts
 
@@ -14,7 +14,7 @@ new foreground message retires the previous foreground. Clearing/expiring the ne
 one never brings back an old answer or private summary. Paging within one message
 is separate and can follow the reviewed renderer cadence. Toasts have their own
 lane, at most three, oldest retired on overflow; they do not replace foreground.
-The brief must reserve a non-overlapping toast lane: it may reduce Main space
+The renderer reserves a non-overlapping toast lane: it may reduce Main space
 while active, but never mask clock/weather or system indicators. TTL remains
 authoritative across paging, scale, font readiness and geometry.
 
@@ -42,7 +42,7 @@ its foreground; an unrestricted fullscreen hardware plane is not this contract.
 
 ## Server and renderer implementation seam
 
-The core should retire the old foreground atomically with acceptance/audit and
+The core retires the old foreground atomically with acceptance/audit and
 publish a single authoritative foreground, rather than relying on delayed kiosk
 cleanup. Foreground replacement is owner-defined display policy, not an agent
 DELETE permission over another publisher. Caller clear remains own-namespace only.
@@ -68,5 +68,5 @@ visible. If the image cannot attest a matching renderer, do not advertise it.
 - All scales and maximum content: valid bounds, no overlap, visible bounded pager,
   real keyboard dismissal, monotonic TTL, font-ready measurement.
 
-This is the proposed API/doc change for Claude's updated brief; no renderer mutation
-or device action has been performed for it.
+This contract is implemented offline with core, schema, renderer and browser
+regressions. No device action has been performed by code-lulu.

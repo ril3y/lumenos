@@ -38,5 +38,5 @@ class Skill(unittest.TestCase):
                     self.assertIsInstance(result,dict)
                 frame=core.frame(core.kiosk_principal)
                 self.assertNotIn('headlines',{e['message']['id']for e in frame['entries']})
-                self.assertEqual({e['message']['placement']for e in frame['entries']},{'card','half','toast'})
+                self.assertEqual({e['message']['placement']for e in frame['entries']},{'card','toast'})
             finally:core.close()

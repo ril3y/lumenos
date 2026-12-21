@@ -28,7 +28,9 @@ def register(server,client):
 
         Types: text, list, image/gallery (admitted asset IDs), table, media/audio
         (registered IDs, no autoplay), notify. No HTML/JS/CSS or remote asset URL.
-        Placement: toast/card/half/stage. Card is the normal ambient default; notify
+        Placement: toast/card/stage; half is a deprecated alias for card. New foreground
+        replaces and retires previous foreground; clearing never resurrects it. Toasts
+        are independent (at most three). Card is the normal ambient default; notify
         defaults toast, video stage. Request stage explicitly only for takeover.
         Lists have <=20 items; HTTPS links become QR codes. Only own IDs can replace.
         Accepted is not proof a person saw it. Reuse the same key for a retry.

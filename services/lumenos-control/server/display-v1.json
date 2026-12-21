@@ -75,7 +75,8 @@
         "card",
         "half",
         "stage"
-      ]
+      ],
+      "description": "Regions-v2: one newest foreground; half is a deprecated alias for card; toasts have a separate lane."
     },
     "content": {}
   },

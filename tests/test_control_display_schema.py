@@ -29,6 +29,6 @@ class DisplaySchema(unittest.TestCase):
         self.assertEqual(display({'schema':1,'id':'notice','type':'notify','content':{'text':'Sample'}})['placement'],'toast')
         self.assertEqual(display({'schema':1,'id':'video','type':'media','content':{'asset_id':'registered'}})['placement'],'stage')
         for placement in ('toast','card','half','stage'):
-            self.assertEqual(display({'schema':1,'id':'text','type':'text','placement':placement,'content':{'body':'Sample'}})['placement'],placement)
+            self.assertEqual(display({'schema':1,'id':'text','type':'text','placement':placement,'content':{'body':'Sample'}})['placement'],'card'if placement=='half'else placement)
         for placement in ('fullscreen',True,{'x':0}):
             with self.assertRaises(Refused):display({'schema':1,'id':'text','type':'text','placement':placement,'content':{'body':'Sample'}})

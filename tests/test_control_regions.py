@@ -13,6 +13,7 @@ class Regions(unittest.TestCase):
  def ids(self):return[r['message']['id']for r in self.core.frame(self.core.kiosk_principal)['entries']]
  def test_new_foreground_retires_even_other_publishers_without_resurrection(self):
   self.show(self.a,'one');self.show(self.b,'two','stage');self.assertEqual(self.ids(),['two'])
+  self.assertEqual(self.core.tokens.db.execute("SELECT subject FROM audit WHERE event='display.retire'").fetchall(),[(self.a+'/one',)])
   self.show(self.a,'one');self.assertEqual(self.ids(),['two']) # idempotent retry
   self.core.delete(self.b,'two');self.assertEqual(self.ids(),[])
   self.show(self.a,'three','half');self.assertEqual(self.core.frame(self.core.kiosk_principal)['entries'][0]['message']['placement'],'card')
@@ -24,10 +25,13 @@ class Regions(unittest.TestCase):
   self.core.action(self.b,'clear','clear',{});self.assertEqual(self.ids(),['main'])
  def test_audit_failure_restores_previous_foreground(self):
   self.show(self.a,'previous');old=self.core.tokens.audit
-  def fail(*args):raise OSError('synthetic audit failure')
+  def fail(*args):
+   if args[1]=='display.show':raise OSError('synthetic audit failure')
+   return old(*args)
   self.core.tokens.audit=fail
   with self.assertRaises(OSError):self.show(self.b,'candidate')
   self.core.tokens.audit=old;self.assertEqual(self.ids(),['previous'])
+  self.assertEqual(self.core.tokens.db.execute("SELECT COUNT(*) FROM audit WHERE event='display.retire'").fetchone()[0],0)
  def test_layout_only_advertised_for_fresh_matching_renderer(self):
   self.assertNotIn('layout',self.core.state(self.a)['capabilities'])
   self.core.touch_surface(self.core.kiosk_principal,layout='regions-v2')

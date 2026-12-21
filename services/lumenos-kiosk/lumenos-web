@@ -50,7 +50,7 @@ def media_request(request, control=MEDIA_CONTROL):
 
 
 def control_request(method,path,payload=None,*,socket_path='/run/lumenos-control/kiosk.sock'):
-    if (method,path) not in (('GET','/display'),('POST','/dismiss')):raise ValueError('control operation refused')
+    if (method,path) not in (('GET','/display'),('GET','/display?layout=regions-v2'),('POST','/dismiss')):raise ValueError('control operation refused')
     conn=http.client.HTTPConnection('localhost',timeout=3)
     sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
     try:
@@ -113,7 +113,7 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
             if path == '/api/display':
                 if self.headers.get('Host') != urlsplit(ORIGIN).netloc:
                     self.send_error(403); return
-                self.control_reply('GET','/display'); return
+                self.control_reply('GET','/display?layout=regions-v2'if self.headers.get('X-LumenOS-Layout')=='regions-v2'else '/display'); return
             if path == '/api/media/status':
                 self.media_reply({'op': 'status'}); return
             try:

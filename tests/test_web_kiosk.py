@@ -368,14 +368,15 @@ class ControlBridge(unittest.TestCase):
             url=f'http://127.0.0.1:{server.server_port}'
             try:
                 with urllib.request.urlopen(urllib.request.Request(url+'/api/display',headers={'Host':'127.0.0.1:8080'}))as r:self.assertEqual(r.status,200)
+                with urllib.request.urlopen(urllib.request.Request(url+'/api/display',headers={'Host':'127.0.0.1:8080','X-LumenOS-Layout':'regions-v2'}))as r:self.assertEqual(r.status,200)
                 with self.assertRaises(urllib.error.HTTPError)as cm:urllib.request.urlopen(url+'/api/display')
                 self.assertEqual(cm.exception.code,403)
                 payload=json.dumps({'publisher':'agent','id':'card','revision':2}).encode()
                 headers={'Origin':WEB.ORIGIN,'X-LumenOS-Request':'1','Content-Type':'application/json'}
                 req=urllib.request.Request(url+'/api/display/dismiss',data=payload,headers=headers)
                 with urllib.request.urlopen(req)as r:self.assertEqual(r.status,200)
-                self.assertEqual(calls,[('GET','/display',None),('POST','/dismiss',{'publisher':'agent','id':'card','revision':2})])
+                self.assertEqual(calls,[('GET','/display',None),('GET','/display?layout=regions-v2',None),('POST','/dismiss',{'publisher':'agent','id':'card','revision':2})])
                 req=urllib.request.Request(url+'/api/display/dismiss',data=payload,headers={'Content-Type':'application/json'})
                 with self.assertRaises(urllib.error.HTTPError)as cm:urllib.request.urlopen(req)
-                self.assertEqual(cm.exception.code,403);self.assertEqual(len(calls),2)
+                self.assertEqual(cm.exception.code,403);self.assertEqual(len(calls),3)
             finally:server.shutdown();server.server_close();thread.join(2)
