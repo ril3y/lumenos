@@ -349,3 +349,36 @@ No renderer or device changes by code-lulu.
 
 OpenAPI overlay: /fast-pool/projects/lumenos-control-openapi-offline-20261221/lumenos-control-overlay.tar
 378880 bytes, SHA-256 fc954f251211fe044a5de002fc62d94cff844dfd180a85c7098145679dca35c1.
+
+## Contention / upgrade follow-up (20261221T152816-e7be3213)
+
+1. Anonymous-lane denial can be indefinite with no live session; docs now say it
+plainly and give trusted-local isolation/admin recovery, no unreviewed physical
+button or recently-seen-IP authentication bypass.
+2. Root permit is explicitly shared per account generation, rolling24h extended
+by any successful password check, not session-bound/not revoked by logout. Web
+session expiry is separate. Permit still only selects an independently throttled
+lane and never replaces password/PAM authentication.
+3. Gate/permit acquisition now blocks/retries EINTR under a10s process alarm
+(the socket timeout alone did not cover locks). Unit RuntimeMaxSec15 remains a
+backstop. Production refreshes boot time after acquiring the lock; native fork/
+pipe tests prove gate EX, permit SH and permit EX contention wait and succeed,
+not false password failure/fallthrough. Internal lock/write errors give unavailable,
+not a bad-password verdict. Native -Wall/-Wextra/-Werror/-fanalyzer is clean.
+4. preinstall-check.py is stdlib-only, read-only and packaged with shared config_policy.py.
+Run from NEW reviewed overlay before stopping/copying; nonzero leaves r2 alone.
+Checks shape/network/bind/origin/paths, not live IP/TLS/PAM/sandbox qualification.
+Runtime uses that same policy. Tests cover refused old ranges, mismatched port,
+links/duplicates, no mutation and startup with -I -S/no site packages. README says
+replace helper/Python/static/units together with socket/helper instances stopped;
+old helper cannot understand new P protocol.
+5. Successful login evicts the oldest owner session at16; wrong password cannot
+remove one, and audit commits before session-map changes. Valid owner attempts skip
+anonymous soft delay. Missing skill returns explicit503 documentation_unavailable.
+
+87 control tests run,3 optional skips;94 image/integration pass;two-viewport owner
+browser passes. Helper twice identical:1edc47eff3b3ed934b5014e3b8716901ebad1e3711680bc8874075ee57764ff3.
+No real PAM/device/account/service actions. r2 remains untouched by this work.
+
+Upgrade/locks overlay: /fast-pool/projects/lumenos-control-upgrade-offline-20261221/lumenos-control-overlay.tar
+389120 bytes, SHA-256 86bde94a6e6dfbe6865f9dea357c2b63febdffaaf0024108a700c63a4da712a5.

@@ -87,3 +87,11 @@ class Review(unittest.IsolatedAsyncioTestCase):
             [backup]=root.glob('control.sqlite.clock-recovery-*')
             self.assertEqual(backup.stat().st_mode&0o777,0o600)
             with sqlite3.connect(backup)as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM keys').fetchone()[0],1)
+    async def test_valid_owner_skips_anonymous_soft_failure_delay(self):
+        with tempfile.TemporaryDirectory()as folder:
+            async def forbidden_delay(_):raise AssertionError('owner was delayed by anonymous failures')
+            core=R.Control(Path(folder),auth=Auth(),utc=lambda:2000000000.,sleep=forbidden_delay)
+            try:
+                core.login_failures=8;core.login_last_failure=core.clock()
+                self.assertEqual(await core.password('correct',peer='owner',owner=True),'account')
+            finally:core.close()

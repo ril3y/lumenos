@@ -45,7 +45,7 @@ class Stage(unittest.TestCase):
 int main(int argc,char **argv){
     assert(argc==2);int fd=open(argv[1],O_RDWR|O_CREAT|O_EXCL,0600);assert(fd>=0);
     struct gate g;assert(gate_begin(fd,100,&g)==0);assert(gate_finish(fd,100,&g,0)==0);
-    int other=open(argv[1],O_RDWR);struct gate h;assert(gate_begin(other,102,&h)==1);close(other);close(fd);
+    close(fd);
     fd=open(argv[1],O_RDWR);assert(gate_begin(fd,101,&g)==1);close(fd);
     fd=open(argv[1],O_RDWR);assert(gate_begin(fd,102,&g)==0);assert(g.failures==1);
     assert(gate_finish(fd,102,&g,0)==0);assert(g.next==106);close(fd);
@@ -116,7 +116,7 @@ static void run(int fd,const char *name,int which,const uint64_t epoch[7],unsign
  int p[2];assert(pipe(p)==0);pid_t pid=fork();assert(pid>=0);
  if(pid==0){alarm(3);close(fd);close(p[0]);int other=open(name,O_RDWR);assert(other>=0);int rc;
   if(which==0){struct gate g;rc=gate_begin(other,100,&g);}
-  else if(which==1)rc=permit_valid(other,100,epoch,secret)?0:1;
+  else if(which==1)rc=permit_valid(other,100,epoch,secret)==1?0:1;
   else rc=permit_issue(other,100,epoch,secret);
   assert(write(p[1],"x",1)==1);close(other);_exit(rc==0?0:2);
  }

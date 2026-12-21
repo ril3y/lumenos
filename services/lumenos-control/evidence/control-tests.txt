@@ -1,10 +1,10 @@
-...........s............ss......................../usr/lib/python3.13/linecache.py:184: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7d3f2f6bf3d0>
-  def lazycache(filename, module_globals):
+...........s............ss............................/usr/lib/python3.13/traceback.py:475: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x786b11477f10>
+  fnames = set()
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
-/usr/lib/python3.13/linecache.py:184: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7d3f2f6bf5b0>
-  def lazycache(filename, module_globals):
+/usr/lib/python3.13/traceback.py:475: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x786b11477e20>
+  fnames = set()
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
-...................Error on transport creation for incoming connection
+.....................Error on transport creation for incoming connection
 handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
     handle._run()
@@ -23,7 +23,7 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7d3f2f1872f0>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x786b10600b30>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
@@ -36,7 +36,8 @@ Traceback (most recent call last):
     self._sslobj.do_handshake()
     ~~~~~~~~~~~~~~~~~~~~~~~~~^^
 ssl.SSLError: [SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca (_ssl.c:1029)
-..Error on transport creation for incoming connection
+..Executing <Task pending name='Task-509' coro=<Transport.test_verified_tls_owner_site_and_agent_flow() running at /fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime_transport.py:53> wait_for=<_GatheringFuture pending cb=[Task.task_wakeup()] created at /usr/lib/python3.13/asyncio/tasks.py:765> cb=[_run_until_complete_cb() at /usr/lib/python3.13/asyncio/base_events.py:181] created at /usr/lib/python3.13/asyncio/runners.py:100> took 0.138 seconds
+Error on transport creation for incoming connection
 handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
     handle._run()
@@ -55,15 +56,15 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7d3f2f1fe510>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x786b10653890>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 581, in _on_handshake_complete
     raise handshake_exc
 ConnectionResetError
-.........
+..........
 ----------------------------------------------------------------------
-Ran 80 tests in 4.172s
+Ran 87 tests in 5.017s
 
 OK (skipped=3)

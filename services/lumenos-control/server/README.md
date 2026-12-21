@@ -36,7 +36,7 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
    --lib-dir IMAGE_ARM64_LIB_DIR --headers PAM_ABI_HEADERS`. The build freezes its
    inputs, checks ARM64 PIE/interpreter/dependencies and emits `helper-build.json`.
    It never executes the target ELF. Two local builds produced byte-identical
-   helper SHA-256 `774483981ada57050779f1ee02ae70c5fd44e1ff006152399f214e63097c357a`.
+   helper SHA-256 `1edc47eff3b3ed934b5014e3b8716901ebad1e3711680bc8874075ee57764ff3`.
 2. Fresh-image builds require `--control-dist NEW_DIST` (or LUMENOS_CONTROL_DIST).
    The container maps it read-only. `image/prepare-control.py` validates the dist,
    installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
@@ -79,11 +79,13 @@ including across helper restarts. A root-issued, account-generation-bound permit
 from a successful password check gives an existing owner session an independent,
 still-throttled lane. Anonymous failures cannot spend that lane. The permit remains
 in the web process only, never in browser/API results; no client flag bypasses PAM.
-A first-ever login without a valid owner session can still be delayed by the global
-anonymous cooldown. This is explicitly a global anonymous throttle, not a promise
-of no account lockout. Success resets the selected lane; account/session-only
-checks are not password guesses. A malicious peer can still cause bounded delay;
-this is not an availability or password-strength guarantee. No SSH PAM lockout is
+Without a live owner session, an anonymous attacker winning one slot each cooldown
+can deny new owner sign-in indefinitely (including after reboot/restart/password
+change or session expiry). IPv6 address churn defeats an aggregate per-IP identity
+assumption. This is a known account-level availability limit, not merely a bounded
+wait and not a promise of no account lockout. Success resets the selected lane; account/session-only
+checks are not password guesses. An existing valid owner session has a separate lane; a new owner session does not.
+This is not an availability or password-strength guarantee. No SSH PAM lockout is
 shared. Root helper capabilities/syscalls/network are restricted in its unit.
 Peer tables are separately bounded LRU partitions (requests, anonymous passwords,
 owner passwords), not entries in the durable-grant rate table. Address churn cannot
@@ -263,7 +265,7 @@ account changes invalidate it. The server does not persist owner sessions.
 
 Home-device policy is now 12 hours idle and 24 hours absolute. Browser-close may
 clear its session cookie; daemon restart always ends sessions. Key create/revoke
-still require password re-entry, and the root permit lifetime matches 24 hours.
+still require password re-entry, and root permits use a rolling account-level lease; see below.
 This is not a password-free key-management session. The UI hides the login form
 while checking the cookie, then either restores Settings or gives the sign-in
 reason; a lost one-time key is never recovered on reload.
@@ -277,3 +279,51 @@ x-local-unix-routes metadata, never LAN paths. A live-router enumeration test fa
 on an undocumented or nonexistent route, and package tests compare embedded schema
 bytes. Build staging generates the JSON; there is no separately maintained request
 schema copy. /v1/state docs and owner setup include both skill and OpenAPI URLs.
+
+## Shared permit and anonymous-lane availability limits
+
+The root permit is shared by the account-file generation, **not bound to one web
+session**. Every successful password authentication extends that permit's expiry
+by 24 hours; logout removes the web session's access to it but does not revoke the
+shared root permit. Other live sessions can keep it current. It is private to the
+service/root helper, never returned to a browser/agent, and always requires another
+password/PAM check. The owner lane is independently throttled; it is not a bypass.
+Web sessions still have their own 12h idle/24h absolute limits and account checks.
+
+If no live session survives, an unauthenticated attacker can keep winning the
+anonymous lane and deny sign-in indefinitely. There is no unreviewed bottom-button
+or trusted-IP bypass. Recovery requires a trusted local administrator to first
+isolate hostile LAN requests while retaining their trusted admin access, then wait
+out the cooldown/sign in. Root may instead stop the daemon, socket and helper
+instances and reset only the known boot-local limiter files while isolated. Do
+not repeatedly reset them with the attacker still connected. No physical recovery
+path has been implemented or tested on the Mirror by this work.
+
+## In-place upgrade precheck and coordinated replacement
+
+Before stopping or replacing the working installation, run the NEW reviewed
+candidate's dependency-free config gate (root-owned existing config required):
+
+```sh
+sudo /usr/bin/python3 -I /ABS/REVIEWED/OVERLAY/usr/local/lib/lumenos-control/preinstall-check.py --config /etc/lumenos/control.json
+```
+
+A nonzero result aborts installation and leaves r2 running. This checks config
+shape, admitted networks, bind/origin/port and absolute paths; it does not qualify
+assigned IP, TLS, PAM or unit sandbox. It does not import aiohttp, connect to a
+listener or write anything. Runtime imports the same config policy.
+
+Replace **helper, Python/static payload and units as one reviewed set**. New Python
+uses P<permit> against the helper; an old helper refuses that protocol and gives
+empty replies/503. Do not update just Python over a live old helper. After precheck,
+stop timer/main/socket and any active lumenos-control-auth@*.service instances;
+replace the reviewed set, then reload units/sysusers, restart the trusted web
+service for groups, and start socket+timer/main as documented above. Leave the
+working version and its config intact for rollback until the new health/PAM test
+passes. These are operator instructions, not actions run by code-lulu.
+
+Successful sign-in now evicts the least-recently-used owner session when the
+16-session cap is full. Wrong password attempts cannot evict a session. Eviction
+is audited before memory state changes; a failed audit cannot displace the old
+session. Valid owner attempts skip the anonymous soft failure delay, while both
+root lanes and per-peer owner budget remain enforced.

@@ -72,7 +72,7 @@ class Control(CORE.DisplayCore):
         self.utc()
         self.rate_peer('owner-passwords'if owner else 'passwords',peer,6 if owner else 4,300)
         if self.clock()-self.login_last_failure>300:self.login_failures=0
-        if self.login_failures:await self.sleep(min(2.,.125*2**min(self.login_failures-1,5)))
+        if self.login_failures and not owner:await self.sleep(min(2.,.125*2**min(self.login_failures-1,5)))
         need(isinstance(password,str) and 0<len(password.encode())<=256 and not any(c in password for c in '\x00\n\r'),401,'login_failed')
         ticket=None
         try:
@@ -108,11 +108,13 @@ async def body(request):
     need(request.content_type=='application/json' and not request.headers.get('Content-Encoding'),415,'json_required')
     async with asyncio.timeout(5):return parse(await request.read())
 
-LAN_NETWORKS=tuple(ipaddress.ip_network(n)for n in ('127.0.0.0/8','::1/128','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','fc00::/7','fe80::/10'))
+def config_policy():
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('live_config_policy',Path(__file__).with_name('config_policy.py'));policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy);return policy
+CONFIG=config_policy()
 def validate_networks(values):
-    nets=[ipaddress.ip_network(n)for n in values]
-    need(nets and all(any(n.version==a.version and n.subnet_of(a)for a in LAN_NETWORKS)for n in nets),400,'unsupported_network_range')
-    return nets
+    try:return CONFIG.networks(values)
+    except ValueError as error:raise Refused(400,str(error))from None
 
 def create_app(control,*,origin,networks):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
@@ -144,11 +146,16 @@ def create_app(control,*,origin,networks):
         control.expire();old=request.cookies.get(COOKIE,'');previous_row=control.sessions.get(hashed(old))if len(old)==43 else None
         epoch,ticket=await control.password(value['password'],peer=request.remote or 'unknown',priority=previous_row.get('auth_ticket')if previous_row else None,receipt=True,owner=previous_row is not None)
         control.expire();previous=request.cookies.get(COOKIE,'')
-        if len(previous)==43:control.sessions.pop(hashed(previous),None)
-        need(len(control.sessions)<16,429,'session_limit')
+        previous_key=hashed(previous)if len(previous)==43 else None
+        candidates={k:v for k,v in control.sessions.items()if k!=previous_key}
+        evicted=min(candidates,key=lambda k:(candidates[k]['seen'],candidates[k]['created'],k))if len(candidates)>=16 else None
         token=secrets.token_urlsafe(32);csrf=control.csrf_for(token);now=control.clock()
+        with control.tokens.db:
+            if evicted:control.tokens.audit(control.utc(),'owner.session-evicted')
+            control.tokens.audit(control.utc(),'owner.login')
+        if previous_key:control.sessions.pop(previous_key,None)
+        if evicted:control.sessions.pop(evicted,None)
         control.sessions[hashed(token)]={'epoch':epoch,'created':now,'seen':now,'auth_ticket':ticket}
-        with control.tokens.db:control.tokens.audit(control.utc(),'owner.login')
         response=web.json_response({'csrf':csrf});response.set_cookie(COOKIE,token,secure=True,httponly=True,samesite='Strict',path='/');return response
     async def owner_state(request):
         sent_origin=request.headers.get('Origin')
@@ -204,7 +211,9 @@ def create_app(control,*,origin,networks):
             here=Path(__file__).resolve().parent
             if not source.is_file() and here.name=='server' and here.parent.name=='lumenos-control' and here.parent.parent.name=='services':
                 source=here.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'
-            return web.Response(body=source.read_bytes(),content_type='text/markdown',charset='utf-8')
+            try:raw=source.read_bytes()
+            except OSError:raise Refused(503,'documentation_unavailable')from None
+            return web.Response(body=raw,content_type='text/markdown',charset='utf-8')
         return web.Response(body=Path(__file__).with_name('site').joinpath('agent.html').read_bytes(),content_type='text/html',charset='utf-8')
     async def static(request):
         name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
@@ -264,10 +273,9 @@ class PamClient:
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);args=p.parse_args()
     need(os.geteuid()!=0,503,'web_process_must_be_unprivileged')
-    cfg=parse(trusted_file(args.config,root_only=True));need(set(cfg)=={'bind','port','origin','networks','state','cert','key','auth_socket','kiosk_socket'},400,'config_fields')
-    need(type(cfg['port'])is int and 1024<=cfg['port']<=65535 and isinstance(cfg['networks'],list) and 1<=len(cfg['networks'])<=16,400,'port_or_networks_invalid')
-    validate_networks(cfg['networks'])
-    addr=ipaddress.ip_address(cfg['bind']);need(addr.is_private and not addr.is_unspecified and not addr.is_multicast,400,'explicit_lan_bind_required')
+    cfg=parse(trusted_file(args.config,root_only=True))
+    try:addr,_=CONFIG.validate(cfg)
+    except ValueError as error:raise Refused(400,str(error))from None
     trusted_file(cfg['cert']);trusted_file(cfg['key'],private=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(cfg['cert'],cfg['key'])
     control=Control(Path(cfg['state']),auth=PamClient(cfg['auth_socket']))

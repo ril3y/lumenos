@@ -10,6 +10,7 @@
 #include <sys/time.h>
 #include <sys/file.h>
 #include <sys/random.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <time.h>
@@ -36,8 +37,17 @@ static int gate_write(int fd,const struct gate *g){
     }
     return ftruncate(fd,sizeof(*g))||fsync(fd)?-1:0;
 }
+static int lock_wait(int fd,int operation){
+    while(flock(fd,operation)){
+        if(errno==EINTR)continue;
+        return -1;
+    }
+    return 0;
+}
+static uint64_t boot_seconds(void);
 static int gate_begin(int fd,uint64_t now,struct gate *g){
-    if(flock(fd,LOCK_EX|LOCK_NB))return 1;
+    if(lock_wait(fd,LOCK_EX))return -1;
+    if(now==UINT64_MAX)now=boot_seconds();
     struct stat s;if(fstat(fd,&s))return -1;
     if(s.st_size==0){g->magic=GATE_MAGIC;g->failures=0;g->next=0;}
     else if(s.st_size!=(off_t)sizeof(*g)||pread(fd,g,sizeof(*g),0)!=(ssize_t)sizeof(*g)||g->magic!=GATE_MAGIC||g->failures>6)return -1;
@@ -66,14 +76,16 @@ static int private_state(const char *path){
     return fd;
 }
 static int permit_valid(int fd,uint64_t now,const uint64_t epoch[7],const unsigned char secret[32]){
-    if(flock(fd,LOCK_SH|LOCK_NB))return 0;
+    if(lock_wait(fd,LOCK_SH))return -1;
+    if(now==UINT64_MAX)now=boot_seconds();
     struct permit p;int ok=pread(fd,&p,sizeof(p),0)==(ssize_t)sizeof(p)&&p.magic==PERMIT_MAGIC&&p.until>now&&!memcmp(p.epoch,epoch,sizeof(p.epoch));
     unsigned int difference=0;
     if(ok)for(size_t i=0;i<sizeof(p.secret);i++)difference|=p.secret[i]^secret[i];
     flock(fd,LOCK_UN);explicit_bzero(&p,sizeof(p));return ok&&!difference;
 }
 static int permit_issue(int fd,uint64_t now,const uint64_t epoch[7],unsigned char secret[32]){
-    if(flock(fd,LOCK_EX|LOCK_NB))return -1;
+    if(lock_wait(fd,LOCK_EX))return -1;
+    if(now==UINT64_MAX)now=boot_seconds();
     struct permit p;
     if(pread(fd,&p,sizeof(p),0)!=(ssize_t)sizeof(p)||p.magic!=PERMIT_MAGIC||p.until<=now||memcmp(p.epoch,epoch,sizeof(p.epoch))){
         memset(&p,0,sizeof(p));p.magic=PERMIT_MAGIC;memcpy(p.epoch,epoch,sizeof(p.epoch));
@@ -122,6 +134,7 @@ int main(void){
     struct ucred peer; socklen_t plen=sizeof(peer);
     struct passwd *control=getpwnam("lumenos-control");
     if(geteuid()!=0||!control||control->pw_uid==0||getsockopt(0,SOL_SOCKET,SO_PEERCRED,&peer,&plen)||peer.uid!=control->pw_uid)return 1;
+    signal(SIGALRM,SIG_DFL);alarm(10); /* Whole-helper deadline includes blocking file locks and PAM. */
     struct timeval timeout={10,0};setsockopt(0,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     char line[330];size_t used=0;char c;
     while(used<sizeof(line)-1){ssize_t got=read(0,&c,1);if(got!=1)return 1;if(c=='\n')break;if(c=='\0'||c=='\r')return 1;line[used++]=c;}
@@ -144,10 +157,11 @@ int main(void){
     int gate_fd=-1,permit_fd=-1;struct gate gate;
     if(password){
         permit_fd=private_state("/run/lumenos-control-auth/owner-permit");if(permit_fd<0)return 1;
-        int priority=has_presented&&permit_valid(permit_fd,boot_seconds(),epoch,presented);
+        int priority=has_presented?permit_valid(permit_fd,UINT64_MAX,epoch,presented):0;
+        if(priority<0)return 1;
         gate_fd=private_state(priority?"/run/lumenos-control-auth/owner-attempts":"/run/lumenos-control-auth/attempts");
         if(gate_fd<0)return 1;
-        int ready=gate_begin(gate_fd,boot_seconds(),&gate);
+        int ready=gate_begin(gate_fd,UINT64_MAX,&gate);
         if(ready<0)return 1;
         if(ready>0){puts("{\"ok\":false,\"retry_after\":60}");return 0;}
     }
@@ -162,11 +176,13 @@ int main(void){
     struct stat sp,pw;
     if(stat("/etc/shadow",&sp)||stat("/etc/passwd",&pw))ok=0;
     if(ok && (sp.st_ino!=before_sp.st_ino||sp.st_ctim.tv_sec!=before_sp.st_ctim.tv_sec||sp.st_ctim.tv_nsec!=before_sp.st_ctim.tv_nsec||pw.st_ino!=before_pw.st_ino||pw.st_ctim.tv_sec!=before_pw.st_ctim.tv_sec||pw.st_ctim.tv_nsec!=before_pw.st_ctim.tv_nsec))ok=0;
-    if(gate_fd>=0){if(gate_finish(gate_fd,boot_seconds(),&gate,ok))ok=0;close(gate_fd);}
+    int internal_error=0;
+    if(gate_fd>=0){internal_error=gate_finish(gate_fd,boot_seconds(),&gate,ok)!=0;close(gate_fd);}
     int have_permit=ok&&password;
-    if(have_permit&&permit_issue(permit_fd,boot_seconds(),epoch,issued))ok=0;
+    if(have_permit&&!internal_error)internal_error=permit_issue(permit_fd,UINT64_MAX,epoch,issued);
     if(permit_fd>=0)close(permit_fd);
     explicit_bzero(presented,sizeof(presented));explicit_bzero(line,sizeof(line));password=NULL;
+    if(internal_error)return 1;
     if(!ok){puts("{\"ok\":false}");return 0;}
     /* Non-secret generation: any password/account metadata change expires sessions.
        Account policy is checked with PAM again on every session request. */
