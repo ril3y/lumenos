@@ -186,10 +186,18 @@ def create_app(control,*,origin,networks):
         return web.json_response(control.delete(grant,request.match_info['id']))
     async def state(request):
         grant=control.agent(request)
-        value=control.state(grant);value['docs']={'skill':origin+'/agent/skill.md'}
+        value=control.state(grant);value['docs']={'skill':origin+'/agent/skill.md','openapi':origin+'/openapi.json'}
         return web.json_response(value)
     async def health(request):
         return web.json_response({'schema':1,'clock':'ready'if control.clock_ready()else 'waiting_for_time_sync'})
+    async def openapi(request):
+        path=Path(__file__).with_name('site')/'openapi.json'
+        if path.is_file():raw=path.read_bytes()
+        else:
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('live_openapi',Path(__file__).with_name('openapi_spec.py'));api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+            raw=json.dumps(api.build(),sort_keys=True).encode()
+        return web.Response(body=raw,content_type='application/json',charset='utf-8')
     async def agent_docs(request):
         if request.path=='/agent/skill.md':
             source=Path(__file__).with_name('site')/'skill.md'
@@ -202,6 +210,7 @@ def create_app(control,*,origin,networks):
         name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
         need(name is not None,404,'route_not_found')
         return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript'}[name])
+    app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
     app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static)

@@ -267,3 +267,13 @@ still require password re-entry, and the root permit lifetime matches 24 hours.
 This is not a password-free key-management session. The UI hides the login form
 while checking the cookie, then either restores Settings or gives the sign-in
 reason; a lost one-time key is never recovered on reload.
+
+GET /openapi.json is public under the same Host/LAN checks. OpenAPI3.1 uses the
+canonical display-v1.json verbatim in its Display component, with Notify constraining
+the same schema. It documents bearer scopes, Idempotency-Key, error envelope and
+all registered HTTPS routes, including automatic HEAD. Owner-cookie/CSRF routes
+are clearly separate from agent permissions. Kernel-UID Unix routes appear only as
+x-local-unix-routes metadata, never LAN paths. A live-router enumeration test fails
+on an undocumented or nonexistent route, and package tests compare embedded schema
+bytes. Build staging generates the JSON; there is no separately maintained request
+schema copy. /v1/state docs and owner setup include both skill and OpenAPI URLs.

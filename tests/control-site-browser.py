@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory()as folder:
                 import json
                 setup=json.loads(page.locator('#agent-setup').input_value())
                 assert setup['base_url']==origin and setup['skill_url']==origin+'/agent/skill.md'
+                assert setup['openapi_url']==origin+'/openapi.json'
                 assert setup['certificate_sha256']=='synthetic-test-fingerprint'
                 assert setup['mcp_client_config']['token_file'].startswith('/')
                 assert secret not in page.locator('#agent-setup').input_value()

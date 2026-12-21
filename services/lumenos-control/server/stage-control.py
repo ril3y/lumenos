@@ -4,13 +4,14 @@ The ARM64 PAM helper must be built separately from pam-helper.c against the imag
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 
 BASE=Path(__file__).resolve().parent
-FILES=['contract.py','entry.py','runtime.py','schema.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/agent.html','site/skill.md']
+FILES=['contract.py','entry.py','runtime.py','schema.py','openapi_spec.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/agent.html','site/skill.md','site/openapi.json']
 UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
@@ -28,7 +29,10 @@ def stage(output,helper):
                     view=view[n:]
                 os.fchmod(fd,mode);os.fsync(fd)
             finally:os.close(fd)
+        spec=importlib.util.spec_from_file_location('stage_openapi',BASE/'openapi_spec.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
         for f in FILES:
+            if f=='site/openapi.json':
+                write('usr/local/lib/lumenos-control/'+f,(json.dumps(api.build(BASE/'display-v1.json'),sort_keys=True,indent=2)+'\n').encode());continue
             source=BASE.parent/f if f=='contract.py'else BASE.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'if f=='site/skill.md'else BASE/f
             write('usr/local/lib/lumenos-control/'+f,source.read_bytes())
         for f in UNITS:write('etc/systemd/system/'+f,((BASE.parent/f)if f=='contract.py'else (BASE/f)).read_bytes())

@@ -326,3 +326,26 @@ No device or running-service changes by code-lulu; this is a new review artifact
 
 Session overlay: /fast-pool/projects/lumenos-control-session-offline-20261221/lumenos-control-overlay.tar
 245760 bytes, SHA-256 49bbc0b8f331b26336f279c720cc9fa58cc82c451812bbf05a43377e0b2975a5.
+
+## OpenAPI + regions proposal (20261221T152141-6376fd28)
+
+Public /openapi.json now provides OpenAPI3.1 with the exact canonical Display schema,
+Notify constraint, bearer security/scopes, idempotency headers and real error shape.
+Pure offline generation supplies the installed JSON. Every registered HTTPS route
+(including HEAD) is covered against the actual router; private Unix routes appear
+only under explicitly non-LAN extension metadata. No owner cookie/PAM permission
+is conferred by docs. The owner page, agent guide, setup block and /v1/state docs
+link both skill and OpenAPI, relative to this device's verified origin. No key in
+any documentation/URL/setup block.80 control tests run,3 optional skips;94 image/
+integration pass; owner browser passes2 sizes with both URLs and secret-free copy.
+No external OpenAPI validator was installed; canonical-schema and live-route tests
+are the checks performed here.
+
+The new three-region layout is proposed separately in docs/display-regions-v2-proposal.md:
+newest foreground wins with retirement, no stale queue;half alias->card;stage consumes
+Main+Footer,compact Header;toasts separate<=3. It is NOT implemented or falsely
+advertised in public docs yet. Claude owns the updated brief/idle renderer work.
+No renderer or device changes by code-lulu.
+
+OpenAPI overlay: /fast-pool/projects/lumenos-control-openapi-offline-20261221/lumenos-control-overlay.tar
+378880 bytes, SHA-256 fc954f251211fe044a5de002fc62d94cff844dfd180a85c7098145679dca35c1.

@@ -25,9 +25,10 @@ unavailable, say so; do not substitute SSH, shell commands or unverified HTTPS.
 
 ## Connecting
 
-Use `base_url` and `skill_url` from this device's owner-generated agent setup
+Use `base_url`, `skill_url` and `openapi_url` from this device's owner-generated agent setup
 block. The skill lives at `/agent/skill.md` on that same verified origin; there is
-no fixed Mirror IP. The public `/agent/` page is guidance, not a grant. Verify the
+no fixed Mirror IP. `/openapi.json` documents the HTTP routes and the same request
+schema; owner-cookie routes there are not agent permissions. The public `/agent/` page is guidance, not a grant. Verify the
 certificate fingerprint through the owner channel and use the private
 `mcp_client_config` with the separate mode-0600 token file. The setup block and
 this file contain no key. Fetching them never authorizes registration, account
