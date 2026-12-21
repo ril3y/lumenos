@@ -1,13 +1,15 @@
 [Unit]
 Description=LumenOS configured weather and tide data
-Wants=network-online.target
-After=systemd-tmpfiles-setup.service network-online.target time-sync.target
-# Ordering only: this unit waits for the network, nothing waits for it. Never gate
-# NetworkManager, SSH or firstboot. A Mirror has no battery clock, so it boots in
-# 1970 and Wi-Fi comes up seconds after this unit could start; fetching before
-# both are ready failed with no DNS and stamped data with a 1970 time, and the
-# next attempt was a full refresh period later (blank weather and tides for ten
-# minutes after every boot).
+After=systemd-tmpfiles-setup.service network.target
+# Network ordering only. Never gate NetworkManager, SSH or firstboot.
+# A Mirror has no battery clock: it boots in 1970 and Wi-Fi comes up seconds after
+# this unit starts. Fetching before both were ready failed on DNS, stamped the data
+# with a 1970 time, and the next try was a full refresh period (10 min) later.
+# The wait for the first NTP sync (which implies a working network) is inside
+# ExecStart, NOT in ordering or ExecStartPre: WantedBy=multi-user.target makes that
+# target wait for this unit's start job, so a pre-start wait would delay the boot
+# target by up to two minutes on an offline Mirror. With Type=exec the start job
+# finishes as soon as the shell runs.
 
 [Service]
 Type=exec
@@ -15,11 +17,9 @@ User=mirror
 Group=mirror
 EnvironmentFile=-/etc/lumenos/kiosk.conf
 Environment=CONDITIONS_OUT=/run/lumenos/ui/conditions.json
-# Wait up to two minutes for the first NTP sync, then start anyway (offline Mirrors
-# still get a conditions file saying the data is unavailable).
-ExecStartPre=-/bin/sh -c 'i=0; while [ ! -e /run/systemd/timesync/synchronized ] && [ $$i -lt 120 ]; do sleep 1; i=$$((i+1)); done'
-TimeoutStartSec=180
-ExecStart=/usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-conditions.py
+# Wait up to two minutes for the first NTP sync, then run anyway (an offline Mirror
+# still gets a conditions file saying the data is unavailable).
+ExecStart=/bin/sh -c 'i=0; while [ ! -e /run/systemd/timesync/synchronized ] && [ $$i -lt 120 ]; do sleep 1; i=$$((i+1)); done; exec /usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-conditions.py'
 Restart=no
 TimeoutStopSec=5
 NoNewPrivileges=yes

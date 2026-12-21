@@ -113,29 +113,37 @@ class Packaging(unittest.TestCase):
         self.assertIn('get("input") === "native"', script)
         self.assertNotIn('--set-permissions=all', (REPO / 'services/lumenos-kiosk/lumenos-kiosk-launch').read_text())
 
-    def test_conditions_waits_for_network_and_clock_without_gating_boot(self):
+    def test_conditions_waits_for_clock_inside_start_without_gating_boot(self):
         import re, shlex, subprocess, time
         text = (REPO / 'services/lumenos-kiosk/lumenos-conditions.service').read_text()
-        unit = [l for l in text.splitlines() if not l.startswith('#')]
-        self.assertIn('Wants=network-online.target', unit)
-        after = next(l for l in unit if l.startswith('After=')).split('=', 1)[1].split()
-        self.assertIn('network-online.target', after); self.assertIn('time-sync.target', after)
+        unit = [l for l in text.splitlines() if l.strip() and not l.startswith('#')]
+        get = lambda k: [l.split('=', 1)[1] for l in unit if l.startswith(k + '=')]
+        # WantedBy=multi-user.target orders that target after this unit's start job,
+        # so nothing may make the start job wait: no pre-start work, no online/time
+        # target ordering, and Type=exec (active as soon as ExecStart runs).
+        self.assertEqual(get('Type'), ['exec'])
+        self.assertEqual(get('ExecStartPre'), [])
+        after = ' '.join(get('After')).split()
+        for target in ('network-online.target', 'time-sync.target'):
+            self.assertNotIn(target, after); self.assertNotIn(target, ' '.join(get('Wants')))
         self.assertFalse(any(l.startswith(('Before=', 'Requires=', 'RequiredBy=')) for l in unit))
-        pre = next(l for l in unit if l.startswith('ExecStartPre=')).split('=', 1)[1]
-        self.assertTrue(pre.startswith('-'), 'a clock that never syncs must not stop the service')
-        self.assertNotRegex(pre.replace('$$', ''), r'\$', 'bare $ would be expanded by systemd')
-        budget = int(re.search(r'-lt (\d+)', pre).group(1))
-        self.assertGreater(int(next(l for l in unit if l.startswith('TimeoutStartSec=')).split('=')[1]), budget)
-        # Run the wait the way systemd would ($$ -> $), against a fake sync file.
-        argv = shlex.split(pre[1:].replace('$$', '$'))
+        [start] = get('ExecStart')
+        self.assertNotRegex(start.replace('$$', ''), r'\$', 'bare $ would be expanded by systemd')
+        self.assertTrue(start.rstrip("'").endswith('exec /usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-conditions.py'))
+        budget = int(re.search(r'-lt (\d+)', start).group(1))
+        self.assertLessEqual(budget, 120)
+        # Run the wait as systemd would ($$ -> $), against a fake flag, with python replaced.
+        argv = shlex.split(start.replace('$$', '$'))
+        script = argv[-1].replace('exec /usr/bin/python3 -I /opt/lumenos/ui/current/lib/lumenos-conditions.py', 'echo started')
         with tempfile.TemporaryDirectory() as tmp:
             flag = Path(tmp) / 'synchronized'; flag.touch()
-            argv[-1] = argv[-1].replace('/run/systemd/timesync/synchronized', str(flag))
-            start = time.monotonic(); subprocess.run(argv, check=True, timeout=10)
-            self.assertLess(time.monotonic() - start, 2)
-            short = argv[-1].replace(str(flag), str(flag) + '-absent').replace('-lt %d' % budget, '-lt 2')
-            start = time.monotonic(); subprocess.run(argv[:-1] + [short], check=True, timeout=10)
-            self.assertGreaterEqual(time.monotonic() - start, 1.5)
+            ready = script.replace('/run/systemd/timesync/synchronized', str(flag))
+            t0 = time.monotonic(); out = subprocess.run(argv[:-1] + [ready], capture_output=True, text=True, timeout=10)
+            self.assertEqual(out.stdout.strip(), 'started'); self.assertLess(time.monotonic() - t0, 2)
+            offline = ready.replace(str(flag), str(flag) + '-absent').replace('-lt %d' % budget, '-lt 2')
+            t0 = time.monotonic(); out = subprocess.run(argv[:-1] + [offline], capture_output=True, text=True, timeout=10)
+            self.assertEqual(out.stdout.strip(), 'started', 'an offline Mirror still starts the fetcher')
+            self.assertGreaterEqual(time.monotonic() - t0, 1.5)
 
     def test_missing_location_and_model_do_not_fetch_or_invent_data(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(CONDITIONS, 'CONF', '/missing/config'):
