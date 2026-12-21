@@ -28,7 +28,7 @@ class Tools(unittest.TestCase):
 
     def test_tools_are_only_fixed_mirror_operations(self):
         self.assertEqual(set(self.sdk.tools),{'mirror_state','mirror_show_card','mirror_dismiss_card',
-                         'mirror_notify','mirror_next_request','mirror_answer'})
+                         'mirror_notify','mirror_next_request','mirror_keep_request','mirror_answer'})
         for forbidden in ('shell','camera','microphone','fetch_url','email','pair','revoke'):
             self.assertNotIn(forbidden,self.sdk.tools)
 
@@ -52,6 +52,10 @@ class Tools(unittest.TestCase):
         self.sdk.tools['mirror_answer']('request-id','lease-id','Answer','Two emails',[],60,'retry-1')
         self.assertEqual(self.client.calls[-1][1],'/v1/requests/request-id/answer')
         self.assertEqual(self.client.calls[-1][2]['lease_id'],'lease-id')
+
+    def test_renewal_has_only_a_fixed_route_and_lease(self):
+        self.sdk.tools['mirror_keep_request']('request-id','lease-id')
+        self.assertEqual(self.client.calls[-1],('POST','/v1/requests/request-id/lease',{'lease_id':'lease-id'},None))
 
 
 if __name__=='__main__':unittest.main()

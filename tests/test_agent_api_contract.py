@@ -72,7 +72,7 @@ class AgentContract(unittest.TestCase):
         self.assertEqual(self.api.state(self.token)['presence'], True)
 
     def test_strict_json_bounds_duplicates_and_nonfinite_refused(self):
-        for raw in [b'{"x":1,"x":2}', b'{"x":NaN}', b'[]', b' ' * 16385,
+        for raw in [b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":1e999}', b'[]', b' ' * 16385,
                     b'{"x":' + b'['*15 + b'0' + b']'*15 + b'}']:
             self.refused(400, lambda raw=raw: C.parse(raw))
         self.assertEqual(C.parse(b'{"title":"hello"}'), {'title': 'hello'})
@@ -88,7 +88,8 @@ class AgentContract(unittest.TestCase):
 
     def test_card_text_and_scalar_bounds(self):
         for field, value in [('title', 'x'*121), ('body', 'x'*4097), ('items', ['x']*11),
-                             ('ttl_seconds', True), ('ttl_seconds', 301), ('priority', 'system')]:
+                             ('ttl_seconds', True), ('ttl_seconds', 301), ('priority', 'system'),
+                             ('body', '\ud800')]:
             payload = card(); payload[field] = value
             self.refused(400, lambda payload=payload: self.api.put_card(self.token, payload, key='bad'))
 
@@ -152,6 +153,40 @@ class AgentContract(unittest.TestCase):
         leased = self.api.poll(self.token)
         other = self.pair('other', C.SCOPES)
         self.refused(404, lambda: self.api.answer(other, leased['request_id'], leased['lease_id'], card(), key='steal'))
+
+    def test_lease_renewal_allows_slow_agent_but_never_extends_request_lifetime(self):
+        self.api.owner_target('hermes', peer_uid=501); self.voice()
+        leased = self.api.poll(self.token)
+        self.clock.advance(20)
+        self.assertEqual(self.api.renew(self.token, leased['request_id'], leased['lease_id'])['lease_seconds'], 30)
+        self.clock.advance(20)
+        self.assertIsNone(self.api.poll(self.token))
+        self.clock.advance(11)
+        self.refused(409, lambda: self.api.renew(self.token, leased['request_id'], leased['lease_id']))
+        newer = self.api.poll(self.token)
+        self.clock.advance(250)
+        self.refused(404, lambda: self.api.renew(self.token, newer['request_id'], newer['lease_id']))
+
+    def test_lease_is_bound_to_the_actual_token_not_only_client_name(self):
+        self.api.owner_target('hermes', peer_uid=501); self.voice()
+        leased = self.api.poll(self.token)
+        rotated = self.pair('hermes', C.SCOPES)
+        self.refused(409, lambda: self.api.renew(rotated, leased['request_id'], leased['lease_id']))
+        self.refused(409, lambda: self.api.answer(rotated, leased['request_id'], leased['lease_id'], card(), key='other-token'))
+
+    def test_notify_scope_does_not_grant_card_or_state_access(self):
+        token = self.pair('reminder', {'notify:write'})
+        result = self.api.notify(token, {'text': 'A short reminder'}, key='notify')
+        self.assertEqual(result, self.api.notify(token, {'text': 'A short reminder'}, key='notify'))
+        self.assertEqual(self.api.face()['cards'][0]['kind'], 'notify')
+        self.refused(403, lambda: self.api.put_card(token, card(), key='card'))
+        self.refused(403, lambda: self.api.state(token))
+        self.clock.advance(11)
+        self.assertEqual(self.api.face()['cards'], [])
+
+    def test_state_values_are_scalar_allowlisted_even_with_corrupt_local_feed(self):
+        self.api.observed = {'awake': {'camera': 'secret'}, 'page': {'text':'private'}, 'presence': 'unknown'}
+        self.assertEqual(self.api.state(self.token), {'schema':1,'display':{'awake':False,'page':'unknown'}})
 
     def test_voice_request_expires_and_queue_is_bounded(self):
         self.api.owner_target('hermes', peer_uid=501)
