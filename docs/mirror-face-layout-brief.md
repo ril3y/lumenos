@@ -84,7 +84,16 @@ y=1860 └───────────────────────�
 - This replaces today's layout. Its weather table sits in the middle of the reflection, the tides
   sit in a corner, and large areas are unused (device screenshot, 2026-12-21).
 
-## 6. Stage (agent content takes over)
+## 6. Placement (Riley, 2026-12-21: the screen is not taken over every time; the API supports any size)
+Each show call has an optional `placement`; the agent picks it, otherwise the type's default applies:
+- `toast`: the toast lane (default for notify).
+- `card`: a panel in the middle field, sized to its content (up to 960 × 1000), with clock, weather and tides still visible. **This is the default for text, list, table, image and audio.**
+- `half`: the bottom half of the middle field plus the bottom band (y 940–1860); the top band stays.
+- `stage`: the full takeover below (default only for video).
+
+Several cards can be up at once. A new one stacks above the others in the middle field and the oldest is dropped when there is no room.
+
+## 6b. Stage (full takeover, when placement=stage)
 
 - The header compacts to a **160 px strip**: clock in title size 64 on the left, temperature in
   glance size 48 on the right. Context is kept and the face area is intentionally covered.
