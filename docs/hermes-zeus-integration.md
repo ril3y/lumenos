@@ -124,7 +124,7 @@ pushes. Claude and code-lulu must select one contract; do not ship unconditional
 
 The isolated test environment is `/fast-pool/projects/lumenos-control-mcp-test-env`, separate
 from Hermes. Official SDK client launched the real stdio wrapper, discovered the four
-tools and called get_state through an ephemeral loopback HTTPS fixture with synthetic
+tools and called all four through an ephemeral loopback HTTPS fixture with synthetic
 credentials. A second, wrong certificate is refused and the fixture receives **no bearer**
 for that attempt. No system trust store change, Mirror traffic, real credentials, Hermes
 turn, Qwen request, global package change or configuration edit occurred. Dependency sync

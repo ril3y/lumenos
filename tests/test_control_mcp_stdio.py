@@ -26,7 +26,7 @@ class Stdio(unittest.TestCase):
     def test_sdk_stdio_discovers_four_tools_and_uses_verified_https(self):
         from mcp import Client
         from mcp.client.stdio import StdioServerParameters
-        calls=[]
+        calls=[];posted=[]
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args):pass
             def do_GET(self):
@@ -34,6 +34,15 @@ class Stdio(unittest.TestCase):
                 body=b'{"schema":1,"display":{"awake":true,"page":"home"}}'
                 self.send_response(200);self.send_header('Content-Type','application/json')
                 self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+            def do_POST(self):
+                calls.append((self.command,self.path,self.headers.get('Authorization')))
+                posted.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length','0')))))
+                body=b'{"schema":1,"id":"fixture-card"}'
+                self.send_response(201);self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+            def do_DELETE(self):
+                calls.append((self.command,self.path,self.headers.get('Authorization')))
+                self.send_response(204);self.end_headers()
         with tempfile.TemporaryDirectory() as d:
             d=Path(d);cert=d/'cert.pem';key=d/'key.pem';token=d/'token';cfg=d/'config'
             subprocess.run(['openssl','req','-x509','-newkey','ed25519','-nodes',
@@ -60,8 +69,18 @@ class Stdio(unittest.TestCase):
                         if value is None:
                             value=json.loads(''.join(c.text for c in result.content if c.type=='text'))
                         self.assertEqual(value['display']['page'],'home')
+                        for name,args in [
+                            ('show_card',dict(title='Emails',body='<b>literal text</b>',items=['Synthetic item'],
+                                              ttl_seconds=60,priority='normal',idempotency_key='sdk-card')),
+                            ('notify',dict(text='Synthetic reminder',idempotency_key='sdk-notify')),
+                            ('clear',dict(card_id='fixture-card'))]:
+                            result=await client.call_tool(name,args)
+                            self.assertFalse(result.is_error,name)
                 asyncio.run(asyncio.wait_for(check(),20))
-                self.assertEqual(calls,[('GET','/v1/state','Bearer '+'a'*43)])
+                self.assertEqual([(m,p) for m,p,_ in calls],
+                                 [('GET','/v1/state'),('POST','/v1/cards'),('POST','/v1/notify'),('DELETE','/v1/cards/fixture-card')])
+                self.assertTrue(all(a=='Bearer '+'a'*43 for _,_,a in calls))
+                self.assertEqual(posted[0]['body'],'<b>literal text</b>')
                 # A different self-signed certificate must not receive our bearer,
                 # even with identical host/SAN and a working HTTPS server.
                 wrong=d/'wrong.pem'
@@ -79,7 +98,7 @@ class Stdio(unittest.TestCase):
                         self.assertTrue(result.is_error)
                         self.assertIn('tls_verification_failed',''.join(c.text for c in result.content if c.type=='text'))
                 asyncio.run(asyncio.wait_for(wrong_trust(),20))
-                self.assertEqual(len(calls),1,'wrong certificate never receives Authorization')
+                self.assertEqual(len(calls),4,'wrong certificate never receives Authorization')
             finally:fixture.shutdown();fixture.server_close();thread.join(2)
 
     def test_invalid_private_config_fails_without_protocol_or_secret_output(self):
