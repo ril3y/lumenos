@@ -63,20 +63,27 @@ class Control(CORE.DisplayCore):
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<900 and now-v['created']<28800}
-    async def password(self,password,*,peer='owner-reauth'):
+    async def password(self,password,*,peer='owner-reauth',priority=None,receipt=False,owner=False):
         self.utc()
-        self.rate('login-peer:'+peer,4,300)
+        self.rate_peer('owner-passwords'if owner else 'passwords',peer,6 if owner else 4,300)
         if self.clock()-self.login_last_failure>300:self.login_failures=0
         if self.login_failures:await self.sleep(min(2.,.125*2**min(self.login_failures-1,5)))
         need(isinstance(password,str) and 0<len(password.encode())<=256 and not any(c in password for c in '\x00\n\r'),401,'login_failed')
-        try:epoch=await asyncio.wait_for(self.auth.check(password),12)
+        ticket=None
+        try:
+            if hasattr(self.auth,'authenticate'):
+                result=await asyncio.wait_for(self.auth.authenticate(password,priority),12)
+                epoch=result.get('epoch')if result.get('ok')is True else None
+                ticket=result.get('ticket')if epoch else None
+                need(ticket is None or isinstance(ticket,str)and len(ticket)==64 and all(c in '0123456789abcdef'for c in ticket),503,'authentication_reply_invalid')
+            else:epoch=await asyncio.wait_for(self.auth.check(password),12)
         except Refused:raise
         except Exception:raise Refused(503,'authentication_unavailable') from None
         if epoch is None:
             self.login_failures=min(8,self.login_failures+1);self.login_last_failure=self.clock()
             raise Refused(401,'login_failed')
         self.login_failures=0
-        return epoch
+        return (epoch,ticket)if receipt else epoch
     async def owner(self,request,mutation=False):
         self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
         need(row is not None,401,'owner_login_required')
@@ -96,9 +103,15 @@ async def body(request):
     need(request.content_type=='application/json' and not request.headers.get('Content-Encoding'),415,'json_required')
     async with asyncio.timeout(5):return parse(await request.read())
 
+LAN_NETWORKS=tuple(ipaddress.ip_network(n)for n in ('127.0.0.0/8','::1/128','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','fc00::/7','fe80::/10'))
+def validate_networks(values):
+    nets=[ipaddress.ip_network(n)for n in values]
+    need(nets and all(any(n.version==a.version and n.subnet_of(a)for a in LAN_NETWORKS)for n in nets),400,'unsupported_network_range')
+    return nets
+
 def create_app(control,*,origin,networks):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
-    nets=[ipaddress.ip_network(n)for n in networks]
+    nets=validate_networks(networks)
     @web.middleware
     async def boundary(request,handler):
         try:
@@ -107,7 +120,7 @@ def create_app(control,*,origin,networks):
             need(allowed and any(ip in n for n in nets),403,'lan_peer_required')
             need(len(request.headers.getall('Host',[]))==1 and request.headers.get('Host')==parsed.netloc,403,'host_refused')
             need(not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host')),403,'proxy_headers_refused')
-            control.rate('peer:'+str(ip),120,60)
+            control.rate_peer('requests',str(ip),120,60)
             response=await handler(request)
         except Refused as exc:
             control.refusal(exc.code);response=web.json_response({'error':exc.code},status=exc.status)
@@ -122,12 +135,14 @@ def create_app(control,*,origin,networks):
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
     async def login(request):
         need(request.headers.get('Origin')==origin,403,'origin_required')
-        value=await body(request);need(set(value)=={'password'},400,'login_fields');epoch=await control.password(value['password'],peer=request.remote or 'unknown')
+        value=await body(request);need(set(value)=={'password'},400,'login_fields')
+        control.expire();old=request.cookies.get(COOKIE,'');previous_row=control.sessions.get(hashed(old))if len(old)==43 else None
+        epoch,ticket=await control.password(value['password'],peer=request.remote or 'unknown',priority=previous_row.get('auth_ticket')if previous_row else None,receipt=True,owner=previous_row is not None)
         control.expire();previous=request.cookies.get(COOKIE,'')
         if len(previous)==43:control.sessions.pop(hashed(previous),None)
         need(len(control.sessions)<16,429,'session_limit')
         token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(32);now=control.clock()
-        control.sessions[hashed(token)]={'epoch':epoch,'csrf':hashed(csrf),'created':now,'seen':now}
+        control.sessions[hashed(token)]={'epoch':epoch,'csrf':hashed(csrf),'created':now,'seen':now,'auth_ticket':ticket}
         with control.tokens.db:control.tokens.audit(control.utc(),'owner.login')
         response=web.json_response({'csrf':csrf});response.set_cookie(COOKIE,token,secure=True,httponly=True,samesite='Strict',path='/');return response
     async def owner_state(request):
@@ -141,13 +156,13 @@ def create_app(control,*,origin,networks):
     async def create_key(request):
         owner=await control.owner(request,True);control.rate('reauth',10,300);value=await body(request)
         need(set(value)=={'name','scopes','expires_at','password'},400,'key_fields')
-        need(await control.password(value['password'])==owner['epoch'],401,'owner_session_expired')
+        need(await control.password(value['password'],peer=request.remote or 'unknown',priority=owner.get('auth_ticket'),owner=True)==owner['epoch'],401,'owner_session_expired')
         need(control.sessions.get(hashed(request.cookies.get(COOKIE,''))) is owner,401,'owner_session_expired')
         row=control.create_key(control.owner_principal,value['name'],value['scopes'],value['expires_at']);return web.json_response(row,status=201)
     async def revoke_key(request):
         owner=await control.owner(request,True);control.rate('reauth',10,300);value=await body(request)
         need(set(value)=={'password'} and identifier(request.match_info['id']),400,'revoke_fields')
-        need(await control.password(value['password'])==owner['epoch'],401,'owner_session_expired')
+        need(await control.password(value['password'],peer=request.remote or 'unknown',priority=owner.get('auth_ticket'),owner=True)==owner['epoch'],401,'owner_session_expired')
         need(control.sessions.get(hashed(request.cookies.get(COOKIE,''))) is owner,401,'owner_session_expired');key=request.match_info['id']
         control.revoke(control.owner_principal,key)
         return web.json_response({'status':'revoked'})
@@ -203,22 +218,29 @@ def create_kiosk_app(control,*,uid):
 
 class PamClient:
     def __init__(self,path):self.path=path
-    async def check(self,password=None):
+    async def _query(self,line):
         reader,writer=await asyncio.open_unix_connection(self.path,limit=4096)
         try:
             peer=writer.get_extra_info('socket').getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12)
             need(struct.unpack('3i',peer)[1]==0,503,'auth_peer_not_root')
-            writer.write((b'E\n'if password is None else b'A'+password.encode()+b'\n'));await writer.drain()
+            writer.write(line+b'\n');await writer.drain()
             raw=await reader.readline();need(len(raw)<=4096,503,'auth_reply_invalid');value=json.loads(raw)
             need('retry_after'not in value,429,'authentication_backoff')
-            return value.get('epoch')if value.get('ok')is True else None
+            return value
         finally:writer.close();await writer.wait_closed()
+    async def check(self,password=None):
+        value=await self._query(b'E'if password is None else b'A'+password.encode())
+        return value.get('epoch')if value.get('ok')is True else None
+    async def authenticate(self,password,priority=None):
+        need(priority is None or isinstance(priority,str)and len(priority)==64 and all(c in '0123456789abcdef'for c in priority),503,'auth_priority_invalid')
+        return await self._query(b'A'+password.encode()if priority is None else b'P'+priority.encode()+b'\t'+password.encode())
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);args=p.parse_args()
     need(os.geteuid()!=0,503,'web_process_must_be_unprivileged')
     cfg=parse(trusted_file(args.config,root_only=True));need(set(cfg)=={'bind','port','origin','networks','state','cert','key','auth_socket','kiosk_socket'},400,'config_fields')
     need(type(cfg['port'])is int and 1024<=cfg['port']<=65535 and isinstance(cfg['networks'],list) and 1<=len(cfg['networks'])<=16,400,'port_or_networks_invalid')
+    validate_networks(cfg['networks'])
     addr=ipaddress.ip_address(cfg['bind']);need(addr.is_private and not addr.is_unspecified and not addr.is_multicast,400,'explicit_lan_bind_required')
     trusted_file(cfg['cert']);trusted_file(cfg['key'],private=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(cfg['cert'],cfg['key'])

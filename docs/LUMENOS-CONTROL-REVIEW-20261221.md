@@ -236,3 +236,49 @@ Helper dist: /fast-pool/projects/lumenos-control-helper-reviewed-dist-20261221.
 Before a dev hand-install, review the sysusers group change and restart the trusted
 web service so its process obtains the new supplementary group. Unit sandbox/PAM
 and DHCP/clock behavior must be checked on the actual dev image with Riley.
+
+## Follow-up to independent re-review 20261221T144814-9a5a1a60
+
+A. Existing valid owner sessions now carry a root-issued permit solely in server
+memory. It is created only after a successful password/PAM check, bound to the
+account file generation and boot-relative expiry. Root verifies it before selecting
+an independent owner-attempts file. Both lanes still have bounded exponential
+cooldown and always authenticate the password; no trusted=true bypass exists.
+A valid cookie can re-login or reauthenticate while anonymous attempts cool down.
+Anonymous first-ever login can still be delayed; the README no longer promises
+no global lockout. A stolen owner session can affect its lane; this is not a full
+availability guarantee. Native production-function tests cover forged/expired/
+account-changed permits, independent budgets and continued priority throttling;
+HTTP tests prove permits never enter API/browser results. Actual PAM remains a
+Riley-present qualification item, not tested against any real account here.
+
+B. The current LAN profile explicitly excludes Tailscale/CGNAT and global IPv6.
+Unsupported configured networks now refuse at admission, matching the coarse
+unit IP allowlist; there is no silent accepted-config/drop mismatch.
+
+C. README documents exceptional root-assisted NTP/high-water recovery: stop the
+service, make a private durable SQLite backup, revoke every key and reset metadata
+transactionally, restart/reissue keys. No web reset. The exact embedded Python
+procedure is replayed against a synthetic private database and preserves the
+old keys only in the private backup; no host database was opened.
+
+D. Manual sysusers/web restart/socket+timer enable commands are explicit. A timer
+that fired before config needs a direct service start after provisioning.
+
+E. Untrusted peer buckets use separate bounded256-entry LRU partitions, never
+the principal/grant budget map. A3000-address regression proves exhaustion cannot
+consume a fresh grant budget or reset an already exhausted grant's budget.
+
+Raw-stage receipt remains truthfully staged-not-enabled (it makes no links);
+installed overlay receipt is installed. An unconditional link-target test now
+runs without LS_CONTROL_DIST; exact payload replay still uses the actual ARM64
+dist in package checks. python3 -I -m unittest discover -s tests -p test_web_kiosk.py
+passes19/19 here; the reported import error was not reproduced.
+
+Local results:75 control tests run,3 optional skips;94 image/integration pass;
+owner browser two viewports pass. New ARM64 helper reproduced twice identically:
+22379446d9dbee9b416645641eea8990e9b5d0f963a2cfbaa12a7eafe9b5dbc9.
+No Mirror, host account, service or Hermes changes; current live test left alone.
+
+Follow-up overlay: /fast-pool/projects/lumenos-control-followup-offline-20261221/lumenos-control-overlay.tar
+235520 bytes, SHA-256 538d7887d5bded52691dede2cd04e256eea35c1987447d47f88813cb0b0ea9d3.

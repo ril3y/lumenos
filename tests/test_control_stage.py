@@ -77,3 +77,33 @@ int main(int argc,char **argv){
         passwd=next(x for x in calls if isinstance(x.args[0],ast.List)and ast.literal_eval(x.args[0])==['chpasswd'])
         self.assertTrue(any(x.arg=='check'and ast.literal_eval(x.value)is True for x in passwd.keywords))
         self.assertIn("config['PASSWORD']",ast.unparse(passwd))
+    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    def test_root_permit_is_bound_and_priority_lane_still_throttles(self):
+        with tempfile.TemporaryDirectory()as folder:
+            folder=Path(folder);driver=folder/'priority.c';binary=folder/'priority'
+            driver.write_text('#define main original_helper_main\n#include "'+str(BASE/'pam-helper.c')+'"\n#undef main\n#include <assert.h>\n'+r'''
+int main(int argc,char **argv){
+    assert(argc==2);int fd=open(argv[1],O_RDWR|O_CREAT|O_EXCL,0600);assert(fd>=0);
+    uint64_t epoch[7]={1,2,3,4,5,6,7};unsigned char secret[32],bad[32]={0};
+    assert(permit_issue(fd,100,epoch,secret)==0);assert(permit_valid(fd,101,epoch,secret));
+    assert(!permit_valid(fd,101,epoch,bad));assert(!permit_valid(fd,28900,epoch,secret));
+    epoch[3]++;assert(!permit_valid(fd,101,epoch,secret));epoch[3]--;
+    char anon[1024],owner[1024];snprintf(anon,sizeof(anon),"%s-anon",argv[1]);snprintf(owner,sizeof(owner),"%s-owner",argv[1]);
+    int a=open(anon,O_RDWR|O_CREAT|O_EXCL,0600),o=open(owner,O_RDWR|O_CREAT|O_EXCL,0600);struct gate g,h;
+    assert(gate_begin(a,100,&g)==0);g.failures=6;assert(gate_finish(a,100,&g,0)==0);close(a);
+    a=open(anon,O_RDWR);assert(gate_begin(a,101,&g)==1);
+    assert(gate_begin(o,101,&h)==0);assert(gate_finish(o,101,&h,0)==0);close(o);
+    o=open(owner,O_RDWR);assert(gate_begin(o,102,&h)==1);
+    close(fd);close(a);close(o);return 0;
+}
+''')
+            subprocess.run(['cc','-Wall','-Wextra','-Werror','-O2',str(driver),'-lpam','-o',str(binary)],check=True,capture_output=True)
+            subprocess.run([str(binary),str(folder/'synthetic-permit')],check=True,capture_output=True,timeout=5)
+    def test_image_activation_links_always_target_packaged_units(self):
+        spec=importlib.util.spec_from_file_location('control_links',ROOT/'image/prepare-control.py');policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+        stage=load('stage-control')
+        for name,target in policy.LINKS.items():
+            self.assertIn(Path(target).name,stage.UNITS)
+            self.assertTrue((BASE/Path(target).name).is_file())
+            self.assertNotIn('multi-user.target.wants',name)
+        self.assertEqual(len(policy.LINKS),2)

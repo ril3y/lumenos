@@ -167,3 +167,19 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         resp,value=await self.request('GET','/health')
         self.assertEqual(resp.status,200);self.assertEqual(value['clock'],'waiting_for_time_sync')
         async with self.client.get('/',headers={'Host':'mirror.test:8443'})as response:self.assertEqual(response.status,200)
+    async def test_valid_owner_cookie_uses_root_issued_lane_without_disclosing_permit(self):
+        ticket='a'*64
+        class RootLike:
+            blocked=False
+            async def check(self,password=None):return 'synthetic-account-1'
+            async def authenticate(self,password,priority):
+                if self.blocked and priority!=ticket:raise R.Refused(429,'authentication_backoff')
+                return {'ok':True,'epoch':'synthetic-account-1','ticket':ticket}if password=='synthetic-password'else {'ok':False}
+        root=RootLike();self.service.auth=root;owner=await self.login();root.blocked=True
+        resp,_=await self.request('POST','/owner/login',{'password':'synthetic-password'},self.host)
+        self.assertEqual(resp.status,429)
+        resp,body=await self.request('POST','/owner/login',{'password':'synthetic-password'},owner)
+        self.assertEqual(resp.status,200);self.assertNotIn(ticket,str(body))
+        owner={**self.host,'Cookie':resp.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':body['csrf']}
+        resp,body=await self.request('POST','/owner/keys',{'name':'sample','scopes':['cards:write'],'expires_at':None,'password':'synthetic-password'},owner)
+        self.assertEqual(resp.status,201,body);self.assertNotIn(ticket,str(body))

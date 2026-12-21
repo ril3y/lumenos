@@ -69,3 +69,21 @@ class Review(unittest.IsolatedAsyncioTestCase):
         for value in ['100.64.0.0/10','2001:db8::/32','0.0.0.0/0']:
             with self.assertRaises(R.Refused):R.validate_networks([value])
         self.assertTrue(R.validate_networks(['192.168.1.0/24','fd12::/64']))
+    async def test_documented_clock_recovery_revokes_keys_and_preserves_private_backup(self):
+        import re,subprocess,sys,sqlite3,os
+        text=(S/'README.md').read_text()
+        [script]=re.findall(r"<<'PY'\n(.*?)\nPY",text,re.S)
+        with tempfile.TemporaryDirectory()as folder:
+            root=Path(folder);core=R.Control(root,auth=Auth(),utc=lambda:2000000000.)
+            core.create_key(core.owner_principal,'old',['state:read'],None)
+            with core.tokens.db:core.tokens.db.execute('INSERT OR REPLACE INTO metadata VALUES(1,?)',(9000000000.,))
+            core.close()
+            self.assertEqual(script.count("Path('/var/lib/lumenos-control')"),1)
+            script=script.replace("Path('/var/lib/lumenos-control')",'Path('+repr(str(root))+')')
+            subprocess.run([sys.executable,'-I','-'],input=script,text=True,check=True,capture_output=True,timeout=5)
+            with sqlite3.connect(root/'control.sqlite')as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM keys').fetchone()[0],0)
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM metadata').fetchone()[0],0)
+            [backup]=root.glob('control.sqlite.clock-recovery-*')
+            self.assertEqual(backup.stat().st_mode&0o777,0o600)
+            with sqlite3.connect(backup)as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM keys').fetchone()[0],1)

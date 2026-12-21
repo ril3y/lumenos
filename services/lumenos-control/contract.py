@@ -4,7 +4,7 @@ DisplayCore is the live persisted policy used by every adapter. LegacyContract
 (and the Contract compatibility alias) is an offline historical proposal only;
 its synthetic peer-UID API is never the live server's authorization mechanism.
 """
-from collections import deque
+from collections import deque, OrderedDict
 import copy
 import hashlib
 import json
@@ -367,7 +367,7 @@ class DisplayCore:
         self.tokens=GrantStore(path);self.clock=clock;self._utc=utc
         old=self.tokens.db.execute('SELECT utc FROM metadata WHERE id=1').fetchone()
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
-        self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={}
+        self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={};self.peer_buckets={}
         self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
     def clock_ready(self):
         now=self._utc()
@@ -387,6 +387,13 @@ class DisplayCore:
         old,when=self.buckets.get(key,(capacity,now));value=min(capacity,old+max(0,now-when)*capacity/seconds)
         need(value>=1,429,'rate_limited');need(key in self.buckets or len(self.buckets)<1024,429,'rate_limit_capacity')
         self.buckets[key]=(value-1,now)
+    def rate_peer(self,namespace,peer,capacity,seconds):
+        need(namespace in ('requests','passwords','owner-passwords'),500,'rate_namespace_invalid')
+        store=self.peer_buckets.setdefault(namespace,OrderedDict());now=self.clock()
+        old,when=store.pop(peer,(capacity,now));value=min(capacity,old+max(0,now-when)*capacity/seconds)
+        store[peer]=(max(0,value-1)if value>=1 else value,now)
+        while len(store)>256:store.popitem(last=False)
+        need(value>=1,429,'rate_limited')
     def refusal(self,code):
         now=self.clock()
         if now-self.refusal_times.get(code,-1000)<1:return

@@ -36,7 +36,7 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
    --lib-dir IMAGE_ARM64_LIB_DIR --headers PAM_ABI_HEADERS`. The build freezes its
    inputs, checks ARM64 PIE/interpreter/dependencies and emits `helper-build.json`.
    It never executes the target ELF. Two local builds produced byte-identical
-   helper SHA-256 `9b30151cfd4a9984512fa5bc9335abec11ba18e71147e01f855555d3f5e80761`.
+   helper SHA-256 `22379446d9dbee9b416645641eea8990e9b5d0f963a2cfbaa12a7eafe9b5dbc9`.
 2. Fresh-image builds require `--control-dist NEW_DIST` (or LUMENOS_CONTROL_DIST).
    The container maps it read-only. `image/prepare-control.py` validates the dist,
    installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
@@ -75,11 +75,19 @@ Password attempts have independent per-peer web budgets (4 per 5 minutes) and a
 bounded exponential shared failure delay (up to 2 seconds, no global token-bucket
 lockout). The root helper separately serializes password checks and persists a
 boot-local root-only failure counter with exponential cooldown up to 60 seconds,
-including across helper restarts. Success resets failures; account/session-only
+including across helper restarts. A root-issued, account-generation-bound permit
+from a successful password check gives an existing owner session an independent,
+still-throttled lane. Anonymous failures cannot spend that lane. The permit remains
+in the web process only, never in browser/API results; no client flag bypasses PAM.
+A first-ever login without a valid owner session can still be delayed by the global
+anonymous cooldown. This is explicitly a global anonymous throttle, not a promise
+of no account lockout. Success resets the selected lane; account/session-only
 checks are not password guesses. A malicious peer can still cause bounded delay;
 this is not an availability or password-strength guarantee. No SSH PAM lockout is
 shared. Root helper capabilities/syscalls/network are restricted in its unit.
-The constructor no longer refuses an older boot clock: /health and the static page
+Peer tables are separately bounded LRU partitions (requests, anonymous passwords,
+owner passwords), not entries in the durable-grant rate table. Address churn cannot
+consume or reset a grant budget. The constructor no longer refuses an older boot clock: /health and the static page
 remain available, local TTL is monotonic, and clock-dependent authorization fails
 closed with clock_not_synchronized until UTC recovers. No UTC rollback can revive
 an expired key. No supervisor restart is needed to recover. A self-signed certificate
@@ -149,3 +157,79 @@ close that boundary before third-party apps are enabled.
 Main service uses its dedicated group, not mirror. The trusted mirror account is
 added to the control group solely to traverse/read-write the private kiosk socket;
 state/key files remain owner-only, and the PAM socket is mode0600, not group-open.
+
+## Network scope and manual dev installation
+
+This release supports only explicitly configured subnets inside loopback, RFC1918,
+IPv4 link-local, IPv6 ULA or IPv6 link-local. Tailscale/CGNAT 100.64/10 and global
+IPv6 are **not supported** by this profile. Configuration admission now refuses
+unsupported ranges with unsupported_network_range before starting a listener;
+this matches the coarse systemd IP allowlist. A later overlay-network feature
+must update both policy and sandbox, not just change networks in JSON.
+
+After review and owner-approved copying of payload/dependencies/config, run as an
+operator (these commands have not been run by code-lulu):
+
+```sh
+sudo systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
+sudo systemctl daemon-reload
+sudo systemctl restart lumenos-web.service
+sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+```
+
+The web restart loads mirror's new supplementary group. The service has no Install
+section: enable the socket and timer. If the timer already fired before the per-unit
+config existed, start lumenos-control.service explicitly after provisioning.
+
+## Exceptional clock recovery (root operator only)
+
+A mistaken future clock can persist a high-water mark. There is deliberately no
+HTTP reset. First establish the correct UTC with trusted NTP; check
+`timedatectl show --property=NTPSynchronized --value` says yes and inspect the date.
+Stop the timer and daemon, and verify no lumenos-control process remains. As the
+service user, make a private SQLite backup, then in one transaction delete **all
+keys and the metadata high-water row**, and append an owner-clock-recovery audit
+event with the corrected time. Restart the timer/service, sign in with the Mirror
+password and issue new agent keys. Do not merely lower metadata while retaining
+keys: recovery must not revive a key that was previously treated as expired.
+A root-assisted example (run only after the checks and explicit owner approval):
+
+```sh
+sudo systemctl stop lumenos-control.timer lumenos-control.service
+sudo -u lumenos-control /usr/bin/python3 -I - <<'PY'
+import os, sqlite3, time
+from pathlib import Path
+state=Path('/var/lib/lumenos-control')
+now=time.time()
+assert now>=1767225600, 'correct trusted time first'
+backup=state/('control.sqlite.clock-recovery-'+str(time.time_ns()))
+fd=os.open(backup,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+os.close(fd)
+source=sqlite3.connect(state/'control.sqlite')
+target=sqlite3.connect(backup)
+source.backup(target);target.close()
+backup_fd=os.open(backup,os.O_RDONLY|os.O_NOFOLLOW)
+os.fsync(backup_fd);os.close(backup_fd)
+parent_fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+os.fsync(parent_fd);os.close(parent_fd)
+with source:
+    source.execute('DELETE FROM keys')
+    source.execute('DELETE FROM metadata')
+    source.execute('INSERT INTO audit(ts,event,subject) VALUES(?,?,?)',
+                   (now,'owner.clock-recovery','all agent keys revoked'))
+source.close()
+PY
+sudo systemctl start lumenos-control.timer lumenos-control.service
+```
+
+This is an exceptional, destructive-to-grants operator procedure, not a background
+repair or a command for an agent to execute during a running job. The backup
+contains sensitive key metadata and stays private. Owner sessions and cards are
+volatile and disappear when the daemon stops.
+
+The low-level stage-control.py receipt says staged-not-enabled because that tool
+creates no links. image/prepare-control.py emits the distinct installed receipt
+and adds socket/timer links. The shipped image overlay carries only the installed
+receipt. An always-running source test validates link targets without an ARM64
+dist; exact installed-role replay additionally requires LS_CONTROL_DIST and is
+mandatory for the review/package command, not an implied default-test result.
