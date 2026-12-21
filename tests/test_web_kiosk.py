@@ -113,6 +113,30 @@ class Packaging(unittest.TestCase):
         self.assertIn('get("input") === "native"', script)
         self.assertNotIn('--set-permissions=all', (REPO / 'services/lumenos-kiosk/lumenos-kiosk-launch').read_text())
 
+    def test_conditions_waits_for_network_and_clock_without_gating_boot(self):
+        import re, shlex, subprocess, time
+        text = (REPO / 'services/lumenos-kiosk/lumenos-conditions.service').read_text()
+        unit = [l for l in text.splitlines() if not l.startswith('#')]
+        self.assertIn('Wants=network-online.target', unit)
+        after = next(l for l in unit if l.startswith('After=')).split('=', 1)[1].split()
+        self.assertIn('network-online.target', after); self.assertIn('time-sync.target', after)
+        self.assertFalse(any(l.startswith(('Before=', 'Requires=', 'RequiredBy=')) for l in unit))
+        pre = next(l for l in unit if l.startswith('ExecStartPre=')).split('=', 1)[1]
+        self.assertTrue(pre.startswith('-'), 'a clock that never syncs must not stop the service')
+        self.assertNotRegex(pre.replace('$$', ''), r'\$', 'bare $ would be expanded by systemd')
+        budget = int(re.search(r'-lt (\d+)', pre).group(1))
+        self.assertGreater(int(next(l for l in unit if l.startswith('TimeoutStartSec=')).split('=')[1]), budget)
+        # Run the wait the way systemd would ($$ -> $), against a fake sync file.
+        argv = shlex.split(pre[1:].replace('$$', '$'))
+        with tempfile.TemporaryDirectory() as tmp:
+            flag = Path(tmp) / 'synchronized'; flag.touch()
+            argv[-1] = argv[-1].replace('/run/systemd/timesync/synchronized', str(flag))
+            start = time.monotonic(); subprocess.run(argv, check=True, timeout=10)
+            self.assertLess(time.monotonic() - start, 2)
+            short = argv[-1].replace(str(flag), str(flag) + '-absent').replace('-lt %d' % budget, '-lt 2')
+            start = time.monotonic(); subprocess.run(argv[:-1] + [short], check=True, timeout=10)
+            self.assertGreaterEqual(time.monotonic() - start, 1.5)
+
     def test_missing_location_and_model_do_not_fetch_or_invent_data(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(CONDITIONS, 'CONF', '/missing/config'):
             cfg = CONDITIONS.load_conf()
