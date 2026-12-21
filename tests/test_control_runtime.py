@@ -224,3 +224,12 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status,401)
         owner=await self.login();self.auth.epoch='changed-account'
         resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
+    async def test_public_openapi_is_host_checked_and_discoverable(self):
+        response=await self.client.get('/openapi.json',headers={'Host':'mirror.test:8443'})
+        self.assertEqual(response.status,200);doc=await response.json()
+        self.assertEqual(doc['openapi'],'3.1.0');self.assertNotIn('192.168.',str(doc))
+        response=await self.client.get('/openapi.json',headers={'Host':'wrong.test'})
+        self.assertEqual(response.status,403)
+        _,headers=await self.key()
+        _,state=await self.request('GET','/v1/state',headers=headers)
+        self.assertEqual(state['docs']['openapi'],ORIGIN+'/openapi.json')
