@@ -52,3 +52,20 @@ class Review(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cm.exception.status,422)
                 self.assertEqual(core.frame(core.kiosk_principal)['entries'],[])
             finally:core.close()
+    async def test_peer_rotation_cannot_consume_or_reset_a_grant_budget(self):
+        with tempfile.TemporaryDirectory()as folder:
+            core=R.Control(Path(folder),auth=Auth(),utc=lambda:2000000000.)
+            try:
+                key=core.create_key(core.owner_principal,'sample',['state:read'],None)
+                for _ in range(30):core.state(key['id'])
+                for i in range(3000):core.rate_peer('requests','fd00::'+str(i),120,60)
+                self.assertLessEqual(len(core.peer_buckets['requests']),256)
+                with self.assertRaises(R.Refused)as cm:core.state(key['id'])
+                self.assertEqual(cm.exception.status,429)
+                fresh=core.create_key(core.owner_principal,'fresh',['state:read'],None)
+                self.assertIsInstance(core.state(fresh['id']),dict)
+            finally:core.close()
+    async def test_network_configuration_rejects_unsupported_ranges_explicitly(self):
+        for value in ['100.64.0.0/10','2001:db8::/32','0.0.0.0/0']:
+            with self.assertRaises(R.Refused):R.validate_networks([value])
+        self.assertTrue(R.validate_networks(['192.168.1.0/24','fd12::/64']))
