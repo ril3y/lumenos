@@ -1,11 +1,12 @@
 import qrcode from '/qrcode.js';
 const $=id=>document.getElementById(id);let csrf='',revision=0;
-const status=text=>{$('status').textContent=text;};
+let statusTimer;
+const status=(text,tone='info')=>{const el=$('status');clearTimeout(statusTimer);el.textContent=text;el.dataset.tone=tone;if(text&&tone!=='error')statusTimer=setTimeout(()=>{el.textContent='';},4500);};
 async function api(path,method='GET',body){
   const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:body===undefined?undefined:JSON.stringify(body)});
   const value=await response.json();if(!response.ok){const error=Error(({clock_not_synchronized:'Waiting for the Mirror clock to synchronize. Try again when it is online.',authentication_unavailable:'Sign-in service is busy or unavailable. Wait a moment and try again.',authentication_backoff:'Sign-in is cooling down after failed attempts. Try again in a minute.',login_failed:'Password not confirmed. Use the password set in lemonshatter after first boot finishes.',csrf_required:'Sign in again before making this change.',owner_login_required:'Please sign in.',owner_session_expired:'Your session ended. Reload to sign in.',rate_limited:'Too many attempts. Wait a few minutes and try again.',settings_revision_changed:'Settings changed in another window. Reload and try again.'})[value.error]||value.error||'Request failed');error.status=response.status;throw error;}return value;
 }
-async function action(form,fn){const button=form.querySelector('button');button.disabled=true;status('Working…');try{await fn();status('Saved.');}catch(error){status(error.message);}finally{button.disabled=false;}}
+async function action(form,fn){const button=form.querySelector('button');button.disabled=true;status('Working…');try{await fn();status('Saved.');}catch(error){status(error.message,'error');}finally{button.disabled=false;}}
 let hideTimer;
 function hide(){ clearTimeout(hideTimer); $('key').textContent='';$('agent-setup').value='';$('qr').replaceChildren();$('secret').hidden=true; }
 function qr(text){const data=qrcode(0,'M');data.addData(text,'Byte');data.make();const n=data.getModuleCount();const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${n+8} ${n+8}`);svg.setAttribute('aria-label','One-time API key QR code');let d='';for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(data.isDark(r,c))d+=`M${c+4} ${r+4}h1v1h-1z`;const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',d);path.setAttribute('fill','black');svg.append(path);return svg;}
@@ -13,7 +14,30 @@ async function refresh(){const s=await api('/owner/state');csrf=s.csrf;revision=
   $('agent-setup').value=JSON.stringify({base_url:location.origin,certificate_sha256:s.certificate_sha256||'Verify through the owner channel',skill_url:new URL('/agent/skill.md',location.origin).href,openapi_url:new URL('/openapi.json',location.origin).href,credential_storage:'Save the separate one-time key in token_file, mode 0600. It is not included here.',mcp_client_config:{schema:1,base_url:location.origin,token_file:'/ABSOLUTE/PATH/mirror.token',ca_file:'/ABSOLUTE/PATH/mirror.cert.pem'},instructions:'Verify certificate_sha256 before trusting ca_file. Read skill_url and openapi_url. Use mcp_client_config as the private host config; replace the paths. Never put the key in a URL.'},null,2);
   $('settings').elements.scale.value=String(s.settings.textScale??1);$('settings').elements.units.value=s.settings.units;$('settings').elements.sleep.value=s.settings.idleSleepSec;
   $('connection').textContent='API: '+s.api_url+'\nCertificate SHA-256: '+(s.certificate_sha256||'See provisioned fingerprint')+'\n\nMCP client config (replace the absolute paths; save mode 0600):\n'+JSON.stringify({schema:1,base_url:location.origin,token_file:'/ABSOLUTE/PATH/mirror.token',ca_file:'/ABSOLUTE/PATH/mirror.cert.pem'},null,2)+'\n\nHermes registration (on the agent host):\nhermes mcp add mirror --command /ABSOLUTE/PATH/venv/bin/python --args -I /ABSOLUTE/PATH/host/server.py --config /ABSOLUTE/PATH/mirror.json\n\nSave the one-time key to the private token file and the verified certificate to ca_file. Never disable TLS verification.';
-  $('keys').replaceChildren(...s.keys.map(k=>{const li=document.createElement('li');const text=document.createElement('p');text.textContent=k.name+' · '+k.scopes.join(', ')+' · created '+new Date(k.created*1000).toLocaleString()+' · last used '+(k.last_used?new Date(k.last_used*1000).toLocaleString():'never')+' · expires '+(k.expires_at?new Date(k.expires_at*1000).toLocaleString():'never');const input=document.createElement('input');input.type='password';input.autocomplete='current-password';input.placeholder='Mirror password to revoke';input.setAttribute('aria-label','Confirm Mirror password for '+k.name);const button=document.createElement('button');button.textContent='Revoke';button.onclick=async()=>{const password=input.value;input.value='';await action(li,async()=>{await api('/owner/keys/'+k.id,'DELETE',{password});await refresh();});};li.append(text,input,button);return li;}));}
+  renderKeys(s.keys);renderHome(s);}
+const SCOPES={'cards:write':'Show cards','state:read':'Read status'};
+const SIZES={'0.85':'Compact','1':'Default','1.25':'Large','1.5':'Extra large'};
+const when=t=>new Date(t*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+function renderKeys(keys){
+  $('keys-empty').hidden=keys.length>0;
+  $('keys').replaceChildren(...keys.map(k=>{const li=el('li');const info=el('div');
+    const chips=el('div','chips');k.scopes.forEach(x=>chips.append(el('span','chip',SCOPES[x]||x)));
+    info.append(el('p','key-name',k.name),chips,el('p','key-meta','Created '+when(k.created)+' · Last used '+(k.last_used?when(k.last_used):'never')+' · '+(k.expires_at?'Expires '+when(k.expires_at):'Never expires')));
+    const form=el('div','revoke');const input=el('input');input.type='password';input.autocomplete='current-password';input.placeholder='Mirror password';input.setAttribute('aria-label','Confirm Mirror password for '+k.name);
+    const button=el('button','danger','Revoke');button.type='button';button.onclick=async()=>{const password=input.value;input.value='';await action(li,async()=>{await api('/owner/keys/'+k.id,'DELETE',{password});await refresh();});};
+    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();button.click();}};
+    form.append(input,button);li.append(info,form);return li;}));
+}
+function renderHome(s){
+  const face=s.face||{};const state=$('face-state');state.dataset.live=String(!!face.connected);
+  state.querySelector('span').textContent=face.connected?'Display connected'+(face.layout?' · one card at a time':''):'Display not responding. The Mirror may be asleep or restarting.';
+  const showing=face.showing||[];$('showing-empty').hidden=showing.length>0;
+  const kinds={toast:'Notification',card:'Card',stage:'Full screen'};
+  $('showing').replaceChildren(...showing.map(m=>{const li=el('li');li.append(el('b','',m.title||'Untitled '+m.type),el('small','',(kinds[m.placement]||m.placement)+' from '+m.publisher),el('time','',m.remaining_s>=60?Math.round(m.remaining_s/60)+' min left':m.remaining_s+' s left'));return li;}));
+  $('fact-scale').textContent=SIZES[String(s.settings.textScale??1)]||s.settings.textScale;$('fact-units').textContent=s.settings.units==='C'?'Celsius':'Fahrenheit';
+  $('fact-keys').textContent=String(s.keys.length);$('fact-origin').textContent=location.host;preview();
+}
 $('login').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{const result=await api('/owner/login','POST',{password:f.elements.password.value});f.reset();csrf=result.csrf;await refresh();$('login').hidden=true;$('owner').hidden=false;});};
 $('settings').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{await api('/owner/settings','PUT',{revision,settings:{units:f.elements.units.value,idleSleepSec:Number(f.elements.sleep.value),textScale:Number(f.elements.scale.value)}});await refresh();});};
 $('create').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{hide();const scopes=[];if(f.elements.display.checked)scopes.push('cards:write');if(f.elements.state.checked)scopes.push('state:read');const value=await api('/owner/keys','POST',{name:f.elements.name.value,scopes,expires_at:f.elements.days.value?Date.now()/1000+Number(f.elements.days.value)*86400:null,password:f.elements.password.value});f.elements.password.value='';$('key').textContent=value.key;$('qr').append(qr(value.key));$('secret').hidden=false;hideTimer=setTimeout(hide,60000);await refresh();});};
@@ -24,7 +48,17 @@ $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigat
 
 async function restoreSession(){
   $('login').hidden=true;status('Checking your existing session…');
-  try{await refresh();$('owner').hidden=false;status('Signed in.');}
+  try{await refresh();$('owner').hidden=false;status('');}
   catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;status(error.status===401?'Sign in with your Mirror password.':error.message);}
 }
 restoreSession();
+
+/* Sections: hash-routed views inside one page. */
+const VIEWS=['home','display','agents','connect'];
+function show(view){if(!VIEWS.includes(view))view='home';for(const v of VIEWS)$('view-'+v).hidden=v!==view;
+  document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);}
+document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'','#'+a.dataset.view);show(a.dataset.view);}));
+window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
+show(location.hash.slice(1));
+function preview(){const f=$('settings').elements;$('preview').style.setProperty('--s',f.scale.value);$('preview-temp').textContent=f.units.value==='C'?'21°C':'70°F';}
+$('settings').elements.scale.addEventListener('change',preview);$('settings').elements.units.addEventListener('change',preview);

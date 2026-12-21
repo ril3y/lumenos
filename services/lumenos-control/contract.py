@@ -502,6 +502,15 @@ class DisplayCore:
         with self.tokens.db:self.tokens.audit(self.utc(),'state.read',grant)
         return {'schema':1,'capabilities':{'display':True,'text_formats':['plain','markdown'],'placements':['toast','card','stage'],'placement_aliases':{'half':'card'},**({'layout':'regions-v2'}if self.face_layout=='regions-v2'and self.face_seen is not None and self.clock()-self.face_seen<5 else {}),'assets':False,'media':False,'audio':False},'status':'connected'if self.face_seen is not None and self.clock()-self.face_seen<5 else 'kiosk_unavailable'}
     @policy_entry
+    def owner_view(self,principal):
+        """Owner-only summary of the face: whether the renderer is live and what agents are showing."""
+        need(principal is self.owner_principal,403,'owner_required');self.expire()
+        names={row[0]:row[1] for row in self.tokens.db.execute('SELECT id,name FROM keys')}
+        live=self.face_seen is not None and self.clock()-self.face_seen<5
+        return {'connected':live,'layout':self.face_layout if live else None,
+                'showing':[{'publisher':names.get(r['publisher'],'Removed key'),'type':r['message']['type'],'title':r['message'].get('title')or'',
+                            'placement':r['message']['placement'],'remaining_s':max(0,int(r['expires']-self.clock()))}for r in self.messages.values()]}
+    @policy_entry
     def read_settings(self,principal):
         need(principal is self.owner_principal or principal is self.kiosk_principal,403,'local_owner_required')
         revision,value=self.tokens.db.execute('SELECT revision,value FROM settings WHERE id=1').fetchone()

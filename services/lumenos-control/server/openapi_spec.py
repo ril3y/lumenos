@@ -50,7 +50,7 @@ def build(schema_path=None):
     add('/owner/keys','post','Create scoped agent key',schema=ref('KeyCreate'),result={'type':'object'},status='201',security=mutation,params=[origin],description='Password re-entry required. Raw key returned once only.')
     add('/owner/keys/{id}','delete','Revoke agent key',schema=ref('Login'),result={'type':'object'},security=mutation,params=[param,origin],description='Password re-entry required.')
     add('/owner/settings','put','Update allowed display settings',schema=ref('SettingsChange'),result={'type':'object'},security=mutation,params=[origin])
-    for path,mime,summary in [('/','text/html','Owner settings page'),('/owner.js','text/javascript','Owner UI script'),('/owner.css','text/css','Owner UI styles'),('/qrcode.js','text/javascript','Local QR implementation'),('/agent/','text/html','Agent guide'),('/agent/skill.md','text/markdown','Canonical public agent skill')]:
+    for path,mime,summary in [('/','text/html','Owner settings page'),('/owner.js','text/javascript','Owner UI script'),('/owner.css','text/css','Owner UI styles'),('/qrcode.js','text/javascript','Local QR implementation'),('/manrope.woff2','font/woff2','Owner UI font (SIL OFL 1.1)'),('/agent/','text/html','Agent guide'),('/agent/skill.md','text/markdown','Canonical public agent skill')]:
         add(path,'get',summary,result={'type':'string'},mime=mime)
     add('/health','get','Read nonsecret clock readiness',result={'type':'object'})
     add('/openapi.json','get','Read this public OpenAPI document',result={'type':'object'})

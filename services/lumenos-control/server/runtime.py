@@ -141,7 +141,7 @@ def create_app(control,*,origin,networks):
         except Exception:response=web.json_response({'error':'operation_unavailable'},status=503)
         if response.status==429:response.headers['Retry-After']='60'
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
         return response
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
@@ -168,7 +168,7 @@ def create_app(control,*,origin,networks):
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
-                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False}})
+                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
     async def logout(request):
         await control.owner(request,True);control.sessions.pop(hashed(request.cookies[COOKIE]),None)
         response=web.json_response({'status':'logged_out'});response.del_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='Strict');return response
@@ -221,13 +221,13 @@ def create_app(control,*,origin,networks):
             return web.Response(body=raw,content_type='text/markdown',charset='utf-8')
         return web.Response(body=Path(__file__).with_name('site').joinpath('agent.html').read_bytes(),content_type='text/html',charset='utf-8')
     async def static(request):
-        name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
+        name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2'}.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
-    app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static)
+    app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static);app.router.add_get('/manrope.woff2',static)
     app.router.add_post('/owner/login',login);app.router.add_post('/owner/logout',logout);app.router.add_get('/owner/state',owner_state)
     app.router.add_post('/owner/keys',create_key);app.router.add_delete('/owner/keys/{id}',revoke_key);app.router.add_put('/owner/settings',settings)
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)

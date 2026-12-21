@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory()as folder:
                 page.wait_for_selector('#owner:not([hidden])')
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
+                expect(page.locator('#view-home')).to_be_visible();expect(page.locator('#face-state')).to_be_visible()
+                page.get_by_role('link',name='Agents',exact=True).click()
                 page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
                 page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
@@ -66,10 +68,16 @@ with tempfile.TemporaryDirectory()as folder:
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''
+                page.get_by_role('link',name='Display',exact=True).click()
                 page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
                 expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
-                page.screenshot(path=str(out/f'owner-{width}x{height}-dpr{scale}.png'),full_page=True)
+                page.evaluate('document.fonts.ready.then(()=>true)');assert page.evaluate("document.fonts.check('16px Manrope')")
+                for view in ['Home','Display','Agents','Connect']:
+                    page.get_by_role('link',name=view,exact=True).click();page.wait_for_timeout(450)
+                    assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth'),view
+                    page.screenshot(path=str(out/f'owner-{view.lower()}-{width}x{height}-dpr{scale}.png'),full_page=True)
+                page.get_by_role('link',name='Agents',exact=True).click()
                 page.locator('#keys li').last.get_by_role('textbox').fill('synthetic-password')
                 page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(page.locator('#keys li')).to_have_count(0)
                 page.get_by_role('button',name='Sign out',exact=True).click();expect(page.locator('#owner')).to_be_hidden()
