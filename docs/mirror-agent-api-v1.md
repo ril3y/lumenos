@@ -1,7 +1,9 @@
-# Mirror API v1 proposal
+# Mirror API v1 under lumenos-control
 
 2026-12-21. Owner: code-lulu. Review baseline: b88cafb, `docs/voice-and-agent-api.md`.
-This is a **concrete proposal with offline reference contracts**, not a deployed daemon.
+The owner website and service naming are now specified in [lumenos-control](lumenos-control-v1.md),
+which supersedes the original pairing/bootstrap sections. This is a **concrete proposal
+with offline reference contracts**, not a deployed daemon.
 No sockets are opened, services enabled, credentials issued on a real host, or device
 actions performed by this work. The tests use synthetic credentials and clocks.
 
@@ -24,8 +26,8 @@ actions performed by this work. The tests use synthetic credentials and clocks.
 
 | Piece | Location | Authority |
 |---|---|---|
-| `lumenos-agent` | LumenOS image/rootfs service, dedicated unprivileged `lumenos-agent` UID | Pairing, HTTPS auth/scopes, queue, limits, token DB, metadata audit |
-| Owner pairing controller | Image-owned native settings/button integration | Approve/revoke selected client and grants; select transcript target |
+| `lumenos-control` | LumenOS image/rootfs service, dedicated unprivileged `lumenos-control` UID | Pairing, HTTPS auth/scopes, queue, limits, token DB, metadata audit |
+| Owner controller | Image-owned website + narrow PAM/writer helper | Authenticated owner creates/revokes grants and selects transcript target |
 | Voice producer | Claude's image service, **dedicated `lumenos-voice` UID** | Submit bounded text only via `voice.sock` |
 | Face bridge | Image-owned `lumenos-web` loopback endpoint | Read card feed; local dismiss; never a token-management proxy |
 | Assistant card view | Signed `lumenos-ui` release | Render bounded literal data and lifecycle state, no auth authority |
@@ -40,45 +42,26 @@ empty capability bounding set, private runtime/state dirs and only required AF_U
 Actual unit, TLS listener, owner controller and persistence implementation require review;
 none is added to the image by this proposal.
 
-## LAN exposure and pairing
+## LAN exposure and owner-created keys (updated scope)
 
-1. Disabled/unpaired: no LAN listener. Local face/voice status can say "Pair an assistant".
-2. Owner opens a 120-second pairing window locally. The service listens on an explicitly
-   configured LAN interface/address, port **8443**; no wildcard/public bind, UPnP or port forwarding.
-   Enforce configured LAN prefixes/firewall ingress; do not treat arbitrary `is_private`
-   classifications, reverse-proxy headers or source IP as authentication. IPv4 RFC1918 and
-   IPv6 ULA/link-local require an explicit interface policy. No proxy deployment in v1.
-3. Face/native settings shows HTTPS endpoint plus device certificate fingerprint/trust
-   material and a random one-use rendezvous secret (QR/copy). Agent host verifies/imports
-   this trust **out of band before sending secrets**. Use established TLS libraries;
-   no "skip certificate verification", TOFU silently accepted, or custom crypto protocol.
-4. `POST /v1/pairings` with that secret submits a client label and requested scopes. It
-   returns an opaque pending id and random claim secret; no token yet. Limit window to
-   three attempts/requests and one displayed pending approval. Rendezvous/claim secrets
-   live only in memory and expire with the window/restart.
-5. Trusted local UI shows the actual client label, exact grants and matching request code.
-   A physical/native owner confirmation binds the exact pending id + scope set. This is
-   a distinct local socket/controller operation, **no LAN approval endpoint**. Do not
-   trust every process running as `mirror`; use kernel peer credentials and the trusted
-   native owner/physical-button path. Agent cards cannot occupy the reserved system prompt.
-6. Host polls `GET /v1/pairings/{id}` using its claim secret over verified HTTPS. On owner
-   approval, return a random 256-bit bearer token once. Lost receipt requires new pairing;
-   do not retain raw tokens to support arbitrary retries. Store only token hash, token id,
-   client id, scopes and revocation state. SQLite transactions/durable replacement must
-   make approval/revocation survive power loss; private service-owned dir0700/files0600.
-7. Each grant is independently revocable through the local owner controller. Revocation
-   is checked on every API operation and before long-poll delivery, including cached
-   idempotent replies. Cancel in-flight leases owned by that token. "Remove client" revokes
-   all its grants, clears its cards and pending transcripts. With no clients/window, close LAN.
+The single `lumenos-control` HTTPS listener serves an image-owned owner website and the
+agent endpoints below. It can serve the password login page before any agents exist;
+**agent endpoints remain unusable without an explicit grant**. The previous proposal's
+agent-initiated pairing window is superseded by Riley's owner-created API keys.
 
-Use one authorization mechanism: `Authorization: Bearer <token>`. Never accept tokens in URLs,
-cookies or card JSON. API CORS is disabled; reject browser Origin and unexpected Host values;
-there are no ambient credentials or renderer-held LAN tokens. The trusted face bridge uses
-AF_UNIX, not this bearer interface. Transport input, connection deadlines and peer-rate limits
-apply before JSON allocation/auth. TLS certificates/keys and scopes are not agent tool inputs.
-Token validity is revocation-based in v1, with no misleading wall-clock expiry on RTC-less boots.
-Pairing windows, leases, cards and requests use monotonic elapsed time; all volatile content
-is cleared on service restart/boot. Tokens and revocation persist; pending pairing does not.
+Owner logs in using the existing Mirror password via a dedicated PAM helper. "Add agent"
+asks for name and exact scopes, requires an intent-bound password recheck, and shows the
+new key once with HTTPS endpoint/trust material and MCP configuration. Only the token hash
+is stored. Agents cannot create grants or enter the owner-cookie realm. Physical/native
+actions can disable remote control or support recovery; agent cards cannot approve grants.
+No raw tokens go into logs, localStorage, URLs or cookies. Transport and lifecycle details,
+including the real browser self-signed TLS onboarding limits, are in the control proposal.
+
+Bearer auth remains `Authorization: Bearer <token>`. Do not accept cookie sessions on these
+agent routes, nor agent tokens on owner routes; reject mixed credentials. Browser access to
+agent routes is not CORS-enabled. Local face/voice use distinct authenticated Unix channels,
+not the LAN owner's cookie. Per-client optional expiry requires a valid trusted clock after
+boot; non-expiring revocable keys work without a misleading RTC-dependent expiry promise.
 
 ## Public HTTPS endpoints
 
@@ -156,7 +139,7 @@ socket credential acquisition, TLS and all transport limits before deployment.
 
 ## Exact voice hook for Claude
 
-**AF_UNIX stream `/run/lumenos-agent/voice.sock`**, dedicated service group permits connection
+**AF_UNIX stream `/run/lumenos-control/voice.sock`**, dedicated service group permits connection
 but **SO_PEERCRED must equal the configured `lumenos-voice` UID**. No hard-coded numeric UID;
 resolve image-created accounts. A shared `mirror` UID cannot distinguish voice from kiosk.
 The socket is not the owner-controller socket. One newline-delimited JSON object/connection,
@@ -241,7 +224,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_agent_*
 node --test tests/test_agent_face.cjs
 ```
 
-1. Review this API/voice hook and decide Hermes host/runtime. No on-device dependency yet.
+1. Review this API/voice hook plus lumenos-control owner proposal; decide Hermes host/runtime. No on-device dependency yet.
 2. Implement persistent grant/pairing state and bounded HTTPS/Unix transport, lease renewal,
    global/peer limits and official SDK adapter; exercise real TLS and SDK in local processes.
 3. Integrate fixed image bridge + signed face renderer and test offline/late/stall/revoke/

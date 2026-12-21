@@ -111,6 +111,7 @@ class Owner(unittest.TestCase):
 
     def test_owner_session_and_agent_token_are_separate_realms(self):
         self.fail(401,lambda:self.control.read_settings('agent-bearer-token'))
+        self.fail(401,lambda:self.control.read_settings('a'*43))
 
     def test_failed_writer_does_not_report_saved_or_increment_revision(self):
         def broken(op,payload):raise OSError('synthetic disk full')
