@@ -70,6 +70,47 @@ There is also a thin MCP server so MCP-capable agents get it as tools.
 - **Limits:** rate limits, a maximum card count, and a full audit log of which client did what.
   A capability scope is set per token (for example cards:write, state:read).
 
+## Display API: what any agent can put on the Mirror (FIRST PRIORITY, Riley 2026-12-21)
+
+Riley's question was "show me the top news headlines": how does the Mirror display content that
+*any* LLM agent pulled in, and how does it play a video or a sound? This API is the foundation.
+Voice, Hermes, scripts and Home Assistant are all just clients of it. Build it first.
+
+**Principle: agents fetch, the Mirror displays.** The Mirror has no news, email or YouTube logic.
+An agent uses its own tools to gather the content, then sends typed, structured data. The kiosk
+renders only these types with its own components: never agent HTML, JS, CSS or arbitrary URLs as pages.
+
+Content types (versioned schema; unknown fields rejected):
+
+| type | fields (sketch) | rendering |
+|---|---|---|
+| text | title, body (markdown subset), source | card using the existing markdown.js |
+| list | title, items[{title, subtitle, source, time, thumb_url?, link?}] (max 20) | rows; a `link` becomes a QR code to open the item on a phone, never opened on the Mirror |
+| image / gallery | url(s), caption, fit | the Mirror fetches each image itself: https only, size and MIME limits, no redirects to private IPs |
+| table | title, columns, rows (bounded) | plain table |
+| media | url (https MP4/H.264 or HLS), title, loop | native hardware player (lumenos-media, VPU/GC520). Today it plays local files only; https streaming is phase 3 |
+| audio | url (https mp3/aac/ogg) or a built-in sound name | PipeWire, through both speaker sets (375f3a9) |
+| notify | text, level | transient toast |
+
+Common fields: `id`, `priority`, `ttl_s`, `replace` (the same id updates in place), `dismissible`.
+Ways to dismiss: a button press, a voice command ("close"), the agent, or TTL expiry.
+
+Endpoints, each mirrored 1:1 as an MCP tool:
+- `POST /v1/show`
+- `POST /v1/notify`
+- `DELETE /v1/show/{id}`, `POST /v1/clear`
+- `POST /v1/media/{play,pause,stop}`, `POST /v1/volume`
+- `GET /v1/state`: what is showing, awake/asleep, volume; never camera or mic data
+
+Build order:
+1. Display API, content types and MCP tools. Test: any agent with a news tool shows headlines.
+2. Pairing and keys on the settings page.
+3. https media and audio streaming in lumenos-media: size and format limits, and a timeout.
+   YouTube-style sources need an agent-side resolver (yt-dlp), which is a separate ToS decision.
+4. Voice: the on-device wake word plus the zeus bridge. Training already runs in parallel.
+
+We do not build news or email fetchers. Agents bring those as their own tools or MCP servers.
+
 ## Settings website on the Mirror (Riley, 2026-12-21)
 
 The problem: after a lemonshatter install the owner has weather and tides, but no way to see or change
