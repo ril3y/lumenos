@@ -256,6 +256,22 @@ class CriticalPhase(unittest.TestCase):
         self.assertTrue(self.done())
         self.assertFalse(os.path.exists(os.path.join(self.d["etc"], "lumenos/location.conf")))
 
+    def test_location_write_error_never_blocks_provisioning(self):
+        write_config(self.d["boot"], LOCATION_LAT="26.83229", LOCATION_LON="-82.26482",
+                     TIDE_STATION="8725667")
+        real = self.mod.atomic_write
+
+        def failing(path, data, mode=0o644):
+            if path.endswith("lumenos/location.conf"):
+                raise OSError(28, "No space left on device")
+            return real(path, data, mode)
+        self.mod.atomic_write = failing
+        self.addCleanup(setattr, self.mod, "atomic_write", real)
+        self.assertEqual(self.mod.critical_dispatch(), 0)
+        self.assertTrue(self.done())
+        self.assertFalse(self.config_present())     # secrets still wiped
+        self.assertFalse(os.path.exists(os.path.join(self.d["etc"], "lumenos/location.conf")))
+
     def test_location_text_rules(self):
         t = self.mod.location_text
         self.assertIsNone(t({}))
