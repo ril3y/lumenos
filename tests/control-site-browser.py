@@ -46,7 +46,8 @@ with tempfile.TemporaryDirectory()as folder:
                 assert page.locator('#qr svg').count()==1
                 assert len(page.locator('#key').inner_text())==43
                 page.get_by_role('button',name='I saved it — hide key').click();assert page.locator('#key').inner_text()==''
-                page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
+                page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
+                expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
                 page.screenshot(path=str(out/f'owner-{width}x{height}-dpr{scale}.png'),full_page=True)
                 page.locator('#keys li').last.get_by_role('textbox').fill('synthetic-password')

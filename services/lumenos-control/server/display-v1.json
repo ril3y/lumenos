@@ -285,11 +285,37 @@
             "columns": {
               "type": "array",
               "items": {
-                "type": "string",
-                "maxLength": 80,
-                "x-utf8-bytes": 80,
-                "x-text": true,
-                "minLength": 1
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 80,
+                    "x-utf8-bytes": 80,
+                    "x-text": true,
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "x-utf8-bytes": 80,
+                        "x-text": true,
+                        "minLength": 1
+                      },
+                      "priority": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "priority"
+                    ]
+                  }
+                ]
               },
               "maxItems": 6,
               "minItems": 1

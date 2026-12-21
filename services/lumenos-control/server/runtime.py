@@ -253,7 +253,9 @@ def create_app(control,*,origin,networks):
     async def settings(request):
         await control.owner(request,True);value=await body(request)
         need(set(value)=={'revision','settings'} and type(value['revision'])is int,400,'settings_fields')
-        s=value['settings'];need(isinstance(s,dict)and set(s)=={'units','idleSleepSec'}and s['units']in ('F','C')and type(s['idleSleepSec'])is int and 10<=s['idleSleepSec']<=3600,400,'settings_invalid')
+        s=value['settings'];need(isinstance(s,dict)and {'units','idleSleepSec'}<=set(s) and set(s)<={'units','idleSleepSec','textScale'}and s['units']in ('F','C')and type(s['idleSleepSec'])is int and 10<=s['idleSleepSec']<=3600,400,'settings_invalid')
+        scale=s.get('textScale',1)
+        need(type(scale)in (int,float) and scale in (.85,1,1.25,1.5),400,'text_scale_invalid');s['textScale']=scale
         now=control.utc()
         with control.tokens.db:
             row=control.tokens.db.execute('UPDATE settings SET revision=revision+1,value=? WHERE id=1 AND revision=?',(canonical(s),value['revision']))

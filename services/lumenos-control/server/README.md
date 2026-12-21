@@ -74,3 +74,11 @@ warnings as errors. Kiosk proxy tests remain in `tests/test_web_kiosk.py`.
 Transport docs: https://docs.aiohttp.org/en/stable/web_advanced.html
 PAM APIs: https://man7.org/linux/man-pages/man3/pam_authenticate.3.html and
 https://man7.org/linux/man-pages/man3/pam_acct_mgmt.3.html
+
+Reading-size follow-up: owner settings now persist `textScale` as exactly 0.85,
+1.0, 1.25 or 1.5; arbitrary values and booleans refuse. Missing old settings default
+to 1. The UI applies it to its reading tokens. Table columns support
+`{label,priority}` (integer 0–5, lower first); legacy strings normalize to priority
+2. `LS_DISPLAY_UI=/ABS/UI_WORKTREE python3 -m unittest discover -s tests -p
+ test_control_display_schema.py` replays all nine producer fixtures through the
+actual JavaScript validator and checks byte-equal schema artifacts.

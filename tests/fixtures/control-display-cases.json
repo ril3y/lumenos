@@ -1,10 +1,107 @@
 [
- {"schema":1,"id":"text","type":"text","content":{"body":"Sample **message**","format":"markdown"}},
- {"schema":1,"id":"list","type":"list","size":"glance","content":{"items":[{"title":"Sample headline","link":"https://example.org/story"}]}},
- {"schema":1,"id":"image","type":"image","content":{"asset_id":"sample-image"}},
- {"schema":1,"id":"gallery","type":"gallery","content":{"images":[{"asset_id":"sample-image"}]}},
- {"schema":1,"id":"table","type":"table","content":{"columns":["Sample"],"rows":[["Value"]]}},
- {"schema":1,"id":"media","type":"media","content":{"asset_id":"sample-video"}},
- {"schema":1,"id":"audio","type":"audio","content":{"sound_id":"sample-chime"}},
- {"schema":1,"id":"notify","type":"notify","content":{"text":"Sample notice"}}
+  {
+    "schema": 1,
+    "id": "text",
+    "type": "text",
+    "content": {
+      "body": "Sample **message**",
+      "format": "markdown"
+    }
+  },
+  {
+    "schema": 1,
+    "id": "list",
+    "type": "list",
+    "size": "glance",
+    "content": {
+      "items": [
+        {
+          "title": "Sample headline",
+          "link": "https://example.org/story"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "id": "image",
+    "type": "image",
+    "content": {
+      "asset_id": "sample-image"
+    }
+  },
+  {
+    "schema": 1,
+    "id": "gallery",
+    "type": "gallery",
+    "content": {
+      "images": [
+        {
+          "asset_id": "sample-image"
+        }
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "id": "table",
+    "type": "table",
+    "content": {
+      "columns": [
+        "Sample"
+      ],
+      "rows": [
+        [
+          "Value"
+        ]
+      ]
+    }
+  },
+  {
+    "schema": 1,
+    "id": "media",
+    "type": "media",
+    "content": {
+      "asset_id": "sample-video"
+    }
+  },
+  {
+    "schema": 1,
+    "id": "audio",
+    "type": "audio",
+    "content": {
+      "sound_id": "sample-chime"
+    }
+  },
+  {
+    "schema": 1,
+    "id": "notify",
+    "type": "notify",
+    "content": {
+      "text": "Sample notice"
+    }
+  },
+  {
+    "schema": 1,
+    "id": "prioritized",
+    "type": "table",
+    "content": {
+      "columns": [
+        {
+          "label": "Detail",
+          "priority": 5
+        },
+        {
+          "label": "Important",
+          "priority": 0
+        }
+      ],
+      "rows": [
+        [
+          "detail",
+          "important"
+        ]
+      ]
+    }
+  }
 ]

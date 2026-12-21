@@ -89,3 +89,23 @@ are applied to the UI; idleSleepSec is labeled requested/pending because physica
 backlight integration is not implemented. Updates/app installation are visibly
 unavailable rather than unsafe generic root endpoints. No production credential
 can be handed to the voice bridge until owner provisioning and device approval.
+
+## Reading-size follow-up
+
+Tests-first control commit `0a19146` and UI commit `b077f74` cover owner textScale
+and prioritized columns. Owner presets 0.85/1/1.25/1.5 persist and reach the renderer;
+invalid values, including booleans, refuse. Table columns accept label + priority
+0–5 (lower first), legacy strings normalize to priority 2. Nine producer fixtures
+now replay against the actual UI validator (`LS_DISPLAY_UI` harness).
+
+The UI follow-up includes 45 Node tests, 6 release tests, and the 96-state scale
+matrix (eight maximum-content types × four presets × three viewport/DPR pairs),
+checking 3,199 pages. Real local PNG fixtures must decode; image-error placeholders
+stay hidden. Exact six token values and Stage margins, clamped lines, paging,
+visible controls and absence of overlap/scroll are asserted. The shared tokens
+are ready for legacy idle consumers, but this is not the separate idle-widget
+conversion; its reserved reflection gap is unchanged here.
+
+Runtime/TLS/Unix tests now total 15, plus 2 cross-validator/schema tests; owner
+browser walkthrough also selects and persists Extra large. Evidence files have
+been refreshed. No device actions.

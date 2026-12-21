@@ -1,4 +1,5 @@
-.............Error on transport creation for incoming connection
+..............Executing <Task pending name='Task-296' coro=<Transport.test_verified_tls_owner_site_and_agent_flow() running at /fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime_transport.py:53> wait_for=<_GatheringFuture pending cb=[Task.task_wakeup()] created at /usr/lib/python3.13/asyncio/tasks.py:765> cb=[_run_until_complete_cb() at /usr/lib/python3.13/asyncio/base_events.py:181] created at /usr/lib/python3.13/asyncio/runners.py:100> took 0.104 seconds
+Error on transport creation for incoming connection
 handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/base_events.py", line 2034, in _run_once
     handle._run()
@@ -17,7 +18,7 @@ handle_traceback: Handle created at (most recent call last):
   File "/usr/lib/python3.13/asyncio/sslproto.py", line 369, in _wakeup_waiter
     self._waiter.set_exception(exc)
 protocol: <RequestHandler disconnected>
-transport: <asyncio.sslproto._SSLProtocolTransport object at 0x74195267f170>
+transport: <asyncio.sslproto._SSLProtocolTransport object at 0x7499c068ab10>
 Traceback (most recent call last):
   File "/usr/lib/python3.13/asyncio/selector_events.py", line 235, in _accept_connection2
     await waiter
@@ -26,6 +27,6 @@ Traceback (most recent call last):
 ConnectionResetError
 .
 ----------------------------------------------------------------------
-Ran 14 tests in 0.465s
+Ran 15 tests in 0.559s
 
 OK
