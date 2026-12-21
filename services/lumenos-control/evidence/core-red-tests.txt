@@ -1,0 +1,68 @@
+EEEEEEE
+======================================================================
+ERROR: test_contract_imports_no_transport (test_control_core.Core.test_contract_imports_no_transport)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_fake_https_voice_and_owner_approved_bond_use_identical_policy (test_control_core.Core.test_fake_https_voice_and_owner_approved_bond_use_identical_policy)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_local_surface_authority_cannot_be_forged_by_an_agent (test_control_core.Core.test_local_surface_authority_cannot_be_forged_by_an_agent)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_no_transport_can_supply_its_own_scopes_or_unregistered_identity (test_control_core.Core.test_no_transport_can_supply_its_own_scopes_or_unregistered_identity)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_rate_is_shared_by_grant_not_reset_by_transport_switch (test_control_core.Core.test_rate_is_shared_by_grant_not_reset_by_transport_switch)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_revocation_blocks_cached_replies_on_every_adapter (test_control_core.Core.test_revocation_blocks_cached_replies_on_every_adapter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+======================================================================
+ERROR: test_validation_placement_and_ownership_stay_in_the_core (test_control_core.Core.test_validation_placement_and_ownership_stay_in_the_core)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_core.py", line 12, in setUp
+    self.temp=tempfile.TemporaryDirectory();self.now=100.;self.core=C.DisplayCore(Path(self.temp.name),clock=lambda:self.now,utc=lambda:2000000000.)
+                                                                    ^^^^^^^^^^^^^
+AttributeError: module 'live_control_contract' has no attribute 'DisplayCore'
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.003s
+
+FAILED (errors=7)

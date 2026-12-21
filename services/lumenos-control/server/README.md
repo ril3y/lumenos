@@ -31,13 +31,19 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
 
 ## Packaging / provisioning (image owner, after review)
 
-1. Build `pam-helper.c` for ARM64 against the image's PAM SDK, e.g. the appropriate
-   cross C compiler with `-Wall -Wextra -Werror -O2 ... -lpam`.
-2. Run `stage-control.py --output NEW_DIR --pam-helper ARM64_BINARY`. This creates
-   an offline overlay + hash receipt, no enabling symlinks or per-unit secrets.
-   Add Debian `python3-aiohttp` and `libpam0g` to the image contract; test build used
-   aiohttp 3.13.2. Run systemd-sysusers so `lumenos-control` exists; `mirror` remains
-   the existing non-root owner account.
+1. Build the helper offline with `scripts/build-control-helper.py --output NEW_DIST
+   --lib-dir IMAGE_ARM64_LIB_DIR --headers PAM_ABI_HEADERS`. The build freezes its
+   inputs, checks ARM64 PIE/interpreter/dependencies and emits `helper-build.json`.
+   It never executes the target ELF. Two local builds produced byte-identical
+   helper SHA-256 `9c689db256c38aebabd5c2adb50f8e3b6076d3d937d5773555b5f529ffb35728`.
+2. Fresh-image builds require `--control-dist NEW_DIST` (or LUMENOS_CONTROL_DIST).
+   The container maps it read-only. `image/prepare-control.py` validates the dist,
+   installs the static files and activation links, and records exact hashes/modes
+   in `/usr/share/lumenos/control-component.json`. The builder creates the service
+   account with systemd-sysusers and declares python3-aiohttp, libpam0g and
+   libpam-modules. API 2 advertisement and UI installation require that validated
+   component. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
+   The auth socket is local to the control UID. No per-unit secrets are baked in.
 3. After trusted time is established, run `provision-tls.py --output NEW_DIR
    --hostname mirror.local --ip LAN_IP`. It refuses replacement and a 1970 clock,
    creates a unique key/cert, and prints its SHA-256 fingerprint. Install private
@@ -91,3 +97,16 @@ inside the middle field and reports oldest evictions through its revision-bound
 Unix dismissal path (now audited). MCP exposes optional named placement too.
 For the Riley-present dev walkthrough use `host/demo-display.py` and
 `host/DEV-CALLS.md` in the parent directory. No actual device calls were made here.
+
+## Shared policy seam
+
+`contract.DisplayCore` owns live validation, persisted grants, placement, TTL,
+rate limits, idempotency, namespace ownership and audit (including refusals).
+`runtime.Control` adds HTTP owner sessions and credential adapters. An adapter
+maps an authenticated peer to an existing grant id; it cannot supply scopes.
+The core rechecks revocation/expiry before every action, even a cached retry.
+Owner and kiosk operations require separate opaque in-process principals; a
+remote grant id cannot impersonate either. Future voice/BLE adapters must map
+owner-approved identities to grants and call this same core. They are not shipped
+here. `LegacyContract` / the compatibility `Contract` alias remain offline models,
+not server authorization. No alternate daemon should be installed beside this one.

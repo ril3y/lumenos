@@ -1,0 +1,30 @@
+......................image package check FAILED: required image packages unavailable: qml6-module-qtquick
+...........................................{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "rolled-back", "reason": "FileNotFoundError: www/index.html", "restored": "1.0.0", "version": "1.1.0"}
+{"component": "ui", "event": "skip-known-bad", "version": "1.1.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "rolled-back", "reason": "probe", "restored": "1.0.0", "version": "1.1.0"}
+{"component": "ui", "event": "skip-known-bad", "version": "1.1.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "error": "restart failed: boom", "event": "rollback-failed", "reason": "restart failed: boom", "restored": "1.0.0", "version": "1.1.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "error": "probe", "event": "rollback-failed", "reason": "probe", "restored": "1.0.0", "version": "1.1.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "up-to-date", "version": "1.0.0"}
+{"component": "ui", "event": "installed", "previous": "1.0.0", "version": "1.1.0"}
+..{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "rolled-back", "reason": "interrupted before its health check", "restored": "1.0.0", "version": "1.1.0"}
+{"component": "ui", "event": "skip-known-bad", "version": "1.1.0"}
+...{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "installed", "previous": "1.0.0", "version": "1.2.0"}
+{"by": "operator", "component": "ui", "event": "rolled-back", "version": "1.0.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "2.0.0"}
+{"component": "ui", "event": "up-to-date", "version": "2.0.0"}
+......{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+.{"component": "ui", "event": "installed", "previous": null, "version": "1.0.0"}
+{"component": "ui", "event": "rolled-back", "reason": "probe", "restored": "1.0.0", "version": "1.1.0"}
+............
+----------------------------------------------------------------------
+Ran 94 tests in 7.210s
+
+OK

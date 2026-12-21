@@ -40,7 +40,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 frame=(await r.json())['display'];self.assertEqual(len(frame['entries']),1)
             row=frame['entries'][0]
             async with c.post('http://localhost/dismiss',json={'publisher':row['publisher'],'id':'sample','revision':row['revision']})as r:self.assertEqual(r.status,200)
-        self.assertEqual(self.control.frame()['entries'],[])
+        self.assertEqual(self.control.frame(self.control.kiosk_principal)['entries'],[])
         bad=self.root/'bad.sock';await self.serve(R.create_kiosk_app(self.control,uid=os.getuid()+1),unix=bad)
         async with ClientSession(connector=UnixConnector(path=str(bad)))as c:
             async with c.get('http://localhost/display')as r:self.assertEqual(r.status,403)
@@ -90,7 +90,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             result=await asyncio.to_thread(subprocess.run,[os.environ['LS_MCP_PYTHON'],'-I',str(ROOT/'services/lumenos-control/host/demo-display.py'),'--config',str(config),'--mode','both','--pause','0'],capture_output=True,text=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr);self.assertIn('curl POST /v1/show',result.stdout);self.assertIn('MCP show',result.stdout);self.assertIn('"placement": "card"',result.stdout);self.assertIn('"placement": "toast"',result.stdout)
             self.assertNotIn(grant['key'],result.stdout+result.stderr)
-            rows=self.control.frame()['entries'];self.assertEqual(len(rows),4)
+            rows=self.control.frame(self.control.kiosk_principal)['entries'];self.assertEqual(len(rows),4)
             self.assertEqual({r['message']['placement']for r in rows},{'card','toast'})
             before=self.control.tokens.db.execute('SELECT last_used FROM keys WHERE id=?',(grant['id'],)).fetchone()
             wrong=self.root/'wrong-demo.pem'

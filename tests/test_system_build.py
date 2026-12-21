@@ -30,6 +30,7 @@ dependencies = importlib.util.module_from_spec(spec);spec.loader.exec_module(dep
 
 
 class SystemContracts(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('LS_CONTROL_DIST'), 'reviewed ARM64 control helper required')
     def test_container_maps_explicit_sdk_readonly_without_running_docker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); sdk = root / 'prepared sdk'; sdk.mkdir()
@@ -41,7 +42,7 @@ class SystemContracts(unittest.TestCase):
                        LUMENOS_GC520_SDK=str(root/'ignored-env-sdk'))
             env.pop('LUMENOS_MESA_ARCHIVE', None)
             result = subprocess.run(['bash', str(REPO/'scripts/build-in-container.sh'), 'image',
-                                     '--profile', 'mirror-cma256', '--gc520-sdk', str(sdk)],
+                                     '--profile', 'mirror-cma256', '--gc520-sdk', str(sdk), '--control-dist', str(Path(os.environ['LS_CONTROL_DIST']))],
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
@@ -49,6 +50,7 @@ class SystemContracts(unittest.TestCase):
             run = calls[1]
             self.assertIn(f'type=bind,src={sdk},dst=/inputs/gc520-sdk,readonly', run)
             self.assertIn('LUMENOS_GC520_SDK=/inputs/gc520-sdk', run)
+            self.assertIn(f"type=bind,src={Path(os.environ['LS_CONTROL_DIST']).resolve()},dst=/inputs/control-helper,readonly",run)
             self.assertEqual(run[-2:], ['--profile','mirror-cma256'])
 
     def test_container_refuses_missing_sdk_before_build_and_keeps_kernel_checks_modes(self):

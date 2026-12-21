@@ -76,11 +76,11 @@ refuses a wrong cert before Authorization.
 
 ## Review / integration limits
 
-Actual PAM on the target, its account policy, ARM64 helper build and packaging,
+Actual PAM on the target, its account policy, ARM64 helper runtime/packaging qualification,
 certificate provisioning/fingerprint delivery through lemonshatter, LAN binding,
 startup permissions and device rendering need review/qualification with Riley.
-The stage script does not enable services or create accounts/secrets. No automatic
-image-builder hook or API-2 advertisement is added before that review.
+The original stage script creates only an overlay. The subsequent offline image
+integration is described below; target qualification is still pending.
 
 Image/gallery are typed but asset admission is not yet implemented: capability
 is false and the renderer visibly refuses. Native video/audio/volume/pause are
@@ -134,3 +134,50 @@ UI tests now 49 Node +6 release; card and Stage maximum-content matrices each
 walkthrough and full-kiosk show/dismiss. The old forced-Stage previews remain
 historical evidence, not the default product behavior. Idle conversion and native
 media/asset qualification remain the previously stated limits.
+
+## Transport-neutral core and offline image integration
+
+Test-first commits 50738fb and e425a4b now pass. Live policy moved from runtime.py
+into contract.DisplayCore: validation, limits, persistent grants, placement, TTL,
+rate, idempotency and audit/refusals. Adapters map credentials to a grant id;
+scopes/expiry/revocation are rechecked in the core, before cached replies.
+Owner and kiosk capabilities are opaque principals, not caller-supplied uid fields.
+Nine core tests cover fake HTTPS/voice/approved-bond mappings, shared rate, revoked
+retries, foreign ownership, forged principals, validation and direct refusal audit.
+No BLE/voice transport is implemented or claimed. The original Contract alias is
+an explicitly named LegacyContract compatibility model, never the live server.
+
+Offline image preparation installs a hash/mode receipt, units, PAM policy, sysusers
+and the reviewed helper. Fresh and container builds forward --control-dist; the
+container mounts it read-only. Debian dependencies are explicit. The API-2 release
+capability is accepted only with a validated control component, and an API-2 UI
+refuses installation before any mutation otherwise. The HTTPS unit remains gated
+by root-provisioned per-unit control.json. No credentials, TLS key or database are
+included in the overlay. No account/service/device changes ran on the host.
+
+ARM64 helper built twice identically: SHA-256
+9c689db256c38aebabd5c2adb50f8e3b6076d3d937d5773555b5f529ffb35728.
+Compiler GCC 14.2; frozen PAM ABI headers and library from the local r2-preserve
+image readback (not snowcrash or the protected backup store). Build receipts are
+in services/lumenos-control/evidence/arm64-helper-*.json. The target ELF was never
+executed. Overlay validation checks the installed flat core/runtime import too.
+
+Local checks: 62 control tests (3 optional environment skips), plus 94 image,
+profile, package, updater, UI-install and container orchestration tests pass.
+The actual curl and official-SDK MCP synthetic HTTPS replay is included; expected
+wrong-certificate handshakes are refused. No real PAM authentication was tested.
+Renderer remains UI commit 67ad9eb, with its previously recorded matrices.
+
+Coordinate with Claude before integration: his separate c6f816a daemon is an
+alternative implementation, not a second service to layer into this image.
+Use one reviewed server. Certificate fingerprint UX, first-boot provisioning,
+network binding and ARM64 PAM must be qualified before calling this deploy-ready.
+
+Offline artifact: /fast-pool/projects/lumenos-control-offline-20261221/lumenos-control-overlay.tar
+(225280 bytes), SHA-256 3f5c8aaf64b274fe019998c8199f428c3991b0df384c3150d52feda63d75d8bd.
+ARTIFACT.json and component.json sit beside it. The tar records root ownership;
+the local staging tree remains owned by the build user. This is immutable payload
+for review, not an installer or a complete image. Fresh-build integration is wired;
+the runtime-only derive-from-parent path does not add new Debian packages or service
+accounts and is not qualified for this addition. It fails the API-2 component gate
+rather than silently advertising an absent service. Do not bypass that gate.

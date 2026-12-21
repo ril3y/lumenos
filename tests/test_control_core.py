@@ -33,7 +33,7 @@ class Core(unittest.TestCase):
         self.now+=6;self.assertLess(self.core.frame(self.core.kiosk_principal)['entries'][0]['remaining_ms'],120000)
     def test_revocation_blocks_cached_replies_on_every_adapter(self):
         self.core.action(self.writer['id'],'request','show',self.message())
-        self.core.revoke(self.writer['id'])
+        self.core.revoke(self.core.owner_principal,self.writer['id'])
         self.refused(401,lambda:self.core.action(self.writer['id'],'request','show',self.message()))
         self.refused(401,lambda:self.core.state(self.writer['id']))
         self.assertEqual(self.core.frame(self.core.kiosk_principal)['entries'],[])
@@ -59,3 +59,14 @@ class Core(unittest.TestCase):
         for node in ast.walk(ast.parse(PATH.read_text())):
             if isinstance(node,ast.Import):self.assertFalse({x.name.split('.')[0]for x in node.names}&forbidden)
             if isinstance(node,ast.ImportFrom):self.assertNotIn((node.module or '').split('.')[0],forbidden)
+
+    def test_transport_grant_is_not_owner_administration_authority(self):
+        for principal in (None,object(),self.writer['id']):
+            self.refused(403,lambda:self.core.create_key(principal,'forged',['cards:write'],None))
+            self.refused(403,lambda:self.core.revoke(principal,self.writer['id']))
+            self.refused(403,lambda:self.core.save_settings(principal,{'units':'C','idleSleepSec':60},0))
+
+    def test_direct_transport_refusal_is_audited_in_the_core(self):
+        self.refused(401,lambda:self.core.action('invented','request','show',self.message()))
+        rows=self.core.tokens.db.execute('SELECT event FROM audit').fetchall()
+        self.assertIn(('refused.grant_invalid_or_expired',),rows)

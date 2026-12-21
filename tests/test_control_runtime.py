@@ -56,13 +56,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         resp,first=await self.request('POST','/v1/show',value,headers);self.assertEqual(resp.status,201,first)
         self.now+=2
         resp,again=await self.request('POST','/v1/show',value,headers);self.assertEqual(first,again)
-        self.assertLessEqual(self.service.frame()['entries'][0]['remaining_ms'],3000)
+        self.assertLessEqual(self.service.frame(self.service.kiosk_principal)['entries'][0]['remaining_ms'],3000)
         resp,_=await self.request('POST','/v1/show',self.message(title='Changed'),headers);self.assertEqual(resp.status,409)
-        self.now+=4;self.assertEqual(self.service.frame()['entries'],[])
+        self.now+=4;self.assertEqual(self.service.frame(self.service.kiosk_principal)['entries'],[])
     async def test_revoke_persists_and_removes_published_messages(self):
         key,headers=await self.key();await self.request('POST','/v1/show',self.message(),headers)
         owner=await self.login();resp,_=await self.request('DELETE','/owner/keys/'+key['id'],{'password':'synthetic-password'},owner)
-        self.assertEqual(resp.status,200);self.assertEqual(self.service.frame()['entries'],[])
+        self.assertEqual(resp.status,200);self.assertEqual(self.service.frame(self.service.kiosk_principal)['entries'],[])
         resp,_=await self.request('GET','/v1/state',headers=headers);self.assertEqual(resp.status,401)
         self.service.close();self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,auth=self.auth)
         self.assertIsNone(self.service.tokens.lookup(key['key'],2000000000.))
@@ -71,7 +71,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         _,one=await self.key();_,two=await self.key(name='other-agent')
         await self.request('POST','/v1/show',self.message(),one)
         resp,_=await self.request('DELETE','/v1/show/headlines',headers=two);self.assertEqual(resp.status,200)
-        self.assertEqual(len(self.service.frame()['entries']),1)
+        self.assertEqual(len(self.service.frame(self.service.kiosk_principal)['entries']),1)
         _,read=await self.key(['state:read'],'reader')
         resp,_=await self.request('POST','/v1/show',self.message(),read);self.assertEqual(resp.status,403)
     async def test_invalid_content_never_publishes_and_cannot_fetch_urls(self):
@@ -79,13 +79,13 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         for value in [self.message(html='<script>x</script>'),self.message(type='image',content={'url':'http://127.0.0.1/'}),
                       self.message(type='table',content={'columns':['a','b'],'rows':[['a']]}),self.message(schema=True)]:
             resp,_=await self.request('POST','/v1/show',value,headers);self.assertEqual(resp.status,400)
-        self.assertEqual(self.service.frame()['entries'],[])
+        self.assertEqual(self.service.frame(self.service.kiosk_principal)['entries'],[])
     async def test_owner_dismissal_cannot_be_replayed_and_feed_is_not_lan_accessible(self):
         _,headers=await self.key();await self.request('POST','/v1/show',self.message(),headers)
-        frame=self.service.frame();row=frame['entries'][0]
-        self.service.dismiss(row['publisher'],row['message']['id'],row['revision'])
+        frame=self.service.frame(self.service.kiosk_principal);row=frame['entries'][0]
+        self.service.dismiss(self.service.kiosk_principal,row['publisher'],row['message']['id'],row['revision'])
         await self.request('POST','/v1/show',self.message(),headers)
-        self.assertEqual(self.service.frame()['entries'],[])
+        self.assertEqual(self.service.frame(self.service.kiosk_principal)['entries'],[])
         resp,_=await self.request('GET','/internal/display',headers=headers);self.assertEqual(resp.status,404)
     async def test_account_change_expires_session_and_sensitive_key_creation_needs_password(self):
         owner=await self.login();self.auth.epoch='changed'
@@ -125,7 +125,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         def fail(*_):raise OSError('synthetic disk full')
         key,_=await self.key();self.service.tokens.audit=fail
         with self.assertRaises(OSError):self.service.action(key['id'],'disk-full','show',self.message())
-        self.assertEqual(self.service.frame()['entries'],[])
+        self.assertEqual(self.service.frame(self.service.kiosk_principal)['entries'],[])
         self.service.tokens.audit=original;self.service._utc=lambda:1000000000.
         with self.assertRaises(R.Refused):self.service.utc()
 

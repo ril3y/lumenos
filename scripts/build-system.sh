@@ -6,10 +6,12 @@ MODE=image
 WORK="$REPO/build/out/system"
 PROFILE=mirror-cma256
 GC520_SDK=${LUMENOS_GC520_SDK:-}
+CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 while (( $# )); do
     case "$1" in
         --mode) MODE=${2:?}; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?}")"; shift 2 ;;
+        --control-dist) CONTROL_DIST="$(realpath -e "${2:?}")"; shift 2 ;;
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?}")"; shift 2 ;;
         --profile) PROFILE=${2:?}; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -30,15 +32,17 @@ fi
 if [[ "$MODE" != kernel ]]; then
     [[ -n "$GC520_SDK" ]] || { echo "--gc520-sdk PATH required" >&2; exit 2; }
     python3 -I gc520-runtime/build.py --sdk "$GC520_SDK" --verify-sdk
+    [[ -n "$CONTROL_DIST" ]] || { echo "--control-dist PATH required" >&2; exit 2; }
+    python3 scripts/build-control-helper.py --verify-dist "$CONTROL_DIST" >/dev/null
     # Missing immutable Mesa input must fail before spending a kernel build.
     python3 -I image/prepare-mesa.py --verify-only
 fi
 if [[ "$MODE" == reproducibility ]]; then
     # Never turn a build or file-list match into a bit-reproducibility claim.
-    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --gc520-sdk "$GC520_SDK"
+    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
     # Final dist is self-contained; keep no first-pass build tree during pass2.
     rm -rf "$WORK/first/kernel" "$WORK/first/image"
-    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --gc520-sdk "$GC520_SDK"
+    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
     python3 -I "$REPO/scripts/compare-builds.py" "$WORK/first/dist" "$WORK/second/dist" \
         --report "$WORK/reproducibility.json"
     exit
@@ -47,6 +51,6 @@ fi
 mkdir -p "$WORK"
 python3 -I scripts/build-kernel.py --work "$WORK/kernel" --profile "$PROFILE"
 if [[ "$MODE" == kernel ]]; then exit; fi
-bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK"
+bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
 python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
     --output "$WORK/dist"

@@ -96,6 +96,10 @@ def prepare(lock_bytes, root, cache=None, updater=None):
         raise ValueError('UI destination must be a staged image root, never /')
     lock = json.loads(lock_bytes)
     release = check_lock(lock)
+    if release['platform_api']==2:
+        spec=importlib.util.spec_from_file_location('ui_control_policy',Path(__file__).with_name('prepare-control.py'))
+        control=importlib.util.module_from_spec(spec);spec.loader.exec_module(control)
+        control.validate(root,owner=os.getuid())
     updater = updater or load_updater()
     base = root / UI_DIR
     if os.path.lexists(base / 'current') or os.path.lexists(base / release['version']):

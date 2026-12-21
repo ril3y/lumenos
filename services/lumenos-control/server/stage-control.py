@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 
 BASE=Path(__file__).resolve().parent
-FILES=['entry.py','runtime.py','schema.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js']
+FILES=['contract.py','entry.py','runtime.py','schema.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js']
 UNITS=['lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
@@ -28,8 +28,8 @@ def stage(output,helper):
                     view=view[n:]
                 os.fchmod(fd,mode);os.fsync(fd)
             finally:os.close(fd)
-        for f in FILES:write('usr/local/lib/lumenos-control/'+f,(BASE/f).read_bytes())
-        for f in UNITS:write('etc/systemd/system/'+f,(BASE/f).read_bytes())
+        for f in FILES:write('usr/local/lib/lumenos-control/'+f,((BASE.parent/f)if f=='contract.py'else (BASE/f)).read_bytes())
+        for f in UNITS:write('etc/systemd/system/'+f,((BASE.parent/f)if f=='contract.py'else (BASE/f)).read_bytes())
         write('usr/local/libexec/lumenos-control-pam',data,0o755)
         write('etc/pam.d/lumenos-control',(BASE/'lumenos-control.pam').read_bytes())
         write('usr/lib/sysusers.d/lumenos-control.conf',b'u lumenos-control - "LumenOS control" /var/lib/lumenos-control /usr/sbin/nologin\n')

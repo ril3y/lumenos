@@ -77,8 +77,14 @@ class UiRelease(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.root / 'opt/lumenos/ui/current'))
         self.assertEqual([p.name for p in (self.root / 'opt/lumenos/ui').iterdir()], [])
 
+    def test_api2_requires_control_before_ui_mutation(self):
+        lock=FIXTURE.build(self.cache,platform_api=2)
+        with self.assertRaisesRegex(ValueError,'control component'):
+            PREP.prepare(lock,self.root,self.cache)
+        self.assertFalse((self.root/'opt/lumenos/ui').exists())
+
     def test_unsupported_platform_api_and_malformed_locks_refused(self):
-        lock = json.loads(FIXTURE.build(self.cache, platform_api=2))
+        lock = json.loads(FIXTURE.build(self.cache, platform_api=3))
         with self.assertRaisesRegex(ValueError, 'platform_api'):
             PREP.check_lock(lock)
         for change in ('http', 'tag', 'schema'):
