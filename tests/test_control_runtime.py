@@ -183,3 +183,18 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         owner={**self.host,'Cookie':resp.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':body['csrf']}
         resp,body=await self.request('POST','/owner/keys',{'name':'sample','scopes':['cards:write'],'expires_at':None,'password':'synthetic-password'},owner)
         self.assertEqual(resp.status,201,body);self.assertNotIn(ticket,str(body))
+    async def test_public_skill_is_canonical_secret_free_and_host_checked(self):
+        response=await self.client.get('/agent/skill.md',headers={'Host':'mirror.test:8443'})
+        self.assertEqual(response.status,200)
+        self.assertTrue(response.headers['Content-Type'].startswith('text/markdown'))
+        self.assertIn('charset=utf-8',response.headers['Content-Type'])
+        text=await response.text()
+        self.assertEqual(text,(ROOT/'agents/skills/lumenos-mirror/SKILL.md').read_text())
+        self.assertNotIn('192.168.',text)
+        response=await self.client.get('/agent/skill.md',headers={'Host':'wrong.test'})
+        self.assertEqual(response.status,403)
+        response=await self.client.get('/agent/',headers={'Host':'mirror.test:8443'})
+        self.assertEqual(response.status,200);self.assertIn('/agent/skill.md',await response.text())
+        _,headers=await self.key()
+        response,value=await self.request('GET','/v1/state',headers=headers)
+        self.assertEqual(value['docs']['skill'],ORIGIN+'/agent/skill.md')
