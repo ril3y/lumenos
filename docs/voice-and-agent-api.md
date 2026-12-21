@@ -111,19 +111,38 @@ Security requirements:
 lemonshatter's last step becomes: "Your Mirror is ready. Open its settings: https://mirror.local
 (fingerprint …)."
 
-## Hermes ("hey hermes, show me important emails")
+## Hermes on zeus (decided 2026-12-21)
 
-Hermes runs on the owner's machine, not on the Mirror. It needs the Mirror API, as an MCP
-server or via webhook. The flow:
-1. The Mirror transcribes the request on the device.
-2. The Mirror sends the text to Hermes.
-3. Hermes uses its own email tools.
-4. Hermes posts a card back to the Mirror.
+Riley confirmed that Hermes (v0.23.3) runs on **zeus** and supports MCP. Its LLM is Qwen on
+127.0.0.1:18090, and it has one MCP server today (solidcraft). The full Hermes-side spec is
+`/fast-pool/home-ril3y/hermes-voice-handoff.md`. Hermes is text-only, so a **voice bridge** on zeus
+sits between the Mirror and Hermes.
 
-The Mirror never holds email credentials.
+Split, adjusted to Riley's decisions (no text-to-speech; answers shown on screen):
+
+1. **Mirror (`lumenos-voice`):** runs the wake-word model, VAD and built-in commands, all on the device.
+   - For any other request it POSTs one utterance (16 kHz mono WAV, at most 8 s) to the bridge,
+     with a bridge token. Audio is held only in memory, then discarded.
+   - The face shows a listening state, then a thinking state.
+2. **Voice bridge on zeus (claude-advisor):** a small systemd service.
+   - Speech-to-text with faster-whisper or whisper.cpp on **CPU** (both GPUs serve Qwen).
+   - Sends the text to Hermes. v1 uses `hermes -z "<text>" --continue house`; v2 uses the
+     `hermes serve` WebSocket on loopback.
+   - Returns `{request_id, transcript, reply}`, and posts the reply to the Mirror as a card
+     through the Mirror API.
+   - Binds to the LAN interface only, requires a token, and accepts requests only from paired Mirrors.
+3. **Mirror MCP server (code-lulu):** a thin MCP wrapper over the Mirror API (show_card, notify,
+   clear, get_state), added to Hermes with `hermes mcp add`. Hermes can then render rich answers,
+   such as a list of important emails, or push things unprompted.
+4. **Tool approval:** hands-free use must never use `--yolo`. It needs a scoped Hermes
+   auto-approve allowlist; Riley picks the read-only or safe tools at launch. Everything else
+   stays gated: the answer card says "needs approval at the desk" rather than acting.
+5. **Session:** v1 uses one "house" session, with periodic reset or truncation so the
+   64k context never fills.
 
 ## Open questions for Riley
 
-- Where does the Hermes agent run (which host), and does it speak MCP or plain HTTP?
+- ~~Hermes host/MCP?~~ **zeus, MCP: yes.**
+- Which Hermes tools may run hands-free (auto-approve allowlist)? Does Hermes have an email tool yet?
 - ~~Speak or show?~~ **Decided (Riley, 2026-12-21): show answers on screen only. No text-to-speech.**
 - Which wake words: "hey hermes" only, or "hey mirror" too?
