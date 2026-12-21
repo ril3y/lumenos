@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>LumenOS calibration</title>
+<style>
+  :root {
+    --ink: #fff; --muted: #dae6e9; --line: #3b4a50; --zone: #5d6f76;
+    --sea: #c1f3e2; --sand: #ffe0ac; --amber: #ebbd87;
+    --m: 60px; --col: 58px; --gut: 24px;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1080px; height: 1920px; background: #000; color: var(--ink); overflow: hidden;
+    font-family: Manrope, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  ::selection { background: var(--sea); color: #000; }
+  .abs { position: absolute; }
+  /* Zone outlines: thin, dim, dashed so they read as guides, not content. */
+  .zone { position: absolute; border: 2px dashed var(--zone); }
+  .tag { position: absolute; font-size: 28px; font-weight: 600; color: var(--zone); letter-spacing: .01em; }
+  .grid { position: absolute; left: var(--m); top: 1872px; width: 960px; height: 24px;
+    display: grid; grid-template-columns: repeat(12, var(--col)); column-gap: var(--gut); }
+  .grid i { display: block; height: 24px; background: var(--line); }
+  /* Ladder */
+  .ladder { position: absolute; left: var(--m); top: 470px; width: 960px; }
+  .row { display: flex; align-items: baseline; gap: 24px; white-space: nowrap; }
+  .row b { font-weight: 700; color: var(--sea); min-width: 0; }
+  .row span { font-weight: 500; }
+  .r1 { font-size: 150px; line-height: 1.0; font-weight: 300; letter-spacing: -.03em; }
+  .r2 { font-size: 120px; line-height: 1.05; font-weight: 400; letter-spacing: -.02em; }
+  .r3 { font-size: 64px;  line-height: 1.2; }
+  .r4 { font-size: 48px;  line-height: 1.25; }
+  .r5 { font-size: 36px;  line-height: 1.3; }
+  .r6 { font-size: 28px;  line-height: 1.35; }
+  .note { font-size: 28px; color: var(--muted); font-weight: 500; margin-top: 18px; }
+  .pairs { margin-top: 22px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; row-gap: 10px; }
+  .pairs div { font-size: 36px; }
+  .w4 { font-weight: 400; } .w6 { font-weight: 600; }
+  .g1 { color: #fff; } .g2 { color: var(--muted); } .g3 { color: #9aa6aa; } .g4 { color: #6c777b; }
+  .swatches { position: absolute; left: var(--m); top: 1470px; width: 960px; display: grid;
+    grid-template-columns: repeat(3, 1fr); column-gap: 24px; }
+  .swatches div { font-size: 48px; font-weight: 600; }
+  .swatches small { display: block; font-size: 28px; font-weight: 500; color: var(--muted); margin-top: 6px; }
+  .sea { color: var(--sea); } .sand { color: var(--sand); } .amber { color: var(--amber); }
+  .clock { position: absolute; left: var(--m); top: 74px; font-size: 150px; font-weight: 300;
+    line-height: 1; letter-spacing: -.03em; }
+  .greet { position: absolute; left: var(--m); top: 250px; font-size: 48px; font-weight: 600; }
+  .date { position: absolute; left: var(--m); top: 318px; font-size: 36px; font-weight: 500; color: var(--muted); }
+  .temp { position: absolute; left: 716px; top: 70px; width: 304px; text-align: right; font-size: 120px; line-height: 1; font-weight: 400; }
+  .cond { position: absolute; left: 716px; top: 210px; width: 304px; text-align: right; font-size: 48px; font-weight: 600; }
+  .hilo { position: absolute; left: 716px; top: 276px; width: 304px; text-align: right; font-size: 36px; font-weight: 500; color: var(--muted); }
+</style>
+</head>
+<body>
+  <!-- Safe margin box (60 px) -->
+  <div class="zone" style="left:60px;top:60px;width:960px;height:1800px;border-color:var(--line)"></div>
+  <!-- Bands -->
+  <div class="zone" style="left:60px;top:440px;width:960px;height:0;border-width:2px 0 0 0"></div>
+  <div class="zone" style="left:60px;top:1440px;width:960px;height:0;border-width:2px 0 0 0"></div>
+  <!-- Face gap: cols 6-8 in the top band -->
+  <div class="zone" style="left:470px;top:60px;width:222px;height:380px;border-color:var(--sand)"></div>
+  <div class="tag" style="left:486px;top:388px;color:var(--sand)">face gap</div>
+  <!-- Stage outline -->
+  <div class="zone" style="left:52px;top:200px;width:976px;height:1668px;border-color:#2c3a40"></div>
+
+  <!-- Top band sample: real sizes -->
+  <div class="clock" id="clock">10:21</div>
+  <div class="greet">Good morning</div>
+  <div class="date" id="date">Monday, December 21</div>
+  <div class="temp">67°</div>
+  <div class="cond">Overcast</div>
+  <div class="hilo">75° / 57°</div>
+
+  <!-- Type ladder: the number in front of each line is that line's size class -->
+  <div class="ladder">
+    <div class="row r1"><b>1</b><span>150</span></div>
+    <div class="row r2"><b>2</b><span>120 px 67°</span></div>
+    <div class="row r3"><b>3</b><span>64 px Tide high 9:59</span></div>
+    <div class="row r4"><b>4</b><span>48 px Overcast, rain 24% Tue</span></div>
+    <div class="row r5"><b>5</b><span>36 px Headline: Storm moves up the Gulf coast</span></div>
+    <div class="row r6"><b>6</b><span>28 px Source · 12 min ago · tap QR to open on phone</span></div>
+    <div class="pairs">
+      <div class="w4 g1">A regular white</div><div class="w6 g1">B semibold white</div>
+      <div class="w4 g2">C regular muted</div><div class="w6 g2">D semibold muted</div>
+      <div class="w4 g3">E regular grey</div><div class="w6 g3">F semibold grey</div>
+      <div class="w4 g4">G regular dim</div><div class="w6 g4">H semibold dim</div>
+    </div>
+    <p class="note">Read rows 1–6 and A–H from 1 m, 2 m and 3 m. Report the smallest row you can read easily at each distance.</p>
+  </div>
+
+  <!-- Accent colours on black (scene accents) -->
+  <div class="swatches">
+    <div class="sea">Sea-glass<small>Day accent</small></div>
+    <div class="sand">Sand<small>Sunset accent</small></div>
+    <div class="amber">Amber<small>Night accent</small></div>
+  </div>
+  <div class="tag" style="left:60px;top:1630px">Bands: top 0–440 · middle 440–1440 · bottom 1440–1860</div>
+  <div class="tag" style="left:60px;top:1680px">Dashed box: Stage 960 × 1660</div>
+  <div class="tag" style="left:60px;top:1730px">Sand box: face gap, columns 6–8</div>
+  <div class="tag" style="left:60px;top:1780px">Below: 12 columns · 58 px · 24 px gutters</div>
+  <div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<script>
+  // Live clock and date so the top band shows real content at real size.
+  function tick() {
+    const d = new Date();
+    document.getElementById('clock').textContent = `${(d.getHours() % 12) || 12}:${String(d.getMinutes()).padStart(2, '0')}`;
+    document.getElementById('date').textContent = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  tick(); setInterval(tick, 10000);
+</script>
+</body>
+</html>
