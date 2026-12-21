@@ -13,7 +13,7 @@ class Element {
   set src(v){throw Error('remote resources are forbidden');}
 }
 const document={createElement:tag=>new Element(tag)};
-const load=()=>import(pathToFileURL(path.join(__dirname,'../services/lumenos-agent/face/assistant-cards.mjs')));
+const load=()=>import(pathToFileURL(path.join(__dirname,'../services/lumenos-control/face/assistant-cards.mjs')));
 
 test('agent strings become literal text, never HTML, URLs or commands',async()=>{
  const {renderCards}=await load(),root=new Element('section');

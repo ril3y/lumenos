@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('agent_contract', ROOT / 'services/lumenos-agent/contract.py')
+SPEC = importlib.util.spec_from_file_location('agent_contract', ROOT / 'services/lumenos-control/contract.py')
 C = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(C)
 

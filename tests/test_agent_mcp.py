@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-SPEC=importlib.util.spec_from_file_location('agent_mcp_tools',ROOT/'services/lumenos-agent/host/mcp_tools.py')
+SPEC=importlib.util.spec_from_file_location('agent_mcp_tools',ROOT/'services/lumenos-control/host/mcp_tools.py')
 M=importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(M)
 
