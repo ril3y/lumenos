@@ -198,3 +198,29 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         _,headers=await self.key()
         response,value=await self.request('GET','/v1/state',headers=headers)
         self.assertEqual(value['docs']['skill'],ORIGIN+'/agent/skill.md')
+    async def test_session_resume_recovers_csrf_only_on_same_origin_and_still_reauths_keys(self):
+        owner=await self.login();cookie=owner['Cookie'];old_csrf=owner['X-CSRF-Token']
+        for headers in ({'Host':'mirror.test:8443','Cookie':cookie},dict(owner,Origin='https://wrong.test'),{'Host':'mirror.test:8443','Cookie':cookie,'Sec-Fetch-Site':'cross-site'}):
+            resp,_=await self.request('GET','/owner/state',headers=headers);self.assertEqual(resp.status,403)
+        resumed={'Host':'mirror.test:8443','Cookie':cookie,'Sec-Fetch-Site':'same-origin'}
+        resp,state=await self.request('GET','/owner/state',headers=resumed)
+        self.assertEqual(resp.status,200);self.assertEqual(state['csrf'],old_csrf)
+        self.assertEqual(resp.headers['Cache-Control'],'no-store')
+        self.assertNotIn('auth_ticket',state)
+        owner['X-CSRF-Token']=state['csrf']
+        resp,_=await self.request('POST','/owner/keys',{'name':'sample','scopes':['cards:write'],'expires_at':None,'password':'wrong'},owner)
+        self.assertEqual(resp.status,401)
+        resp,_=await self.request('POST','/owner/logout',{},owner);self.assertEqual(resp.status,200)
+        resp,_=await self.request('GET','/owner/state',headers=resumed);self.assertEqual(resp.status,401)
+    async def test_home_session_idle_absolute_and_account_policy_limits(self):
+        owner=await self.login();self.now+=11*3600
+        resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,200)
+        self.now+=12*3600+1
+        resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
+        owner=await self.login()
+        for _ in range(3):
+            self.now+=8*3600
+            resp,_=await self.request('GET','/owner/state',headers=owner)
+        self.assertEqual(resp.status,401)
+        owner=await self.login();self.auth.epoch='changed-account'
+        resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
