@@ -42,7 +42,9 @@ class AgentContract(unittest.TestCase):
     def test_pair_requires_trusted_owner_not_network_boolean(self):
         self.refused(403, lambda: self.api.owner_pair('other', {'cards:write'}, peer_uid=502))
         self.refused(400, lambda: self.pair('other', {'admin'}))
+        self.refused(400, lambda: self.pair('other', [{}]))
         self.refused(401, lambda: self.api.state('default-token'))
+        self.refused(401, lambda: self.api.state('\ud800'))
 
     def test_tokens_are_random_and_only_digests_are_retained(self):
         other = self.pair('other', {'state:read'})
@@ -153,6 +155,10 @@ class AgentContract(unittest.TestCase):
         leased = self.api.poll(self.token)
         other = self.pair('other', C.SCOPES)
         self.refused(404, lambda: self.api.answer(other, leased['request_id'], leased['lease_id'], card(), key='steal'))
+
+    def test_malformed_lease_fields_refuse_instead_of_raising_type_errors(self):
+        self.refused(400, lambda: self.api.renew(self.token, {}, []))
+        self.refused(400, lambda: self.api.answer(self.token, 'request-id', [], card(), key='bad'))
 
     def test_lease_renewal_allows_slow_agent_but_never_extends_request_lifetime(self):
         self.api.owner_target('hermes', peer_uid=501); self.voice()
