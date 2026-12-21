@@ -86,7 +86,13 @@ permission model:
   - The page covers: location, weather and tides; sleep and wake schedule; display; voice and wake word
     on or off; Wi-Fi; apps (enable or disable, add signed apps); paired agents (approve or revoke Hermes
     and others); updates (OS and UI release status, and check now).
-- **Agents, through the API above.** Scoped bearer tokens, approved from the web page.
+- **Agents, through the API above.** Riley decided (2026-12-21) that API keys are created on the web page.
+  - "Add agent": the owner enters a name (e.g. "Hermes") and picks scopes
+    (cards:write, requests:read, state:read) and an optional expiry.
+  - The Mirror generates a random key and shows it **once**, as text and as a QR code; only a hash is stored.
+  - Each key has a list row showing its name, scopes, created date, last-used time and a Revoke button.
+  - The web page also shows the API base URL, the certificate fingerprint, and an example
+    MCP-config snippet to paste into Hermes.
 
 Security requirements:
 - Network: listen on LAN only. Bind to private addresses, refuse non-RFC1918 or link-local peers,
@@ -119,5 +125,5 @@ The Mirror never holds email credentials.
 ## Open questions for Riley
 
 - Where does the Hermes agent run (which host), and does it speak MCP or plain HTTP?
-- Should the Mirror speak answers (text-to-speech, for example Piper), or only show them?
+- ~~Speak or show?~~ **Decided (Riley, 2026-12-21): show answers on screen only. No text-to-speech.**
 - Which wake words: "hey hermes" only, or "hey mirror" too?
