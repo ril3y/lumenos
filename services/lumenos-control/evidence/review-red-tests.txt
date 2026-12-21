@@ -1,0 +1,65 @@
+EEF
+======================================================================
+ERROR: test_clock_degrades_without_constructor_crash_or_new_auth (test_control_review.Review.test_clock_degrades_without_constructor_crash_or_new_auth)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_review.py", line 32, in test_clock_degrades_without_constructor_crash_or_new_auth
+    now=[0.];auth=Auth();core=R.Control(Path(folder),auth=auth,utc=lambda:now[0])
+                              ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/server/runtime.py", line 62, in __init__
+    super().__init__(path,**kwargs);self.auth=auth;self.sessions={}
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/contract.py", line 370, in __init__
+    try:self.utc()
+        ~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/contract.py", line 375, in utc
+    now=self._utc();need(math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high,503,'trusted_clock_required')
+                    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/contract.py", line 28, in need
+    if not ok: raise Refused(status, code)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+lumenos_control_core.Refused: trusted_clock_required
+
+======================================================================
+ERROR: test_peer_failures_do_not_exhaust_another_peers_budget (test_control_review.Review.test_peer_failures_do_not_exhaust_another_peers_budget)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_review.py", line 20, in test_peer_failures_do_not_exhaust_another_peers_budget
+    auth=Auth();core=R.Control(Path(folder),auth=auth,utc=lambda:2000000000.,sleep=sleep)
+                     ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/server/runtime.py", line 62, in __init__
+    super().__init__(path,**kwargs);self.auth=auth;self.sessions={}
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+TypeError: DisplayCore.__init__() got an unexpected keyword argument 'sleep'
+
+======================================================================
+FAIL: test_unavailable_content_refuses_before_publication (test_control_review.Review.test_unavailable_content_refuses_before_publication)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_review.py", line 49, in test_unavailable_content_refuses_before_publication
+    with self.assertRaises(R.Refused)as cm:core.action(key['id'],typ,'show',{'schema':1,'id':typ,'type':typ,'content':content})
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.020s
+
+FAILED (failures=1, errors=2)

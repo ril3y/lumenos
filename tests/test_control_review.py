@@ -1,0 +1,52 @@
+"""Regression cases from Claude's independent control review. Synthetic only."""
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+ROOT=Path(__file__).resolve().parents[1]
+S=ROOT/'services/lumenos-control/server'
+spec=importlib.util.spec_from_file_location('review_runtime',S/'runtime.py');R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
+class Auth:
+    calls=0
+    async def check(self,password=None):
+        self.calls+=1
+        return 'account'if password=='correct'or password is None else None
+class Review(unittest.IsolatedAsyncioTestCase):
+    async def test_peer_failures_do_not_exhaust_another_peers_budget(self):
+        with tempfile.TemporaryDirectory()as folder:
+            delays=[]
+            async def sleep(n):delays.append(n)
+            auth=Auth();core=R.Control(Path(folder),auth=auth,utc=lambda:2000000000.,sleep=sleep)
+            try:
+                for _ in range(4):
+                    with self.assertRaises(R.Refused):await core.password('wrong',peer='peer-one')
+                before=auth.calls
+                with self.assertRaises(R.Refused)as cm:await core.password('wrong',peer='peer-one')
+                self.assertEqual(cm.exception.status,429);self.assertEqual(auth.calls,before)
+                self.assertEqual(await core.password('correct',peer='peer-two'),'account')
+                self.assertTrue(delays);self.assertLessEqual(max(delays),2)
+            finally:core.close()
+    async def test_clock_degrades_without_constructor_crash_or_new_auth(self):
+        with tempfile.TemporaryDirectory()as folder:
+            now=[0.];auth=Auth();core=R.Control(Path(folder),auth=auth,utc=lambda:now[0])
+            try:
+                self.assertFalse(core.clock_ready())
+                self.assertEqual(core.frame(core.kiosk_principal)['entries'],[])
+                with self.assertRaises(R.Refused):await core.password('correct',peer='owner')
+                self.assertEqual(auth.calls,0)
+                now[0]=2000000000.;self.assertTrue(core.clock_ready())
+                self.assertEqual(await core.password('correct',peer='owner'),'account')
+                now[0]-=100;self.assertFalse(core.clock_ready())
+                now[0]+=100;self.assertTrue(core.clock_ready())
+            finally:core.close()
+    async def test_unavailable_content_refuses_before_publication(self):
+        with tempfile.TemporaryDirectory()as folder:
+            core=R.Control(Path(folder),auth=Auth(),utc=lambda:2000000000.)
+            try:
+                key=core.create_key(core.owner_principal,'sample',['cards:write'],None)
+                for typ,content in [('image',{'asset_id':'sample'}),('gallery',{'images':[{'asset_id':'sample'}]}),('media',{'asset_id':'sample'}),('audio',{'sound_id':'sample'})]:
+                    with self.assertRaises(R.Refused)as cm:core.action(key['id'],typ,'show',{'schema':1,'id':typ,'type':typ,'content':content})
+                    self.assertEqual(cm.exception.status,422)
+                self.assertEqual(core.frame(core.kiosk_principal)['entries'],[])
+            finally:core.close()
