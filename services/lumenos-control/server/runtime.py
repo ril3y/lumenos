@@ -58,16 +58,25 @@ Refused,need,identifier,canonical,parse=CORE.Refused,CORE.need,CORE.identifier,C
 
 class Control(CORE.DisplayCore):
     """HTTPS owner sessions and credential adapter; agent policy is inherited core."""
-    def __init__(self,path,*,auth,**kwargs):
-        super().__init__(path,**kwargs);self.auth=auth;self.sessions={}
+    def __init__(self,path,*,auth,sleep=asyncio.sleep,**kwargs):
+        super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<900 and now-v['created']<28800}
-    async def password(self,password):
+    async def password(self,password,*,peer='owner-reauth'):
+        self.utc()
+        self.rate('login-peer:'+peer,4,300)
+        if self.clock()-self.login_last_failure>300:self.login_failures=0
+        if self.login_failures:await self.sleep(min(2.,.125*2**min(self.login_failures-1,5)))
         need(isinstance(password,str) and 0<len(password.encode())<=256 and not any(c in password for c in '\x00\n\r'),401,'login_failed')
         try:epoch=await asyncio.wait_for(self.auth.check(password),12)
+        except Refused:raise
         except Exception:raise Refused(503,'authentication_unavailable') from None
-        need(epoch is not None,401,'login_failed');return epoch
+        if epoch is None:
+            self.login_failures=min(8,self.login_failures+1);self.login_last_failure=self.clock()
+            raise Refused(401,'login_failed')
+        self.login_failures=0
+        return epoch
     async def owner(self,request,mutation=False):
         self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
         need(row is not None,401,'owner_login_required')
@@ -105,14 +114,15 @@ def create_app(control,*,origin,networks):
         except (asyncio.TimeoutError,TimeoutError):response=web.json_response({'error':'request_timed_out'},status=408)
         except web.HTTPException as exc:response=web.json_response({'error':'route_not_found' if exc.status==404 else 'http_refused'},status=exc.status)
         except Exception:response=web.json_response({'error':'operation_unavailable'},status=503)
+        if response.status==429:response.headers['Retry-After']='60'
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
             'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
         return response
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
     async def login(request):
-        need(request.headers.get('Origin')==origin,403,'origin_required');control.rate('login',10,300)
-        value=await body(request);need(set(value)=={'password'},400,'login_fields');epoch=await control.password(value['password'])
+        need(request.headers.get('Origin')==origin,403,'origin_required')
+        value=await body(request);need(set(value)=={'password'},400,'login_fields');epoch=await control.password(value['password'],peer=request.remote or 'unknown')
         control.expire();previous=request.cookies.get(COOKIE,'')
         if len(previous)==43:control.sessions.pop(hashed(previous),None)
         need(len(control.sessions)<16,429,'session_limit')
@@ -155,10 +165,13 @@ def create_app(control,*,origin,networks):
     async def state(request):
         grant=control.agent(request)
         return web.json_response(control.state(grant))
+    async def health(request):
+        return web.json_response({'schema':1,'clock':'ready'if control.clock_ready()else 'waiting_for_time_sync'})
     async def static(request):
         name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
         need(name is not None,404,'route_not_found')
         return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript'}[name])
+    app.router.add_get('/health',health)
     app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static)
     app.router.add_post('/owner/login',login);app.router.add_post('/owner/logout',logout);app.router.add_get('/owner/state',owner_state)
     app.router.add_post('/owner/keys',create_key);app.router.add_delete('/owner/keys/{id}',revoke_key);app.router.add_put('/owner/settings',settings)
@@ -197,6 +210,7 @@ class PamClient:
             need(struct.unpack('3i',peer)[1]==0,503,'auth_peer_not_root')
             writer.write((b'E\n'if password is None else b'A'+password.encode()+b'\n'));await writer.drain()
             raw=await reader.readline();need(len(raw)<=4096,503,'auth_reply_invalid');value=json.loads(raw)
+            need('retry_after'not in value,429,'authentication_backoff')
             return value.get('epoch')if value.get('ok')is True else None
         finally:writer.close();await writer.wait_closed()
 
@@ -209,7 +223,6 @@ def main():
     trusted_file(cfg['cert']);trusted_file(cfg['key'],private=True)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(cfg['cert'],cfg['key'])
     control=Control(Path(cfg['state']),auth=PamClient(cfg['auth_socket']))
-    need(time.time()>=1767225600,503,'trusted_clock_required')
     cert=ssl.PEM_cert_to_DER_cert(trusted_file(cfg['cert']).decode('ascii'))
     control.certificate_sha256=hashlib.sha256(cert).hexdigest()
     async def run():

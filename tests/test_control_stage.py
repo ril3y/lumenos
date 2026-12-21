@@ -36,3 +36,44 @@ class Stage(unittest.TestCase):
         c=(BASE/'pam-helper.c').read_text()
         for required in ('SO_PEERCRED','pam_authenticate','pam_acct_mgmt','PAM_DISALLOW_NULL_AUTHTOK','PAM_USER','sp_pwdp','before_sp'):self.assertIn(required,c)
         for absent in ('pam_open_session','pam_chauthtok','system(', 'execl('):self.assertNotIn(absent,c)
+    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    def test_native_helper_gate_persists_backoff_and_excludes_parallel_auth(self):
+        # Exercise the production C gate with synthetic time/files. No PAM calls.
+        with tempfile.TemporaryDirectory()as folder:
+            folder=Path(folder);driver=folder/'driver.c';binary=folder/'gate'
+            driver.write_text('#define main original_helper_main\n#include "'+str(BASE/'pam-helper.c')+'"\n#undef main\n#include <assert.h>\n'+r'''
+int main(int argc,char **argv){
+    assert(argc==2);int fd=open(argv[1],O_RDWR|O_CREAT|O_EXCL,0600);assert(fd>=0);
+    struct gate g;assert(gate_begin(fd,100,&g)==0);assert(gate_finish(fd,100,&g,0)==0);
+    int other=open(argv[1],O_RDWR);struct gate h;assert(gate_begin(other,102,&h)==1);close(other);close(fd);
+    fd=open(argv[1],O_RDWR);assert(gate_begin(fd,101,&g)==1);close(fd);
+    fd=open(argv[1],O_RDWR);assert(gate_begin(fd,102,&g)==0);assert(g.failures==1);
+    assert(gate_finish(fd,102,&g,0)==0);assert(g.next==106);close(fd);
+    fd=open(argv[1],O_RDWR);assert(gate_begin(fd,106,&g)==0);assert(gate_finish(fd,106,&g,1)==0);assert(g.failures==0);assert(g.next==106);close(fd);
+    uint64_t now=200;
+    for(int i=0;i<8;i++){
+        fd=open(argv[1],O_RDWR);assert(gate_begin(fd,now,&g)==0);assert(gate_finish(fd,now,&g,0)==0);assert(g.next>now&&g.next<=now+60);if(i>=5)assert(g.next==now+60);now=g.next;close(fd);
+    }
+    fd=open(argv[1],O_RDWR);assert(pwrite(fd,"broken",6,0)==6);assert(gate_begin(fd,999,&g)==-1);close(fd);
+    return 0;
+}
+''')
+            subprocess.run(['cc','-Wall','-Wextra','-Werror','-O2',str(driver),'-lpam','-o',str(binary)],check=True,capture_output=True)
+            subprocess.run([str(binary),str(folder/'synthetic-attempts')],check=True,capture_output=True,timeout=5)
+    def test_unit_sandbox_timer_and_installer_password_contract(self):
+        unit=(BASE/'lumenos-control.service').read_text();helper=(BASE/'lumenos-control-auth@.service').read_text()
+        self.assertIn('Group=lumenos-control',unit);self.assertNotIn('Group=mirror\n',unit)
+        self.assertIn('Wants=network-online.target time-sync.target',unit)
+        self.assertNotIn('WantedBy=multi-user.target',unit)
+        self.assertIn('OnBootSec=15',(BASE/'lumenos-control.timer').read_text())
+        for flag in ('SystemCallFilter=@system-service','RestrictNamespaces=yes','LockPersonality=yes','MemoryDenyWriteExecute=yes'):
+            self.assertIn(flag,unit);self.assertIn(flag,helper)
+        self.assertIn('CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_AUDIT_WRITE',helper)
+        self.assertIn('PrivateNetwork=yes',helper)
+        import ast
+        module=ast.parse((ROOT/'rootfs/overlay/usr/local/sbin/mirror-firstboot').read_text())
+        apply=next(x for x in module.body if isinstance(x,ast.FunctionDef)and x.name=='apply_config')
+        calls=[x for x in ast.walk(apply)if isinstance(x,ast.Call)and ast.unparse(x.func)=='subprocess.run']
+        passwd=next(x for x in calls if isinstance(x.args[0],ast.List)and ast.literal_eval(x.args[0])==['chpasswd'])
+        self.assertTrue(any(x.arg=='check'and ast.literal_eval(x.value)is True for x in passwd.keywords))
+        self.assertIn("config['PASSWORD']",ast.unparse(passwd))

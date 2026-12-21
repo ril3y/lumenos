@@ -1,7 +1,7 @@
 {
   "bind":"192.168.1.50",
   "port":8443,
-  "origin":"https://mirror.local:8443",
+  "origin":"https://192.168.1.50:8443",
   "networks":["192.168.1.0/24"],
   "state":"/var/lib/lumenos-control",
   "cert":"/var/lib/lumenos-control-tls/cert.pem",

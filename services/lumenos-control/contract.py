@@ -367,12 +367,13 @@ class DisplayCore:
         self.tokens=GrantStore(path);self.clock=clock;self._utc=utc
         old=self.tokens.db.execute('SELECT utc FROM metadata WHERE id=1').fetchone()
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
-        try:self.utc()
-        except Exception:self.tokens.close();raise
         self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={}
         self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
+    def clock_ready(self):
+        now=self._utc()
+        return math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high
     def utc(self):
-        now=self._utc();need(math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high,503,'trusted_clock_required')
+        now=self._utc();need(math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high,503,'clock_not_synchronized')
         self.utc_high=max(now,self.utc_high)
         if self.utc_high-self.persisted_utc>=1:
             with self.tokens.db:self.tokens.db.execute('INSERT OR REPLACE INTO metadata VALUES(1,?)',(self.utc_high,))
@@ -423,6 +424,7 @@ class DisplayCore:
         before_messages=self.messages.copy();before_revisions=self.revisions.copy();before_seq=self.seq
         if operation in ('show','notify'):
             value=validate_display(payload)
+            need(value['type']not in ('image','gallery','media','audio'),422,'capability_unavailable')
             if operation=='notify':need(value['type']=='notify',400,'notify_type_required')
             k=(client,value['id']);old=self.messages.get(k)
             need(not old or value['replace'],409,'replace_required')
@@ -475,7 +477,7 @@ class DisplayCore:
     def state(self,grant):
         self.require_grant(grant,'state:read')
         with self.tokens.db:self.tokens.audit(self.utc(),'state.read',grant)
-        return {'schema':1,'capabilities':{'display':True,'placements':['toast','card','half','stage'],'assets':False,'media':False,'audio':False},'status':'connected'if self.face_seen is not None and self.clock()-self.face_seen<5 else 'kiosk_unavailable'}
+        return {'schema':1,'capabilities':{'display':True,'text_formats':['plain','markdown'],'placements':['toast','card','half','stage'],'assets':False,'media':False,'audio':False},'status':'connected'if self.face_seen is not None and self.clock()-self.face_seen<5 else 'kiosk_unavailable'}
     @policy_entry
     def read_settings(self,principal):
         need(principal is self.owner_principal or principal is self.kiosk_principal,403,'local_owner_required')

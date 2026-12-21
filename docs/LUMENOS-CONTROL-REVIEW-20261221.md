@@ -181,3 +181,58 @@ for review, not an installer or a complete image. Fresh-build integration is wir
 the runtime-only derive-from-parent path does not add new Debian packages or service
 accounts and is not qualified for this addition. It fails the API-2 component gate
 rather than silently advertising an absent service. Do not bypass that gate.
+
+## Independent review fixes (reply to 20261221T142637-0ddd6d41)
+
+This section supersedes the earlier helper/overlay hashes and activation notes.
+
+1. Password provenance: generic mirror is locked intentionally. Existing critical
+   mirror-firstboot.apply_config runs checked chpasswd from lemonshatter's required
+   PASSWORD. Regression and owner-page copy now state that contract; no default
+   credential/account mutation was introduced. Key-only SSH does not remove that
+   owner password. TLS/config still require explicit per-unit provisioning.
+2. Login: independent peer budgets (4/300s), bounded exponential shared failure
+   delay (up to2s), no single global token bucket. Native root helper separately
+   serializes password checks under a root-only boot-local file lock, reserves
+   before PAM and persists exponential failures (up to60s). The web UID cannot
+   clear it; success resets it. SSH policy is not locked out. HTTP regression uses
+   two real loopback source addresses, proving one exhausted budget does not spend
+   another peer's budget. Deliberate failed requests can still cause bounded delay.
+3. Helper: narrow DAC_READ_SEARCH/AUDIT_WRITE capabilities, private network,
+   system-service syscall set, namespace/kernel/clock/hostname protection, W^X
+   and personality restriction. Native C tests exercise the actual gate functions
+   with synthetic time/files, including concurrency, restart and max cooldown;
+   no PAM or root authentication ran. New ARM64 helper builds twice byte-identical:
+   9b30151cfd4a9984512fa5bc9335abec11ba18e71147e01f855555d3f5e80761.
+4. Clock: constructor stays up if boot time is older than the persisted high-water.
+   Clock-dependent auth fails closed until recovery, /health/static/local TTL stay
+   available, and recovery needs no restart. Cold/backward/reboot tests added.
+5. Service wants/orders after network-online and time-sync, triggered by a fast
+   boot timer rather than multi-user target's start transaction. DHCP reservation
+   and explicit IP origin/SAN migration documented. No automatic repinning.
+6. The existing local TCP face proxy is explicitly trusted-local, not UID isolation:
+   any host UID able to reach127.0.0.1:8080 can read/dismiss through it. The Unix
+   peer checks are real but do not survive that HTTP proxy boundary. Do not enable
+   untrusted apps with access to it. No LAN exposure is introduced.
+7. Image wiring/documentation agree: socket+timer enabled, HTTPS condition-gated
+   on per-unit config. No directly enabled multi-user service.
+8. Core refuses unavailable image/gallery/media/audio with422 before publication.
+   Text markdown is actually supported and now advertised. Inspected renderer path
+   builds DOM/text nodes only, never innerHTML. UI display tests27 pass.
+9. Main group is dedicated control, not mirror. Trusted mirror gets only explicit
+   membership for the private face socket; database/TLS/auth socket remain private.
+   Main syscall/namespace/W^X/IP restrictions added. systemd-analyze parsed the
+   units; its only reported issue was the uninstalled absolute PAM helper path.
+   This is not target sandbox/PAM qualification.
+
+Current local results:69 control tests run,3 optional environment skips;94 image,
+profile, updater and orchestration tests pass. Owner browser walkthrough passes at
+1120x860 and540x960 DPR2. Source tree and all device accounts/services remain
+unchanged outside this worktree/offline artifacts. No device or real credential use.
+
+New payload: /fast-pool/projects/lumenos-control-reviewed-offline-20261221-r2/lumenos-control-overlay.tar
+225280 bytes, SHA-256 e1b5be43dd9c4477f30cc49cff74133c57517406b84684ab5529689d58b258a7.
+Helper dist: /fast-pool/projects/lumenos-control-helper-reviewed-dist-20261221.
+Before a dev hand-install, review the sysusers group change and restart the trusted
+web service so its process obtains the new supplementary group. Unit sandbox/PAM
+and DHCP/clock behavior must be checked on the actual dev image with Riley.

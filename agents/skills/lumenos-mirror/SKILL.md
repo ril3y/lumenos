@@ -67,7 +67,8 @@ Content choices currently useful on the face:
 - notify: `{text:"...",level:"info"}`; text ≤512 bytes, level info or warning.
 
 Image/gallery and media/audio types are validated, but this build advertises
-`assets:false`, `media:false`, `audio:false`. Do not request them or claim video
+`assets:false`, `media:false`, `audio:false` and refuses those messages with
+`capability_unavailable` (HTTP 422). Do not request them or claim video
 or sound played. No remote image fetch, streaming, playback or volume tool exists
 in this checkpoint. Call get_state before depending on a future capability.
 

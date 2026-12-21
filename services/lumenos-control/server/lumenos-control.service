@@ -1,12 +1,14 @@
 [Unit]
 Description=LumenOS owner settings and typed Display API
-After=network.target lumenos-control-auth.socket
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target lumenos-control-auth.socket
 Requires=lumenos-control-auth.socket
 ConditionPathExists=/etc/lumenos/control.json
 [Service]
 Type=exec
 User=lumenos-control
-Group=mirror
+Group=lumenos-control
+SupplementaryGroups=
 ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/entry.py --config /etc/lumenos/control.json
 StateDirectory=lumenos-control
 StateDirectoryMode=0700
@@ -14,7 +16,7 @@ RuntimeDirectory=lumenos-control
 RuntimeDirectoryMode=0750
 UMask=0077
 Restart=on-failure
-RestartSec=5
+RestartSec=15
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -24,9 +26,15 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10
 MemoryMax=256M
 TasksMax=32
 LimitNOFILE=256
-[Install]
-WantedBy=multi-user.target
+# Started by the fast boot timer; not ordered into multi-user's start transaction.

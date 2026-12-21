@@ -13,7 +13,7 @@ import tempfile
 
 REPO=Path(__file__).resolve().parents[1]
 RECEIPT='usr/share/lumenos/control-component.json'
-LINKS={'etc/systemd/system/multi-user.target.wants/lumenos-control.service':'../lumenos-control.service',
+LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
        'etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket':'../lumenos-control-auth.socket'}
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m

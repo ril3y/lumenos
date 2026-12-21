@@ -38,6 +38,8 @@ class Review(unittest.IsolatedAsyncioTestCase):
                 now[0]=2000000000.;self.assertTrue(core.clock_ready())
                 self.assertEqual(await core.password('correct',peer='owner'),'account')
                 now[0]-=100;self.assertFalse(core.clock_ready())
+                core.close();core=R.Control(Path(folder),auth=auth,utc=lambda:now[0])
+                self.assertFalse(core.clock_ready())
                 now[0]+=100;self.assertTrue(core.clock_ready())
             finally:core.close()
     async def test_unavailable_content_refuses_before_publication(self):

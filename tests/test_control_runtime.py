@@ -151,3 +151,19 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         for scale in (.5,2,True,'large'):
             resp,_=await self.request('PUT','/owner/settings',{'revision':revision,'settings':{'units':'C','idleSleepSec':60,'textScale':scale}},owner)
             self.assertEqual(resp.status,400)
+    async def test_http_login_peer_budgets_are_independent_and_health_survives_clock_loss(self):
+        import aiohttp
+        async def immediate(_):pass
+        self.service.sleep=immediate
+        for _ in range(4):
+            resp,_=await self.request('POST','/owner/login',{'password':'wrong'},self.host)
+            self.assertEqual(resp.status,401)
+        resp,_=await self.request('POST','/owner/login',{'password':'synthetic-password'},self.host)
+        self.assertEqual(resp.status,429)
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(local_addr=('127.0.0.2',0)))as other:
+            async with other.post(self.client.make_url('/owner/login'),json={'password':'synthetic-password'},headers=self.host)as response:
+                self.assertEqual(response.status,200,await response.text())
+        self.service._utc=lambda:0.
+        resp,value=await self.request('GET','/health')
+        self.assertEqual(resp.status,200);self.assertEqual(value['clock'],'waiting_for_time_sync')
+        async with self.client.get('/',headers={'Host':'mirror.test:8443'})as response:self.assertEqual(response.status,200)

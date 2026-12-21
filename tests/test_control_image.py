@@ -27,7 +27,7 @@ class Image(unittest.TestCase):
             platform=root/'usr/share/lumenos/update/platform.json';platform.parent.mkdir(parents=True);platform.write_text('{"schema":1,"ui_api":[1,2]}')
             spec=importlib.util.spec_from_file_location('control_profile',ROOT/'image/check-image-profile.py');profile=importlib.util.module_from_spec(spec);spec.loader.exec_module(profile)
             self.assertEqual(profile.control_activation(root,owner=os.getuid())['platform_api'],2)
-            self.assertTrue((root/'etc/systemd/system/multi-user.target.wants/lumenos-control.service').is_symlink())
+            self.assertTrue((root/'etc/systemd/system/timers.target.wants/lumenos-control.timer').is_symlink())
             self.assertFalse((root/'etc/lumenos/control.json').exists());self.assertFalse((root/'var/lib/lumenos-control/control.sqlite').exists())
             with self.assertRaises(ValueError):P.install(root,Path(os.environ['LS_CONTROL_DIST']))
             payload=root/'usr/local/lib/lumenos-control/contract.py';payload.write_bytes(payload.read_bytes()+b'\n# changed')
