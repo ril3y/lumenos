@@ -249,7 +249,8 @@ expiry, account-change invalidation, logout, realm separation, root-operation al
 and write-failure handling. Fake PAM/writer only; **no real PAM, root/socket/network/filesystem
 write, installed account or device action**. Model settings cover only units/idle-time;
 full production namespaces, login throttling, root capabilities, durable transactions and
-OS integrations remain implementation work. Don't deploy this model as an auth service.
+OS integrations remain implementation work. The separate host SDK/TLS adapter now has
+local fixture coverage; see [zeus integration](hermes-zeus-integration.md). Don't deploy this model as an auth service.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_agent_*.py'

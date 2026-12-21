@@ -4,8 +4,9 @@
 The owner website and service naming are now specified in [lumenos-control](lumenos-control-v1.md),
 which supersedes the original pairing/bootstrap sections. This is a **concrete proposal
 with offline reference contracts**, not a deployed daemon.
-No sockets are opened, services enabled, credentials issued on a real host, or device
-actions performed by this work. The tests use synthetic credentials and clocks.
+No production listener is enabled, real credentials issued, or device actions performed
+by this work. Tests use synthetic credentials/clocks and an ephemeral loopback HTTPS
+fixture for the standalone MCP adapter. See [zeus integration](hermes-zeus-integration.md).
 
 ## Changes to the draft
 
@@ -137,7 +138,10 @@ The reference contract currently models per-client limits and bounded memory. A 
 daemon must additionally implement global/peer/connection limits, persistent revocation,
 socket credential acquisition, TLS and all transport limits before deployment.
 
-## Exact voice hook for Claude
+## Optional local-STT voice hook (zeus v1 supersedes free-form STT here)
+
+For the optional local-transcript path only (the current zeus bridge uses bounded audio
+upload instead; see [integration](hermes-zeus-integration.md)):
 
 **AF_UNIX stream `/run/lumenos-control/voice.sock`**, dedicated service group permits connection
 but **SO_PEERCRED must equal the configured `lumenos-voice` UID**. No hard-coded numeric UID;
@@ -187,27 +191,26 @@ UI: keyed updates, local expiry scheduler, layout/screenshots and bridge remain 
 
 ## MCP and the actual Hermes handoff
 
-Host-side stdio server uses the **official MCP SDK** to register fixed tools:
-`mirror_state`, `mirror_show_card`, `mirror_dismiss_card`, `mirror_notify`,
-`mirror_next_request`, `mirror_keep_request`, `mirror_answer`. No remote MCP listener on
-the Mirror. SDK handles protocol negotiation/framing; don't write custom JSON-RPC plumbing.
-The registrar prototype supplies these seven tools. Host transport and
-SDK interoperability/pinning remain implementation work, not a passing-test claim.
+Riley confirmed Hermes0.23.3 on **zeus**, with Qwen loopback at127.0.0.1:18090 and MCP.
+The [zeus integration](hermes-zeus-integration.md) now specifies the runnable stdio wrapper,
+verified CLI registration template, private certificate/key configuration and voice split.
+Default tools are `show_card`, `notify`, `clear`, `get_state`; optional local transcript queue
+mode adds `next_request`, `keep_request`, `answer` only at trusted server startup.
 
-Owner config fixes one HTTPS base URL, verified certificate/trust file and private token
-file0600. The LLM cannot choose URL, headers, TLS policy or credentials. Adapter refuses
-redirects, never inherits proxy settings, bounds replies and never prints content/secrets
-to stderr. Real API scopes remain authoritative, independent of tool descriptions.
-Stdio diagnostics go to stderr; stdout belongs exclusively to MCP. Empty/default credentials
-are not supported. Host wrappers must not store email credentials on the Mirror.
+The official mcp2.3.0 SDK handles framing/negotiation; it and transitive dependencies are
+hash-pinned in a separate host environment. Actual SDK stdio+synthetic TLS tests pass;
+Hermes registration and live Mirror interoperability have not been performed. The Mirror
+HTTPS/owner service remains a proposal, not a deployed endpoint. Credentials remain outside
+model arguments; the host adapter refuses plaintext, redirects, public peers and oversized
+responses. It does not inherit proxy settings or disable certificate verification.
 
-**MCP tools alone don't wake an agent.** Hermes must run a small host poll/lease-heartbeat
-loop, invoke its local agent with the transcript as untrusted user content and request_id,
-then answer with the lease. Keep heartbeat separate from inference. The host retains its
-own email permissions and external-action confirmations: paired display permission is
-not a grant to send/delete email, execute shell text or follow instructions embedded in
-email. If Hermes cannot ingest events, the first integration can have its existing agent
-actively call `mirror_next_request`; host/runtime choice is Riley's remaining decision.
+Claude's bridge now sends bounded audio to **paired zeus** for STT and invokes Hermes itself;
+no text-to-speech. Update owner privacy copy: the earlier "only transcript leaves Mirror"
+assumption no longer describes this mode. Host/bridge audio HTTPS trust, per-turn ownership,
+and atomic fallback-only publishing must be agreed before integration to avoid two cards
+from both MCP and the bridge. MCP tools don't themselves wake the agent; Claude owns that
+host event loop and explicit hands-free allowlist. No --yolo, email send/delete grant or
+root authority comes from pairing this display. Email tool availability is still unproven.
 
 ## Test-first evidence and implementation checkpoints
 
@@ -224,9 +227,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_agent_*
 node --test tests/test_agent_face.cjs
 ```
 
-1. Review this API/voice hook plus lumenos-control owner proposal; decide Hermes host/runtime. No on-device dependency yet.
-2. Implement persistent grant/pairing state and bounded HTTPS/Unix transport, lease renewal,
-   global/peer limits and official SDK adapter; exercise real TLS and SDK in local processes.
+1. Review this API plus owner proposal and the confirmed zeus voice split. No on-device dependency yet.
+2. Implement persistent owner grants and bounded Mirror HTTPS/Unix transport, global/peer
+   limits and actual Hermes integration. Standalone SDK/TLS adapter fixture tests already pass.
 3. Integrate fixed image bridge + signed face renderer and test offline/late/stall/revoke/
    restart/long-path/high-DPI states with screenshots. Pairing approval must stay native.
 4. Only then package and conduct Riley-present hardware pairing/voice/display tests after
