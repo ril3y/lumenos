@@ -46,7 +46,7 @@ controller.)
 
 | | |
 |---|---|
-| Amps | **2× TI TAS5806MD** class-D, I²C4 @0x2c (left/"tweeters") and @0x2f (right/"woofers"), fed by **SAI1** (I²S, 2 slots × 16-bit) |
+| Amps | **2× TI TAS5806MD** class-D, I²C4 @0x2c (left/"tweeters") and @0x2f (right/"woofers"), fed by **SAI1** (I²S, 2 slots × 16-bit). **Woofers (0x2f) are on SAI1 data line 1 (TXD1), tweeters (0x2c) on line 0**: with 2 slots per line, line 1 only carries data for a 4-channel stream (ch 0/1 tweeters, ch 2/3 woofers). A stereo stream leaves the woofers silent (auto-mute, reg 0x69=0x03). LumenOS opens the speakers as 4 ch and copies stereo to both pairs (WirePlumber 51-lumenos-tas5806, PipeWire 60-lumenos-woofers, asound.conf). Measured 2026-12-21 with the Mirror mic |
 | Amp MCLK | **49.152 MHz** (SAI1 root ← AUDIO_PLL); amp PDN & fault on GPIO4 lines |
 | Amp "firmware" | each amp runs a **3264-byte vendor DSP register table** (extracted from the vendor kernel; see [D4](drivers/D4-speakers.md)) |
 | Mic | I²S MEMS mic(s) on **SAI5** (clock master), 48 kHz; exposed via `dmic-codec` in `imx-card` |
