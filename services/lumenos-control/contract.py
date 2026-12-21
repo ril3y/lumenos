@@ -394,6 +394,12 @@ class DisplayCore:
         store[peer]=(max(0,value-1)if value>=1 else value,now)
         while len(store)>256:store.popitem(last=False)
         need(value>=1,429,'rate_limited')
+    def refund_peer(self,namespace,peer,capacity,seconds):
+        # Return only an existing reservation; eviction never creates fresh state.
+        store=self.peer_buckets.get(namespace,{})
+        if peer not in store:return
+        old,when=store[peer];now=self.clock()
+        store[peer]=(min(capacity,old+max(0,now-when)*capacity/seconds+1),now)
     def refusal(self,code):
         now=self.clock()
         if now-self.refusal_times.get(code,-1000)<1:return

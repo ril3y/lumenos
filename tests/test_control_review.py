@@ -95,3 +95,29 @@ class Review(unittest.IsolatedAsyncioTestCase):
                 core.login_failures=8;core.login_last_failure=core.clock()
                 self.assertEqual(await core.password('correct',peer='owner',owner=True),'account')
             finally:core.close()
+
+    async def test_helper_unavailability_refunds_only_the_password_attempt(self):
+        class Intermittent:
+            error=None
+            async def check(self,password=None):
+                if self.error:raise self.error
+                return 'account'if password=='correct'else None
+        with tempfile.TemporaryDirectory()as folder:
+            auth=Intermittent();core=R.Control(Path(folder),auth=auth,utc=lambda:2000000000.,clock=lambda:100.)
+            try:
+                for owner in [False,True]:
+                    peer=str(owner)
+                    for error in [TimeoutError(),R.Refused(503,'authentication_unavailable')]:
+                        auth.error=error
+                        for _ in range(10):
+                            with self.assertRaises(R.Refused)as cm:await core.password('correct',peer=peer,owner=owner)
+                            self.assertEqual(cm.exception.status,503)
+                    auth.error=None
+                    self.assertEqual(await core.password('correct',peer=peer,owner=owner),'account')
+                self.assertEqual(core.login_failures,0)
+                for _ in range(4):
+                    with self.assertRaises(R.Refused)as cm:await core.password('wrong',peer='bad')
+                    self.assertEqual(cm.exception.status,401)
+                with self.assertRaises(R.Refused)as cm:await core.password('correct',peer='bad')
+                self.assertEqual(cm.exception.status,429)
+            finally:core.close()

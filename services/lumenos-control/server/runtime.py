@@ -70,7 +70,8 @@ class Control(CORE.DisplayCore):
         return hmac.new(self.csrf_secret,token.encode(),'sha256').hexdigest()
     async def password(self,password,*,peer='owner-reauth',priority=None,receipt=False,owner=False):
         self.utc()
-        self.rate_peer('owner-passwords'if owner else 'passwords',peer,6 if owner else 4,300)
+        namespace='owner-passwords'if owner else 'passwords';capacity=6 if owner else 4
+        self.rate_peer(namespace,peer,capacity,300)
         if self.clock()-self.login_last_failure>300:self.login_failures=0
         if self.login_failures and not owner:await self.sleep(min(2.,.125*2**min(self.login_failures-1,5)))
         need(isinstance(password,str) and 0<len(password.encode())<=256 and not any(c in password for c in '\x00\n\r'),401,'login_failed')
@@ -82,8 +83,12 @@ class Control(CORE.DisplayCore):
                 ticket=result.get('ticket')if epoch else None
                 need(ticket is None or isinstance(ticket,str)and len(ticket)==64 and all(c in '0123456789abcdef'for c in ticket),503,'authentication_reply_invalid')
             else:epoch=await asyncio.wait_for(self.auth.check(password),12)
-        except Refused:raise
-        except Exception:raise Refused(503,'authentication_unavailable') from None
+        except Refused as error:
+            if error.status==503:self.refund_peer(namespace,peer,capacity,300)
+            raise
+        except Exception:
+            self.refund_peer(namespace,peer,capacity,300)
+            raise Refused(503,'authentication_unavailable') from None
         if epoch is None:
             self.login_failures=min(8,self.login_failures+1);self.login_last_failure=self.clock()
             raise Refused(401,'login_failed')

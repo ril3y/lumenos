@@ -316,11 +316,61 @@ listener or write anything. Runtime imports the same config policy.
 Replace **helper, Python/static payload and units as one reviewed set**. New Python
 uses P<permit> against the helper; an old helper refuses that protocol and gives
 empty replies/503. Do not update just Python over a live old helper. After precheck,
-stop timer/main/socket and any active lumenos-control-auth@*.service instances;
-replace the reviewed set, then reload units/sysusers, restart the trusted web
-service for groups, and start socket+timer/main as documented above. Leave the
-working version and its config intact for rollback until the new health/PAM test
-passes. These are operator instructions, not actions run by code-lulu.
+use the following operator commands with reviewed paths. These commands are
+instructions, not actions run by code-lulu. Run them in a root shell; the candidate
+has already been unpacked into CANDIDATE and its archive hash checked.
+
+```sh
+set -eu
+CANDIDATE=/ABS/REVIEWED/OVERLAY
+ARCHIVE=/ABS/REVIEWED/lumenos-control-overlay.tar
+BACKUP=/var/backups/lumenos-control-before-upgrade
+/usr/bin/python3 -I "$CANDIDATE/usr/local/lib/lumenos-control/preinstall-check.py" --config /etc/lumenos/control.json
+# Continue only if the precheck exits zero and reports ready:true.
+mkdir -m 0700 "$BACKUP"
+systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
+systemctl stop 'lumenos-control-auth@*.service'
+tar -C / -cpf "$BACKUP/payload.tar" \
+  etc/pam.d/lumenos-control \
+  etc/systemd/system/lumenos-control-auth.socket \
+  etc/systemd/system/lumenos-control-auth@.service \
+  etc/systemd/system/lumenos-control.service \
+  etc/systemd/system/lumenos-control.timer \
+  usr/lib/sysusers.d/lumenos-control.conf \
+  usr/local/lib/lumenos-control usr/local/libexec/lumenos-control-pam \
+  usr/share/lumenos/control-component.json
+cp -a /etc/lumenos/control.json "$BACKUP/control.json"
+# Stop if any backup command fails. Never extract over an incomplete backup.
+tar --no-same-owner -C / -xpf "$ARCHIVE"
+systemd-sysusers
+systemctl daemon-reload
+systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+systemctl start lumenos-control.service
+```
+
+Use a fresh BACKUP directory, retain it until health and real PAM tests pass, and
+stop on any command failure. The archive contains root-owned payloads, never TLS
+keys, account passwords, config or the grants database. Restart lumenos-web only
+if its group membership changed; unchanged sysusers needs no web restart.
+If qualification fails, restore the entire matched payload together:
+
+```sh
+systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
+systemctl stop 'lumenos-control-auth@*.service'
+rm -rf /usr/local/lib/lumenos-control
+tar -C / -xpf "$BACKUP/payload.tar"
+cp -a "$BACKUP/control.json" /etc/lumenos/control.json
+systemctl daemon-reload
+systemctl start lumenos-control-auth.socket lumenos-control.timer lumenos-control.service
+```
+
+The helper holds its lane lock across PAM. Anonymous checks therefore serialize;
+a busy or slow PAM check can exhaust another first login's 10-second alarm and
+return 503. The web password budget refunds helper unavailability, including
+timeouts, but this does not guarantee login availability under sustained load.
+Wrong passwords still consume the per-peer budget. A corrupt boot-local gate
+fails closed until reboot; alarm-terminated helper instances may appear failed
+in the journal.
 
 Successful sign-in now evicts the least-recently-used owner session when the
 16-session cap is full. Wrong password attempts cannot evict a session. Eviction
