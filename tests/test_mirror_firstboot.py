@@ -235,6 +235,38 @@ class CriticalPhase(unittest.TestCase):
         self.assertEqual(open(prov).read().strip(),
                          "11111111-1111-1111-1111-111111111111")
 
+    def test_location_written_for_conditions_and_absent_when_unset(self):
+        loc = os.path.join(self.d["etc"], "lumenos/location.conf")
+        self.mod.critical_dispatch()
+        self.assertFalse(os.path.exists(loc))      # no location set: nothing written
+        self.assertTrue(self.done())
+
+    def test_location_file_matches_conditions_keys(self):
+        write_config(self.d["boot"], LOCATION_NAME="Placida", LOCATION_LAT="26.83229",
+                     LOCATION_LON="-82.26482", TIDE_STATION="8725667")
+        self.assertEqual(self.mod.critical_dispatch(), 0)
+        loc = os.path.join(self.d["etc"], "lumenos/location.conf")
+        body = open(loc).read()
+        self.assertIn("LAT=26.83229\nLON=-82.26482\nLOC_NAME=Placida\nTIDE_STATION=8725667\n", body)
+        self.assertEqual(os.stat(loc).st_mode & 0o777, 0o644)
+
+    def test_bad_location_never_blocks_provisioning(self):
+        write_config(self.d["boot"], LOCATION_LAT="26.8", LOCATION_LON="", TIDE_STATION="x; rm")
+        self.assertEqual(self.mod.critical_dispatch(), 0)
+        self.assertTrue(self.done())
+        self.assertFalse(os.path.exists(os.path.join(self.d["etc"], "lumenos/location.conf")))
+
+    def test_location_text_rules(self):
+        t = self.mod.location_text
+        self.assertIsNone(t({}))
+        self.assertEqual(t({"TIDE_STATION": "TWC0405"}),
+                         "# Weather/tide location from the installer (mirror-firstboot).\nTIDE_STATION=TWC0405\n")
+        for bad in ({"LOCATION_LAT": "91", "LOCATION_LON": "0"}, {"LOCATION_LAT": "1e1", "LOCATION_LON": "0"},
+                    {"LOCATION_LAT": "1", "LOCATION_LON": "1", "LOCATION_NAME": "Home #2"},
+                    {"TIDE_STATION": "abc"}):
+            with self.assertRaises(ValueError):
+                t(bad)
+
     def test_no_second_reboot_on_later_boot(self):
         self.mod.critical_dispatch()
         self.assertEqual(self.proc.reboots, 1)

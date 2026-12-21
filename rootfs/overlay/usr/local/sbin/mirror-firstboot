@@ -529,6 +529,48 @@ def apply_config(config):
         if os.path.lexists(lt):
             os.remove(lt)
         os.symlink(os.path.join("/usr/share/zoneinfo", tz), lt)
+    apply_location(config)
+
+
+_DEGREES = re.compile(r"-?[0-9]{1,3}(\.[0-9]{1,6})?")
+_STATION = re.compile(r"[0-9A-Z]{5,10}")
+
+
+def location_text(config):
+    """The weather/tide location file lumenos-conditions reads, or None when the
+    installer set no location. Same rules as the installer; never secret."""
+    lat = (config.get("LOCATION_LAT") or "").strip()
+    lon = (config.get("LOCATION_LON") or "").strip()
+    name = (config.get("LOCATION_NAME") or "").strip()
+    station = (config.get("TIDE_STATION") or "").strip()
+    if not (lat or lon or station):
+        return None
+    if bool(lat) != bool(lon):
+        raise ValueError("location needs both latitude and longitude")
+    if lat and not (_DEGREES.fullmatch(lat) and _DEGREES.fullmatch(lon)
+                    and abs(float(lat)) <= 90 and abs(float(lon)) <= 180):
+        raise ValueError("location coordinates are not decimal degrees")
+    if station and not _STATION.fullmatch(station):
+        raise ValueError("tide station is not a NOAA station id")
+    if len(name.encode("utf-8")) > 64 or "#" in name or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name):
+        raise ValueError("location name is invalid")
+    lines = ["# Weather/tide location from the installer (mirror-firstboot)."]
+    lines += ["%s=%s" % (k, v) for k, v in (("LAT", lat), ("LON", lon), ("LOC_NAME", name),
+                                              ("TIDE_STATION", station)) if v]
+    return "\n".join(lines) + "\n"
+
+
+def apply_location(config):
+    """OPTIONAL: weather/tide location. A bad or missing value never blocks
+    network/login provisioning; weather and tides then stay unconfigured."""
+    try:
+        text = location_text(config)
+        if text is None:
+            return
+        atomic_write(os.path.join(ETC, "lumenos/location.conf"), text, mode=0o644)
+        log("weather/tide location configured")
+    except Exception as e:
+        log("weather/tide location not applied (%s)" % e)
 
 
 def ensure_privsep_dir():
