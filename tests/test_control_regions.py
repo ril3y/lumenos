@@ -37,3 +37,8 @@ class Regions(unittest.TestCase):
   self.core.touch_surface(self.core.kiosk_principal,layout='regions-v2')
   self.assertEqual(self.core.state(self.a)['capabilities']['layout'],'regions-v2')
   self.now+=6;self.assertNotIn('layout',self.core.state(self.a)['capabilities'])
+
+ def test_idempotency_after_one_hour_is_a_new_request(self):
+  self.show(self.a,'one',ttl_s=3600);self.now+=100;self.show(self.b,'two',ttl_s=3600)
+  self.now+=3501;self.assertEqual(self.ids(),['two'])
+  self.show(self.a,'one',ttl_s=3600);self.assertEqual(self.ids(),['one'])

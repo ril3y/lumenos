@@ -331,12 +331,14 @@ has already been unpacked into CANDIDATE and its archive hash checked.
 set -eu
 CANDIDATE=/ABS/REVIEWED/OVERLAY
 ARCHIVE=/ABS/REVIEWED/lumenos-control-overlay.tar
+BRIDGE=/ABS/REVIEWED/lumenos-web
 BACKUP=/var/backups/lumenos-control-before-upgrade
 /usr/bin/python3 -I "$CANDIDATE/usr/local/lib/lumenos-control/preinstall-check.py" --config /etc/lumenos/control.json
 # Continue only if the precheck exits zero and reports ready:true.
 mkdir -m 0700 "$BACKUP"
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
+systemctl stop lumenos-web.service
 tar -C / -cpf "$BACKUP/payload.tar" \
   etc/pam.d/lumenos-control \
   etc/systemd/system/lumenos-control-auth.socket \
@@ -345,30 +347,38 @@ tar -C / -cpf "$BACKUP/payload.tar" \
   etc/systemd/system/lumenos-control.timer \
   usr/lib/sysusers.d/lumenos-control.conf \
   usr/local/lib/lumenos-control usr/local/libexec/lumenos-control-pam \
-  usr/share/lumenos/control-component.json
+  usr/share/lumenos/control-component.json \
+  usr/local/sbin/lumenos-web usr/share/lumenos/web-component.json
 cp -a /etc/lumenos/control.json "$BACKUP/control.json"
 # Stop if any backup command fails. Never extract over an incomplete backup.
-tar --no-same-owner -C / -xpf "$ARCHIVE"
+tar --no-same-owner --no-overwrite-dir -C / -xpf "$ARCHIVE"
+install -o root -g root -m 0755 "$BRIDGE" /usr/local/sbin/lumenos-web
 systemd-sysusers
 systemctl daemon-reload
 systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
-systemctl start lumenos-control.service
+systemctl start lumenos-web.service lumenos-control.service
 ```
 
 Use a fresh BACKUP directory, retain it until health and real PAM tests pass, and
 stop on any command failure. The archive contains root-owned payloads, never TLS
-keys, account passwords, config or the grants database. Restart lumenos-web only
-if its group membership changed; unchanged sysusers needs no web restart.
+keys, account passwords, config or the grants database. This coordinated upgrade
+includes the separately reviewed web bridge, so restart lumenos-web for the code
+change. Group membership alone needs no restart if it is unchanged. The backup
+includes the bridge and web receipt; rollback restores both with the control set.
+For a dev hand-install, record the reviewed binary override with the backups;
+do not misrepresent the old web receipt as a newly built component. Production
+image builds must regenerate the web component through prepare-web-kiosk.py.
 If qualification fails, restore the entire matched payload together:
 
 ```sh
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
+systemctl stop lumenos-web.service
 rm -rf /usr/local/lib/lumenos-control
-tar -C / -xpf "$BACKUP/payload.tar"
+tar --no-overwrite-dir -C / -xpf "$BACKUP/payload.tar"
 cp -a "$BACKUP/control.json" /etc/lumenos/control.json
 systemctl daemon-reload
-systemctl start lumenos-control-auth.socket lumenos-control.timer lumenos-control.service
+systemctl start lumenos-web.service lumenos-control-auth.socket lumenos-control.timer lumenos-control.service
 ```
 
 The helper holds its lane lock across PAM. Anonymous checks therefore serialize;
@@ -384,3 +394,18 @@ Successful sign-in now evicts the least-recently-used owner session when the
 is audited before memory state changes; a failed audit cannot displace the old
 session. Valid owner attempts skip the anonymous soft failure delay, while both
 root lanes and per-peer owner budget remain enforced.
+
+
+## Safe offline archive creation
+
+Use scripts/package-control-overlay.py --root STAGED_OVERLAY --output NEW.tar.
+It verifies the component, packages only children (no '.' or './' entry), fixes
+archive directory modes at 0755 and refuses replacement of an existing archive.
+Use --no-overwrite-dir on extraction and rollback even with reviewed archives.
+Do not package an overlay with `tar -C STAGED_OVERLAY ... .`: the staging root's
+mode must never become an archive entry for the installed filesystem root.
+
+Idempotency receipts are in memory for 3600 seconds. The no-reclaim retry rule
+applies during that window. After an hour (or service restart), a reused key can
+be treated as a new request and reclaim foreground. Agents must retry promptly;
+a delayed old answer needs a fresh owner request, not an indefinite replay.

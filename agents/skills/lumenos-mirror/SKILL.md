@@ -64,7 +64,9 @@ and a type-specific `content` object. Optional fields:
   requested. The separate tool argument may set placement, but must not conflict
   with message.placement. Only one foreground is visible. A newer accepted card/stage retires the previous
   foreground, including another agent's; clear/expiry never resurrects it. A retry
-  with the original idempotency key cannot reclaim it. Use toast for a
+  with the original idempotency key cannot reclaim it during the 3600-second
+  in-memory retry window (which also ends on service restart). Do not replay an
+  old answer after that window; it may be treated as a new request. Use toast for a
   noninterrupting notice (separate lane, at most three). half is a deprecated
   alias normalized to card. Stage uses Main+Footer with a compact Header; clock
   and weather remain. get_state advertises layout:regions-v2 only while the
