@@ -1,5 +1,7 @@
 """Agent-neutral Display API v1 tools. Transport credentials are never model input.
 Registered local media is a separate native capability, not a side effect of show.
+Keep agents/skills/lumenos-mirror/SKILL.md current when these tools change;
+tests/test_control_skill.py replays its examples through these tools and the core.
 """
 import re
 from typing import Literal

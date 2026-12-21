@@ -1,4 +1,7 @@
-"""Thin SDK-independent registrar for a host-side stdio MCP server proposal.
+"""Legacy offline transcript/card prototype; not the default Display API registrar.
+
+The live default tools are display_tools.py. This module is selected only by the
+explicit --requests prototype flag; its routes are not implemented by the live server.
 
 server is the official SDK's server object with @server.tool(). client is an
 owner-configured HTTPS adapter implementing request(method,path,body,key).
