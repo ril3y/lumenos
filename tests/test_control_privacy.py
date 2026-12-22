@@ -91,4 +91,9 @@ class Privacy(unittest.TestCase):
     with self.assertRaises(BlockingIOError):fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
    finally:os.close(other)
   finally:os.close(lock);os.close(fd)
+ def test_off_still_denies_and_stops_when_audit_storage_is_full(self):
+  self.c.set('camera',True)
+  with mock.patch.object(self.c.manager,'audit',side_effect=OSError('full')),mock.patch.object(self.c.manager,'rate',side_effect=AssertionError('off must not wait on rate')):
+   with self.assertRaisesRegex(P.S.ServiceError,'privacy_stop_incomplete'):self.c.set('camera',False)
+  self.assertFalse(self.gates.allowed('camera'));self.assertIn(('stop','camhub.service'),self.backend.calls)
 if __name__=='__main__':unittest.main()

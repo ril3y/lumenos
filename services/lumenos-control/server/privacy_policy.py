@@ -53,9 +53,16 @@ class Controller:
  def set(self,sensor,allowed):
   S.require(sensor in SENSORS and type(allowed)is bool,'privacy_fields_invalid');fd,file=self._locked()
   try:
-   self.manager.rate(fd);self.manager.audit(fd,'privacy.intent',sensor,'allow'if allowed else 'block')
-   self.policy.set(sensor,allowed)
    failed=[]
+   if allowed:
+    self.manager.rate(fd);self.manager.audit(fd,'privacy.intent',sensor,'allow');self.policy.set(sensor,True)
+   else:
+    # Blocking is a safety action: deny/stop still runs if audit storage is full,
+    # and is never delayed by the rate budget used for enabling sensors.
+    try:self.policy.set(sensor,False)
+    except (S.ServiceError,OSError):failed.append('policy')
+    try:self.manager.audit(fd,'privacy.intent',sensor,'block')
+    except (S.ServiceError,OSError):failed.append('audit')
    if not allowed:
     units=[row['unit']for row in self.registry.values()if sensor in row['uses']]+list(BROKERS[sensor])
     for unit in dict.fromkeys(units):
@@ -64,15 +71,16 @@ class Controller:
       if live.get('LoadState')=='loaded':
        if unit!='lumenos-control-mic-test.service':
         try:self.backend.command('disable',unit)
-        except S.ServiceError:failed.append(unit)
+        except (S.ServiceError,OSError):failed.append(unit)
        self.backend.command('stop',unit);after=self.backend.status(unit)
        S.require(after.get('ActiveState')in ('inactive','failed')and (unit=='lumenos-control-mic-test.service'or after.get('UnitFileState')in ('disabled','static','masked')),'privacy_stop_incomplete')
-     except S.ServiceError:failed.append(unit)
+     except (S.ServiceError,OSError):failed.append(unit)
     for row in self.registry.values():
      if sensor in row['uses']:
       try:self.manager.set_gate(row,False)
-      except S.ServiceError:failed.append(row['unit'])
-   self.manager.audit(fd,'privacy.result',sensor,'allow'if allowed else 'block',error='privacy_stop_incomplete'if failed else None)
+      except (S.ServiceError,OSError):failed.append(row['unit'])
+   try:self.manager.audit(fd,'privacy.result',sensor,'allow'if allowed else 'block',error='privacy_stop_incomplete'if failed else None)
+   except (S.ServiceError,OSError):failed.append('audit')
    S.require(not failed,'privacy_stop_incomplete');return self.status()
   finally:os.close(file);os.close(fd)
  def start_meter(self):

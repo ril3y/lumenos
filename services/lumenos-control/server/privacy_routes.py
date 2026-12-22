@@ -30,8 +30,13 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
    need('password'in v,401,'privacy_password_required');epoch=await control.password(v['password'],peer=request.remote or 'unknown',priority=owner.get('auth_ticket'),owner=True);need(epoch==owner['epoch']and control.sessions.get(hashed(request.cookies.get(cookie,'')))is owner,401,'owner_session_expired')
   return web.json_response(await mutate({'op':'set','sensor':sensor,'allowed':v['allowed']},sensor))
  async def mutate(v,subject):
-  control.rate('privacy-changes',12,60)
-  with control.tokens.db:control.tokens.audit(control.utc(),'privacy.requested',subject+':'+v['op'])
+  blocking=v.get('op')=='set'and v.get('allowed')is False
+  if not blocking:control.rate('privacy-changes',12,60)
+  try:
+   with control.tokens.db:control.tokens.audit(control.utc(),'privacy.requested',subject+':'+v['op'])
+  except Exception:
+   if not blocking:raise
+   # Root will still durably deny and stop consumers, and report its own audit error.
   try:r=await call(v)
   except Refused:
    with control.tokens.db:control.tokens.audit(control.utc(),'privacy.failed',subject+':'+v['op'])
