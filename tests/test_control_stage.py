@@ -117,7 +117,7 @@ int main(int argc,char **argv){
             self.assertIn(Path(target).name,stage.UNITS)
             self.assertTrue((BASE/Path(target).name).is_file())
             self.assertNotIn('multi-user.target.wants',name)
-        self.assertEqual(set(policy.LINKS),{'etc/systemd/system/timers.target.wants/lumenos-control.timer','etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket','etc/systemd/system/sockets.target.wants/lumenos-service-control.socket'})
+        self.assertEqual(set(policy.LINKS),{'etc/systemd/system/timers.target.wants/lumenos-control.timer','etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket','etc/systemd/system/sockets.target.wants/lumenos-service-control.socket','etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket'})
     @unittest.skipUnless(PAM_BUILD,'PAM build headers required')
     def test_native_lock_contention_waits_without_false_authentication_failure(self):
         with tempfile.TemporaryDirectory()as folder:

@@ -533,3 +533,59 @@ before requesting password confirmation. The root helper compares that value to
 its independently loaded entry before any change; a concurrent package/registry
 update yields `service_registry_changed`, requiring refresh and fresh confirmation.
 The digest is a continuity check, not an alternate source of policy authority.
+
+## Owner Updates view
+
+`GET /owner/updates` is passive: owner session and same-origin rules, no network
+check or install. It reports installed/cached signed-channel UI versions, last check,
+install hours and queued/running/outcome state. It never forwards raw updater errors,
+credentials or arbitrary logs. OS metadata is read from fixed local files;
+`qualified:false` is unconditional and there is no OS apply route. Apps is reserved
+as an empty list until package management exists.
+
+`POST /owner/updates/check-now` and `/owner/updates/install-now` require owner cookie,
+exact Origin, CSRF and an empty JSON object. Agent keys cannot invoke them. They
+return **202 Queued**, not completion. The browser polls while an update job is
+running and stops when the view is hidden or the job ends. Unknown status disables
+mutation buttons until Refresh succeeds. Install now bypasses `INSTALL_HOURS` but
+retains the updater's signatures, platform admission, exclusive lock, no-downgrade
+check, activation health check and rollback. No component, channel, URL, command,
+version override or rollback argument can be supplied through these endpoints.
+
+A separate peer-UID-checked Unix root adapter queues only the two fixed image-owned
+units, `lumenos-control-ui-check.service` and `lumenos-control-ui-install.service`.
+They run the existing UI updater through `update-worker.py` under bounded runtime,
+memory and task limits. The controller cannot stop/control the OS or arbitrary
+system units. The root adapter itself has no network; the two download jobs have
+only the networking needed by the existing signed updater. The existing updater
+lock still arbitrates with the automatic timer. Queued/running jobs and outcomes
+are durable under `/var/lib/lumenos-control-updates`; boot identity and monotonic
+time detect an interrupted job without wall-clock/NTP extensions. A killed updater
+may leave its own pending activation; Install now offers Finish recovery in that
+case and invokes the existing recovery path.
+
+`updates-backend.json` binds the exact expected updater script hash/length into the
+control component. The root adapter checks trusted ownership/path and that pin,
+then passes a held script inode to `/usr/bin/python3 -I` rather than reopening its
+pathname. A partial control-only upgrade over an older updater fails closed. The
+new updater check command persists signed availability/last-check under its lock;
+version ordering compares numeric prerelease identifiers numerically, so
+`dev.10` cannot be replaced by `dev.2`.
+
+**Package ownership:** the updater remains owned by the web component, not duplicated
+inside the control archive. A fresh image must stage both from the same reviewed
+source. A manual upgrade must install the matching updater and update/revalidate
+its web-component receipt along with the control archive; preserve configured
+channel/timezone and other per-unit settings. A control-only archive is not a
+complete Updates deployment. No install/swap was performed by these build tools.
+Enable/start the new passive `lumenos-control-updates.socket` for an approved manual
+upgrade; do not start the check/install worker units as a deployment smoke test.
+Back up receipts/files and wait for both background and timer updates to be idle
+before replacing or rolling back either component.
+
+Offline checks: `tests/test_control_updates.py`, `test_control_update_routes.py`,
+`test_lumenos_update.py`, and `control-updates-browser.py --out <review-directory>`.
+Tests use injected systemd/credentials/downloads, real local TLS/Unix plumbing and
+locally signed synthetic update fixtures. The real root sandbox, network access,
+restart/rollback behavior and automatic timer race still need approved on-device
+qualification before claiming hardware readiness.

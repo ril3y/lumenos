@@ -324,6 +324,12 @@ class UpdaterTests(unittest.TestCase):
         state=self.m.load_state()['components']['ui']
         self.assertGreater(state['last_check'],0);self.assertEqual(state['available'],'0.4.0')
         self.assertIsNone(self.m.installed_version('ui'));self.assertEqual(self.calls,[])
+    def test_signed_older_development_channel_never_replaces_newer_install(self):
+        self.publish('0.4.0-dev.10')
+        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'installed')
+        self.publish('0.4.0-dev.2')
+        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'up-to-date')
+        self.assertEqual(self.m.installed_version('ui'),'0.4.0-dev.10')
     def test_numeric_prerelease_order_prevents_development_downgrade(self):
         v=self.m.parse_version
         self.assertLess(v('0.4.0-dev.2'),v('0.4.0-dev.10'))

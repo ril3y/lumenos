@@ -1,0 +1,34 @@
+[Unit]
+Description=LumenOS owner-requested UI install
+After=network.target
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-worker.py install
+StateDirectory=lumenos-control-updates lumenos-update
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=15min
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/lumenos/ui /var/lib/lumenos-update /var/lib/lumenos-control-updates
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+TasksMax=32
+Nice=10

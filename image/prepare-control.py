@@ -16,7 +16,8 @@ REPO=Path(__file__).resolve().parents[1]
 RECEIPT='usr/share/lumenos/control-component.json'
 LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
        'etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket':'../lumenos-control-auth.socket',
-       'etc/systemd/system/sockets.target.wants/lumenos-service-control.socket':'../lumenos-service-control.socket'}
+       'etc/systemd/system/sockets.target.wants/lumenos-service-control.socket':'../lumenos-service-control.socket',
+       'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket'}
 # API 2: owner/agent API + /display feed. API 3 adds face delivery: GET /face on the Unix
 # listener and face_tag in /display. API4 adds negotiated face schemas 1/2, pages and rules.
 PLATFORM_API=4
@@ -135,6 +136,10 @@ def validate(root,receipt=None,*,owner=0):
             current=current.parent
         if path.lstat().st_uid!=owner:raise ValueError('untrusted activation link owner')
         if not path.is_symlink()or os.readlink(path)!=target:raise ValueError('control activation link differs')
+    updater=root/'usr/local/sbin/lumenos-update'
+    if os.path.lexists(updater):
+        backend=json.loads((root/'usr/local/lib/lumenos-control/updates-backend.json').read_text())
+        if updater.is_symlink()or not updater.is_file()or backend.get('bytes')!=updater.stat().st_size or backend.get('sha256')!=digest(updater.read_bytes()):raise ValueError('UI updater differs from the control backend pin')
     helper=root/'usr/local/libexec/lumenos-control-pam';builder=module('control_helper_policy',REPO/'scripts/build-control-helper.py')
     if receipt['helper'].get('source_sha256')!=builder.sha(builder.SOURCE)or receipt['helper'].get('sha256')!=digest(helper.read_bytes())or receipt['helper'].get('needed')!=builder.elf(helper):raise ValueError('control helper provenance/ABI differs')
     if receipt['core_sha256']!=receipt['files']['usr/local/lib/lumenos-control/contract.py']['sha256']:raise ValueError('control core pin differs')

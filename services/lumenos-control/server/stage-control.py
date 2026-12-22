@@ -12,8 +12,8 @@ import shutil
 
 BASE=Path(__file__).resolve().parent
 REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','motion','presence-cam')]
-FILES=['service_policy.py','service-helper.py','service_routes.py','site/services.js','site/services.css','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/manrope-OFL.txt','site/face.js','site/face-model.js','site/face.css','site/agent.html','site/skill.md','site/openapi.json']
-UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service']
+FILES=['updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','site/updates.js','site/updates.css','service_policy.py','service-helper.py','service_routes.py','site/services.js','site/services.css','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/manrope-OFL.txt','site/face.js','site/face-model.js','site/face.css','site/agent.html','site/skill.md','site/openapi.json']
+UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service','lumenos-control-updates.socket','lumenos-control-updates@.service','lumenos-control-ui-check.service','lumenos-control-ui-install.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
     if not(data[:6]==b'\x7fELF\x02\x01'and int.from_bytes(data[18:20],'little')==183):raise ValueError('ARM64 ELF helper required')
@@ -32,6 +32,9 @@ def stage(output,helper):
             finally:os.close(fd)
         spec=importlib.util.spec_from_file_location('stage_openapi',BASE/'openapi_spec.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
         for f in FILES:
+            if f=='updates-backend.json':
+                updater=(BASE.parents[1]/'lumenos-update/lumenos-update').read_bytes()
+                write('usr/local/lib/lumenos-control/'+f,(json.dumps({'schema':1,'bytes':len(updater),'sha256':hashlib.sha256(updater).hexdigest()},sort_keys=True)+'\n').encode());continue
             if f=='site/openapi.json':
                 write('usr/local/lib/lumenos-control/'+f,(json.dumps(api.build(BASE/'display-v1.json'),sort_keys=True,indent=2)+'\n').encode());continue
             source=BASE.parent/f if f=='contract.py'else BASE.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'if f=='site/skill.md'else BASE/f

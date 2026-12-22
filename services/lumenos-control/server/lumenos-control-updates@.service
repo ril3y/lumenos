@@ -1,0 +1,32 @@
+[Unit]
+Description=LumenOS fixed UI update-control request
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-helper.py
+StandardInput=socket
+StandardOutput=socket
+StateDirectory=lumenos-control-updates
+StateDirectoryMode=0700
+UMask=0077
+RuntimeMaxSec=45
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=96M
+TasksMax=8

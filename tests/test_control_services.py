@@ -26,7 +26,10 @@ class Backend:
 class Services(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.base=Path(self.tmp.name)
-        self.registry=P.load_registry(BASE/'services',owner=os.getuid(),check_ancestors=False)
+        registry=self.base/'registry';registry.mkdir(mode=0o700)
+        for source in (BASE/'services').glob('*.json'):
+            dest=registry/source.name;dest.write_bytes(source.read_bytes());dest.chmod(0o644)
+        self.registry=P.load_registry(registry,owner=os.getuid(),check_ancestors=False)
         original=P.directory
         def isolated_directory(path,owner=0,create=False):
             path=Path(path)
@@ -75,7 +78,7 @@ class Services(unittest.TestCase):
     def test_gate_symlink_and_registry_symlink_are_refused(self):
         self.manager._directories();(self.base/'markers'/P.MARKERS['motion-marker']).symlink_to(self.base/'elsewhere')
         with self.assertRaises(P.ServiceError):self.request('mode',mode='manual')
-        folder=self.base/'registry';folder.mkdir();(folder/'motion.json').symlink_to(BASE/'services/motion.json')
+        folder=self.base/'bad-registry';folder.mkdir();(folder/'motion.json').symlink_to(BASE/'services/motion.json')
         with self.assertRaises(P.ServiceError):P.load_registry(folder,owner=os.getuid(),check_ancestors=False)
     def test_failed_start_is_not_success_and_missing_unit_cannot_be_activated(self):
         self.backend.fail='start'

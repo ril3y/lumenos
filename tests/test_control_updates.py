@@ -1,5 +1,6 @@
 """Fixed UI-update jobs and passive status. Fakes only: no host update/systemd/network."""
 import importlib.util
+import hashlib,json,subprocess
 import os
 from pathlib import Path
 import tempfile
@@ -27,7 +28,7 @@ class Updates(unittest.TestCase):
   original=P.S.directory
   def directory(path,owner=0,create=False):
    path=Path(path)
-   if self.base not in path.parents:return original(path,owner,create)
+   if path!=self.base and self.base not in path.parents:return original(path,owner,create)
    if create:path.mkdir(mode=0o700,exist_ok=True)
    return os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
   patch=mock.patch.object(P.S,'directory',directory);patch.start();self.addCleanup(patch.stop)
@@ -57,6 +58,22 @@ class Updates(unittest.TestCase):
  def test_numeric_prerelease_comparison_never_offers_a_downgrade(self):
   self.backend.installed='0.4.0-dev.10';self.backend.record={'available':'0.4.0-dev.2'}
   self.assertFalse(self.c.status()['ui']['has_update'])
+ def test_dead_job_detection_uses_monotonic_time_not_wall_clock(self):
+  tick=[1000.];self.c.monotonic=lambda:tick[0];self.c.dispatch({'op':'check'});self.backend.active=False
+  self.c.now=lambda:1.;tick[0]+=16
+  self.assertEqual(self.c.status()['ui']['state'],'interrupted')
+ def test_backend_executes_only_verified_held_updater_and_refuses_tamper(self):
+  updater=self.base/'updater';updater.write_bytes(b'# synthetic updater\n');updater.chmod(0o644)
+  manifest=self.base/'backend.json';manifest.write_text(json.dumps({'schema':1,'bytes':updater.stat().st_size,'sha256':hashlib.sha256(updater.read_bytes()).hexdigest()}));manifest.chmod(0o644)
+  backend=P.Backend(updater=updater,metadata=manifest,owner=os.getuid());seen=[]
+  def run(args,**kw):
+   self.assertEqual(args[:2],['/usr/bin/python3','-I']);self.assertEqual(args[3:],['status','--component','ui']);self.assertFalse(kw.get('shell',False));seen.append(kw['pass_fds'][0]);self.assertEqual(Path(args[2]).read_bytes(),updater.read_bytes());return subprocess.CompletedProcess(args,0,b'{"installed":null,"state":{}}',b'')
+  with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertIsNone(backend.status()['installed'])
+  with self.assertRaises(OSError):os.fstat(seen[0])
+  updater.write_bytes(b'# changed updater\n')
+  with mock.patch.object(P.subprocess,'run')as command:
+   with self.assertRaisesRegex(P.UpdateError,'update_backend_mismatch'):backend.status()
+   command.assert_not_called()
  def test_peer_and_protocol_reject_untrusted_uid_and_extra_fields(self):
   H=load('updates_helper_test',BASE/'update-helper.py');self.assertFalse(H.peer_allowed(0,1000));self.assertTrue(H.peer_allowed(1000,1000))
   for value in (b'{"op":"check","op":"install"}\n',b'{"op":"check","url":"x"}\n',b'{}\n',b'x'*1025):
