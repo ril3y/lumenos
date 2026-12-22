@@ -139,6 +139,76 @@ class UiApi3Admission(unittest.TestCase):
         self.refused('installed lumenos-web differs')
 
 
+
+class UiApi4Admission(unittest.TestCase):
+    """Actual staged import with API4 sources. Only the PAM ELF/ABI is substituted."""
+    tearDown=UiApi3Admission.tearDown
+    web=UiApi3Admission.web
+    control=UiApi3Admission.control
+    rewrite=UiApi3Admission.rewrite
+    refused=UiApi3Admission.refused
+
+    def setUp(self):
+        UiApi3Admission.setUp(self)
+        self.lock=FIXTURE.build(self.cache,platform_api=4)
+
+    def test_complete_api4_components_admit_signed_ui(self):
+        self.web();control=self.control()
+        self.assertEqual(control['platform_api'],4)
+        self.assertEqual(control['serves_ui_api'],[2,3,4])
+        self.assertEqual(control['face_schemas'],[1,2])
+        web=json.loads((self.root/WEB.RECEIPT).read_text())
+        self.assertEqual(web['serves_ui_api'],[1,2,3,4]);self.assertEqual(web['face_schemas'],[1,2])
+        self.assertEqual(PREP.prepare(self.lock,self.root,self.cache)['platform_api'],4)
+        self.assertEqual(PROFILE.control_activation(self.root,owner=os.getuid(),policy=CONTROL)['platform_api'],4)
+
+    def test_api3_platform_refuses_api4_before_ui_writes(self):
+        self.web();self.control();self.rewrite('usr/share/lumenos/update/platform.json',ui_api=[1,2,3])
+        self.refused(r'platform_api 4 is not supported')
+
+    def test_api4_with_api3_control_or_missing_schema2_receipt_refused(self):
+        for change in ({'platform_api':3,'serves_ui_api':[2,3]}, {'face_schemas':[1]}):
+            with self.subTest(change=change):
+                if not (self.root/CONTROL.RECEIPT).exists():self.web();self.control()
+                original=(self.root/CONTROL.RECEIPT).read_bytes()
+                self.rewrite(CONTROL.RECEIPT,**change)
+                self.refused('control component')
+                (self.root/CONTROL.RECEIPT).write_bytes(original)
+
+    def test_api4_with_old_proxy_or_missing_schema2_web_receipt_refused(self):
+        self.web();self.control();path=self.root/WEB.RECEIPT;original=path.read_bytes()
+        for change in ({'serves_ui_api':[1,2,3]}, {'face_schemas':[1]}):
+            with self.subTest(change=change):
+                self.rewrite(WEB.RECEIPT,**change);self.refused('web component')
+                path.write_bytes(original)
+        proxy=self.root/'usr/local/sbin/lumenos-web';proxy.write_bytes(proxy.read_bytes()+b'\n# altered bridge\n')
+        self.refused('lumenos-web differs')
+
+    def test_profile_refuses_advertising_api4_with_stale_web_receipt(self):
+        self.web();self.control();self.rewrite(WEB.RECEIPT,serves_ui_api=[1,2,3])
+        with self.assertRaisesRegex(ValueError,'web component'):
+            PROFILE.control_activation(self.root,owner=os.getuid(),policy=CONTROL)
+
+    def test_legacy_ui_versions_remain_admitted_on_api4_image(self):
+        parent=self.root.parent
+        for api in (1,2,3):
+            with self.subTest(api=api):
+                self.root=parent/('legacy-'+str(api));self.root.mkdir();self.web();self.control()
+                lock=FIXTURE.build(self.cache,platform_api=api)
+                self.assertEqual(PREP.prepare(lock,self.root,self.cache)['platform_api'],api)
+
+    def test_capability_source_markers_are_required_before_image_mutation(self):
+        old=Path(self.tmp.name)/'old-face.py';old.write_text('FACE_SCHEMAS = [1]\n')
+        with self.assertRaisesRegex(ValueError,'face schemas'):
+            CONTROL.face_schemas(old)
+        old.write_text('FACE_SCHEMAS = [True, 2]\n')
+        with self.assertRaises(ValueError):CONTROL.face_schemas(old)
+        old.write_text('FACE_SCHEMAS = [1, 2]\n')
+        self.assertEqual(CONTROL.face_schemas(old),[1,2])
+        with self.assertRaisesRegex(ValueError,'face schemas'):
+            WEB.face_schemas(old.with_name('missing.py'))
+        self.assertFalse((self.root/'opt/lumenos/ui').exists())
+
 class UiRelease(unittest.TestCase):
     """The image installs the pinned web UI release with the updater's verifier."""
 
