@@ -71,14 +71,14 @@ $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigat
 
 async function restoreSession(){
   $('login').hidden=true;status('Checking your existing session…');
-  try{await refresh();$('owner').hidden=false;status('');if(location.hash==='#face')face();}
+  try{await refresh();$('owner').hidden=false;status('');if(FACE_VIEWS.includes(location.hash.slice(1)))face(location.hash.slice(1));}
   catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;if(error.status===401)status('Sign in with your Mirror password.');else status(error.message,'error');}
 }
 restoreSession();
 
 /* Sections: hash-routed views inside one page. */
-const VIEWS=['home','display','face','agents','connect'];
-function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(view==='face')face();if(view==='home'&&wasHidden)refreshHome();
+const VIEWS=['home','display','face','schedules','motion','agents','connect'],FACE_VIEWS=['face','schedules','motion'];
+function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(FACE_VIEWS.includes(view))face(view);if(view==='home'&&wasHidden)refreshHome();
   document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);}
 document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'','#'+a.dataset.view);show(a.dataset.view);}));
 window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
@@ -86,8 +86,9 @@ show(location.hash.slice(1));
 /* Face editor: loaded on first visit so the rest of the site never depends on it. On 401 it keeps its draft, asks for sign-in, then retries. */
 function signin(message){csrf='';$('owner').hidden=true;$('login').hidden=false;status(message,'error');$('login').elements.password.focus();}
 let faceModule;
-async function face(){if($('owner').hidden)return;
-  try{faceModule=faceModule||await import('/face.js');}catch{$('fe').removeAttribute('aria-busy');$('fe').replaceChildren(el('p','empty','The face editor is not installed on this Mirror yet.'));return;}
-  try{await faceModule.mount({api,status,signin,scale:()=>textScale});}catch(error){if(error.status===401)signin('Your session ended. Sign in again to edit the face.');else status(error.message||'Could not load the face editor.','error');}}
+/* Face, Schedules and Motion are one editor over one face document (one save, one revision); it moves into the view shown. */
+async function face(view='face'){if($('owner').hidden)return;const box=$({face:'fe',schedules:'fe-schedules',motion:'fe-motion'}[view]);
+  try{faceModule=faceModule||await import('/face.js');}catch{box.removeAttribute('aria-busy');box.replaceChildren(el('p','empty','The face editor is not installed on this Mirror yet.'));return;}
+  try{await faceModule.mount({api,status,signin,scale:()=>textScale,view});}catch(error){if(error.status===401)signin('Your session ended. Sign in again to edit the face.');else status(error.message||'Could not load the face editor.','error');}}
 function preview(){const f=$('settings').elements;$('preview').style.setProperty('--s',f.scale.value);$('preview-temp').textContent=f.units.value==='C'?'21°C':'70°F';}
 $('settings').elements.scale.addEventListener('change',preview);$('settings').elements.units.addEventListener('change',preview);

@@ -30,12 +30,12 @@
       <a href="#display" data-view="display"><svg class="icon"><use href="#i-display"/></svg>Display</a>
       <a href="#face" data-view="face"><svg class="icon"><use href="#i-face"/></svg>Face</a>
       <a href="#agents" data-view="agents"><svg class="icon"><use href="#i-key"/></svg>Agents</a>
+      <a href="#schedules" data-view="schedules"><svg class="icon"><use href="#i-clock"/></svg>Schedules</a>
+      <a href="#motion" data-view="motion"><svg class="icon"><use href="#i-motion"/></svg>Motion</a>
       <a href="#connect" data-view="connect"><svg class="icon"><use href="#i-link"/></svg>Connect</a>
       <p class="rail-group" id="planned-label">Planned</p>
       <ul class="planned" aria-labelledby="planned-label">
         <li><svg class="icon"><use href="#i-apps"/></svg>Apps</li>
-        <li><svg class="icon"><use href="#i-clock"/></svg>Schedules</li>
-        <li><svg class="icon"><use href="#i-motion"/></svg>Motion</li>
         <li><svg class="icon"><use href="#i-camera"/></svg>Camera</li>
       </ul>
     </nav>
@@ -72,8 +72,18 @@
     </section>
 
     <section id="view-face" class="view" aria-labelledby="h-face" hidden>
-      <header class="view-head"><h1 id="h-face">Face</h1><p class="lede">Arrange what the Mirror shows between your agents' cards. Drag boxes on the glass; nothing changes on the Mirror until you save.</p></header>
+      <header class="view-head"><h1 id="h-face">Face</h1><p class="lede">Arrange what the Mirror shows between your agents' cards, page by page. Drag boxes on the glass; nothing changes on the Mirror until you save.</p></header>
       <div id="fe" class="fe" aria-busy="true"><p class="hint">Loading the face editor…</p></div>
+    </section>
+
+    <section id="view-schedules" class="view" aria-labelledby="h-schedules" hidden>
+      <header class="view-head"><h1 id="h-schedules">Schedules</h1><p class="lede">Choose when the face sleeps and when another page shows, on the Mirror's own clock. Saved with the face.</p></header>
+      <div id="fe-schedules" class="fe" aria-busy="true"><p class="hint">Loading schedules…</p></div>
+    </section>
+
+    <section id="view-motion" class="view" aria-labelledby="h-motion" hidden>
+      <header class="view-head"><h1 id="h-motion">Motion</h1><p class="lede">Show one page for a while when someone steps in front of the Mirror. Saved with the face.</p></header>
+      <div id="fe-motion" class="fe" aria-busy="true"><p class="hint">Loading motion…</p></div>
     </section>
 
     <section id="view-agents" class="view" aria-labelledby="h-agents" hidden>
