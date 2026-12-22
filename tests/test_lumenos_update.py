@@ -127,6 +127,17 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(self.current(), '1.1.0')
         self.assertTrue((self.tmp / 'opt/ui/1.0.0').is_dir(), 'previous kept for rollback')
 
+    def test_release_is_readable_by_the_kiosk_under_private_worker_umask(self):
+        self.publish('1.0.0', {'www/index.html':b'face','www/assets/icon.svg':b'icon','lib/nested/feed.py':b'#'})
+        old=os.umask(0o077)
+        try:self.assertEqual(self.apply(),'installed')
+        finally:os.umask(old)
+        release=self.tmp/'opt/ui/1.0.0'
+        for folder in [self.tmp/'opt',self.tmp/'opt/ui',release,*[p for p in release.rglob('*')if p.is_dir()]]:
+            self.assertEqual(folder.stat().st_mode&0o777,0o755,str(folder))
+        for file in [p for p in release.rglob('*')if p.is_file()]:self.assertEqual(file.stat().st_mode&0o777,0o644,str(file))
+        self.assertEqual(self.tmp.stat().st_mode&0o777,0o700,'private fixture ancestor stays private')
+
     def test_failed_health_check_rolls_back_and_marks_bad(self):
         self.publish('1.0.0')
         self.apply()

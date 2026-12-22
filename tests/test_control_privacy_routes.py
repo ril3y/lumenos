@@ -50,4 +50,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
    status,value=await self.req('/owner/privacy/camera',{'allowed':False},h);self.assertEqual((status,value['error']),(503,'privacy_audit_unavailable'))
    self.assertEqual(self.backend.calls,[{'op':'set','sensor':'camera','allowed':False}]);self.backend.calls.clear()
    status,value=await self.req('/owner/privacy/camera',{'allowed':True,'password':'right'},h);self.assertEqual((status,value['error']),(503,'privacy_audit_unavailable'));self.assertEqual(self.backend.calls,[])
+ async def test_live_cookie_can_block_when_pam_is_down_but_cannot_allow(self):
+  h=await self.login()
+  with mock.patch.object(self.control.auth,'check',side_effect=OSError('PAM offline')):
+   status,_=await self.req('/owner/privacy/camera',{'allowed':False},h);self.assertEqual(status,200)
+   self.assertEqual(self.backend.calls,[{'op':'set','sensor':'camera','allowed':False}]);self.backend.calls.clear()
+   status,_=await self.req('/owner/privacy/camera',{'allowed':True,'password':'right'},h);self.assertEqual(status,503);self.assertEqual(self.backend.calls,[])
 if __name__=='__main__':unittest.main()

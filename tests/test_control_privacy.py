@@ -16,6 +16,7 @@ class Backend:
   r=self.rows.setdefault(unit,self.status(unit))
   if op=='stop':r.update(ActiveState='inactive',SubState='dead')
   if op=='disable':r['UnitFileState']='disabled'
+ def camera_units(self):return sorted({'camhttp@8080.service','camhttp@8081.service'}|{unit for unit in self.rows if unit.startswith('camhttp@')})
  def gain(self):return {'available':False,'reason':'not-exposed'}
  def meter(self):return {'available':False,'reason':'protected-indicator-unavailable'}
 class Privacy(unittest.TestCase):
@@ -96,4 +97,18 @@ class Privacy(unittest.TestCase):
   with mock.patch.object(self.c.manager,'audit',side_effect=OSError('full')),mock.patch.object(self.c.manager,'rate',side_effect=AssertionError('off must not wait on rate')):
    with self.assertRaisesRegex(P.S.ServiceError,'privacy_stop_incomplete'):self.c.set('camera',False)
   self.assertFalse(self.gates.allowed('camera'));self.assertIn(('stop','camhub.service'),self.backend.calls)
+ def test_legacy_camera_instances_are_visible_and_all_stopped(self):
+  for unit in ('camhttp@8080.service','camhttp@9000.service'):
+   self.backend.rows[unit]={**self.backend.status(unit),'ActiveState':'active','UnitFileState':'enabled'}
+  status=self.c.status()['camera'];self.assertTrue(status['in_use_now'])
+  self.c.set('camera',False)
+  for unit in ('camhttp@8080.service','camhttp@8081.service','camhttp@9000.service'):self.assertIn(('stop',unit),self.backend.calls)
+  self.assertFalse(self.c.status()['camera']['in_use_now'])
+ def test_deny_gate_is_removed_even_if_the_control_lock_is_untrusted(self):
+  self.c.set('camera',True);os.link(self.base/'state/lock',self.base/'state/stray-link')
+  with self.assertRaisesRegex(P.S.ServiceError,'privacy_lock_untrusted'):self.c.set('camera',False)
+  self.assertFalse(self.gates.allowed('camera'))
+ def test_legacy_camera_template_has_both_master_and_unsupported_preview_conditions(self):
+  stage=load('privacy_staging_legacy',BASE/'stage-control.py')
+  self.assertIn('etc/systemd/system/camhttp@.service.d/50-lumenos-privacy.conf',stage.PRIVACY_DROPINS)
 if __name__=='__main__':unittest.main()
