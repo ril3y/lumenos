@@ -14,7 +14,9 @@ new foreground message retires the previous foreground. Clearing/expiring the ne
 one never brings back an old answer or private summary. Paging within one message
 is separate and can follow the reviewed renderer cadence. Toasts have their own
 lane, at most three, oldest retired on overflow; they do not replace foreground.
-The renderer reserves a non-overlapping toast lane: it may reduce Main space
+The renderer reserves a non-overlapping top-right toast lane at x470–1020,
+y460–700 on the physical canvas; at larger type scales fewer than three notices
+may fit, so the oldest retires before the lane overflows. It may reduce Main space
 while active, but never mask clock/weather or system indicators. TTL remains
 authoritative across paging, scale, font readiness and geometry.
 
