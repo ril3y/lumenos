@@ -36,6 +36,12 @@ class Spool:
                 (self.root / cat).mkdir(mode=0o700, exist_ok=True)
         finally:
             os.umask(old)
+        if os.geteuid() == 0:
+            # Run by root (lumenos-wakeword-data): keep the directories owned like the
+            # service's StateDirectory so the daemon can still save trigger clips.
+            parent = self.root.parent.stat()
+            for path in [self.root] + [self.root / cat for cat in CATEGORIES]:
+                os.chown(path, parent.st_uid, parent.st_gid, follow_symlinks=False)
 
     def usage(self):
         files = size = 0
