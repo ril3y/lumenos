@@ -32,16 +32,17 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
  async def mutate(v,subject):
   blocking=v.get('op')=='set'and v.get('allowed')is False
   if not blocking:control.rate('privacy-changes',12,60)
-  try:
-   with control.tokens.db:control.tokens.audit(control.utc(),'privacy.requested',subject+':'+v['op'])
-  except Exception:
-   if not blocking:raise
-   # Root will still durably deny and stop consumers, and report its own audit error.
+  def audit(event):
+   try:
+    with control.tokens.db:control.tokens.audit(control.utc(),event,subject+':'+v['op'])
+    return True
+   except Exception:return False
+  recorded=audit('privacy.requested')
+  need(recorded or blocking,503,'privacy_audit_unavailable')
   try:r=await call(v)
   except Refused:
-   with control.tokens.db:control.tokens.audit(control.utc(),'privacy.failed',subject+':'+v['op'])
-   raise
-  with control.tokens.db:control.tokens.audit(control.utc(),'privacy.changed',subject+':'+v['op'])
+   audit('privacy.failed');raise
+  need(audit('privacy.changed')and recorded,503,'privacy_audit_unavailable')
   return r
  async def gain(request):
   await control.owner(request,True);v=await body(request);need(type(v)is dict and set(v)=={'percent'}and type(v['percent'])is int and 0<=v['percent']<=100,400,'privacy_gain_invalid');return web.json_response(await mutate({'op':'gain','percent':v['percent']},'microphone'))

@@ -1,6 +1,7 @@
 """Privacy ownership/CSRF/consent checks, injected helper; no sensor or systemd access."""
 import importlib.util,json,sys,tempfile,unittest
 from pathlib import Path
+from unittest import mock
 from aiohttp.test_utils import TestClient,TestServer
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE));import runtime as R
 class Auth:
@@ -43,4 +44,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
  async def test_routes_documented(self):
   r=await self.client.get('/openapi.json',headers=self.headers);v=await r.json()
   for path in ('/owner/privacy','/owner/privacy/{sensor}','/owner/privacy/microphone/test','/owner/privacy/microphone/gain','/privacy.js','/privacy.css'):self.assertIn(path,v['paths'])
+ async def test_web_audit_failure_still_calls_off_but_refuses_on(self):
+  h=await self.login()
+  with mock.patch.object(self.control.tokens,'audit',side_effect=OSError('full')):
+   status,value=await self.req('/owner/privacy/camera',{'allowed':False},h);self.assertEqual((status,value['error']),(503,'privacy_audit_unavailable'))
+   self.assertEqual(self.backend.calls,[{'op':'set','sensor':'camera','allowed':False}]);self.backend.calls.clear()
+   status,value=await self.req('/owner/privacy/camera',{'allowed':True,'password':'right'},h);self.assertEqual((status,value['error']),(503,'privacy_audit_unavailable'));self.assertEqual(self.backend.calls,[])
 if __name__=='__main__':unittest.main()
