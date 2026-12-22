@@ -39,9 +39,9 @@ def main():
         subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
         sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
-        ready=threading.Event();stop=threading.Event();errors=[];backend=Backend()
+        ready=threading.Event();stop=threading.Event();errors=[];backend=Backend();held={}
         async def serve():
-            control=R.Control(base,auth=Auth());runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],service_client=backend),access_log=None)
+            control=R.Control(base,auth=Auth());held['control']=control;runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],service_client=backend),access_log=None)
             await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
             try:
                 while not stop.is_set():await asyncio.sleep(.05)
@@ -55,6 +55,7 @@ def main():
             with sync_playwright()as playwright:
                 browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
                 for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
+                    held['control'].peer_buckets.clear();held['control'].buckets.clear();held['control'].login_failures=0  # fresh rate budgets per viewport (test-only reset)
                     backend.mode.clear();backend.running.clear();backend.calls.clear();backend.delay=2.;backend.boot_mismatch=True;backend.blocked=[];page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#services')
                     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
@@ -72,19 +73,30 @@ def main():
                     assert not any(c.get('mode')=='automatic' for c in backend.calls)
                     modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Turn on',exact=True).click()
                     expect(dialog).to_be_visible();expect(dialog).to_contain_text('Password not confirmed')
+                    if True:  # wrong password, then Cancel or Escape, must restore every control
+                        for close in ('cancel','escape'):
+                            if close=='cancel':dialog.get_by_role('button',name='Cancel',exact=True).click()
+                            else:page.keyboard.press('Escape')
+                            expect(dialog).to_be_hidden();expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_enabled()
+                            expect(modes.get_by_role('button',name='Off',exact=True)).to_be_enabled();expect(modes.get_by_role('button',name='Automatic',exact=True)).to_be_enabled()
+                            expect(motion.get_by_role('button',name='Turn off at boot',exact=True)).to_be_enabled();expect(page.locator('.svc-result')).to_have_text('Change cancelled. Nothing was changed.')
+                            modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Turn on',exact=True).click();expect(dialog).to_contain_text('Password not confirmed')
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click();expect(dialog).to_be_hidden()
                     expect(motion.locator('.svc-state')).to_have_text('Running');expect(modes.get_by_role('button',name='Automatic',exact=True)).to_have_attribute('aria-pressed','true');expect(motion.get_by_role('button',name='Stop',exact=True)).to_be_enabled()
                     page.screenshot(path=str(args.out/('services-running-%s-dpr%s.png'%(width,scale))),full_page=True)
                     motion.get_by_role('button',name='Stop',exact=True).click();expect(motion.locator('.svc-state')).to_have_text('Stopped');expect(dialog).to_be_hidden()
                     motion.get_by_role('button',name='Start',exact=True).click();expect(dialog).to_be_visible();expect(dialog.get_by_role('button',name='Start',exact=True)).to_be_visible();page.keyboard.press('Escape');expect(dialog).to_be_hidden();expect(motion.locator('.svc-state')).to_have_text('Stopped')
                     modes.get_by_role('button',name='Off',exact=True).click();expect(dialog).to_be_hidden();expect(motion.locator('.svc-state')).to_have_text('Stopped');expect(motion.get_by_role('button',name='Start',exact=True)).to_be_hidden()
+                    motion.locator('summary').click();expect(motion.locator('details')).to_have_attribute('open','')
+                    page.get_by_role('button',name='Refresh services',exact=True).click();expect(page.locator('.svc-result')).to_contain_text('Checked');expect(motion.locator('details')).to_have_attribute('open','')
+                    motion.locator('summary').click();expect(motion.locator('details')).not_to_have_attribute('open','')
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(motion).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     page.screenshot(path=str(args.out/('services-off-%s-dpr%s.png'%(width,scale))),full_page=True)
                     backend.boot_mismatch=True;backend.blocked=['camera'];page.get_by_role('button',name='Refresh services',exact=True).click()
                     expect(motion).to_contain_text('Allow camera access first to use it.')
                     expect(modes.get_by_role('button',name='Automatic',exact=True)).to_be_disabled();expect(modes.get_by_role('button',name='Off',exact=True)).to_be_enabled()
-                    if width==1120:  # shared 12 changes/minute limit: exercise the one-click fix once
+                    if True:
                         motion.get_by_role('button',name='Turn off at boot',exact=True).click();expect(dialog).to_be_hidden();expect(motion).to_contain_text('Camera access is off.')
                     page.screenshot(path=str(args.out/('services-boot-off-%s-dpr%s.png'%(width,scale))),full_page=True)
                     page.route('**/owner/services',lambda route:route.fulfill(status=503,json={'error':'service_unavailable'}))

@@ -6,7 +6,7 @@ const ERRORS={service_privacy_blocked:'Camera or microphone access is blocked. A
 const GROUPS=[['Presence',['motion','presence-cam'],'Pick one motion detector. Pages and the dimmer follow whichever is on.'],['Display',['dim','lightsensor']],['Voice',['wakeword']]];
 const MODES=[['off','Off'],['manual','Manual'],['automatic','Automatic']];
 const SVG='http://www.w3.org/2000/svg';
-let mounted,api,status,signin,busy=false,dialog;
+let mounted,api,status,signin,busy=false,dialog;const openDetails=new Set();
 function button(label,fn,cls='secondary'){const b=node('button',label,cls);b.type='button';b.onclick=fn;return b;}
 function icon(id){const s=document.createElementNS(SVG,'svg');s.setAttribute('class','icon');s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG,'use');u.setAttribute('href','#'+id);s.append(u);return s;}
 function errorMessage(error){return ERRORS[error.code]||(error.code?.startsWith('service_')?'Service control did not confirm the request. Refresh to check the actual state before retrying.':error.message)||'The change was not confirmed. Refresh before retrying.';}
@@ -46,7 +46,7 @@ async function change(row,body,verb){
   const panel=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');
   const needsPassword=!!sensorOf(row)&&turnsOn(body);let problem='',message,failed=false;
   for(;;){
-    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';return;}body.password=password;}
+    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';if(problem){await read();setResult('Change cancelled. Nothing was changed.','info');}return;}body.password=password;}
     lock();if(panel)panel.textContent='Applying…';
     try{await api('/owner/services/'+row.id,'POST',body);message=row.name+': change confirmed.';failed=false;}
     catch(error){failed=true;message=errorMessage(error);
@@ -92,7 +92,7 @@ function rowFor(row,rows){
   power.classList.add('svc-power');power.disabled=!row.available||(power.textContent==='Start'&&(!usable||row.mode==='off'));
   if(row.mode==='off'&&power.textContent==='Start'){power.hidden=true;}
   controls.append(power);
-  const more=node('details',undefined,'svc-more');const summary=node('summary','Details');more.append(summary);
+  const more=node('details',undefined,'svc-more');more.open=openDetails.has(row.id);more.addEventListener('toggle',()=>{if(more.open)openDetails.add(row.id);else openDetails.delete(row.id);});const summary=node('summary','Details');more.append(summary);
   const boot={enabled:'Yes','enabled-runtime':'This boot only',disabled:'No',static:'Managed by another service',masked:'Blocked',indirect:'Not directly',generated:'System-managed'}[row.enabled]||'Not confirmed';
   const dl=node('dl');const pair=(k,v)=>{dl.append(node('dt',k),node('dd',v));};
   pair('Starts at boot',boot);pair('Switched on here',!row.available?'Not confirmed':row.requires_ok?'Yes':'No');
