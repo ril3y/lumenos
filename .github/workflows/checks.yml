@@ -19,6 +19,6 @@ jobs:
       - name: Install check dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-aiohttp libpam0g-dev gcc openssl
+          sudo apt-get install -y --no-install-recommends python3-aiohttp libpam0g-dev gcc openssl openssh-client
           node --version
       - run: bash scripts/build-system.sh --mode checks
