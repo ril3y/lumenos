@@ -61,8 +61,9 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
    installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
    in `/usr/share/lumenos/control-component.json`. The builder creates the service
    account with systemd-sysusers and declares python3-aiohttp, libpam0g and
-   libpam-modules. API 2 advertisement and UI installation require that validated
-   component. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
+   libpam-modules. API 2 and API 3 (face delivery: `GET /face`, `face_tag`)
+   advertisement and UI installation require that validated component; its receipt
+   records `platform_api: 3` and `serves_ui_api: [2, 3]`. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
    The auth socket is local to the control UID. No per-unit secrets are baked in.
 3. After trusted time is established, run `provision-tls.py --output NEW_DIR
    --hostname mirror.local --ip LAN_IP`. It refuses replacement and a 1970 clock,

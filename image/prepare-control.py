@@ -15,6 +15,11 @@ REPO=Path(__file__).resolve().parents[1]
 RECEIPT='usr/share/lumenos/control-component.json'
 LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
        'etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket':'../lumenos-control-auth.socket'}
+# API 2: owner/agent API + /display feed. API 3 adds face delivery: GET /face on the Unix
+# listener and face_tag in /display (face.py + face editor). This component serves both.
+PLATFORM_API=3
+SERVES_UI_API=[2,3]
+FACE_FILES=('usr/local/lib/lumenos-control/face.py','usr/local/lib/lumenos-control/site/face.js','usr/local/lib/lumenos-control/site/face-model.js')
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 def digest(raw):return hashlib.sha256(raw).hexdigest()
@@ -47,7 +52,7 @@ def install(root,helper_dist):
         payloads={str(p.relative_to(overlay)):(p.read_bytes(),stat.S_IMODE(p.stat().st_mode))for p in overlay.rglob('*')if p.is_file()and p.name!='control-component.json'}
         for name in [*payloads,*LINKS,RECEIPT]:destination(root,name)
         records={name:{'bytes':len(raw),'sha256':digest(raw),'mode':mode}for name,(raw,mode)in payloads.items()}
-        receipt={'schema':1,'id':'lumenos-control','state':'installed','platform_api':2,'files':records,'symlinks':LINKS,
+        receipt={'schema':1,'id':'lumenos-control','state':'installed','platform_api':PLATFORM_API,'serves_ui_api':SERVES_UI_API,'files':records,'symlinks':LINKS,
                  'helper':build,'core_sha256':records['usr/local/lib/lumenos-control/contract.py']['sha256'],
                  'per_unit_config':'absent; root provisions TLS and explicit LAN origin before start','hardware_qualified':False}
         payloads[RECEIPT]=((json.dumps(receipt,indent=2,sort_keys=True)+'\n').encode(),0o644)
@@ -84,11 +89,12 @@ def validate(root,receipt=None,*,owner=0):
     if receipt is None:
         try:receipt=json.loads(receipt_path.read_text())
         except OSError as error:raise ValueError('control component receipt missing')from error
-    if receipt.get('schema')!=1 or receipt.get('id')!='lumenos-control'or receipt.get('state')!='installed'or receipt.get('platform_api')!=2 or receipt.get('hardware_qualified')is not False:raise ValueError('control component identity differs')
+    if receipt.get('schema')!=1 or receipt.get('id')!='lumenos-control'or receipt.get('state')!='installed'or receipt.get('platform_api')!=PLATFORM_API or receipt.get('serves_ui_api')!=SERVES_UI_API or receipt.get('hardware_qualified')is not False:raise ValueError('control component identity differs (needs platform_api %r serving UI API %r)'%(PLATFORM_API,SERVES_UI_API))
     if json.loads((root/RECEIPT).read_text())!=receipt or receipt.get('symlinks')!=LINKS:raise ValueError('control component receipt differs')
     stage=module('control_expected_source',REPO/'services/lumenos-control/server/stage-control.py')
     expected={'usr/local/lib/lumenos-control/'+f for f in stage.FILES}|{'etc/systemd/system/'+f for f in stage.UNITS}|{'usr/local/libexec/lumenos-control-pam','etc/pam.d/lumenos-control','usr/lib/sysusers.d/lumenos-control.conf'}
     if set(receipt.get('files',{}))!=expected:raise ValueError('control component file set differs')
+    if not set(FACE_FILES)<=expected:raise ValueError('control component lacks face delivery')
     for name,record in receipt['files'].items():
         path=root/name;current=path
         while current!=root:
@@ -108,7 +114,7 @@ def validate(root,receipt=None,*,owner=0):
     helper=root/'usr/local/libexec/lumenos-control-pam';builder=module('control_helper_policy',REPO/'scripts/build-control-helper.py')
     if receipt['helper'].get('source_sha256')!=builder.sha(builder.SOURCE)or receipt['helper'].get('sha256')!=digest(helper.read_bytes())or receipt['helper'].get('needed')!=builder.elf(helper):raise ValueError('control helper provenance/ABI differs')
     if receipt['core_sha256']!=receipt['files']['usr/local/lib/lumenos-control/contract.py']['sha256']:raise ValueError('control core pin differs')
-    return {'state':'installed','platform_api':2,'core_sha256':receipt['core_sha256'],'hardware_qualified':False}
+    return {'state':'installed','platform_api':PLATFORM_API,'serves_ui_api':list(SERVES_UI_API),'core_sha256':receipt['core_sha256'],'hardware_qualified':False}
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True);p.add_argument('--helper-dist',type=Path);p.add_argument('--receipt',type=Path);p.add_argument('--verify-only',action='store_true');a=p.parse_args()
