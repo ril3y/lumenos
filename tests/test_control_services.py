@@ -145,6 +145,16 @@ class Services(unittest.TestCase):
             self.assertIn(line,unit.splitlines())
         socket=(BASE/'lumenos-service-control.socket').read_text()
         for line in ('SocketGroup=lumenos-control','SocketMode=0660','Accept=yes','MaxConnections=4'):self.assertIn(line,socket.splitlines())
+    def test_wakeword_marker_requires_local_configuration_before_any_enable(self):
+        row={**self.registry['motion'],'id':'wakeword','unit':'lumenos-wakeword.service','name':'Wake word','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
+        P.validate_entry(row,'wakeword');self.registry['wakeword']=row;folder=self.base/'config';folder.mkdir();config=folder/'wakeword.json'
+        with mock.patch.dict(P.PRECONDITIONS,{'wakeword':config}):
+            self.assertFalse(self.request('status','wakeword')['configured'])
+            with self.assertRaisesRegex(P.ServiceError,'service_not_configured'):self.request('mode','wakeword',mode='automatic')
+            self.assertEqual(self.backend.calls,[])
+            config.write_text('{}');config.chmod(0o644);self.request('mode','wakeword',mode='automatic')
+            self.assertTrue((self.base/'markers'/'enable-wakeword').is_file())
+            config.unlink();self.request('mode','wakeword',mode='off');self.assertEqual(self.request('status','wakeword')['active'],'inactive')
     def test_helper_peer_and_protocol_boundaries(self):
         H=load('services_helper_test',BASE/'service-helper.py')
         self.assertFalse(H.peer_allowed(0,123));self.assertTrue(H.peer_allowed(123,123))

@@ -589,3 +589,18 @@ Tests use injected systemd/credentials/downloads, real local TLS/Unix plumbing a
 locally signed synthetic update fixtures. The real root sandbox, network access,
 restart/rollback behavior and automatic timer race still need approved on-device
 qualification before claiming hardware readiness.
+
+### Optional wake-word service registration
+
+The Services helper recognizes an optional root-installed `wakeword` entry only
+with unit `lumenos-wakeword.service`, uses `[microphone,network]` and the fixed gate
+`/etc/lumenos/sensors/enable-wakeword`. The wake-word component owns that registry
+file and unit; control does not install a model, config, registry entry or microphone
+activation by itself. A missing/untrusted `/etc/lumenos/wakeword.json` refuses
+Start/Restart/Manual/Automatic before enablement or gate creation. This checks the
+configuration's presence/trusted regular-file geometry, not its model/bridge validity;
+the wake-word unit's own preflight remains responsible for semantic validation.
+Stop and Off still work if configuration is removed. Owner password re-entry is
+required for microphone activation, as for camera services. This integration is
+not approval of unattended wake-word capture or collection: protected indicator,
+spool safety and target qualification are reviewed separately.

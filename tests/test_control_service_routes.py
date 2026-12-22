@@ -50,6 +50,11 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         status,_=await self.req('POST','/owner/services/dim',{'mode':'automatic'},headers);self.assertEqual(status,200)
         rows=self.control.tokens.db.execute("SELECT event,subject FROM audit WHERE event LIKE 'service.%'").fetchall()
         self.assertTrue(rows);self.assertNotIn('synthetic-password',str(rows));self.assertNotIn('password',str(self.backend.calls))
+    async def test_optional_wakeword_microphone_start_requires_password(self):
+        entries=self.backend.entries();entries['wakeword']={**entries['motion'],'id':'wakeword','unit':'lumenos-wakeword.service','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
+        self.backend.entries=lambda:entries;headers=await self.login()
+        status,_=await self.req('POST','/owner/services/wakeword',{'mode':'automatic'},headers);self.assertEqual(status,401);self.assertEqual(self.backend.calls,[])
+        status,_=await self.req('POST','/owner/services/wakeword',{'mode':'automatic','password':'synthetic-password'},headers);self.assertEqual(status,200)
     async def test_status_requires_same_origin_and_returns_each_registered_service(self):
         headers=await self.login();bad={k:v for k,v in headers.items()if k!='Origin'}
         status,_=await self.req('GET','/owner/services',headers=bad);self.assertEqual(status,403)

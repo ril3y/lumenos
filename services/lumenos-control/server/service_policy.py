@@ -14,9 +14,10 @@ import time
 ID=re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 UNIT=re.compile(r'lumenos-[a-z0-9][a-z0-9-]{0,63}\.service\Z')
 DENIED={'lumenos-control','lumenos-web','lumenos-kiosk','lumenos-compositor','lumenos-update','lumenos-os-update','lumenos-boot-ok','lumenos-gc520-session','lumenos-media'}
-MARKERS={'motion-marker':'enable-motion-prototype','presence-marker':'enable-presence-cam-prototype','dim-marker':'enable-dim-prototype','light-marker':'enable-als-windows-prototype'}
+MARKERS={'motion-marker':'enable-motion-prototype','presence-marker':'enable-presence-cam-prototype','dim-marker':'enable-dim-prototype','light-marker':'enable-als-windows-prototype','wakeword-marker':'enable-wakeword'}
 BUILTINS={'motion':('lumenos-motion.service','motion-marker',['camera']), 'presence-cam':('lumenos-presence-cam.service','presence-marker',['camera']),
-          'dim':('lumenos-dim.service','dim-marker',[]),'lightsensor':('lumenos-lightsensor.service','light-marker',['camera'])}
+          'wakeword':('lumenos-wakeword.service','wakeword-marker',['microphone','network']),'dim':('lumenos-dim.service','dim-marker',[]),'lightsensor':('lumenos-lightsensor.service','light-marker',['camera'])}
+PRECONDITIONS={'wakeword':Path('/etc/lumenos/wakeword.json')}
 MODES=('automatic','manual','off')
 class ServiceError(Exception):pass
 
@@ -147,12 +148,21 @@ class Manager:
             os.fsync(fd)
         except OSError:raise ServiceError('service_gate_invalid')from None
         finally:os.close(fd)
+    def configured(self,id):
+        path=PRECONDITIONS.get(id)
+        if path is None:return True
+        try:
+            fd=directory(path.parent,self.owner)
+            try:read_at(fd,path.name,self.owner,16384)
+            finally:os.close(fd)
+            return True
+        except (OSError,ServiceError):return False
     def status(self,id):
         row=self.registry[id];live=self.backend.status(row['unit']);gate=self.gate(row);enabled=live.get('UnitFileState','unknown')
         active=live.get('ActiveState','unknown');mode='automatic'if enabled=='enabled'and gate else 'manual'if gate else 'off'
         return {k:row[k]for k in ('id','name','description','uses','conflicts')}|{'mode':mode,'active':active,'sub':live.get('SubState','unknown'),'enabled':enabled,'since':live.get('ActiveEnterTimestamp',''),
             'exit_code':live.get('ExecMainStatus',''),'restarts':live.get('NRestarts',''),'requires_ok':gate,'available':live.get('LoadState')=='loaded',
-            'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
+            'configured':self.configured(id),'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
     def audit(self,fd,event,id,op,mode=None,error=None):
         raw=(json.dumps({'ts':int(time.time()),'event':event,'id':id,'op':op,'mode':mode,'error':error},sort_keys=True)+'\n').encode()
         f=os.open('audit.jsonl',os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=fd)
@@ -193,6 +203,7 @@ class Manager:
             try:
                 row=self.registry[id];before=self.status(id);require(before['available'],'service_unavailable')
                 turning_on=op in ('start','restart')or op=='mode'and mode=='automatic'
+                if turning_on or op=='mode'and mode=='manual':require(before['configured'],'service_not_configured')
                 if turning_on:
                     for other in row['conflicts']:
                         conflict=self.status(other);require(conflict['mode']=='off'and conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')
