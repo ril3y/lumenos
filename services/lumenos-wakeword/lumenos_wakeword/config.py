@@ -51,12 +51,24 @@ DEFAULTS = {
         'backoff_max_s': 600.0,
     },
     'notify': {
-        # control: POST /v1/notify on the Mirror's own Display API with a cards:write key.
-        # log: journal only (no on-glass toast).
+        # Ordinary feedback toasts ("Listening…"). Never the protected mic indicator.
+        # local: the UID-scoped control adapter (INDICATOR-PROTOCOL.md "toast").
+        # https-transitional: POST /v1/notify with a cards:write key, for attended bring-up
+        #   only. notify.url is NOT checked to be this Mirror; it can point anywhere.
+        # log: journal only.
         'backend': 'log',
-        'url': None,              # e.g. https://<mirror-ip>:8443 (the control origin)
+        'url': None,              # https-transitional only: e.g. https://<mirror-ip>:8443
         'ca_file': '/var/lib/lumenos-control-tls/cert.pem',
         'listening_ttl_s': 5,
+    },
+    'indicator': {
+        # Control's local adapter for the protected mic/recording indicator lease.
+        'socket': '/run/lumenos-indicator/wakeword.sock',
+        'peer_user': 'lumenos-control',   # the adapter's socket peer must be this user
+        'lease_ttl_s': 30,
+        # Normal listening: hold a 'mic-listening' lease when the adapter exists. While the
+        # adapter is not built this stays false; set true to refuse to listen without one.
+        'required_for_listening': False,
     },
     'collect': {
         'enabled': False,
@@ -181,13 +193,20 @@ def validate(value):
     _number(br['backoff_max_s'], br['backoff_min_s'], 86400, 'bridge.backoff_max_s')
 
     no = cfg['notify']
-    need(no['backend'] in ('control', 'log'), 'notify.backend must be control or log')
-    if no['backend'] == 'control':
-        need(no['url'] is not None, 'notify.url is required for the control backend')
+    need(no['backend'] in ('local', 'https-transitional', 'log'), 'notify.backend must be local, https-transitional or log')
+    if no['backend'] == 'https-transitional':
+        need(no['url'] is not None, 'notify.url is required for https-transitional')
         need(urlsplit(no['url']).scheme == 'https', 'notify.url must be https (the control origin)')
     _url(no['url'], 'notify.url', False)
     _path(no['ca_file'], 'notify.ca_file', optional=True)
     _number(no['listening_ttl_s'], 5, 30, 'notify.listening_ttl_s', integer=True)
+
+    ind = cfg['indicator']
+    _path(ind['socket'], 'indicator.socket')
+    need(isinstance(ind['peer_user'], str) and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', ind['peer_user']),
+         'indicator.peer_user must be a user name')
+    _number(ind['lease_ttl_s'], 5, 120, 'indicator.lease_ttl_s', integer=True)
+    need(isinstance(ind['required_for_listening'], bool), 'indicator.required_for_listening must be a boolean')
 
     col = cfg['collect']
     need(isinstance(col['enabled'], bool), 'collect.enabled must be a boolean')
