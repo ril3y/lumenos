@@ -645,3 +645,27 @@ run `systemctl daemon-reload`, and activate the privacy socket with the other
 control sockets before restarting the web service. Use the reviewed overlay
 packer and `tar --no-overwrite-dir`; keep the prior matched set for rollback.
 Never bypass a missing or unconfirmed protected indicator with an ordinary toast.
+
+
+Review follow-up: legacy `camhttp@*.service` is not an owner camera-preview API.
+Its template receives the master condition plus `ConditionPathExists=!/`, an
+always-false native condition, so allowing the Camera master cannot expose its
+unauthenticated LAN stream. Block discovers loaded and installed instances via
+fixed systemctl queries and stops/disables them, including already-running ones;
+8080/8081 are also checked explicitly. Discovery failure reports unknown/incomplete
+and still attempts the known stops. This is distinct from the future authenticated
+camera-preview design. Do not remove this guard merely to enable a motion feeder.
+
+Block first attempts durable deny before validating the control lock, then repeats
+it under the shared lock to serialize against an in-flight Allow. A corrupt lock
+still makes stops unconfirmed; it does not leave a valid allow gate merely because
+an unrelated lock file has a stray hard link. An already-open owner session can
+Block with cookie+Origin+CSRF while PAM is unavailable; Allow still requires the
+live password checks. The UI renders the authenticated Block response directly,
+so a follow-up PAM outage cannot leave the old Allowed state labelled confirmed.
+
+Owner UI installation uses UMask=0022; stage_release also explicitly publishes
+UI directories0755 and all payload/manifest files0644, independent of caller
+umask. Private updater/job state remains in its0700 state directories. The root
+updater script changed again: rebuild its pin and web receipt with the matched
+control component; the older paired script must not be reused with this update.

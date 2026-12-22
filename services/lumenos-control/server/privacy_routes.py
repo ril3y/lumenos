@@ -25,8 +25,9 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
  async def read(request):
   same_origin(request);await control.owner(request);return web.json_response(await call({'op':'status'}),headers={'Cache-Control':'no-store'})
  async def change(request):
-  owner=await control.owner(request,True);v=await body(request);sensor=request.match_info['sensor'];need(sensor in ('camera','microphone'),404,'privacy_sensor_invalid');need(type(v)is dict and set(v)in ({'allowed'},{'allowed','password'})and type(v.get('allowed'))is bool,400,'privacy_fields_invalid')
+  owner=control.local_owner(request,True);v=await body(request);sensor=request.match_info['sensor'];need(sensor in ('camera','microphone'),404,'privacy_sensor_invalid');need(type(v)is dict and set(v)in ({'allowed'},{'allowed','password'})and type(v.get('allowed'))is bool,400,'privacy_fields_invalid')
   if v['allowed']:
+   owner=await control.owner(request,True)
    need('password'in v,401,'privacy_password_required');epoch=await control.password(v['password'],peer=request.remote or 'unknown',priority=owner.get('auth_ticket'),owner=True);need(epoch==owner['epoch']and control.sessions.get(hashed(request.cookies.get(cookie,'')))is owner,401,'owner_session_expired')
   return web.json_response(await mutate({'op':'set','sensor':sensor,'allowed':v['allowed']},sensor))
  async def mutate(v,subject):

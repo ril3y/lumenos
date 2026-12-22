@@ -238,6 +238,9 @@ def stage_release(component, channel, fetcher=fetch):
 
     base = component_dir(component)
     base.mkdir(parents=True, exist_ok=True)
+    # Public signed UI payload, independent of a caller's private job umask.
+    os.chmod(OPT, 0o755)
+    os.chmod(base, 0o755)
     staging = Path(tempfile.mkdtemp(prefix='.staging-', dir=base))
     try:
         total = 0
@@ -269,7 +272,10 @@ def stage_release(component, channel, fetcher=fetch):
         missing = [name for name in COMPONENTS[component].get('required', ()) if name not in seen]
         if missing:
             raise UpdateError('release lacks required files: ' + ', '.join(missing))
-        (staging / 'manifest.json').write_bytes(manifest_bytes)
+        durable_write(staging / 'manifest.json', manifest_bytes, mode=0o644)
+        for folder in staging.rglob('*'):
+            if folder.is_dir():
+                os.chmod(folder, 0o755)
         final = base / channel['version']
         if final.exists():
             shutil.rmtree(final)

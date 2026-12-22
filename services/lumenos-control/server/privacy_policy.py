@@ -9,9 +9,20 @@ import stat
 import subprocess
 spec=importlib.util.spec_from_file_location('privacy_services',Path(__file__).with_name('service_policy.py'));S=importlib.util.module_from_spec(spec);spec.loader.exec_module(S)
 SENSORS=('camera','microphone')
+CAMHTTP=re.compile(r'camhttp@[A-Za-z0-9_.:@\\-]{1,128}\.service\Z')
+LEGACY_CAMERA=('camhttp@8080.service','camhttp@8081.service')
 BROKERS={'camera':('camhub.service',),'microphone':('lumenos-control-mic-test.service',)}
 
 class Backend(S.Systemd):
+ def camera_units(self):
+  units=set(LEGACY_CAMERA)
+  for op in ('list-units','list-unit-files'):
+   text=self.call([op,'--all','--plain','--no-legend','--type=service','--','camhttp@*.service'])
+   for line in text.splitlines():
+    name=line.split()[0]if line.split()else ''
+    if name=='camhttp@.service':continue
+    S.require(CAMHTTP.fullmatch(name)is not None,'privacy_camera_discovery_failed');units.add(name)
+  S.require(len(units)<=32,'privacy_camera_discovery_failed');return sorted(units)
  def gain(self):
   try:
    r=subprocess.run(['/usr/bin/amixer','-D','default','sget','Mic Capture Volume'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2,env={'PATH':'/usr/bin','LANG':'C'})
@@ -36,7 +47,12 @@ class Controller:
   rows=[self.manager.status(id)for id in self.registry];result={}
   for sensor in SENSORS:
    consumers=[row for row in rows if sensor in row['uses']];brokers=[]
-   for unit in BROKERS[sensor]:
+   units=list(BROKERS[sensor])
+   if sensor=='camera':
+    try:units+=self.backend.camera_units()
+    except (S.ServiceError,OSError):
+     units+=list(LEGACY_CAMERA);brokers.append({'unit':'camhttp@*.service','active':'unknown','available':False})
+   for unit in dict.fromkeys(units):
     try:live=self.backend.status(unit);brokers.append({'unit':unit,'active':live.get('ActiveState','unknown'),'available':live.get('LoadState')=='loaded'})
     except S.ServiceError:brokers.append({'unit':unit,'active':'unknown','available':False})
    result[sensor]={'allowed':self.policy.allowed(sensor),'services':consumers,'brokers':brokers,
@@ -51,7 +67,13 @@ class Controller:
    return fd,file
   except BaseException:os.close(file);os.close(fd);raise
  def set(self,sensor,allowed):
-  S.require(sensor in SENSORS and type(allowed)is bool,'privacy_fields_invalid');fd,file=self._locked()
+  S.require(sensor in SENSORS and type(allowed)is bool,'privacy_fields_invalid')
+  if not allowed:
+   # Emergency deny does not depend on an unrelated control-lock trust check.
+   # Repeat after acquiring the lock, so an in-flight Allow cannot win the race.
+   try:self.policy.set(sensor,False)
+   except (S.ServiceError,OSError):pass
+  fd,file=self._locked()
   try:
    failed=[]
    if allowed:
@@ -65,6 +87,9 @@ class Controller:
     except (S.ServiceError,OSError):failed.append('audit')
    if not allowed:
     units=[row['unit']for row in self.registry.values()if sensor in row['uses']]+list(BROKERS[sensor])
+    if sensor=='camera':
+     try:units+=self.backend.camera_units()
+     except (S.ServiceError,OSError):units+=list(LEGACY_CAMERA);failed.append('camera-discovery')
     for unit in dict.fromkeys(units):
      try:
       live=self.backend.status(unit)

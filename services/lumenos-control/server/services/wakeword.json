@@ -3,7 +3,7 @@
   "id": "wakeword",
   "name": "Wake word",
   "unit": "lumenos-wakeword.service",
-  "description": "Listens for \"hey lumen\" with the microphone, then sends the spoken request to your voice bridge. Audio is not stored unless data collection is on.",
+  "description": "Uses the microphone for a wake word and may send speech to a configured voice bridge. Review the installed wake-word component for its data handling.",
   "uses": [
     "microphone",
     "network"

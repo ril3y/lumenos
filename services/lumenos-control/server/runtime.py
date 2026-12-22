@@ -100,6 +100,12 @@ class Control(CORE.DisplayCore):
             raise Refused(401,'login_failed')
         self.login_failures=0
         return (epoch,ticket)if receipt else epoch
+    def local_owner(self,request,mutation=True):
+        """Dropping authority only: live cookie + Origin/CSRF, no PAM dependency."""
+        self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
+        need(row is not None,401,'owner_login_required')
+        if mutation:need(request.headers.get('Origin')==request.app[ORIGIN] and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(self.csrf_for(token))),403,'csrf_required')
+        row['seen']=self.clock();return row
     async def owner(self,request,mutation=False):
         self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
         need(row is not None,401,'owner_login_required')

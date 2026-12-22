@@ -111,4 +111,21 @@ class Privacy(unittest.TestCase):
  def test_legacy_camera_template_has_both_master_and_unsupported_preview_conditions(self):
   stage=load('privacy_staging_legacy',BASE/'stage-control.py')
   self.assertIn('etc/systemd/system/camhttp@.service.d/50-lumenos-privacy.conf',stage.PRIVACY_DROPINS)
+ def test_legacy_discovery_is_fixed_and_rejects_unrelated_units(self):
+  backend=P.Backend()
+  with mock.patch.object(backend,'call',side_effect=['camhttp@9000.service loaded active running preview\n','camhttp@7777.service enabled enabled\ncamhttp@.service disabled disabled\n'])as call:
+   self.assertEqual(backend.camera_units(),['camhttp@7777.service','camhttp@8080.service','camhttp@8081.service','camhttp@9000.service'])
+   self.assertEqual([c.args[0][-1]for c in call.call_args_list],['camhttp@*.service','camhttp@*.service'])
+  with mock.patch.object(backend,'call',return_value='sshd.service loaded active running SSH\n'):
+   with self.assertRaisesRegex(P.S.ServiceError,'privacy_camera_discovery_failed'):backend.camera_units()
+ def test_discovery_failure_is_unknown_and_does_not_skip_known_camera_stops(self):
+  with mock.patch.object(self.backend,'camera_units',side_effect=P.S.ServiceError('privacy_camera_discovery_failed')):
+   self.assertTrue(self.c.status()['camera']['activity_unknown'])
+   with self.assertRaisesRegex(P.S.ServiceError,'privacy_stop_incomplete'):self.c.set('camera',False)
+  for unit in ('camhub.service','camhttp@8080.service','camhttp@8081.service'):self.assertIn(('stop',unit),self.backend.calls)
+ def test_legacy_preview_dropin_requires_a_separate_gate_never_created_here(self):
+  stage=load('privacy_stage_camera_gate',BASE/'stage-control.py');helper=self.base/'arm64';helper.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+(183).to_bytes(2,'little')+bytes(100))
+  output=self.base/'stage';rows=stage.stage(output,helper);text=(output/'etc/systemd/system/camhttp@.service.d/50-lumenos-privacy.conf').read_text()
+  self.assertIn('ConditionPathExists=/etc/lumenos/privacy/camera-allowed',text);self.assertIn('ConditionPathExists=!/',text)
+  self.assertFalse(any(name.endswith('/camera-allowed')for name in rows))
 if __name__=='__main__':unittest.main()

@@ -12,7 +12,7 @@ import shutil
 
 BASE=Path(__file__).resolve().parent
 REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','motion','presence-cam','wakeword')]
-PRIVACY_UNITS={'camera':('camhub.service','lumenos-motion.service','lumenos-presence-cam.service','lumenos-lightsensor.service'),'microphone':('lumenos-wakeword.service',)}
+PRIVACY_UNITS={'camera':('camhub.service','camhttp@.service','lumenos-motion.service','lumenos-presence-cam.service','lumenos-lightsensor.service'),'microphone':('lumenos-wakeword.service',)}
 PRIVACY_DROPINS={'etc/systemd/system/'+unit+'.d/50-lumenos-privacy.conf':sensor for sensor,units in PRIVACY_UNITS.items()for unit in units}
 FILES=['privacy_policy.py','privacy_routes.py','privacy-helper.py','site/privacy.js','site/privacy.css','updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','site/updates.js','site/updates.css','service_policy.py','service-helper.py','service_routes.py','site/services.js','site/services.css','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/manrope-OFL.txt','site/face.js','site/face-model.js','site/face.css','site/agent.html','site/skill.md','site/openapi.json']
 UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service','lumenos-control-updates.socket','lumenos-control-updates@.service','lumenos-control-ui-check.service','lumenos-control-ui-install.service','lumenos-control-privacy.socket','lumenos-control-privacy@.service']
@@ -41,7 +41,13 @@ def stage(output,helper):
                 write('usr/local/lib/lumenos-control/'+f,(json.dumps(api.build(BASE/'display-v1.json'),sort_keys=True,indent=2)+'\n').encode());continue
             source=BASE.parent/f if f=='contract.py'else BASE.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'if f=='site/skill.md'else BASE/f
             write('usr/local/lib/lumenos-control/'+f,source.read_bytes())
-        for name,sensor in PRIVACY_DROPINS.items():write(name,('[Unit]\nConditionPathExists=/etc/lumenos/privacy/'+sensor+'-allowed\n').encode())
+        for name,sensor in PRIVACY_DROPINS.items():
+            condition='[Unit]\nConditionPathExists=/etc/lumenos/privacy/'+sensor+'-allowed\n'
+            if '/camhttp@.service.d/'in name:
+                # This build has no owner-approved camera preview. Merely allowing
+                # a motion sensor must never enable legacy unauthenticated MJPEG.
+                condition+='ConditionPathExists=!/\n' # / always exists: legacy unauthenticated preview is unsupported
+            write(name,condition.encode())
         for f in REGISTRY:write('usr/share/lumenos/services/'+Path(f).name,(BASE/f).read_bytes())
         for f in UNITS:write('etc/systemd/system/'+f,((BASE.parent/f)if f=='contract.py'else (BASE/f)).read_bytes())
         write('usr/local/libexec/lumenos-control-pam',data,0o755)
