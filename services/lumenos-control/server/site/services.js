@@ -36,8 +36,8 @@ function render(rows){
     card.append(node('p','Boot setting: '+(row.enabled||'unknown')+' · Activation gate: '+(row.requires_ok?'ready':'off'),'hint'));
     if(row.inconsistent)card.append(node('p','The activation gate and running state disagree. Use Stop or Off, then refresh.','svc-warning'));
     const controls=node('div',undefined,'svc-controls');const label=node('label','Start mode');label.className='field';const select=node('select');select.setAttribute('aria-label','Start mode for '+row.name);
-    for(const [value,name]of Object.entries(modes)){const opt=node('option',name);opt.value=value;select.append(opt);}select.value=modes[row.mode]?row.mode:'off';label.append(select);
-    const password=node('input');password.type='password';password.autocomplete='current-password';password.maxLength=256;password.placeholder='Mirror password';password.setAttribute('aria-label','Confirm Mirror password for '+row.name);
+    for(const [value,name]of Object.entries(modes)){const opt=node('option',name);opt.value=value;select.append(opt);}if(modes[row.mode])select.value=row.mode;else{const unknown=node('option','Not available');unknown.value='unknown';select.append(unknown);select.value='unknown';}label.append(select);
+    const password=node('input');password.type='password';password.autocomplete='current-password';password.maxLength=256;password.placeholder='Mirror password';password.disabled=!row.available;password.setAttribute('aria-label','Confirm Mirror password for '+row.name);
     const panel=node('p','', 'svc-feedback');panel.setAttribute('aria-live','polite');
     controls.append(label,button('Apply mode',()=>change(row,{mode:select.value},password,panel),'primary'));
     const actions=node('div',undefined,'actions');const start=button('Start',()=>change(row,{action:'start'},password,panel));const stop=button('Stop',()=>change(row,{action:'stop'},password,panel));const restart=button('Restart',()=>change(row,{action:'restart'},password,panel));

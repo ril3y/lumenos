@@ -57,6 +57,7 @@ def directory(path,owner=0,create=False):
     path=Path(path);require(path.is_absolute(),'service_path_invalid')
     fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
     try:
+        root=os.fstat(fd);require(root.st_uid==0 and not root.st_mode&0o022,'service_directory_untrusted')
         for i,part in enumerate(path.parts[1:]):
             require(part not in ('.','..'),'service_path_invalid')
             if create and i==len(path.parts)-2:
