@@ -17,14 +17,16 @@ import runtime as R
 class Auth:
     async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 class Backend:
-    def __init__(self):self.calls=[];self.allowed={'camera':False,'microphone':False};self.gain=50
+    def __init__(self):self.calls=[];self.allowed={'camera':False,'microphone':False};self.gain=50;self.camera_active=True
     async def request(self,v):
         self.calls.append(v.copy())
-        if v['op']=='set':self.allowed[v['sensor']]=v['allowed']
+        if v['op']=='set':
+            self.allowed[v['sensor']]=v['allowed']
+            if v['sensor']=='camera'and not v['allowed']:self.camera_active=False
         if v['op']=='gain':self.gain=v['percent']
-        return {sensor:{'allowed':self.allowed[sensor],'in_use_now':False,'hardware_verified':False,'activity_unknown':False,
+        return {sensor:{'allowed':self.allowed[sensor],'in_use_now':sensor=='camera'and self.camera_active,'hardware_verified':False,'activity_unknown':False,
             'services':[{'name':'Motion sensor'if sensor=='camera'else 'Wake word','active':'inactive','available':True,'privacy_blocked':[]if self.allowed[sensor]else [sensor]}],
-            'brokers':[],**({'gain':{'available':True,'percent':self.gain},'meter':{'available':False,'reason':'protected-indicator-not-ready'}}if sensor=='microphone'else {})}for sensor in ('camera','microphone')}
+            'brokers':[{'unit':'camhub.service','active':'active','available':True}]if sensor=='camera'and self.camera_active else [],**({'gain':{'available':True,'percent':self.gain},'meter':{'available':False,'reason':'protected-indicator-not-ready'}}if sensor=='microphone'else {})}for sensor in ('camera','microphone')}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory()as folder:
@@ -48,10 +50,14 @@ def main():
             with sync_playwright()as playwright:
                 browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
                 for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
-                    clock[0]+=61;backend.allowed={'camera':False,'microphone':False};backend.gain=50;page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                    clock[0]+=61;backend.allowed={'camera':False,'microphone':False};backend.gain=50;backend.camera_active=True;page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#privacy')
                     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
                     camera=page.locator('[data-sensor="camera"]');mic=page.locator('[data-sensor="microphone"]')
+                    expect(camera.get_by_role('button',name='Stop camera users',exact=True)).to_be_enabled()
+                    expect(camera.locator('.privacy-usage')).to_contain_text('Camera access is blocked')
+                    camera.get_by_role('button',name='Stop camera users',exact=True).click()
+                    expect(camera.locator('.privacy-usage')).to_contain_text('No registered consumer is active')
                     expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
                     camera.get_by_role('button',name='Allow camera',exact=True).click();expect(page.locator('.privacy-result')).to_contain_text('Enter your Mirror password')
                     camera.get_by_label('Mirror password for Camera').fill('synthetic-password');camera.get_by_role('button',name='Allow camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed')
@@ -62,6 +68,9 @@ def main():
                     mic.get_by_label('Microphone input gain').fill('42');mic.get_by_role('button',name='Save gain',exact=True).click();expect(mic.locator('output')).to_have_text('42%')
                     assert any(v=={'op':'gain','percent':42}for v in backend.calls)
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(mic).to_be_visible()
+                    expect(page.locator('.planned')).not_to_contain_text('Camera')
+                    assert page.locator('[data-view=services] use').get_attribute('href')=='#i-services'
+                    assert page.locator('[data-view=updates] use').get_attribute('href')=='#i-updates'
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     tab=page.locator('[data-view=privacy]');# Browser scroll offsets round to device pixels; allow the subpixel border.
                     expect(tab).to_be_in_viewport(ratio=.99)

@@ -17,18 +17,21 @@ import runtime as R
 class Auth:
     async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 class Backend:
-    def __init__(self):self.calls=[];self.mode={};self.running={}
+    def __init__(self):self.calls=[];self.mode={};self.running={};self.delay=0.;self.boot_mismatch=True;self.blocked=[]
     def entries(self):return {p.stem:json.loads(p.read_text())for p in (BASE/'services').glob('*.json')}
     async def request(self,value):
+        if value['op']=='status'and self.delay:
+            delay=self.delay;self.delay=0.;await asyncio.sleep(delay)
         self.calls.append(value.copy());id=value['id'];mode=self.mode.get(id,'off');active=self.running.get(id,False)
         if value['op']=='mode':
             mode=value['mode'];self.mode[id]=mode
+            if id=='motion':self.boot_mismatch=False
             if mode=='automatic':active=True
             if mode=='off':active=False
         if value['op']in ('start','restart'):active=True
         if value['op']=='stop':active=False
         self.running[id]=active
-        return {**self.entries()[id],'mode':mode,'active':'active'if active else 'inactive','sub':'running'if active else 'dead','available':True,'enabled':'enabled'if mode=='automatic'else 'disabled','requires_ok':mode!='off','since':'','inconsistent':False}
+        return {**self.entries()[id],'mode':mode,'active':'active'if active else 'inactive','sub':'running'if active else 'dead','available':True,'enabled':'enabled'if mode=='automatic'or(id=='motion'and self.boot_mismatch)else 'disabled','requires_ok':mode!='off','since':'','inconsistent':id=='motion'and self.boot_mismatch,'privacy_blocked':[x for x in self.blocked if x in self.entries()[id]['uses']]}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory()as folder:
@@ -52,10 +55,15 @@ def main():
             with sync_playwright()as playwright:
                 browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
                 for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
-                    backend.mode.clear();backend.running.clear();page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                    backend.mode.clear();backend.running.clear();backend.delay=2.;backend.boot_mismatch=True;backend.blocked=[];page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#services')
                     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+                    expect(page.locator('.svc-result')).to_have_text('Checking services…')
+                    expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_disabled()
+                    page.screenshot(path=str(args.out/('services-loading-%s-dpr%s.png'%(width,scale))),full_page=True)
                     motion=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Motion sensor',exact=True))
+                    expect(motion).to_contain_text('Set to start at boot but switched off here.')
+                    expect(motion).to_contain_text('Choose Off to tidy this up, or Automatic to use it.')
                     expect(motion.get_by_role('button',name='Start',exact=True)).to_be_disabled()
                     motion.get_by_label('Start mode for Motion sensor',exact=True).select_option('automatic');motion.get_by_role('button',name='Apply mode').click()
                     expect(motion.locator('.svc-feedback')).to_contain_text('Confirm your Mirror password')
@@ -69,6 +77,10 @@ def main():
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(motion).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     page.screenshot(path=str(args.out/('services-off-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    backend.boot_mismatch=True;backend.blocked=['camera'];page.get_by_role('button',name='Refresh services',exact=True).click()
+                    expect(motion).to_contain_text('first allow camera access in Camera & microphone')
+                    motion.get_by_label('Start mode for Motion sensor',exact=True).select_option('automatic');expect(motion.get_by_role('button',name='Apply mode')).to_be_disabled()
+                    page.screenshot(path=str(args.out/('services-boot-off-%s-dpr%s.png'%(width,scale))),full_page=True)
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)
