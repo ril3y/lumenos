@@ -1,0 +1,9 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {"op": "replace", "path": "/theme/preset", "value": "custom"},
+    {"op": "replace", "path": "/theme/colors", "value": {"ink": "#555555", "soft": "#a9a6a0", "accent": "#e8c27a"}},
+    {"op": "replace", "path": "/rules/sleep/start", "value": "25:00"}
+  ],
+  "expect": {"error": "face_contrast", "at": "theme.colors.ink"}
+}

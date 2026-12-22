@@ -1,0 +1,23 @@
+{
+  "base": "limits",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/pages/1/containers/-",
+      "value": {
+        "id": "kc-6",
+        "x": 900,
+        "y": 1504,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    }
+  ],
+  "expect": {"error": "face_limit", "at": "pages"}
+}

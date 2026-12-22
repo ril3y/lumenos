@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/rules/motion/fadeOutMs", "value": 5100}],
+  "expect": {"error": "face_fields", "at": "rules.motion.fadeOutMs"}
+}

@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/rules/motion/page", "value": 3}],
+  "expect": {"error": "face_fields", "at": "rules.motion.page"}
+}

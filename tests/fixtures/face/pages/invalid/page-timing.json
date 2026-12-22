@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/pages/2/containers/1/mode", "value": "cycle"}],
+  "expect": {"error": "face_timing", "at": "pages[2].containers[1].cycle"}
+}

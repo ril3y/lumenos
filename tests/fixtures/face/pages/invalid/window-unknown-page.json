@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/rules/windows/0/page", "value": "evening"}],
+  "expect": {"error": "face_rule_invalid", "at": "rules.windows[0].page"}
+}

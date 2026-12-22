@@ -1,0 +1,11 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/pages/1/name",
+      "value": "\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10\ud835\udd10"
+    }
+  ],
+  "expect": {"error": "face_page_invalid", "at": "pages[1].name"}
+}

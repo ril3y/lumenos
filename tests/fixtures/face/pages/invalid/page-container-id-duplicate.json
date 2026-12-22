@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/pages/1/containers/2/id", "value": "clock"}],
+  "expect": {"error": "face_id_duplicate", "at": "pages[1].containers[2].id"}
+}

@@ -1,0 +1,25 @@
+{
+  "base": "limits",
+  "patch": [
+    {"op": "add", "path": "/pages/1/containers/1/apps/-", "value": {"app": "weather-now", "opts": {"showRange": true, "showDescription": true}}},
+    {"op": "add", "path": "/pages/1/containers/1/apps/-", "value": {"app": "wordmark", "opts": {"show": "always"}}},
+    {
+      "op": "replace",
+      "path": "/pages/1/containers/2",
+      "value": {
+        "id": "kc-6",
+        "x": 900,
+        "y": 1504,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    }
+  ],
+  "expect": {"error": "face_limit", "at": "pages"}
+}

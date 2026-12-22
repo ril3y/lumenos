@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/pages/1/containers/1/apps/0/opts/size", "value": "huge"}],
+  "expect": {"error": "face_option_invalid", "at": "pages[1].containers[1].apps[0].opts.size"}
+}
