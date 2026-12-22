@@ -90,7 +90,7 @@ def editor(origin,base,sock,web_port):
         revision,value=stored();assert revision==1 and json.loads(value)==doc and value==FACE.canonical(doc),(revision,value)
         view=page.request.get(origin+'/owner/face',headers={'Origin':origin}).json();assert view['revision']==1 and view['face']==doc and not view['isDefault'],view['revision']
         assert [h['revision']for h in view['history']]==[1],view['history']
-        disp=kiosk('/api/display');served=kiosk('/api/face');assert disp['face_tag']=='r1' and served=={'tag':'r1','face':doc},(disp.get('face_tag'),served.get('tag'))
+        disp=kiosk('/api/display');served=kiosk('/api/face');assert disp['face_tag']=='r1' and served=={'tag':'r1','face':doc,'expires_in_ms':None},(disp.get('face_tag'),served.get('tag'))
         (A.out/'saved-face.json').write_text(json.dumps({'display':disp,'face':served},indent=1,sort_keys=True))
         # 409 from the real server: another window saves (same session, real CSRF and Origin), then this draft's Save conflicts.
         csrf=page.request.get(origin+'/owner/state',headers={'Origin':origin}).json()['csrf'];other=json.loads(json.dumps(doc));other['theme']['preset']='amber'
