@@ -150,6 +150,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         for bad in (dict(owner,Origin='https://wrong.test'),{k:v for k,v in owner.items()if k!='X-CSRF-Token'},dict(owner,**{'X-CSRF-Token':'0'*64})):
             resp,body=await self.request('POST','/owner/logout',{},bad);self.assertEqual((resp.status,body['error']),(403,'csrf_required'))
         resp,_=await self.request('POST','/owner/logout',{},owner);self.assertEqual(resp.status,200)
+        cleared=resp.headers['Set-Cookie']
+        for part in ('Max-Age=0','Secure','HttpOnly','SameSite=Strict','Path=/'):self.assertIn(part,cleared)
         self.assertEqual(self.service.sessions,{})
         resp,body=await self.request('POST','/owner/logout',{},owner);self.assertEqual((resp.status,body['error']),(401,'owner_login_required'))
         self.auth.check=Auth.check.__get__(self.auth)

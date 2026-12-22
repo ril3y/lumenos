@@ -192,7 +192,8 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         need(row is not None,401,'owner_login_required')
         need(request.headers.get('Origin')==origin and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(control.csrf_for(token))),403,'csrf_required')
         control.sessions.pop(hashed(token),None)
-        response=web.json_response({'status':'logged_out'});response.del_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='Strict');return response
+        response=web.json_response({'status':'logged_out'});# Expire the cookie with set_cookie: del_cookie only takes secure/httponly/samesite on aiohttp >= 3.10.
+        response.set_cookie(COOKIE,'',max_age=0,expires='Thu, 01 Jan 1970 00:00:00 GMT',secure=True,httponly=True,samesite='Strict',path='/');return response
     async def create_key(request):
         owner=await control.owner(request,True);control.rate('reauth',10,300);value=await body(request)
         need(set(value)=={'name','scopes','expires_at','password'},400,'key_fields')
