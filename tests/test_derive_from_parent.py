@@ -128,6 +128,27 @@ class RetiredFiles(unittest.TestCase):
                 DERIVE.remove_retired(root)
 
 
+class RetiredRegistry(unittest.TestCase):
+    def test_parent_motion_registry_entry_is_removed_and_canonical_registry_loads(self):
+        import importlib.util as iu, json, os, shutil, tempfile
+        spec = iu.spec_from_file_location('svc_policy_retire', REPO / 'services/lumenos-control/server/service_policy.py')
+        S = iu.module_from_spec(spec); spec.loader.exec_module(S)
+        with tempfile.TemporaryDirectory() as folder:
+            reg = Path(folder) / 'usr/share/lumenos/services'; reg.mkdir(parents=True)
+            for source in (REPO / 'services/lumenos-control/server/services').glob('*.json'):
+                shutil.copyfile(source, reg / source.name)
+            old = {'schema': 1, 'id': 'motion', 'name': 'Motion sensor', 'unit': 'lumenos-motion.service', 'description': 'old',
+                   'uses': ['camera'], 'modes': ['automatic', 'manual', 'off'], 'default': 'off',
+                   'requires': ['motion-marker'], 'conflicts': ['presence-cam'], 'logs': False}
+            (reg / 'motion.json').write_text(json.dumps(old))
+            for p in [reg] + list(reg.iterdir()): p.chmod(0o755 if p.is_dir() else 0o644)
+            with self.assertRaises(S.ServiceError):
+                S.load_registry(reg, owner=os.getuid(), check_ancestors=False)
+            self.assertIn('usr/share/lumenos/services/motion.json', DERIVE.remove_retired(Path(folder)))
+            loaded = S.load_registry(reg, owner=os.getuid(), check_ancestors=False)
+            self.assertEqual(set(loaded), {'dim', 'lightsensor', 'presence-cam', 'wakeword'})
+
+
 class DimRestage(unittest.TestCase):
     """An old parent's dim units, receipt and boot links become the canonical staged component."""
     def test_old_parent_unit_and_receipt_become_canonical(self):

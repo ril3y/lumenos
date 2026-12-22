@@ -142,7 +142,8 @@ def file_record(root, name, elf=False):
 
 
 # Retired components (2026-12-22: lumenos-motion was replaced by lumenos-presence-cam, "Motion & presence").
-RETIRED_FILES = ("etc/systemd/system/lumenos-motion.service", "usr/local/sbin/lumenos-motion")
+RETIRED_FILES = ("etc/systemd/system/lumenos-motion.service", "usr/local/sbin/lumenos-motion",
+                 "usr/share/lumenos/services/motion.json")
 # Owner-controlled in Services (registry default off): no boot links in a generic image.
 DEFAULT_OFF_UNITS = ("camhub.service", "lumenos-lightsensor.service", "lumenos-motion.service",
                      "lumenos-dim.service", "lumenos-presence-cam.service", "lumenos-wakeword.service")

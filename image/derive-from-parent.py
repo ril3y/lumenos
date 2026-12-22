@@ -189,7 +189,9 @@ def prune_default_off_links(root):
 
 
 # Retired components a parent image may still carry (lumenos-motion -> lumenos-presence-cam).
-RETIRED_FILES = ('etc/systemd/system/lumenos-motion.service', 'usr/local/sbin/lumenos-motion')
+# The registry entry matters most: the current service policy rejects it, so a stale copy breaks Services.
+RETIRED_FILES = ('etc/systemd/system/lumenos-motion.service', 'usr/local/sbin/lumenos-motion',
+                 'usr/share/lumenos/services/motion.json')
 
 
 def remove_retired(root):
