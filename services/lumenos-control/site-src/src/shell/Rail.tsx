@@ -8,9 +8,11 @@ import type { ViewId } from './routes';
 interface Props {
   current: ViewId;
   onNavigate: (view: ViewId) => void;
+  /** Ref callback for each section link (the shell scrolls the shown one into view). */
+  registerLink: (view: ViewId, link: HTMLAnchorElement | null) => void;
 }
 
-export function Rail({ current, onNavigate }: Props) {
+export function Rail({ current, onNavigate, registerLink }: Props) {
   const { logout } = useSession();
 
   const onClick = (event: MouseEvent<HTMLAnchorElement>, view: ViewId) => {
@@ -29,6 +31,7 @@ export function Rail({ current, onNavigate }: Props) {
         {VIEWS.map((view) => (
           <a
             key={view.id}
+            ref={(link) => registerLink(view.id, link)}
             href={'#' + view.id}
             data-view={view.id}
             aria-current={view.id === current ? 'page' : undefined}

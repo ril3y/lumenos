@@ -1,5 +1,5 @@
 // A two-step button: the first press arms it (red, "Confirm …") for 5 s; the second runs it.
-import { useFaceEditor } from './useFaceEditor';
+import { useEditorActions, useFaceEditor } from './useFaceEditor';
 
 interface Props {
   id: string;
@@ -9,23 +9,25 @@ interface Props {
 }
 
 export function ConfirmButton({ id, label, sure, onConfirm }: Props) {
-  const editor = useFaceEditor();
-  const armed = editor.confirm === id;
+  const { armed } = useFaceEditor();
+  const { arm } = useEditorActions();
+  const isArmed = armed === id;
   return (
     <button
       type="button"
-      className={armed ? 'danger' : 'secondary'}
+      className={isArmed ? 'danger' : 'secondary'}
       data-confirm={id}
-      onClick={() => {
-        if (!armed) {
-          editor.arm(id);
+      onClick={(event) => {
+        if (!isArmed) {
+          event.currentTarget.focus();
+          arm(id);
           return;
         }
-        editor.disarm();
+        arm(null);
         onConfirm();
       }}
     >
-      {armed ? sure : label}
+      {isArmed ? sure : label}
     </button>
   );
 }

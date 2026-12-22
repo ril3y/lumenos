@@ -16,6 +16,8 @@ export function ShowingList({ showing }: { showing: readonly ShowingMessage[] })
   return (
     <>
       <ul id="showing" className="showing">
+        {/* Messages carry no id; rows are plain text redrawn from each read, so position is
+            their identity. */}
         {showing.map((message, index) => (
           <li key={index}>
             <b>{message.title || 'Untitled ' + message.type}</b>

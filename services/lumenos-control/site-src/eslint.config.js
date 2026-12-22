@@ -30,11 +30,14 @@ export default tseslint.config(
           message: 'Render server strings as text; raw HTML is not allowed.',
         },
       ],
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', ignoreRestSiblings: true },
+      ],
     },
   },
   {
-    files: ['vite.config.ts', 'eslint.config.js'],
+    files: ['vite.config.ts', 'eslint.config.js', 'build/**/*.ts'],
     languageOptions: { globals: globals.node },
   },
 );

@@ -1,20 +1,21 @@
-// Supplies one view's ViewContext (its id, whether it is shown, the latest show event).
+// Supplies one view's ViewContext (its id, whether it is shown, the show-event subscription).
 import { useMemo, type ReactNode } from 'react';
 import type { ViewId } from './routes';
-import { ViewContext, type ShowEvent, type ViewState } from './ViewContext';
+import { ViewContext, type ViewState } from './ViewContext';
 
 interface Props {
   id: ViewId;
-  shown: ShowEvent;
+  current: ViewId;
   ownerVisible: boolean;
+  onShow: ViewState['onShow'];
   children: ReactNode;
 }
 
-export function ViewScope({ id, shown, ownerVisible, children }: Props) {
-  const active = shown.view === id;
+export function ViewScope({ id, current, ownerVisible, onShow, children }: Props) {
+  const active = current === id;
   const value = useMemo<ViewState>(
-    () => ({ id, active, visible: active && ownerVisible, shown }),
-    [id, active, ownerVisible, shown],
+    () => ({ id, active, visible: active && ownerVisible, onShow }),
+    [id, active, ownerVisible, onShow],
   );
   return <ViewContext.Provider value={value}>{children}</ViewContext.Provider>;
 }

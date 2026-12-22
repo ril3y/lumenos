@@ -11,7 +11,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/services/lumenos-control/site-src"
 SITE="$REPO/services/lumenos-control/server/site"
-OUTPUTS=(index.html app.js app.css)
+OUTPUTS=(index.html app.js app.css owner.css)
 
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
     echo "SKIP owner site build check: node/npm not installed"
@@ -19,8 +19,13 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
 fi
 
 cd "$SRC"
-if [[ ! -d node_modules ]]; then
-    npm ci --ignore-scripts --no-audit --no-fund
+# Build with exactly the pinned toolchain: (re)install from package-lock.json when node_modules is
+# missing or was installed from a different lockfile (the stamp records the lockfile it came from).
+STAMP=node_modules/.lumenos-package-lock.sha256
+want="$(sha256sum package-lock.json | cut -d' ' -f1)"
+if [[ ! -d node_modules || "$(cat "$STAMP" 2>/dev/null || true)" != "$want" ]]; then
+    npm ci --ignore-scripts --no-audit --no-fund >&2
+    echo "$want" >"$STAMP"
 fi
 
 if [[ "${1:-}" == "--update" ]]; then
@@ -40,7 +45,7 @@ for name in "${OUTPUTS[@]}"; do
     fi
 done
 # Only the fixed outputs may be emitted: no hashed chunks or stray assets.
-extra="$(cd "$TMP/site" && ls -A | grep -vxF -e index.html -e app.js -e app.css || true)"
+extra="$(cd "$TMP/site" && ls -A | grep -vxF "${OUTPUTS[@]/#/-e}" || true)"
 if [[ -n "$extra" ]]; then
     echo "UNEXPECTED build outputs: $extra" >&2
     status=1

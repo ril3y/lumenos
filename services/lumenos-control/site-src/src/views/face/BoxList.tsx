@@ -1,12 +1,13 @@
 // With no box selected: how to edit, and every box on the page as a button.
-import { useFaceEditor } from './editor/useFaceEditor';
 import { M } from './editor/model';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 export function BoxList() {
-  const editor = useFaceEditor();
-  const pick = (j: number, id: string) => {
-    editor.select(j);
-    document.querySelector<HTMLElement>(`.fe-board .fe-box[data-id="${CSS.escape(id)}"]`)?.focus();
+  const { boxes, kindOf, nameOf } = useLoadedEditor();
+  const { select, focus } = useEditorActions();
+  const pick = (index: number, id: string) => {
+    select(index);
+    focus('box:' + id);
   };
   return (
     <>
@@ -15,18 +16,18 @@ export function BoxList() {
         Shift+arrows a column, Alt+arrows resize; Delete removes; Ctrl+Z undoes.
       </p>
       <ul className="fe-list">
-        {editor.cs().map((x, j) => {
-          const k = editor.kind(x);
+        {boxes.map((box, index) => {
+          const kind = kindOf(box);
           const what =
-            k === 'slot'
+            kind === 'slot'
               ? 'System slot'
-              : k === 'guide'
+              : kind === 'guide'
                 ? 'Guide'
-                : x.apps.map((a) => M.TITLES[a.app]).join(', ');
+                : box.apps.map((app) => M.TITLES[app.app]).join(', ');
           return (
-            <li key={x.id}>
-              <button type="button" className="fe-row" onClick={() => pick(j, x.id)}>
-                <b>{editor.nameOf(x)}</b>
+            <li key={box.id}>
+              <button type="button" className="fe-row" onClick={() => pick(index, box.id)}>
+                <b>{nameOf(box)}</b>
                 <small>{what}</small>
               </button>
             </li>

@@ -1,6 +1,6 @@
 // A labelled number field (the old num()): commits on change or Enter, marks itself invalid
 // when a check points at its `at`.
-import { useFaceEditor } from '../useFaceEditor';
+import { useField } from '../useField';
 import { CommitInput } from './CommitInput';
 
 interface Props {
@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function NumberField({ id, label, at, value, min, max, step, onCommit, suffix }: Props) {
-  const editor = useFaceEditor();
+  const { ref, ...field } = useField(at);
   return (
     <label className="fe-field" htmlFor={id}>
       <span>{label}</span>
@@ -29,8 +29,8 @@ export function NumberField({ id, label, at, value, min, max, step, onCommit, su
           max={max}
           step={step}
           value={String(value)}
-          data-at={at}
-          aria-invalid={editor.invalid(at)}
+          inputRef={ref}
+          {...field}
           commitOnEnter
           onCommit={onCommit}
         />

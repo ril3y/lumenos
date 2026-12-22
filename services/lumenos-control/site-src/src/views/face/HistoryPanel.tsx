@@ -1,36 +1,37 @@
 // The History tab: the last ten saved faces (revert to one), revert to saved, reset to default.
 import { ConfirmButton } from './editor/ConfirmButton';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useFaceEditor } from './editor/useFaceEditor';
 
 const when = (ts: number) =>
   new Date(ts * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 export function HistoryPanel() {
-  const editor = useFaceEditor();
-  const rows = [...editor.history].sort((a, b) => b.revision - a.revision);
+  const { history, revision, dirty } = useFaceEditor();
+  const { post, revertToSaved } = useEditorActions();
+  const rows = [...history].sort((a, b) => b.revision - a.revision);
   return (
     <>
       <p className="fe-help">The Mirror keeps the last ten saved faces.</p>
       <ul className="fe-list">
         {rows.length ? (
-          rows.map((r) => (
-            <li key={r.revision} className="fe-hist">
+          rows.map((row) => (
+            <li key={row.revision} className="fe-hist">
               <span>
-                <b>{'Revision ' + r.revision}</b>
-                <small>{when(r.ts)}</small>
+                <b>{'Revision ' + row.revision}</b>
+                <small>{when(row.ts)}</small>
               </span>
-              {r.revision === editor.revision ? (
+              {row.revision === revision ? (
                 <span className="fe-chip">Current</span>
               ) : (
                 <ConfirmButton
-                  id={'revert-' + r.revision}
+                  id={'revert-' + row.revision}
                   label="Revert to this"
                   sure="Confirm revert"
                   onConfirm={() =>
-                    void editor.post(
+                    post(
                       '/owner/face/revert',
-                      { revision: editor.revision, to: r.revision },
-                      'Reverted to revision ' + r.revision + '.',
+                      { revision, to: row.revision },
+                      'Reverted to revision ' + row.revision + '.',
                     )
                   }
                 />
@@ -42,12 +43,7 @@ export function HistoryPanel() {
         )}
       </ul>
       <div className="actions">
-        <button
-          type="button"
-          className="secondary"
-          disabled={!editor.isDirty()}
-          onClick={editor.revertToSaved}
-        >
+        <button type="button" className="secondary" disabled={!dirty} onClick={revertToSaved}>
           Revert to saved
         </button>
         <ConfirmButton
@@ -55,11 +51,7 @@ export function HistoryPanel() {
           label="Reset to default"
           sure="Confirm reset"
           onConfirm={() =>
-            void editor.post(
-              '/owner/face/reset',
-              { revision: editor.revision },
-              'The Mirror is back to the default face.',
-            )
+            post('/owner/face/reset', { revision }, 'The Mirror is back to the default face.')
           }
         />
       </div>

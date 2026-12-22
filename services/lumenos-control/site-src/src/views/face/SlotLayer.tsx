@@ -1,13 +1,16 @@
 // A system slot's layer: which of the two slots paints on top.
-import { useFaceEditor } from './editor/useFaceEditor';
+import { boxPath } from './editor/commands/outcome';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
+import { useField } from './editor/useField';
 
 export function SlotLayer({ index }: { index: number }) {
-  const editor = useFaceEditor();
-  const c = editor.box(index)!;
-  const at = editor.pa() + `containers[${index}].z`;
-  const setZ = (z: number) =>
-    editor.editBox(index, (box) => {
-      box.z = z;
+  const { boxes, pageIndex } = useLoadedEditor();
+  const { editBox } = useEditorActions();
+  const field = useField(boxPath(pageIndex, index, '.z'));
+  const { z } = boxes[index]!;
+  const setLayer = (layer: number) =>
+    editBox(index, (box) => {
+      box.z = layer;
     });
   return (
     <div className="fe-field">
@@ -16,21 +19,19 @@ export function SlotLayer({ index }: { index: number }) {
         <button
           type="button"
           className="secondary"
-          disabled={c.z <= 0}
+          disabled={z <= 0}
           aria-label="Send back"
-          onClick={() => setZ(c.z - 1)}
+          onClick={() => setLayer(z - 1)}
         >
           Back
         </button>
-        <output data-at={at} aria-invalid={editor.invalid(at)}>
-          {String(c.z)}
-        </output>
+        <output {...field}>{String(z)}</output>
         <button
           type="button"
           className="secondary"
-          disabled={c.z >= 20}
+          disabled={z >= 20}
           aria-label="Bring forward"
-          onClick={() => setZ(c.z + 1)}
+          onClick={() => setLayer(z + 1)}
         >
           Forward
         </button>

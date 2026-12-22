@@ -3,53 +3,60 @@ import { DayPicker } from '../face/editor/fields/DayPicker';
 import { SelectField } from '../face/editor/fields/SelectField';
 import { TimeField } from '../face/editor/fields/TimeField';
 import { M, type PageWindow } from '../face/editor/model';
-import { useFaceEditor } from '../face/editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from '../face/editor/useFaceEditor';
+import { useField } from '../face/editor/useField';
 
-export function PageTimeRow({ j }: { j: number }) {
-  const editor = useFaceEditor();
-  const r = editor.doc.rules;
-  const w = r.windows[j]!;
-  const others = editor.doc.pages.slice(1);
-  const A = 'rules.windows[' + j + ']';
-  const set = (what: string, fn: (w: PageWindow) => void) =>
-    editor.edit(what, (doc) => {
-      const win = doc.rules.windows[j];
-      if (win) fn(win);
+/** `index`: the page time's place in the list (its number is index + 1). */
+export function PageTimeRow({ index }: { index: number }) {
+  const { doc } = useLoadedEditor();
+  const { edit } = useEditorActions();
+  const at = 'rules.windows[' + index + ']';
+  const row = useField(at);
+  const { windows } = doc.rules;
+  const window = windows[index]!;
+  const others = doc.pages.slice(1);
+  const number = index + 1;
+
+  const set = (what: string, change: (edited: PageWindow) => void) =>
+    edit(what, (next) => {
+      const edited = next.rules.windows[index];
+      if (edited) change(edited);
     });
-  const swap = (k: number, what: string) =>
-    editor.edit(what, (doc) => {
-      const ws = doc.rules.windows;
-      [ws[k], ws[j]] = [ws[j]!, ws[k]!];
+  const swapWith = (other: number, what: string) =>
+    edit(what, (next) => {
+      const list = next.rules.windows;
+      [list[other], list[index]] = [list[index]!, list[other]!];
     });
+
   return (
-    <li className="fe-window" data-at={A} aria-invalid={editor.invalid(A)}>
+    <li className="fe-window" {...row}>
       <div className="fe-window-head">
-        <b>{'Page time ' + (j + 1)}</b>
+        <b>{'Page time ' + number}</b>
         <span className="fe-app-tools">
           <button
             type="button"
             className="ghost"
-            aria-label={'Move page time ' + (j + 1) + ' up'}
-            disabled={j === 0}
-            onClick={() => swap(j - 1, 'Page time moved up')}
+            aria-label={'Move page time ' + number + ' up'}
+            disabled={index === 0}
+            onClick={() => swapWith(index - 1, 'Page time moved up')}
           >
             ↑
           </button>
           <button
             type="button"
             className="ghost"
-            aria-label={'Move page time ' + (j + 1) + ' down'}
-            disabled={j === r.windows.length - 1}
-            onClick={() => swap(j + 1, 'Page time moved down')}
+            aria-label={'Move page time ' + number + ' down'}
+            disabled={index === windows.length - 1}
+            onClick={() => swapWith(index + 1, 'Page time moved down')}
           >
             ↓
           </button>
           <button
             type="button"
             className="ghost"
-            aria-label={'Remove page time ' + (j + 1)}
+            aria-label={'Remove page time ' + number}
             onClick={() =>
-              editor.edit('Page time removed', (doc) => void doc.rules.windows.splice(j, 1))
+              edit('Page time removed', (next) => void next.rules.windows.splice(index, 1))
             }
           >
             Remove
@@ -58,35 +65,35 @@ export function PageTimeRow({ j }: { j: number }) {
       </div>
       <div className="fe-window-grid">
         <SelectField
-          id={'fe-w-page-' + j}
+          id={'fe-w-page-' + index}
           label="Show"
-          at={A + '.page'}
-          value={w.page}
-          options={others.map((p) => [p.id, p.name] as const)}
-          onPick={(v) => set('Page time shows ' + v, (x) => void (x.page = v))}
+          at={at + '.page'}
+          value={window.page}
+          options={others.map((page) => [page.id, page.name] as const)}
+          onPick={(page) => set('Page time shows ' + page, (edited) => void (edited.page = page))}
         />
         <TimeField
-          id={'fe-w-start-' + j}
+          id={'fe-w-start-' + index}
           label="From"
-          at={A + '.start'}
-          value={w.start}
-          onCommit={(v) => set('Page time from ' + v, (x) => void (x.start = v))}
+          at={at + '.start'}
+          value={window.start}
+          onCommit={(time) => set('Page time from ' + time, (edited) => void (edited.start = time))}
         />
         <TimeField
-          id={'fe-w-end-' + j}
+          id={'fe-w-end-' + index}
           label="To"
-          at={A + '.end'}
-          value={w.end}
-          onCommit={(v) => set('Page time until ' + v, (x) => void (x.end = v))}
+          at={at + '.end'}
+          value={window.end}
+          onCommit={(time) => set('Page time until ' + time, (edited) => void (edited.end = time))}
         />
       </div>
       <DayPicker
-        id={'fe-w-day-' + j}
-        at={A + '.days'}
-        days={w.days}
-        onChange={(days) => set('Page time days changed', (x) => void (x.days = days))}
+        id={'fe-w-day-' + index}
+        at={at + '.days'}
+        days={window.days}
+        onChange={(days) => set('Page time days changed', (edited) => void (edited.days = days))}
       />
-      <p className="fe-help">{M.rangeText(w)}</p>
+      <p className="fe-help">{M.rangeText(window)}</p>
     </li>
   );
 }

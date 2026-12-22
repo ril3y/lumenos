@@ -1,38 +1,40 @@
 // One colour scheme in the Scheme radio group.
 import type { CSSProperties } from 'react';
 import { M, type Colors } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
+import { useField } from './editor/useField';
 
-const KEYS = ['ink', 'soft', 'accent'] as const;
+const ROLES = ['ink', 'soft', 'accent'] as const;
 
 export function Swatch({ preset, current }: { preset: string; current: Colors }) {
-  const editor = useFaceEditor();
-  const t = editor.doc.theme;
+  const { doc, catalog } = useLoadedEditor();
+  const { edit } = useEditorActions();
+  const field = useField('theme.preset');
+  const theme = doc.theme;
   const colors =
     preset === 'custom'
-      ? t.colors || current
+      ? theme.colors || current
       : preset === 'scene'
         ? M.SCENE
-        : editor.catalog.presets[preset]!;
+        : catalog.presets[preset]!;
   const name = preset === 'scene' ? 'Scene' : preset[0]!.toUpperCase() + preset.slice(1);
   return (
     <button
       type="button"
       role="radio"
       className="fe-swatch"
-      aria-checked={String(t.preset === preset) as 'true' | 'false'}
-      data-at="theme.preset"
-      aria-invalid={editor.invalid('theme.preset')}
+      aria-checked={theme.preset === preset ? 'true' : 'false'}
+      {...field}
       onClick={() =>
-        editor.edit('Theme changed', (doc) => {
-          doc.theme.preset = preset;
-          doc.theme.colors = preset === 'custom' ? { ...current } : null;
+        edit('Theme changed', (next) => {
+          next.theme.preset = preset;
+          next.theme.colors = preset === 'custom' ? { ...current } : null;
         })
       }
     >
       <span className="fe-dots">
-        {KEYS.map((k) => (
-          <i key={k} style={{ '--c': colors?.[k] } as CSSProperties} />
+        {ROLES.map((role) => (
+          <i key={role} style={{ '--c': colors?.[role] } as CSSProperties} />
         ))}
       </span>
       <span>{name}</span>

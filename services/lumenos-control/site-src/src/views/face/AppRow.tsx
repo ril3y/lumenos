@@ -2,112 +2,120 @@
 // "Move to" another box. The row also drags onto the face to move the app there.
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
 import { AppOptions } from './AppOptions';
-import { moveApp } from './editor/board';
+import { moveApp } from './editor/commands/apps';
+import { boxPath } from './editor/commands/outcome';
 import { M } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
+import { useField } from './editor/useField';
 
 interface Props {
+  /** The box (index on the page). */
   index: number;
-  j: number;
+  /** The app's position in the box. */
+  position: number;
 }
 
-export function AppRow({ index: i, j }: Props) {
-  const editor = useFaceEditor();
+export function AppRow({ index, position }: Props) {
+  const { boxes, pageIndex, kindOf } = useLoadedEditor();
+  const actions = useEditorActions();
   const [dragging, setDragging] = useState(false);
-  const c = editor.box(i)!;
-  const a = c.apps[j]!;
-  const title = M.TITLES[a.app] || a.app;
-  const AT = editor.pa() + `containers[${i}].apps[${j}]`;
-  const others = editor
-    .cs()
-    .map((x, k) => [x, k] as const)
-    .filter(([x, k]) => k !== i && editor.kind(x) === 'ordinary');
+  const box = boxes[index]!;
+  const app = box.apps[position]!;
+  const title = M.TITLES[app.app] || app.app;
+  const appAt = (at: number) => boxPath(pageIndex, index, `.apps[${at}].app`);
+  const row = useField(appAt(position));
+  const others = boxes
+    .map((other, k) => [other, k] as const)
+    .filter(([other, k]) => k !== index && kindOf(other) === 'ordinary');
 
-  /** Swap with the neighbour `d` away; focus follows the app. */
-  const reorder = (d: number) => {
-    if (j + d < 0 || j + d >= c.apps.length) return;
-    editor.editBox(
-      i,
-      (box) => {
-        M.reorderApp(box, j, d);
-        editor.focusField(editor.pa() + `containers[${i}].apps[${j + d}].app`);
+  /** Swap with the neighbour `step` away. */
+  const reorder = (step: -1 | 1) => {
+    const to = position + step;
+    if (to < 0 || to >= box.apps.length) return;
+    actions.editBox(
+      index,
+      (edited) => {
+        M.reorderApp(edited, position, step);
       },
-      M.TITLES[a.app] + ' moved to position ' + (j + d + 1),
+      { announce: M.TITLES[app.app] + ' moved to position ' + (to + 1), focus: appAt(to) },
     );
   };
 
-  const onKey = (e: KeyboardEvent<HTMLLIElement>) => {
-    if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
-    e.preventDefault();
-    reorder(e.key === 'ArrowUp' ? -1 : 1);
+  const onKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
+    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+    event.preventDefault();
+    reorder(event.key === 'ArrowUp' ? -1 : 1);
   };
 
-  const onDragStart = (e: DragEvent<HTMLLIElement>) => {
-    if (e.target !== e.currentTarget) return;
-    editor.startAppDrag({ app: a.app, from: { i, j } });
-    e.dataTransfer.setData('text/plain', a.app);
-    e.dataTransfer.effectAllowed = 'move';
+  const onDragStart = (event: DragEvent<HTMLLIElement>) => {
+    if (event.target !== event.currentTarget) return;
+    actions.startAppDrag({ app: app.app, from: { i: index, j: position } });
+    event.dataTransfer.setData('text/plain', app.app);
+    event.dataTransfer.effectAllowed = 'move';
     setDragging(true);
   };
 
-  const onDragOver = (e: DragEvent<HTMLLIElement>) => {
-    const d = editor.dragApp;
-    if (d && d.from && d.from.i === i) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-    }
+  const fromThisBox = () => {
+    const drag = actions.appDrag();
+    return drag?.from && drag.from.i === index ? drag.from : null;
   };
 
-  /** Drop another row of this box here: it takes this position. */
-  const onDrop = (e: DragEvent<HTMLLIElement>) => {
-    const d = editor.dragApp;
-    if (!d || !d.from || d.from.i !== i) return;
-    e.preventDefault();
-    e.stopPropagation();
-    editor.endAppDrag();
-    const from = d.from.j;
-    if (from === j) return;
-    const moved = c.apps[from];
-    editor.editBox(
-      i,
-      (box) => {
-        const [x] = box.apps.splice(from, 1);
-        if (x) box.apps.splice(j, 0, x);
-        editor.focusField(editor.pa() + `containers[${i}].apps[${j}].app`);
+  const onDragOver = (event: DragEvent<HTMLLIElement>) => {
+    if (!fromThisBox()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  };
+
+  /** Another row of this box dropped here takes this position. */
+  const onDrop = (event: DragEvent<HTMLLIElement>) => {
+    const from = fromThisBox();
+    if (!from) return;
+    event.preventDefault();
+    event.stopPropagation();
+    actions.endAppDrag();
+    if (from.j === position) return;
+    const moved = box.apps[from.j];
+    actions.editBox(
+      index,
+      (edited) => {
+        const [item] = edited.apps.splice(from.j, 1);
+        if (item) edited.apps.splice(position, 0, item);
       },
-      M.TITLES[moved?.app ?? ''] + ' moved to position ' + (j + 1),
+      {
+        announce: M.TITLES[moved?.app ?? ''] + ' moved to position ' + (position + 1),
+        focus: appAt(position),
+      },
     );
   };
 
   const removeApp = () =>
-    editor.editBox(i, (box) => {
-      box.apps.splice(j, 1);
-      if (box.mode === 'cycle' && box.apps.length < 2) {
-        box.mode = 'stack';
-        box.cycle = null;
+    actions.editBox(index, (edited) => {
+      edited.apps.splice(position, 1);
+      if (edited.mode === 'cycle' && edited.apps.length < 2) {
+        edited.mode = 'stack';
+        edited.cycle = null;
       }
     });
 
   const label =
     title +
     ', position ' +
-    (j + 1) +
+    (position + 1) +
     ' of ' +
-    c.apps.length +
+    box.apps.length +
     '. Alt+Up or Alt+Down reorders; drag onto the face to move.';
 
   return (
     <li
-      data-at={AT + '.app'}
-      aria-invalid={editor.invalid(AT + '.app')}
+      {...row}
       tabIndex={0}
       draggable
       className={dragging ? 'fe-app-row dragging' : 'fe-app-row'}
       aria-label={label}
-      onKeyDown={onKey}
+      onKeyDown={onKeyDown}
       onDragStart={onDragStart}
       onDragEnd={() => {
-        editor.endAppDrag();
+        actions.endAppDrag();
         setDragging(false);
       }}
       onDragOver={onDragOver}
@@ -119,8 +127,8 @@ export function AppRow({ index: i, j }: Props) {
           <button
             type="button"
             className="ghost"
-            aria-label={'Move ' + M.TITLES[a.app] + ' up'}
-            disabled={j === 0}
+            aria-label={'Move ' + M.TITLES[app.app] + ' up'}
+            disabled={position === 0}
             onClick={() => reorder(-1)}
           >
             ↑
@@ -128,8 +136,8 @@ export function AppRow({ index: i, j }: Props) {
           <button
             type="button"
             className="ghost"
-            aria-label={'Move ' + M.TITLES[a.app] + ' down'}
-            disabled={j === c.apps.length - 1}
+            aria-label={'Move ' + M.TITLES[app.app] + ' down'}
+            disabled={position === box.apps.length - 1}
             onClick={() => reorder(1)}
           >
             ↓
@@ -137,30 +145,31 @@ export function AppRow({ index: i, j }: Props) {
           <button
             type="button"
             className="ghost"
-            aria-label={'Remove ' + M.TITLES[a.app]}
-            disabled={c.apps.length < 2}
+            aria-label={'Remove ' + M.TITLES[app.app]}
+            disabled={box.apps.length < 2}
             onClick={removeApp}
           >
             Remove
           </button>
         </span>
       </div>
-      <AppOptions index={i} j={j} />
-      <label className="fe-field" htmlFor={`fe-move-${j}`}>
+      <AppOptions index={index} position={position} />
+      <label className="fe-field" htmlFor={`fe-move-${position}`}>
         <span>Move to</span>
         <select
-          id={`fe-move-${j}`}
+          id={`fe-move-${position}`}
           value=""
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === '') return;
-            moveApp(editor, { i, j }, v === 'new' ? -1 : Number(v), null);
+          onChange={(event) => {
+            const choice = event.target.value;
+            if (choice === '') return;
+            const into = choice === 'new' ? -1 : Number(choice);
+            actions.apply(moveApp(actions.target(), { i: index, j: position }, into, null));
           }}
         >
-          <option value="">{'Keep in ' + c.id}</option>
-          {others.map(([x, k]) => (
-            <option key={x.id} value={String(k)} disabled={x.apps.length >= M.LIMITS.apps}>
-              {x.id}
+          <option value="">{'Keep in ' + box.id}</option>
+          {others.map(([other, k]) => (
+            <option key={other.id} value={String(k)} disabled={other.apps.length >= M.LIMITS.apps}>
+              {other.id}
             </option>
           ))}
           <option value="new">A new box</option>

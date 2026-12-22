@@ -1,68 +1,71 @@
 // One app's options (from the face schema: enums as selects, booleans as ticks, integers as
 // number fields).
+import { boxPath } from './editor/commands/outcome';
 import { NumberField } from './editor/fields/NumberField';
 import { SelectField } from './editor/fields/SelectField';
 import { TickField } from './editor/fields/TickField';
 import { M, type AppOptions as Options } from './editor/model';
 import { clamp, ints } from './editor/numbers';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 interface Props {
   index: number;
-  j: number;
+  position: number;
 }
 
-export function AppOptions({ index, j }: Props) {
-  const editor = useFaceEditor();
-  const a = editor.box(index)!.apps[j]!;
-  const spec = M.OPTS[a.app] || {};
-  const AT = editor.pa() + `containers[${index}].apps[${j}]`;
-  const set = (fn: (opts: Options) => void) =>
-    editor.editBox(index, (box) => {
-      const app = box.apps[j];
-      if (app) fn(app.opts);
+const labelOf = (key: string) => M.OPT_LABELS[key] || key;
+
+export function AppOptions({ index, position }: Props) {
+  const { boxes, pageIndex } = useLoadedEditor();
+  const { editBox } = useEditorActions();
+  const app = boxes[index]!.apps[position]!;
+  const spec = M.OPTS[app.app] || {};
+  const at = (key: string) => boxPath(pageIndex, index, `.apps[${position}].opts.${key}`);
+  const set = (change: (options: Options) => void) =>
+    editBox(index, (box) => {
+      const edited = box.apps[position];
+      if (edited) change(edited.opts);
     });
-  const label = (k: string) => M.OPT_LABELS[k] || k;
-  const fields = Object.entries(spec).map(([k, s]) => {
-    const id = `fe-o-${j}-${k}`;
-    const at = AT + '.opts.' + k;
-    if (s.b) {
+
+  const fields = Object.entries(spec).map(([key, option]) => {
+    const id = `fe-o-${position}-${key}`;
+    if (option.b) {
       return (
         <TickField
-          key={k}
+          key={key}
           id={id}
-          label={label(k)}
-          at={at}
-          checked={!!a.opts[k]}
-          onToggle={(on) => set((o) => void (o[k] = on))}
+          label={labelOf(key)}
+          at={at(key)}
+          checked={!!app.opts[key]}
+          onToggle={(on) => set((options) => void (options[key] = on))}
         />
       );
     }
-    if (s.e) {
+    if (option.e) {
       return (
         <SelectField
-          key={k}
+          key={key}
           id={id}
-          label={label(k)}
-          at={at}
-          value={String(a.opts[k])}
-          options={s.e.map((v) => [v, label(v)] as const)}
-          onPick={(v) => set((o) => void (o[k] = v))}
+          label={labelOf(key)}
+          at={at(key)}
+          value={String(app.opts[key])}
+          options={option.e.map((value) => [value, labelOf(value)] as const)}
+          onPick={(value) => set((options) => void (options[key] = value))}
         />
       );
     }
-    const [lo, hi] = s.i ?? [0, 0];
+    const [min, max] = option.i ?? [0, 0];
     return (
       <NumberField
-        key={k}
+        key={key}
         id={id}
-        label={label(k)}
-        at={at}
-        value={Number(a.opts[k])}
-        min={lo}
-        max={hi}
+        label={labelOf(key)}
+        at={at(key)}
+        value={Number(app.opts[key])}
+        min={min}
+        max={max}
         step={1}
-        onCommit={(v) => set((o) => void (o[k] = clamp(ints(v), lo, hi)))}
+        onCommit={(text) => set((options) => void (options[key] = clamp(ints(text), min, max)))}
       />
     );
   });

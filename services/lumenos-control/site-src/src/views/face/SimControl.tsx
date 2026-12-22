@@ -13,7 +13,7 @@ export function SimControl({ id, label, value, options, onPick }: Props) {
   return (
     <label className="fe-ctl" htmlFor={id}>
       <span>{label}</span>
-      <select id={id} value={String(value)} onChange={(e) => onPick(e.target.value)}>
+      <select id={id} value={String(value)} onChange={(event) => onPick(event.target.value)}>
         {options.map(([v, text]) => (
           <option key={String(v)} value={String(v)}>
             {text}

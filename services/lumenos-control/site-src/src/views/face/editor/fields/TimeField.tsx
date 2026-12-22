@@ -1,5 +1,5 @@
-// A labelled HH:MM time field; incomplete times put the saved value back.
-import { useFaceEditor } from '../useFaceEditor';
+// A labelled HH:MM time field; an incomplete time puts the saved value back.
+import { useField } from '../useField';
 import { CommitInput } from './CommitInput';
 
 interface Props {
@@ -11,7 +11,7 @@ interface Props {
 }
 
 export function TimeField({ id, label, at, value, onCommit }: Props) {
-  const editor = useFaceEditor();
+  const { ref, ...field } = useField(at);
   return (
     <label className="fe-field" htmlFor={id}>
       <span>{label}</span>
@@ -21,11 +21,10 @@ export function TimeField({ id, label, at, value, onCommit }: Props) {
         step={60}
         required
         value={value}
-        data-at={at}
-        aria-invalid={editor.invalid(at)}
-        onCommit={(v) => {
-          if (/^\d\d:\d\d$/.test(v)) onCommit(v);
-          else editor.render();
+        inputRef={ref}
+        {...field}
+        onCommit={(time) => {
+          if (/^\d\d:\d\d$/.test(time)) onCommit(time);
         }}
       />
     </label>

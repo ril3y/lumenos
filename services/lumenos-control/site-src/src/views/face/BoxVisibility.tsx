@@ -1,9 +1,10 @@
 // When the selected box shows: always, or when someone is in front (with fades and hold).
+import { boxPath } from './editor/commands/outcome';
 import { NumberField } from './editor/fields/NumberField';
 import { SelectField } from './editor/fields/SelectField';
 import type { Visibility } from './editor/model';
 import { ints, secs } from './editor/numbers';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 const WHEN = [
   ['always', 'Always'],
@@ -15,72 +16,76 @@ const UNKNOWN = [
 ] as const;
 
 export function BoxVisibility({ index }: { index: number }) {
-  const editor = useFaceEditor();
-  const v = editor.box(index)!.visibility;
-  const VA = editor.pa() + `containers[${index}].visibility`;
-  const set = (fn: (vis: Visibility) => void) => editor.editBox(index, (box) => fn(box.visibility));
+  const { boxes, pageIndex } = useLoadedEditor();
+  const { editBox } = useEditorActions();
+  const visibility = boxes[index]!.visibility;
+  const at = (field: string) => boxPath(pageIndex, index, '.visibility.' + field);
+  const set = (change: (edited: Visibility) => void) =>
+    editBox(index, (box) => change(box.visibility));
   return (
     <fieldset className="fe-set">
       <legend>Visibility</legend>
       <SelectField
         id="fe-when"
         label="Show"
-        at={VA + '.when'}
-        value={v.when}
+        at={at('when')}
+        value={visibility.when}
         options={WHEN}
-        onPick={(x) => set((vis) => void (vis.when = x as Visibility['when']))}
+        onPick={(when) => set((edited) => void (edited.when = when as Visibility['when']))}
       />
-      {v.when === 'presence' ? (
+      {visibility.when === 'presence' ? (
         <>
           <div className="fe-row2">
             <NumberField
               id="fe-fadein"
               label="Fade in"
-              at={VA + '.fadeInMs'}
-              value={v.fadeInMs / 1000}
+              at={at('fadeInMs')}
+              value={visibility.fadeInMs / 1000}
               min={0}
               max={10}
               step={0.1}
               suffix="s"
-              onCommit={(x) => set((vis) => void (vis.fadeInMs = secs(x)))}
+              onCommit={(text) => set((edited) => void (edited.fadeInMs = secs(text)))}
             />
             <NumberField
               id="fe-fadeout"
               label="Fade out"
-              at={VA + '.fadeOutMs'}
-              value={v.fadeOutMs / 1000}
+              at={at('fadeOutMs')}
+              value={visibility.fadeOutMs / 1000}
               min={0}
               max={10}
               step={0.1}
               suffix="s"
-              onCommit={(x) => set((vis) => void (vis.fadeOutMs = secs(x)))}
+              onCommit={(text) => set((edited) => void (edited.fadeOutMs = secs(text)))}
             />
           </div>
           <div className="fe-row2">
             <NumberField
               id="fe-hold"
               label="Stay after motion"
-              at={VA + '.holdS'}
-              value={v.holdS}
+              at={at('holdS')}
+              value={visibility.holdS}
               min={5}
               max={3600}
               step={1}
               suffix="s"
-              onCommit={(x) => set((vis) => void (vis.holdS = ints(x)))}
+              onCommit={(text) => set((edited) => void (edited.holdS = ints(text)))}
             />
             <SelectField
               id="fe-unknown"
               label="If presence is unknown"
-              at={VA + '.onUnknown'}
-              value={v.onUnknown}
+              at={at('onUnknown')}
+              value={visibility.onUnknown}
               options={UNKNOWN}
-              onPick={(x) => set((vis) => void (vis.onUnknown = x as Visibility['onUnknown']))}
+              onPick={(choice) =>
+                set((edited) => void (edited.onUnknown = choice as Visibility['onUnknown']))
+              }
             />
           </div>
           <p className="fe-help">
             Motion reaches the Mirror about 4 to 5 seconds after it happens.
           </p>
-          {v.onUnknown === 'hide' ? (
+          {visibility.onUnknown === 'hide' ? (
             <p className="fe-help" data-tone="warn">
               Hidden until a presence sensor is enabled.
             </p>

@@ -1,24 +1,12 @@
 // Session lifecycle, ported from owner.js: restore on load, sign in, 401 -> sign-in screen,
 // and sign-out that is only reported once the server confirms it (with Retry otherwise).
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { api, errorText, hasStatus, setCsrf, getCsrf } from '../api/client';
 import type { LoginResult, OwnerState } from '../api/types';
+import { useListeners } from '../hooks/useListeners';
 import { useStatus } from '../hooks/useStatus';
-import { SessionContext, type Listener, type Session, type SessionMode } from './SessionContext';
-
-function useListeners() {
-  const set = useRef(new Set<Listener>());
-  const subscribe = useCallback((listener: Listener) => {
-    set.current.add(listener);
-    return () => {
-      set.current.delete(listener);
-    };
-  }, []);
-  const emit = useCallback(() => {
-    for (const listener of [...set.current]) listener();
-  }, []);
-  return [subscribe, emit] as const;
-}
+import { SessionContext, type Session, type SessionMode } from './SessionContext';
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const status = useStatus();
@@ -51,7 +39,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       accepted?.();
       setCsrf(result.csrf);
       await refresh();
-      setMode('owner');
+      // Put the owner area on screen before the listeners run, so the views they show (and
+      // their reads) see themselves visible.
+      flushSync(() => setMode('owner'));
       emitSignedIn();
     },
     [refresh, emitSignedIn],

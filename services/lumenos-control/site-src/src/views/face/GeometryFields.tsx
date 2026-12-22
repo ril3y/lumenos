@@ -1,9 +1,10 @@
 // Position and size of the selected box in canvas px; refused overlaps put the value back.
-import { blocked } from './editor/board';
+import { setBoxRect } from './editor/commands/boxes';
+import { boxPath } from './editor/commands/outcome';
 import { NumberField } from './editor/fields/NumberField';
 import type { Rect } from './editor/model';
 import { ints } from './editor/numbers';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 const FIELDS: readonly [keyof Rect, number, number][] = [
   ['x', 60, 900],
@@ -13,38 +14,29 @@ const FIELDS: readonly [keyof Rect, number, number][] = [
 ];
 
 export function GeometryFields({ index }: { index: number }) {
-  const editor = useFaceEditor();
-  const c = editor.box(index)!;
-  const at = editor.pa() + `containers[${index}]`;
+  const { boxes, pageIndex } = useLoadedEditor();
+  const actions = useEditorActions();
+  const box = boxes[index]!;
 
-  const commit = (f: keyof Rect, v: string) => {
-    const n = ints(v);
-    if (!Number.isFinite(n)) return editor.render();
-    const r = { x: c.x, y: c.y, w: c.w, h: c.h, [f]: n };
-    const hits = blocked(editor, index, r);
-    if (hits.length) {
-      editor.status('Boxes can’t overlap: ' + hits.join(', ') + ' is in the way.', 'error');
-      return editor.render();
-    }
-    editor.editBox(index, (box) => {
-      box[f] = n;
-    });
+  const commit = (field: keyof Rect, text: string) => {
+    const value = ints(text);
+    if (Number.isFinite(value)) actions.apply(setBoxRect(actions.target(), index, field, value));
   };
 
   return (
     <fieldset className="fe-grid4">
       <legend>Position and size (canvas px)</legend>
-      {FIELDS.map(([f, lo, hi]) => (
+      {FIELDS.map(([field, min, max]) => (
         <NumberField
-          key={f}
-          id={'fe-' + f}
-          label={f}
-          at={at + '.' + f}
-          value={c[f]}
-          min={lo}
-          max={hi}
+          key={field}
+          id={'fe-' + field}
+          label={field}
+          at={boxPath(pageIndex, index, '.' + field)}
+          value={box[field]}
+          min={min}
+          max={max}
           step={1}
-          onCommit={(v) => commit(f, v)}
+          onCommit={(text) => commit(field, text)}
         />
       ))}
     </fieldset>

@@ -1,5 +1,5 @@
 // A labelled checkbox (class fe-tick).
-import { useFaceEditor } from '../useFaceEditor';
+import { useField } from '../useField';
 
 interface Props {
   id: string;
@@ -10,16 +10,15 @@ interface Props {
 }
 
 export function TickField({ id, label, checked, at, onToggle }: Props) {
-  const editor = useFaceEditor();
+  const field = useField(at);
   return (
     <label className="fe-tick" htmlFor={id}>
       <input
         id={id}
         type="checkbox"
         checked={checked}
-        data-at={at}
-        aria-invalid={at ? editor.invalid(at) : undefined}
-        onChange={(e) => onToggle(e.target.checked)}
+        {...field}
+        onChange={(event) => onToggle(event.target.checked)}
       />
       <span>{label}</span>
     </label>

@@ -51,14 +51,14 @@ export interface BoxPath {
 
 /** "pages[p].containers[i]…" -> {p, i, rest}, else null. */
 export function pathOf(at: string | null | undefined): BoxPath | null {
-  const m = /^pages\[(\d+)\]\.containers\[(\d+)\](.*)$/.exec(at || '');
-  return m ? { p: Number(m[1]), i: Number(m[2]), rest: m[3] ?? '' } : null;
+  const match = /^pages\[(\d+)\]\.containers\[(\d+)\](.*)$/.exec(at || '');
+  return match ? { p: Number(match[1]), i: Number(match[2]), rest: match[3] ?? '' } : null;
 }
 
 /** The page index an `at` path starts with, else -1. */
 export function pageAt(at: string | null | undefined): number {
-  const m = /^pages\[(\d+)\]/.exec(at || '');
-  return m ? Number(m[1]) : -1;
+  const match = /^pages\[(\d+)\]/.exec(at || '');
+  return match ? Number(match[1]) : -1;
 }
 
 /** The 1-based page-time number in "rules.windows[j]…". */

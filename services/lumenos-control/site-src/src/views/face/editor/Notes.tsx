@@ -1,8 +1,8 @@
 // The checks list: the draft's one refusal (red) and its notes (yellow), each with "Show".
+import type { LoadedFaceEditor } from './editorTypes';
 import { pageAt, pathOf, windowNumber } from './messages';
-import type { FaceEditor } from './FaceEditor';
 import type { Warning } from './model';
-import { useFaceEditor } from './useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './useFaceEditor';
 
 interface Note {
   tone: 'error' | 'warn';
@@ -10,44 +10,48 @@ interface Note {
   at: string;
 }
 
-function warningText(editor: FaceEditor, w: Warning): string | null {
-  if (w.warning === 'window_overlap') {
-    return 'Page time ' + windowNumber(w.at) + ' overlaps an earlier one; the earlier one wins.';
+function warningText(editor: LoadedFaceEditor, warning: Warning): string | null {
+  if (warning.warning === 'window_overlap') {
+    return (
+      'Page time ' + windowNumber(warning.at) + ' overlaps an earlier one; the earlier one wins.'
+    );
   }
-  const p = pathOf(w.at);
-  const page = p ? editor.doc.pages[p.p] : undefined;
-  const c = p && page ? page.containers[p.i] : undefined;
-  if (!c || !page) return null;
-  const on = editor.doc.pages.length > 1 ? ' on ' + page.name : '';
-  return w.warning === 'keep_clear_crossed'
-    ? editor.nameOf(c) + on + ' crosses a keep-clear zone.'
-    : editor.nameOf(c) + on + ' stays hidden until a presence sensor is enabled.';
+  const { pages } = editor.doc;
+  const path = pathOf(warning.at);
+  const page = path ? pages[path.p] : undefined;
+  const box = path && page ? page.containers[path.i] : undefined;
+  if (!box || !page) return null;
+  const where = editor.nameOf(box) + (pages.length > 1 ? ' on ' + page.name : '');
+  return warning.warning === 'keep_clear_crossed'
+    ? where + ' crosses a keep-clear zone.'
+    : where + ' stays hidden until a presence sensor is enabled.';
 }
 
-function notes(editor: FaceEditor): Note[] {
-  const out: Note[] = [];
+function notesOf(editor: LoadedFaceEditor): Note[] {
+  const notes: Note[] = [];
   if (editor.error) {
-    out.push({ tone: 'error', text: editor.describe(editor.error), at: editor.error.at });
+    notes.push({ tone: 'error', text: editor.describe(editor.error), at: editor.error.at });
   }
-  for (const w of editor.warn) {
-    const text = warningText(editor, w);
-    if (text) out.push({ tone: 'warn', text, at: w.at });
+  for (const warning of editor.warnings) {
+    const text = warningText(editor, warning);
+    if (text) notes.push({ tone: 'warn', text, at: warning.at });
   }
-  return out;
+  return notes;
 }
 
 /** A "Show" link only for checks that point somewhere the editor can go. */
 const showable = (at: string) => !!pathOf(at) || pageAt(at) >= 0 || /^rules|^theme/.test(at || '');
 
 export function Notes() {
-  const editor = useFaceEditor();
+  const editor = useLoadedEditor();
+  const { reveal } = useEditorActions();
   return (
     <ul className="fe-notes" aria-label="Checks">
-      {notes(editor).map((n, k) => (
-        <li key={k} className="fe-note" data-tone={n.tone}>
-          <span>{n.text}</span>
-          {showable(n.at) ? (
-            <button type="button" className="fe-link" onClick={() => editor.reveal(n.at)}>
+      {notesOf(editor).map((note) => (
+        <li key={note.tone + note.at + note.text} className="fe-note" data-tone={note.tone}>
+          <span>{note.text}</span>
+          {showable(note.at) ? (
+            <button type="button" className="fe-link" onClick={() => reveal(note.at)}>
               Show
             </button>
           ) : null}

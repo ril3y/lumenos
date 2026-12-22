@@ -1,7 +1,8 @@
 // One theme colour with its contrast on black; editing it switches the scheme to Custom.
 import { CommitInput } from './editor/fields/CommitInput';
 import { M, type Colors } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions } from './editor/useFaceEditor';
+import { useField } from './editor/useField';
 
 const LABELS: Record<keyof Colors, string> = {
   ink: 'Text',
@@ -9,29 +10,29 @@ const LABELS: Record<keyof Colors, string> = {
   accent: 'Accent',
 };
 
-export function ColourField({ k, current }: { k: keyof Colors; current: Colors }) {
-  const editor = useFaceEditor();
-  const ok = M.luminance(current[k]) >= M.CONTRAST_FLOOR[k];
-  const need = k === 'ink' ? '7:1' : '4.5:1';
-  const at = 'theme.colors.' + k;
+export function ColourField({ role, current }: { role: keyof Colors; current: Colors }) {
+  const { edit } = useEditorActions();
+  const { ref, ...field } = useField('theme.colors.' + role);
+  const passes = M.luminance(current[role]) >= M.CONTRAST_FLOOR[role];
+  const needed = role === 'ink' ? '7:1' : '4.5:1';
   return (
     <div className="fe-colour">
-      <label htmlFor={'fe-c-' + k}>{LABELS[k]}</label>
+      <label htmlFor={'fe-c-' + role}>{LABELS[role]}</label>
       <CommitInput
-        id={'fe-c-' + k}
+        id={'fe-c-' + role}
         type="color"
-        value={current[k]}
-        data-at={at}
-        aria-invalid={editor.invalid(at)}
-        onCommit={(v) =>
-          editor.edit('Theme changed', (doc) => {
-            doc.theme.colors = { ...current, [k]: v.toLowerCase() };
-            doc.theme.preset = 'custom';
+        value={current[role]}
+        inputRef={ref}
+        {...field}
+        onCommit={(color) =>
+          edit('Theme changed', (next) => {
+            next.theme.colors = { ...current, [role]: color.toLowerCase() };
+            next.theme.preset = 'custom';
           })
         }
       />
-      <span className="fe-badge" data-ok={String(ok)}>
-        {M.contrast(current[k]).toFixed(1) + ':1 · ' + (ok ? 'Pass' : 'Needs ' + need)}
+      <span className="fe-badge" data-ok={String(passes)}>
+        {M.contrast(current[role]).toFixed(1) + ':1 · ' + (passes ? 'Pass' : 'Needs ' + needed)}
       </span>
     </div>
   );

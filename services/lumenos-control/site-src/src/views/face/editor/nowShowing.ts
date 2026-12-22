@@ -7,49 +7,55 @@ export type NowLine =
   | { kind: 'unset'; home: string }
   | { kind: 'known'; lead: string; next: string | null; note: string };
 
-export function nowShowing(face: FaceDoc, c: MirrorClock, now: number): NowLine {
-  const epoch = c.epochS + Math.floor((Math.max(now, c.at) - c.at) / 1000);
-  const name = (id: string) => (face.pages.find((p) => p.id === id) || face.pages[0]!).name;
-  if (!c.clockValid) return { kind: 'unset', home: face.pages[0]!.name };
-  const at = (e: number) =>
+/** At most a week of schedule edges is searched for the next change. */
+const MAX_EDGES = 64;
+
+export function nowShowing(face: FaceDoc, clock: MirrorClock, now: number): NowLine {
+  const home = face.pages[0]!;
+  if (!clock.clockValid) return { kind: 'unset', home: home.name };
+  const epoch = clock.epochS + Math.floor((Math.max(now, clock.at) - clock.at) / 1000);
+  const nameOf = (id: string) => (face.pages.find((page) => page.id === id) || home).name;
+  const activeAt = (epochS: number) =>
     M.activePage(
       face,
-      { ...M.localTime(e, c.tz), clockValid: true },
+      { ...M.localTime(epochS, clock.tz), clockValid: true },
       { state: 'unknown', monoS: 0, generation: 0 },
       null,
     );
-  const r = at(epoch);
-  const lead = r.asleep
+  const current = activeAt(epoch);
+  const lead = current.asleep
     ? 'The Mirror is asleep now'
-    : 'The Mirror is showing ' + name(r.page) + ' now';
-  // The next edge that changes what shows (an edge inside another window changes nothing); a
-  // week of edges at most.
+    : 'The Mirror is showing ' + nameOf(current.page) + ' now';
+
+  // The next edge that changes what shows (an edge inside another window changes nothing).
   let edge = epoch - (epoch % 60);
-  let b = r.nextBoundary;
-  let n = null;
-  for (let k = 0; b !== null && k < 64; k++) {
-    edge += b * 60;
-    n = at(edge);
-    if (n.page !== r.page || n.asleep !== r.asleep) break;
-    b = n.nextBoundary;
-    n = null;
+  let minutesToEdge = current.nextBoundary;
+  let upcoming = null;
+  for (let step = 0; minutesToEdge !== null && step < MAX_EDGES; step++) {
+    edge += minutesToEdge * 60;
+    upcoming = activeAt(edge);
+    if (upcoming.page !== current.page || upcoming.asleep !== current.asleep) break;
+    minutesToEdge = upcoming.nextBoundary;
+    upcoming = null;
   }
+
   let next: string | null = null;
-  if (n) {
-    const l = M.localTime(edge, c.tz);
-    const t = Math.floor(l.minute / 60) + ':' + String(l.minute % 60).padStart(2, '0');
-    const day = l.day === M.localTime(epoch, c.tz).day ? '' : ' ' + M.WEEK[l.day];
+  if (upcoming) {
+    const local = M.localTime(edge, clock.tz);
+    const time = Math.floor(local.minute / 60) + ':' + String(local.minute % 60).padStart(2, '0');
+    const day = local.day === M.localTime(epoch, clock.tz).day ? '' : ' ' + M.WEEK[local.day];
+    const when = time + day;
     next =
       ' · ' +
-      (n.asleep
-        ? 'sleeps at ' + t + day
-        : r.asleep
-          ? 'wakes to ' + name(n.page) + ' at ' + t + day
-          : name(n.page) + ' at ' + t + day);
+      (upcoming.asleep
+        ? 'sleeps at ' + when
+        : current.asleep
+          ? 'wakes to ' + nameOf(upcoming.page) + ' at ' + when
+          : nameOf(upcoming.page) + ' at ' + when);
   }
   const note =
     'Schedule prediction from the Mirror’s clock (' +
-    c.tz +
+    clock.tz +
     '), saved face' +
     (face.rules.motion.page ? '; motion isn’t predicted' : '') +
     '.';

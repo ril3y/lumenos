@@ -3,7 +3,7 @@
 import { SIZES } from './editor/messages';
 import type { Scenario } from './editor/model';
 import type { Overlay, Presence } from './editor/types';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useSimulator } from './editor/useFaceEditor';
 import { SimControl } from './SimControl';
 
 const SCENARIOS = [
@@ -28,54 +28,55 @@ const OVERLAYS = [
 ] as const;
 
 export function SimControls() {
-  const editor = useFaceEditor();
+  const simulator = useSimulator();
+  const { showChecks } = useEditorActions();
   return (
     <div className="fe-sim" role="group" aria-label="Simulated face">
       <SimControl
         id="fe-scale"
         label="Text size"
-        value={editor.scale}
+        value={simulator.scale}
         options={SIZES}
-        onPick={(v) => editor.setScale(Number(v))}
+        onPick={(value) => simulator.setScale(Number(value))}
       />
-      <button type="button" className="fe-toggle" onClick={editor.checkAll}>
+      <button type="button" className="fe-toggle" onClick={showChecks}>
         Check all four
       </button>
       <SimControl
         id="fe-scenario"
         label="Sample"
-        value={editor.scenario}
+        value={simulator.scenario}
         options={SCENARIOS}
-        onPick={(v) => editor.setScenario(v as Scenario)}
+        onPick={(value) => simulator.setScenario(value as Scenario)}
       />
       <SimControl
         id="fe-awake"
         label="Mirror"
-        value={editor.awake ? 'awake' : 'asleep'}
+        value={simulator.awake ? 'awake' : 'asleep'}
         options={AWAKE}
-        onPick={(v) => editor.setAwake(v === 'awake')}
+        onPick={(value) => simulator.setAwake(value === 'awake')}
       />
       <SimControl
         id="fe-presence"
         label="Presence"
-        value={editor.sig}
+        value={simulator.presence}
         options={PRESENCE}
-        onPick={(v) => editor.setPresence(v as Presence)}
+        onPick={(value) => simulator.setPresence(value as Presence)}
       />
       <SimControl
         id="fe-overlay"
         label="Agents"
-        value={editor.overlay}
+        value={simulator.overlay}
         options={OVERLAYS}
-        onPick={(v) => editor.setOverlay(v as Overlay)}
+        onPick={(value) => simulator.setOverlay(value as Overlay)}
       />
       <button
         type="button"
         className="fe-toggle"
-        aria-pressed={String(editor.play) as 'true' | 'false'}
-        onClick={editor.togglePlay}
+        aria-pressed={simulator.play ? 'true' : 'false'}
+        onClick={simulator.togglePlay}
       >
-        {editor.play ? 'Pause cycles' : 'Play cycles'}
+        {simulator.play ? 'Pause cycles' : 'Play cycles'}
       </button>
     </div>
   );

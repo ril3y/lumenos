@@ -1,7 +1,7 @@
 // The editor's side panel: Box, Widgets, Theme and History tabs over one tab panel.
-import type { ComponentType, KeyboardEvent } from 'react';
+import { useRef, type ComponentType, type KeyboardEvent } from 'react';
 import type { SideTab } from './editor/types';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useFaceEditor } from './editor/useFaceEditor';
 import { HistoryPanel } from './HistoryPanel';
 import { Inspector } from './Inspector';
 import { Palette } from './Palette';
@@ -21,43 +21,47 @@ const PANELS: Record<SideTab, ComponentType> = {
   history: HistoryPanel,
 };
 
-export function SidePanel() {
-  const editor = useFaceEditor();
-  const Panel = PANELS[editor.tab];
+const ARROW_STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowLeft: -1 };
 
-  const onKey = (k: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
-    const step = ({ ArrowRight: 1, ArrowLeft: -1 } as Record<string, number>)[e.key] || 0;
+export function SidePanel() {
+  const { tab } = useFaceEditor();
+  const { setTab } = useEditorActions();
+  const tabs = useRef(new Map<SideTab, HTMLButtonElement>());
+  const Panel = PANELS[tab];
+
+  /** Left and right arrows move between the tabs (roving focus). */
+  const onKeyDown = (index: number) => (event: KeyboardEvent<HTMLButtonElement>) => {
+    const step = ARROW_STEP[event.key];
     if (!step) return;
-    const next = TABS[(k + step + TABS.length) % TABS.length]![0];
-    editor.focusAfterDraw('#fe-tab-' + next);
-    editor.setTab(next);
+    const next = TABS[(index + step + TABS.length) % TABS.length]![0];
+    tabs.current.get(next)?.focus();
+    setTab(next);
   };
 
   return (
     <aside className="fe-side">
       <div className="fe-tabs" role="tablist" aria-label="Editor panels">
-        {TABS.map(([key, text], k) => (
+        {TABS.map(([key, text], index) => (
           <button
             key={key}
+            ref={(button) => {
+              if (button) tabs.current.set(key, button);
+              else tabs.current.delete(key);
+            }}
             type="button"
             role="tab"
             id={'fe-tab-' + key}
-            aria-selected={String(editor.tab === key) as 'true' | 'false'}
+            aria-selected={tab === key ? 'true' : 'false'}
             aria-controls="fe-panel"
-            tabIndex={editor.tab === key ? 0 : -1}
-            onClick={() => editor.setTab(key)}
-            onKeyDown={onKey(k)}
+            tabIndex={tab === key ? 0 : -1}
+            onClick={() => setTab(key)}
+            onKeyDown={onKeyDown(index)}
           >
             {text}
           </button>
         ))}
       </div>
-      <div
-        className="fe-panel"
-        role="tabpanel"
-        id="fe-panel"
-        aria-labelledby={'fe-tab-' + editor.tab}
-      >
+      <div className="fe-panel" role="tabpanel" id="fe-panel" aria-labelledby={'fe-tab-' + tab}>
         <Panel />
       </div>
     </aside>

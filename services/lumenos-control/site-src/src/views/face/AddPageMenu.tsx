@@ -1,35 +1,51 @@
 // "+ Add page" menu: name the new page, then a blank page or a duplicate of this one.
-import { addPage, closeAddMenu } from './editor/pages';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEffect, useRef, useState } from 'react';
+import { addPage } from './editor/commands/pages';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 export function AddPageMenu() {
-  const editor = useFaceEditor();
-  const n = editor.doc.pages.length;
+  const { doc, currentPage } = useLoadedEditor();
+  const actions = useEditorActions();
+  const [name, setName] = useState(() => 'Page ' + (doc.pages.length + 1));
+  const input = useRef<HTMLInputElement>(null);
+
+  // The menu opens with its name selected, ready to type over.
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+
+  const add = (duplicate: boolean) =>
+    actions.apply(addPage(actions.target(), duplicate ? null : name));
+  const close = () => actions.setAddMenu(false);
+
   return (
     <div className="fe-addmenu" id="fe-addmenu" role="group" aria-label="Add a page">
       <label className="fe-field" htmlFor="fe-newpage">
         <span>Name</span>
         <input
+          ref={input}
           id="fe-newpage"
-          defaultValue={'Page ' + (n + 1)}
+          value={name}
           maxLength={48}
           autoComplete="off"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              addPage(editor, false);
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              add(false);
             }
-            if (e.key === 'Escape') closeAddMenu(editor);
+            if (event.key === 'Escape') close();
           }}
         />
       </label>
-      <button type="button" className="primary" onClick={() => addPage(editor, false)}>
+      <button type="button" className="primary" onClick={() => add(false)}>
         Blank page
       </button>
-      <button type="button" className="secondary" onClick={() => addPage(editor, true)}>
-        {'Duplicate ' + editor.pg().name}
+      <button type="button" className="secondary" onClick={() => add(true)}>
+        {'Duplicate ' + currentPage.name}
       </button>
-      <button type="button" className="ghost" onClick={() => closeAddMenu(editor)}>
+      <button type="button" className="ghost" onClick={close}>
         Cancel
       </button>
       <p className="fe-help">

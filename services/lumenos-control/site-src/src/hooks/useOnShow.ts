@@ -8,13 +8,14 @@ import { useView } from './useView';
  * trigger for reads (no polling). `wasHidden` is false when an already visible view is re-shown.
  */
 export function useOnShow(callback: (event: { wasHidden: boolean }) => void): void {
-  const { shown, visible, id } = useView();
+  const { id, visible, onShow } = useView();
   const latest = useLatest(callback);
-  const seq = shown?.seq ?? 0;
-  useEffect(() => {
-    if (!shown || shown.view !== id || !visible) return;
-    latest.current({ wasHidden: shown.wasHidden });
-    // Only a new show event fires; `visible` is read at that moment.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seq]);
+  const isVisible = useLatest(visible);
+  useEffect(
+    () =>
+      onShow((event) => {
+        if (event.view === id && isVisible.current) latest.current({ wasHidden: event.wasHidden });
+      }),
+    [onShow, id, isVisible, latest],
+  );
 }

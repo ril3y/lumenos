@@ -2,20 +2,20 @@
 import type { CSSProperties } from 'react';
 import { DAYS } from '../face/editor/fields/DayPicker';
 import { M } from '../face/editor/model';
-import { useFaceEditor } from '../face/editor/useFaceEditor';
+import { useLoadedEditor } from '../face/editor/useFaceEditor';
 
 const HOURS = ['0:00', '6:00', '12:00', '18:00', '24:00'];
 const hhmm = (m: number) =>
   String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 
 export function WeekStrip() {
-  const editor = useFaceEditor();
-  const doc = editor.doc;
+  const { doc } = useLoadedEditor();
   const others = doc.pages.slice(1);
+  /** Pages take colours by their place (Home's when unknown). */
   const colour = (id: string | undefined) =>
     Math.max(
       0,
-      doc.pages.findIndex((p) => p.id === id),
+      doc.pages.findIndex((page) => page.id === id),
     );
   return (
     <figure className="fe-week">
@@ -25,32 +25,34 @@ export function WeekStrip() {
           <span key={t}>{t}</span>
         ))}
       </div>
-      {DAYS.map((d) => {
-        const segs = M.dayStrip(doc, d);
+      {DAYS.map((day) => {
+        const segments = M.dayStrip(doc, day);
         const label =
-          M.WEEK[d] +
+          M.WEEK[day] +
           ': ' +
-          segs
-            .map((g) => {
+          segments
+            .map((segment) => {
               const what =
-                g.kind === 'sleep'
+                segment.kind === 'sleep'
                   ? 'asleep'
-                  : g.kind === 'window'
-                    ? doc.pages[colour(g.page)]?.name
+                  : segment.kind === 'window'
+                    ? doc.pages[colour(segment.page)]?.name
                     : doc.pages[0]!.name;
-              return what + ' ' + M.clockText(hhmm(g.from));
+              return what + ' ' + M.clockText(hhmm(segment.from));
             })
             .join(', ');
         return (
-          <div key={d} className="fe-strip-row">
-            <span className="fe-strip-day">{M.WEEK[d]}</span>
+          <div key={day} className="fe-strip-row">
+            <span className="fe-strip-day">{M.WEEK[day]}</span>
             <div className="fe-strip" role="img" aria-label={label}>
-              {segs.map((g) => (
+              {segments.map((segment) => (
                 <i
-                  key={g.from}
-                  data-kind={g.kind}
-                  data-tone={g.kind === 'window' ? String(colour(g.page) % 6) : undefined}
-                  style={{ '--from': g.from, '--to': g.to } as CSSProperties}
+                  key={segment.from}
+                  data-kind={segment.kind}
+                  data-tone={
+                    segment.kind === 'window' ? String(colour(segment.page) % 6) : undefined
+                  }
+                  style={{ '--from': segment.from, '--to': segment.to } as CSSProperties}
                 />
               ))}
             </div>
@@ -60,9 +62,9 @@ export function WeekStrip() {
       <p className="fe-legend">
         <span data-kind="sleep">Asleep</span>
         <span data-kind="home">{doc.pages[0]!.name}</span>
-        {others.map((p) => (
-          <span key={p.id} data-kind="window" data-tone={String(colour(p.id) % 6)}>
-            {p.name}
+        {others.map((page) => (
+          <span key={page.id} data-kind="window" data-tone={String(colour(page.id) % 6)}>
+            {page.name}
           </span>
         ))}
       </p>

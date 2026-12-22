@@ -1,15 +1,15 @@
 // The save bar: saved/unsaved state, Undo, Redo, Preview and Save.
-import { useFaceEditor } from './useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './useFaceEditor';
 
 export function SaveBar() {
-  const editor = useFaceEditor();
-  const dirty = editor.isDirty();
-  const error = editor.error;
+  const { dirty, error, isDefault, revision, canUndo, canRedo, saving, describe } =
+    useLoadedEditor();
+  const { undo, redo, showOnMirror, save } = useEditorActions();
   const state = dirty
     ? 'Unsaved changes'
-    : editor.isDefault
+    : isDefault
       ? 'Saved · default face'
-      : 'Saved · revision ' + editor.revision;
+      : 'Saved · revision ' + revision;
   return (
     <div className="fe-bar">
       <p className="fe-state">
@@ -21,8 +21,8 @@ export function SaveBar() {
           type="button"
           className="ghost"
           aria-keyshortcuts="Control+Z"
-          disabled={!editor.undoStack.length}
-          onClick={editor.undo}
+          disabled={!canUndo}
+          onClick={undo}
         >
           Undo
         </button>
@@ -30,20 +30,20 @@ export function SaveBar() {
           type="button"
           className="ghost"
           aria-keyshortcuts="Control+Shift+Z"
-          disabled={!editor.redoStack.length}
-          onClick={editor.redo}
+          disabled={!canRedo}
+          onClick={redo}
         >
           Redo
         </button>
-        <button type="button" className="secondary" onClick={() => void editor.showOnMirror()}>
+        <button type="button" className="secondary" onClick={showOnMirror}>
           Preview
         </button>
         <button
           type="button"
           className="primary"
-          disabled={!dirty || !!error || editor.saving}
-          title={error ? editor.describe(error) : ''}
-          onClick={() => void editor.save()}
+          disabled={!dirty || !!error || saving}
+          title={error ? describe(error) : ''}
+          onClick={save}
         >
           Save
         </button>

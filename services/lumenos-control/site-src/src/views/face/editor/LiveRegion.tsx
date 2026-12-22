@@ -3,10 +3,10 @@
 import { useFaceEditor } from './useFaceEditor';
 
 export function LiveRegion() {
-  const { live } = useFaceEditor();
+  const { announcement } = useFaceEditor();
   return (
     <p className="fe-sr" aria-live="polite">
-      <span key={live.seq}>{live.text}</span>
+      <span key={announcement.seq}>{announcement.text}</span>
     </p>
   );
 }

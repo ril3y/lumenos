@@ -1,9 +1,12 @@
 // Build the owner site into ../server/site with fixed, deterministic names. The output is committed
-// so the image build host needs no Node: index.html, app.js and app.css only (no hashes, no chunks,
-// no inline script or style, which the server's CSP would refuse anyway).
+// so the image build host needs no Node: index.html, app.js and app.css (no hashes, no chunks, no
+// inline script or style, which the server's CSP would refuse anyway), plus owner.css for the
+// static agent guide (see build/agentStyles.ts).
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { agentStyles } from './build/agentStyles';
+import { noticesBanner } from './build/notices';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -14,7 +17,7 @@ const proxied = ['/owner', '/agent', '/openapi.json', '/manrope.woff2', '/health
 
 export default defineConfig({
   base: '/',
-  plugins: [react()],
+  plugins: [react(), agentStyles()],
   publicDir: false,
   resolve: {
     alias: {
@@ -31,8 +34,8 @@ export default defineConfig({
   },
   build: {
     outDir: here('../server/site'),
-    // Other files (fonts, agent.html and its owner.css, face-model.js, the vendored qrcode.js that
-    // the bundle imports) live in the same folder.
+    // Other files (fonts, agent.html, face-model.js, the vendored qrcode.js that the bundle
+    // imports) live in the same folder.
     emptyOutDir: false,
     assetsDir: '',
     cssCodeSplit: false,
@@ -42,6 +45,8 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         entryFileNames: 'app.js',
+        // The minifier drops comments; the bundled code's license notices go on top afterwards.
+        postBanner: noticesBanner(),
         chunkFileNames: 'app-[name].js',
         assetFileNames: (asset) =>
           asset.names.some((n) => n.endsWith('.css')) ? 'app.css' : '[name][extname]',

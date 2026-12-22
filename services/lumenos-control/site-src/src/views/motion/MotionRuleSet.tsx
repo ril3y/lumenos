@@ -3,30 +3,28 @@ import { NumberField } from '../face/editor/fields/NumberField';
 import { SelectField } from '../face/editor/fields/SelectField';
 import type { MotionRule } from '../face/editor/model';
 import { clamp, ints, secs } from '../face/editor/numbers';
-import { useFaceEditor } from '../face/editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from '../face/editor/useFaceEditor';
+import { useField } from '../face/editor/useField';
 
 export function MotionRuleSet() {
-  const editor = useFaceEditor();
-  const m = editor.doc.rules.motion;
-  const pages = editor.doc.pages;
-  const set = (what: string, fn: (m: MotionRule) => void) =>
-    editor.edit(what, (doc) => fn(doc.rules.motion));
+  const { doc } = useLoadedEditor();
+  const { edit } = useEditorActions();
+  const field = useField('rules.motion');
+  const motion = doc.rules.motion;
+  const set = (what: string, change: (edited: MotionRule) => void) =>
+    edit(what, (next) => change(next.rules.motion));
   return (
-    <fieldset
-      className="fe-set fe-card-set"
-      data-at="rules.motion"
-      aria-invalid={editor.invalid('rules.motion')}
-    >
+    <fieldset className="fe-set fe-card-set" {...field}>
       <legend>Show a page when someone is in front of the Mirror</legend>
       <SelectField
         id="fe-motion-page"
         label="Page"
         at="rules.motion.page"
-        value={m.page === null ? '' : m.page}
-        options={[['', 'None'], ...pages.map((p) => [p.id, p.name] as const)]}
-        onPick={(v) =>
-          set(v === '' ? 'Motion shows no page' : 'Motion shows ' + v, (x) => {
-            x.page = v === '' ? null : v;
+        value={motion.page === null ? '' : motion.page}
+        options={[['', 'None'], ...doc.pages.map((page) => [page.id, page.name] as const)]}
+        onPick={(page) =>
+          set(page === '' ? 'Motion shows no page' : 'Motion shows ' + page, (edited) => {
+            edited.page = page === '' ? null : page;
           })
         }
       />
@@ -34,20 +32,23 @@ export function MotionRuleSet() {
         Choosing Home brings Home back over a scheduled page while someone is in front of the
         Mirror.
       </p>
-      {m.page !== null ? (
+      {motion.page !== null ? (
         <>
           <div className="fe-row2">
             <NumberField
               id="fe-motion-hold"
               label="Stay for"
               at="rules.motion.holdS"
-              value={m.holdS}
+              value={motion.holdS}
               min={5}
               max={3600}
               step={1}
               suffix="s"
-              onCommit={(v) =>
-                set('Stays for ' + ints(v) + ' s', (x) => void (x.holdS = clamp(ints(v), 5, 3600)))
+              onCommit={(text) =>
+                set(
+                  'Stays for ' + ints(text) + ' s',
+                  (edited) => void (edited.holdS = clamp(ints(text), 5, 3600)),
+                )
               }
             />
           </div>
@@ -56,26 +57,32 @@ export function MotionRuleSet() {
               id="fe-motion-in"
               label="Fade in"
               at="rules.motion.fadeInMs"
-              value={m.fadeInMs / 1000}
+              value={motion.fadeInMs / 1000}
               min={0}
               max={5}
               step={0.1}
               suffix="s"
-              onCommit={(v) =>
-                set('Fade in changed', (x) => void (x.fadeInMs = clamp(secs(v), 0, 5000)))
+              onCommit={(text) =>
+                set(
+                  'Fade in changed',
+                  (edited) => void (edited.fadeInMs = clamp(secs(text), 0, 5000)),
+                )
               }
             />
             <NumberField
               id="fe-motion-out"
               label="Fade out"
               at="rules.motion.fadeOutMs"
-              value={m.fadeOutMs / 1000}
+              value={motion.fadeOutMs / 1000}
               min={0}
               max={5}
               step={0.1}
               suffix="s"
-              onCommit={(v) =>
-                set('Fade out changed', (x) => void (x.fadeOutMs = clamp(secs(v), 0, 5000)))
+              onCommit={(text) =>
+                set(
+                  'Fade out changed',
+                  (edited) => void (edited.fadeOutMs = clamp(secs(text), 0, 5000)),
+                )
               }
             />
           </div>

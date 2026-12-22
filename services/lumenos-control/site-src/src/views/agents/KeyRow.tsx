@@ -33,8 +33,8 @@ export function KeyRow({ agentKey }: { agentKey: AgentKey }) {
       <div>
         <p className="key-name">{agentKey.name}</p>
         <div className="chips">
-          {agentKey.scopes.map((scope, index) => (
-            <span key={index} className="chip">
+          {agentKey.scopes.map((scope) => (
+            <span key={scope} className="chip">
               {scopeLabel(scope)}
             </span>
           ))}

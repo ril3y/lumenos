@@ -1,7 +1,7 @@
 // What agents would draw over the face in the simulator: toasts, the main card or the Stage.
 import type { CSSProperties } from 'react';
 import { M } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useLoadedEditor, useSimulator } from './editor/useFaceEditor';
 
 const TOASTS: readonly [string, string][] = [
   ['Hermes', 'Package delivered to the porch'],
@@ -10,11 +10,12 @@ const TOASTS: readonly [string, string][] = [
 ];
 
 export function AgentOverlay() {
-  const editor = useFaceEditor();
-  const find = (app: string) => editor.cs().find((c) => M.slotApp(c, editor.catalog) === app);
-  const sample = M.SAMPLES[editor.scenario];
-  const toasts = editor.overlay === 'toasts' ? find('toasts') : undefined;
-  const main = editor.overlay === 'main' ? find('agent-main') : undefined;
+  const { boxes, catalog } = useLoadedEditor();
+  const { overlay, scenario } = useSimulator();
+  const slot = (app: string) => boxes.find((box) => M.slotApp(box, catalog) === app);
+  const sample = M.SAMPLES[scenario];
+  const toasts = overlay === 'toasts' ? slot('toasts') : undefined;
+  const main = overlay === 'main' ? slot('agent-main') : undefined;
   return (
     <div className="fe-agent" aria-hidden="true">
       {toasts ? (
@@ -42,7 +43,7 @@ export function AgentOverlay() {
           <p>Dinner at 7 with the Parkers. Leave by 6:35; traffic is light.</p>
         </div>
       ) : null}
-      {editor.overlay === 'stage' ? (
+      {overlay === 'stage' ? (
         <div className="fe-stagebar">
           <b>{sample.clock}</b>
           <span>{sample.weather ? sample.weather.temp : '—'}</span>

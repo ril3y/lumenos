@@ -1,5 +1,5 @@
 // A labelled select (the old pick()).
-import { useFaceEditor } from '../useFaceEditor';
+import { useField } from '../useField';
 
 export type Choice = readonly [value: string | number, label: string, disabled?: boolean];
 
@@ -14,20 +14,19 @@ interface Props {
 }
 
 export function SelectField({ id, label, at, value, options, onPick, disabled }: Props) {
-  const editor = useFaceEditor();
+  const field = useField(at);
   return (
     <label className="fe-field" htmlFor={id}>
       <span>{label}</span>
       <select
         id={id}
-        data-at={at}
-        aria-invalid={at ? editor.invalid(at) : undefined}
+        {...field}
         disabled={disabled}
         value={String(value)}
-        onChange={(e) => onPick(e.target.value)}
+        onChange={(event) => onPick(event.target.value)}
       >
-        {options.map(([v, text, off]) => (
-          <option key={String(v)} value={String(v)} disabled={off}>
+        {options.map(([option, text, off]) => (
+          <option key={String(option)} value={String(option)} disabled={off}>
             {text}
           </option>
         ))}

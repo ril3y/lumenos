@@ -4,10 +4,11 @@ import { BoxApps } from './BoxApps';
 import { BoxHead } from './BoxHead';
 import { BoxList } from './BoxList';
 import { BoxVisibility } from './BoxVisibility';
-import { remove } from './editor/board';
+import { removeBox } from './editor/commands/boxes';
+import { boxPath } from './editor/commands/outcome';
 import { SelectField } from './editor/fields/SelectField';
 import { M, type Align } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 import { GeometryFields } from './GeometryFields';
 import { SlotLayer } from './SlotLayer';
 
@@ -18,57 +19,55 @@ const ALIGN = [
 ] as const;
 
 export function Inspector() {
-  const editor = useFaceEditor();
-  const i = editor.sel;
-  const c = editor.box(i);
-  if (!c) return <BoxList />;
-  const k = editor.kind(c);
-  const ordinary = k === 'ordinary';
-  const A = editor.pa() + `containers[${i}]`;
+  const { boxes, selected, pageIndex, catalog, kindOf } = useLoadedEditor();
+  const actions = useEditorActions();
+  const box = boxes[selected];
+  if (!box) return <BoxList />;
+  const kind = kindOf(box);
   return (
     <>
-      <BoxHead index={i} />
-      {k === 'slot' ? (
+      <BoxHead index={selected} />
+      {kind === 'slot' ? (
         <p className="fe-help">
-          {M.slotApp(c, editor.catalog) === 'toasts'
+          {M.slotApp(box, catalog) === 'toasts'
             ? 'Notifications from agents land here, above everything else. Width 480 to 960, height 120 to 480.'
             : 'Agents’ cards land here, above the face. Boxes under it fade while a card shows. At least 600 by 480.'}
         </p>
       ) : null}
-      {k === 'guide' ? (
+      {kind === 'guide' ? (
         <p className="fe-help">
           Draws nothing on the glass. Boxes that cross it get a yellow note, never a refusal.
         </p>
       ) : null}
-      <GeometryFields index={i} />
-      {k === 'slot' ? <SlotLayer index={i} /> : null}
-      {ordinary ? (
+      <GeometryFields index={selected} />
+      {kind === 'slot' ? <SlotLayer index={selected} /> : null}
+      {kind === 'ordinary' ? (
         <>
           <SelectField
             id="fe-align"
             label="Align"
-            at={A + '.align'}
-            value={c.align}
+            at={boxPath(pageIndex, selected, '.align')}
+            value={box.align}
             options={ALIGN}
-            onPick={(v) =>
-              editor.editBox(i, (box) => {
-                box.align = v as Align;
+            onPick={(align) =>
+              actions.editBox(selected, (edited) => {
+                edited.align = align as Align;
               })
             }
           />
-          <BoxApps index={i} />
-          <BoxVisibility index={i} />
+          <BoxApps index={selected} />
+          <BoxVisibility index={selected} />
         </>
       ) : null}
       <div className="actions">
         <button
           type="button"
           className="danger"
-          disabled={k === 'slot'}
-          title={k === 'slot' ? 'System slots can be moved but not removed' : ''}
-          onClick={() => remove(editor, i)}
+          disabled={kind === 'slot'}
+          title={kind === 'slot' ? 'System slots can be moved but not removed' : ''}
+          onClick={() => actions.apply(removeBox(actions.target(), selected))}
         >
-          {k === 'slot' ? 'System slot · can’t remove' : 'Remove box'}
+          {kind === 'slot' ? 'System slot · can’t remove' : 'Remove box'}
         </button>
       </div>
     </>

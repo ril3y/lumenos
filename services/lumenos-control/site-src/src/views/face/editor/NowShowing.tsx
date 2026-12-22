@@ -6,9 +6,8 @@ import { useNow } from './useNow';
 const REFRESH_MS = 15000;
 
 export function NowShowing() {
-  const editor = useFaceEditor();
+  const { saved, clock } = useFaceEditor();
   const now = useNow(REFRESH_MS);
-  const { saved, clock } = editor;
   if (!saved) return null;
   if (!clock) return <p className="fe-now" aria-live="polite" hidden />;
   const line = nowShowing(saved, clock, now);

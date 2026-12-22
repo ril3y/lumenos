@@ -1,32 +1,28 @@
 // Page times: show another page at set times; the higher one in the list wins an overlap.
-import { M } from '../face/editor/model';
-import { useFaceEditor } from '../face/editor/useFaceEditor';
+import { M, type PageWindow } from '../face/editor/model';
+import { windowKey } from '../face/editor/state/docKeys';
+import { useEditorActions, useLoadedEditor } from '../face/editor/useFaceEditor';
+import { useField } from '../face/editor/useField';
 import { PageTimeRow } from './PageTimeRow';
 
 export function PageTimes() {
-  const editor = useFaceEditor();
-  const r = editor.doc.rules;
-  const others = editor.doc.pages.slice(1);
-  const full = r.windows.length >= M.LIMITS2.windows;
+  const { doc } = useLoadedEditor();
+  const actions = useEditorActions();
+  const list = useField('rules.windows');
+  const { windows } = doc.rules;
+  const others = doc.pages.slice(1);
+  const full = windows.length >= M.LIMITS2.windows;
+
   const add = () => {
     const first = others[0];
     if (!first) return;
-    editor.focusAfterDraw('#fe-w-page-' + r.windows.length);
-    editor.edit('Added a page time', (doc) => {
-      doc.rules.windows.push({
-        page: first.id,
-        start: '09:00',
-        end: '10:00',
-        days: [1, 2, 3, 4, 5],
-      });
+    actions.edit('Added a page time', (next) => void next.rules.windows.push(newWindow(first.id)), {
+      focus: 'rules.windows[' + windows.length + '].page',
     });
   };
+
   return (
-    <fieldset
-      className="fe-set fe-card-set"
-      data-at="rules.windows"
-      aria-invalid={editor.invalid('rules.windows')}
-    >
+    <fieldset className="fe-set fe-card-set" {...list}>
       <legend>Page times</legend>
       <p className="fe-help">
         {others.length
@@ -34,8 +30,8 @@ export function PageTimes() {
           : 'Add a page in Face first; Home shows the rest of the time.'}
       </p>
       <ol className="fe-windows">
-        {r.windows.map((_, j) => (
-          <PageTimeRow key={j} j={j} />
+        {windows.map((window, index) => (
+          <PageTimeRow key={windowKey(window)} index={index} />
         ))}
       </ol>
       <div className="actions">
@@ -51,4 +47,8 @@ export function PageTimes() {
       </div>
     </fieldset>
   );
+}
+
+function newWindow(page: string): PageWindow {
+  return { page, start: '09:00', end: '10:00', days: [1, 2, 3, 4, 5] };
 }

@@ -1,64 +1,63 @@
 // The Widgets tab: every catalog app. Click adds to the selected box or places a new one; drag
 // drops onto a box or empty glass. A placed app drags to move; slots select.
-import { addApp, canAdd } from './editor/board';
+import { addApp, canAdd, placeOf } from './editor/commands/apps';
 import { M } from './editor/model';
-import { useFaceEditor } from './editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from './editor/useFaceEditor';
 
 export function Palette() {
-  const editor = useFaceEditor();
-  const sel = editor.box(editor.sel);
-  const target = sel && editor.kind(sel) === 'ordinary' ? editor.sel : -1;
+  const { doc, pageIndex, selected, boxes, catalog, kindOf } = useLoadedEditor();
+  const actions = useEditorActions();
+  const current = boxes[selected];
+  const into = current && kindOf(current) === 'ordinary' ? selected : -1;
+  const target = { doc, page: pageIndex, selected, catalog };
   const help =
-    (target >= 0
-      ? `Click to add to ${sel!.id}, or drag onto the face.`
+    (into >= 0
+      ? `Click to add to ${current!.id}, or drag onto the face.`
       : 'Click to place in a new box, or drag onto the face.') +
     ' Each app is placed once a page; drag a placed one to move it.';
 
-  /** Where `app` sits on this page. */
-  const placedAt = (app: string) => {
-    const i = editor.cs().findIndex((c) => c.apps.some((a) => a.app === app));
-    return { i, j: i < 0 ? -1 : editor.box(i)!.apps.findIndex((a) => a.app === app) };
+  /** A slot or a placed app selects its box instead of adding. */
+  const selectHolder = (app: string, slot: boolean) => {
+    const index = slot
+      ? boxes.findIndex((box) => M.slotApp(box, catalog) === app)
+      : placeOf(target, app).i;
+    actions.select(index);
+    actions.setTab('inspect');
   };
 
   return (
     <>
       <p className="fe-help">{help}</p>
       <ul className="fe-palette">
-        {Object.keys(editor.catalog.apps).map((app) => {
-          const ok = canAdd(editor, app);
-          const entry = editor.catalog.apps[app]!;
-          const guide = entry.role === 'guide';
-          const slot = entry.slot;
-          const blurb = ok.ok
+        {Object.keys(catalog.apps).map((app) => {
+          const check = canAdd(target, app);
+          const entry = catalog.apps[app]!;
+          const blurb = check.ok
             ? M.BLURBS[app]
-            : slot
+            : entry.slot
               ? M.BLURBS[app] + ' Select to move it.'
-              : ok.why;
+              : check.why;
           return (
             <li key={app}>
               <button
                 type="button"
                 className="fe-pal"
                 data-app={app}
-                data-placed={ok.placed ? 'true' : undefined}
-                draggable={ok.ok || !!ok.placed}
-                aria-disabled={String(!ok.ok && !slot && !ok.placed) as 'true' | 'false'}
-                onDragStart={(e) => {
-                  editor.startAppDrag(ok.placed ? { app, from: placedAt(app) } : { app });
-                  e.dataTransfer.setData('text/plain', app);
-                  e.dataTransfer.effectAllowed = ok.placed ? 'move' : 'copy';
+                data-placed={check.placed ? 'true' : undefined}
+                draggable={check.ok || !!check.placed}
+                aria-disabled={!check.ok && !entry.slot && !check.placed ? 'true' : 'false'}
+                onDragStart={(event) => {
+                  actions.startAppDrag(
+                    check.placed ? { app, from: placeOf(target, app) } : { app },
+                  );
+                  event.dataTransfer.setData('text/plain', app);
+                  event.dataTransfer.effectAllowed = check.placed ? 'move' : 'copy';
                 }}
-                onDragEnd={() => editor.endAppDrag()}
+                onDragEnd={actions.endAppDrag}
                 onClick={() => {
-                  if (slot || ok.placed) {
-                    const j = slot
-                      ? editor.cs().findIndex((c) => M.slotApp(c, editor.catalog) === app)
-                      : placedAt(app).i;
-                    editor.select(j);
-                    editor.setTab('inspect');
-                    return;
-                  }
-                  addApp(editor, app, null, guide ? -1 : target);
+                  if (entry.slot || check.placed) return selectHolder(app, entry.slot);
+                  const guide = entry.role === 'guide';
+                  actions.apply(addApp(actions.target(), app, null, guide ? -1 : into));
                 }}
               >
                 <b>{M.TITLES[app] || app}</b>

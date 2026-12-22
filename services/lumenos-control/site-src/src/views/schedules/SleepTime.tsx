@@ -3,62 +3,64 @@ import { DayPicker } from '../face/editor/fields/DayPicker';
 import { TickField } from '../face/editor/fields/TickField';
 import { TimeField } from '../face/editor/fields/TimeField';
 import type { Sleep } from '../face/editor/model';
-import { useFaceEditor } from '../face/editor/useFaceEditor';
+import { useEditorActions, useLoadedEditor } from '../face/editor/useFaceEditor';
+import { useField } from '../face/editor/useField';
 
 export function SleepTime() {
-  const editor = useFaceEditor();
-  const sl = editor.doc.rules.sleep;
-  const set = (what: string, fn: (s: Sleep) => void) =>
-    editor.edit(what, (doc) => fn(doc.rules.sleep));
+  const { doc } = useLoadedEditor();
+  const { edit } = useEditorActions();
+  const field = useField('rules.sleep');
+  const sleep = doc.rules.sleep;
+  const set = (what: string, change: (edited: Sleep) => void) =>
+    edit(what, (next) => change(next.rules.sleep));
   return (
-    <fieldset
-      className="fe-set fe-card-set"
-      data-at="rules.sleep"
-      aria-invalid={editor.invalid('rules.sleep')}
-    >
+    <fieldset className="fe-set fe-card-set" {...field}>
       <legend>Sleep time</legend>
       <TickField
         id="fe-sleep-on"
         label="Let the face sleep at night"
-        checked={sl.enabled}
+        checked={sleep.enabled}
         onToggle={(on) =>
-          set(on ? 'Sleep time on' : 'Sleep time off', (s) => void (s.enabled = on))
+          set(on ? 'Sleep time on' : 'Sleep time off', (edited) => void (edited.enabled = on))
         }
       />
       <p className="fe-help">
         While asleep the glass shows only agent cards and notifications. The page that would show
         underneath stays chosen.
       </p>
-      {sl.enabled ? (
+      {sleep.enabled ? (
         <>
           <div className="fe-row2">
             <TimeField
               id="fe-sleep-start"
               label="From"
               at="rules.sleep.start"
-              value={sl.start}
-              onCommit={(v) => set('Sleep from ' + v, (s) => void (s.start = v))}
+              value={sleep.start}
+              onCommit={(time) => set('Sleep from ' + time, (edited) => void (edited.start = time))}
             />
             <TimeField
               id="fe-sleep-end"
               label="To"
               at="rules.sleep.end"
-              value={sl.end}
-              onCommit={(v) => set('Sleep until ' + v, (s) => void (s.end = v))}
+              value={sleep.end}
+              onCommit={(time) => set('Sleep until ' + time, (edited) => void (edited.end = time))}
             />
           </div>
           <DayPicker
             id="fe-sleep-day"
             at="rules.sleep.days"
-            days={sl.days}
-            onChange={(days) => set('Sleep days changed', (s) => void (s.days = days))}
+            days={sleep.days}
+            onChange={(days) => set('Sleep days changed', (edited) => void (edited.days = days))}
           />
           <TickField
             id="fe-sleep-wake"
             label="Wake when someone is in front"
-            checked={sl.wakeOnMotion}
+            checked={sleep.wakeOnMotion}
             onToggle={(on) =>
-              set('Wake on motion ' + (on ? 'on' : 'off'), (s) => void (s.wakeOnMotion = on))
+              set(
+                'Wake on motion ' + (on ? 'on' : 'off'),
+                (edited) => void (edited.wakeOnMotion = on),
+              )
             }
           />
           <p className="fe-help">
