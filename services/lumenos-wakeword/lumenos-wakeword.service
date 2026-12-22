@@ -1,0 +1,77 @@
+[Unit]
+Description=LumenOS "hey lumen" wake word (microphone; OFF unless configured and switched on)
+Documentation=file:/opt/lumenos/wakeword/README.md
+# OFF by default: the image ships no /etc/lumenos/wakeword.json (only the example under
+# /usr/share/lumenos/wakeword/) and no marker. The Services registry helper creates the
+# marker when the owner turns "Wake word" on (microphone: password re-entry required).
+ConditionPathExists=/etc/lumenos/wakeword.json
+ConditionPathExists=/etc/lumenos/sensors/enable-wakeword
+After=sound.target network-online.target lumenos-control.service
+# Never gates boot, the compositor, the kiosk or networking.
+
+[Service]
+Type=exec
+User=lumenos-wakeword
+Group=lumenos-wakeword
+# audio: /dev/snd for arecord on the ALSA "mic" PCM. Nothing else.
+SupplementaryGroups=audio
+ExecStartPre=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check
+ExecStart=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword
+# Secrets as systemd credentials, never in the config: /etc/credstore/lumenos-wakeword.control-key
+# (a cards:write Display API key, for toasts) and lumenos-wakeword.bridge-token (optional).
+# Absent credentials are simply skipped.
+ImportCredential=lumenos-wakeword.*
+# Data-collection spool (used only when collect.enabled is true). 0700: root + this user.
+StateDirectory=lumenos-wakeword
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=5
+KillMode=control-group
+
+# Protect 60 fps video: the compositor and the GC520 player win every contention.
+Nice=10
+CPUWeight=20
+CPUQuota=35%
+IOWeight=10
+MemoryMax=192M
+TasksMax=16
+# Optional after the CPU check (README): keep it off the compositor's core.
+#AllowedCPUs=3
+
+# Sandbox (same family as lumenos-control).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+# Sound devices only.
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# onnxruntime/LiteRT JIT nothing on aarch64 CPU, but verify on hardware before enabling this:
+#MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Network: deny everything here; allow only the bridge host and the Mirror's own control
+# address through a generated drop-in (lumenos-wakeword --print-network-dropin > .../50-network.conf).
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
