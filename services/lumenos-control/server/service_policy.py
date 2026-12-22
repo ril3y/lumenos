@@ -114,9 +114,39 @@ def write_all(fd,raw):
     while view:
         count=os.write(fd,view);require(count>0,'service_write_failed');view=view[count:]
 
+class PrivacyPolicy:
+    """One atomic root-owned allow gate per sensor, shared with native unit Conditions.
+    Missing/untrusted gates deny. No JSON/sentinel split-brain on power loss.
+    """
+    def __init__(self,path=Path('/etc/lumenos/privacy'),owner=0):self.path=Path(path);self.owner=owner
+    def allowed(self,sensor):
+        require(sensor in ('camera','microphone'),'privacy_sensor_invalid')
+        try:
+            fd=directory(self.path,self.owner)
+            try:return read_at(fd,sensor+'-allowed',self.owner,128)==b'allowed\n'
+            finally:os.close(fd)
+        except (OSError,ServiceError):return False
+    def blocked(self,uses):return [sensor for sensor in ('camera','microphone')if sensor in uses and not self.allowed(sensor)]
+    def set(self,sensor,allowed):
+        require(sensor in ('camera','microphone')and type(allowed)is bool,'privacy_fields_invalid')
+        fd=directory(self.path,self.owner,create=True);name=sensor+'-allowed'
+        try:
+            if allowed:
+                tmp='allow-'+os.urandom(8).hex()+'.tmp';file=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o644,dir_fd=fd)
+                try:write_all(file,b'allowed\n');os.fchmod(file,0o644);os.fsync(file);os.rename(tmp,name,src_dir_fd=fd,dst_dir_fd=fd)
+                finally:
+                    os.close(file)
+                    try:os.unlink(tmp,dir_fd=fd)
+                    except FileNotFoundError:pass
+            else:
+                try:os.unlink(name,dir_fd=fd)
+                except FileNotFoundError:pass
+            os.fsync(fd)
+        finally:os.close(fd)
+
 class Manager:
-    def __init__(self,registry,*,backend=None,markers=Path('/etc/lumenos/sensors'),state=Path('/var/lib/lumenos-service-control'),owner=0):
-        self.registry=registry;self.backend=backend or Systemd();self.markers=Path(markers);self.state=Path(state);self.owner=owner
+    def __init__(self,registry,*,backend=None,markers=Path('/etc/lumenos/sensors'),state=Path('/var/lib/lumenos-service-control'),owner=0,privacy=None):
+        self.registry=registry;self.backend=backend or Systemd();self.markers=Path(markers);self.state=Path(state);self.owner=owner;self.privacy=privacy or PrivacyPolicy(owner=owner)
     def _directories(self):
         # The packaged state dir exists via StateDirectory; sensors may be absent on a fresh image.
         for path in (self.markers,self.state):
@@ -162,7 +192,7 @@ class Manager:
         active=live.get('ActiveState','unknown');mode='automatic'if enabled=='enabled'and gate else 'manual'if gate else 'off'
         return {k:row[k]for k in ('id','name','description','uses','conflicts')}|{'mode':mode,'active':active,'sub':live.get('SubState','unknown'),'enabled':enabled,'since':live.get('ActiveEnterTimestamp',''),
             'exit_code':live.get('ExecMainStatus',''),'restarts':live.get('NRestarts',''),'requires_ok':gate,'available':live.get('LoadState')=='loaded',
-            'configured':self.configured(id),'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
+            'privacy_blocked':self.privacy.blocked(row['uses']),'configured':self.configured(id),'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
     def audit(self,fd,event,id,op,mode=None,error=None):
         raw=(json.dumps({'ts':int(time.time()),'event':event,'id':id,'op':op,'mode':mode,'error':error},sort_keys=True)+'\n').encode()
         f=os.open('audit.jsonl',os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=fd)
@@ -203,7 +233,8 @@ class Manager:
             try:
                 row=self.registry[id];before=self.status(id);require(before['available'],'service_unavailable')
                 turning_on=op in ('start','restart')or op=='mode'and mode=='automatic'
-                if turning_on or op=='mode'and mode=='manual':require(before['configured'],'service_not_configured')
+                if turning_on or op=='mode'and mode=='manual':
+                    require(not before['privacy_blocked'],'service_privacy_blocked');require(before['configured'],'service_not_configured')
                 if turning_on:
                     for other in row['conflicts']:
                         conflict=self.status(other);require(conflict['mode']=='off'and conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')

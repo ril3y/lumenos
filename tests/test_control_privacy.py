@@ -55,4 +55,40 @@ class Privacy(unittest.TestCase):
  def test_allowed_gate_symlinks_are_not_authority(self):
   folder=self.base/'privacy';folder.mkdir();other=self.base/'fake';other.write_bytes(b'allowed\n');(folder/'camera-allowed').symlink_to(other)
   self.assertFalse(self.gates.allowed('camera'))
+ def test_disable_failure_still_stops_that_unit_and_the_remaining_consumers(self):
+  self.backend.fail.add(('disable','lumenos-motion.service'))
+  with self.assertRaisesRegex(P.S.ServiceError,'privacy_stop_incomplete'):self.c.set('camera',False)
+  self.assertIn(('stop','lumenos-motion.service'),self.backend.calls);self.assertIn(('stop','camhub.service'),self.backend.calls)
+ def test_mic_off_stops_wakeword_and_fixed_meter_job(self):
+  self.c.set('microphone',False)
+  self.assertIn(('stop','lumenos-wakeword.service'),self.backend.calls);self.assertIn(('stop','lumenos-control-mic-test.service'),self.backend.calls)
+ def test_fixed_gain_argv_and_strict_percent(self):
+  gain=P.Backend()
+  with mock.patch.object(gain,'gain',return_value={'available':True,'percent':42}),mock.patch.object(P.subprocess,'run',return_value=mock.Mock(returncode=0))as run:
+   self.assertEqual(gain.set_gain(42)['percent'],42);self.assertEqual(run.call_args.args[0],['/usr/bin/amixer','-D','default','sset','Mic Capture Volume','42%'])
+   for value in (True,-1,101,'42'):
+    with self.assertRaises(P.S.ServiceError):gain.set_gain(value)
+   self.assertEqual(run.call_count,1)
+ def test_staged_dropins_and_helper_never_offer_a_camera_preview(self):
+  stage=load('privacy_staging',BASE/'stage-control.py')
+  self.assertIn('etc/systemd/system/camhub.service.d/50-lumenos-privacy.conf',stage.PRIVACY_DROPINS)
+  self.assertIn('etc/systemd/system/lumenos-wakeword.service.d/50-lumenos-privacy.conf',stage.PRIVACY_DROPINS)
+  self.assertNotIn('privacy-meter-worker.py',stage.FILES)
+  helper=load('privacy_helper_test',BASE/'privacy-helper.py')
+  for raw in (b'{"op":"camera-preview"}\n',b'{"op":"set","sensor":"camera","allowed":false,"unit":"sshd"}\n',b'{"op":"status","op":"meter"}\n'):
+   with self.assertRaises(helper.P.S.ServiceError):helper.decode(raw)
+ def test_shared_service_manager_refuses_start_when_master_is_off(self):
+  self.c.manager.set_gate(self.registry['motion'],True)
+  with self.assertRaisesRegex(P.S.ServiceError,'service_privacy_blocked'):
+   self.c.manager.dispatch({'op':'start','id':'motion','policy':P.S.policy_pin(self.registry['motion'])})
+  self.assertNotIn(('start','lumenos-motion.service'),self.backend.calls)
+ def test_master_and_service_changes_share_the_exact_lock(self):
+  import fcntl
+  fd,lock=self.c._locked()
+  try:
+   other=os.open(self.base/'state/lock',os.O_WRONLY)
+   try:
+    with self.assertRaises(BlockingIOError):fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   finally:os.close(other)
+  finally:os.close(lock);os.close(fd)
 if __name__=='__main__':unittest.main()

@@ -128,8 +128,8 @@ def validate_networks(values):
     except ValueError as error:raise Refused(400,str(error))from None
 
 STATIC={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt',
-        '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css','/services.js':'services.js','/services.css':'services.css','/updates.js':'updates.js','/updates.css':'updates.css'} # face editor files are Track E's (spec I4)
-def create_app(control,*,origin,networks,service_client=None,update_client=None):
+        '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css','/services.js':'services.js','/services.css':'services.css','/updates.js':'updates.js','/updates.css':'updates.css','/privacy.js':'privacy.js','/privacy.css':'privacy.css'} # face editor files are Track E's (spec I4)
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
     @web.middleware
@@ -254,7 +254,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None)
     async def static(request):
         name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css','services.js':'text/javascript','services.css':'text/css','updates.js':'text/javascript','updates.css':'text/css'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css','services.js':'text/javascript','services.css':'text/css','updates.js':'text/javascript','updates.css':'text/css','privacy.js':'text/javascript','privacy.css':'text/css'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
@@ -269,6 +269,9 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None)
     spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
     updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
     updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client)
+    spec=importlib.util.spec_from_file_location('live_privacy_routes',Path(__file__).with_name('privacy_routes.py'))
+    privacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(privacy)
+    privacy.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=privacy_client,cookie=COOKIE,hashed=hashed)
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app

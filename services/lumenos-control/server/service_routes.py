@@ -36,7 +36,7 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
     async def call(value):
         try:return await client.request(value)
         except P.ServiceError as exc:
-            code=str(exc);status=429 if code=='service_rate_limited'else 409 if code in ('service_conflict','service_is_off','service_mode_unconfirmed','service_start_unconfirmed','service_stop_unconfirmed','service_registry_changed','service_not_configured')else 503
+            code=str(exc);status=429 if code=='service_rate_limited'else 409 if code in ('service_conflict','service_is_off','service_mode_unconfirmed','service_start_unconfirmed','service_stop_unconfirmed','service_registry_changed','service_not_configured','service_privacy_blocked')else 503
             raise Refused(status,code)from None
         except (OSError,TimeoutError):raise Refused(503,'service_unavailable')from None
     async def read(request):

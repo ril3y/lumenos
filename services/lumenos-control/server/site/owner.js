@@ -71,14 +71,14 @@ $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigat
 
 async function restoreSession(){
   $('login').hidden=true;status('Checking your existing session…');
-  try{await refresh();$('owner').hidden=false;status('');if(FACE_VIEWS.includes(location.hash.slice(1)))face(location.hash.slice(1));if(location.hash==='#services')services();if(location.hash==='#updates')updates();}
+  try{await refresh();$('owner').hidden=false;status('');if(FACE_VIEWS.includes(location.hash.slice(1)))face(location.hash.slice(1));if(location.hash==='#services')services();if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();}
   catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;if(error.status===401)status('Sign in with your Mirror password.');else status(error.message,'error');}
 }
 restoreSession();
 
 /* Sections: hash-routed views inside one page. */
-const VIEWS=['home','display','face','schedules','motion','agents','connect','services','updates'],FACE_VIEWS=['face','schedules','motion'];
-function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(FACE_VIEWS.includes(view))face(view);if(view==='services')services();if(view==='updates')updates();if(view==='home'&&wasHidden)refreshHome();
+const VIEWS=['home','display','face','schedules','motion','agents','connect','services','updates','privacy'],FACE_VIEWS=['face','schedules','motion'];
+function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(FACE_VIEWS.includes(view))face(view);if(view==='services')services();if(view==='updates')updates();if(view==='privacy')privacy();if(view==='home'&&wasHidden)refreshHome();
   document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);}
 document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'','#'+a.dataset.view);show(a.dataset.view);}));
 window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
@@ -95,8 +95,11 @@ $('settings').elements.scale.addEventListener('change',preview);$('settings').el
 
 let servicesModule;
 async function services(){if($('owner').hidden)return;try{servicesModule=servicesModule||await import('/services.js');await servicesModule.mount({api,status,signin});}catch(error){status(error.message||'Services could not load.','error');}}
-addEventListener('lumenos:signed-in',()=>{if(location.hash==='#services')services();if(location.hash==='#updates')updates();});
+addEventListener('lumenos:signed-in',()=>{if(location.hash==='#services')services();if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();if(location.hash==='#privacy')privacy();});
 
 let updatesModule;
 async function updates(){if($('owner').hidden)return;try{updatesModule=updatesModule||await import('/updates.js');await updatesModule.mount({api,status,signin});}catch(error){status(error.message||'Updates could not load.','error');}}
-addEventListener('lumenos:signed-in',()=>{if(location.hash==='#updates')updates();});
+addEventListener('lumenos:signed-in',()=>{if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();if(location.hash==='#privacy')privacy();});
+
+let privacyModule;
+async function privacy(){if($('owner').hidden)return;try{privacyModule=privacyModule||await import('/privacy.js');await privacyModule.mount({api,status,signin});}catch(error){status(error.message||'Privacy controls could not load.','error');}}

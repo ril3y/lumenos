@@ -1,0 +1,73 @@
+"""Synthetic HTTPS Privacy walkthrough. No host units, PAM, camera or device calls."""
+import argparse
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+from aiohttp import web
+from playwright.sync_api import sync_playwright,expect
+ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
+import runtime as R
+class Auth:
+    async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
+class Backend:
+    def __init__(self):self.calls=[];self.allowed={'camera':False,'microphone':False};self.gain=50
+    async def request(self,v):
+        self.calls.append(v.copy())
+        if v['op']=='set':self.allowed[v['sensor']]=v['allowed']
+        if v['op']=='gain':self.gain=v['percent']
+        return {sensor:{'allowed':self.allowed[sensor],'in_use_now':False,'hardware_verified':False,'activity_unknown':False,
+            'services':[{'name':'Motion sensor'if sensor=='camera'else 'Wake word','active':'inactive','available':True,'privacy_blocked':[]if self.allowed[sensor]else [sensor]}],
+            'brokers':[],**({'gain':{'available':True,'percent':self.gain},'meter':{'available':False,'reason':'protected-indicator-not-ready'}}if sensor=='microphone'else {})}for sensor in ('camera','microphone')}
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory()as folder:
+        base=Path(folder);key=base/'key';cert=base/'cert'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+        sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
+        ready=threading.Event();stop=threading.Event();errors=[];backend=Backend();clock=[1000.]
+        async def serve():
+            control=R.Control(base,auth=Auth(),clock=lambda:clock[0]);runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],privacy_client=backend),access_log=None)
+            await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
+            try:
+                while not stop.is_set():await asyncio.sleep(.05)
+            finally:await runner.cleanup();control.close()
+        def thread():
+            try:asyncio.run(serve())
+            except BaseException as error:errors.append(error);ready.set()
+        worker=threading.Thread(target=thread);worker.start();assert ready.wait(5)
+        try:
+            assert not errors,errors
+            with sync_playwright()as playwright:
+                browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+                for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
+                    clock[0]+=61;backend.allowed={'camera':False,'microphone':False};backend.gain=50;page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                    js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#privacy')
+                    page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+                    camera=page.locator('[data-sensor="camera"]');mic=page.locator('[data-sensor="microphone"]')
+                    expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();expect(page.locator('.privacy-result')).to_contain_text('Enter your Mirror password')
+                    camera.get_by_label('Mirror password for Camera').fill('synthetic-password');camera.get_by_role('button',name='Allow camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed')
+                    camera.get_by_role('button',name='Block camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
+                    mic.get_by_label('Mirror password for Microphone').fill('synthetic-password');mic.get_by_role('button',name='Allow microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed')
+                    expect(mic.get_by_role('button',name='Test microphone for 5 seconds')).to_be_disabled()
+                    expect(mic).to_contain_text('protected on-screen recording indicator is not ready')
+                    mic.get_by_label('Microphone input gain').fill('42');mic.get_by_role('button',name='Save gain',exact=True).click();expect(mic.locator('output')).to_have_text('42%')
+                    assert any(v=={'op':'gain','percent':42}for v in backend.calls)
+                    page.reload();expect(page.locator('#owner')).to_be_visible();expect(mic).to_be_visible()
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                    page.screenshot(path=str(args.out/('privacy-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('Access blocked')
+                    assert not js,js;page.close()
+                browser.close()
+        finally:stop.set();worker.join(10)
+        assert not errors,errors
+    print('Privacy HTTPS walkthrough PASS (1120/540/390px, DPR 1/2)')
+if __name__=='__main__':main()

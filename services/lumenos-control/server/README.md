@@ -604,3 +604,42 @@ Stop and Off still work if configuration is removed. Owner password re-entry is
 required for microphone activation, as for camera services. This integration is
 not approval of unattended wake-word capture or collection: protected indicator,
 spool safety and target qualification are reviewed separately.
+
+### Camera and microphone masters
+
+The owner-only Camera & microphone view controls a persistent root permission for
+registered consumers, separately from their Automatic/Manual/Off service mode.
+Allow requires the current Mirror password and starts nothing. Block needs the
+owner session, exact Origin and CSRF, but no password re-entry. It first removes
+and fsyncs the native allow gate, then disables/stops every registered consumer
+and the fixed camera hub (or microphone-test job). If a stop cannot be confirmed,
+it reports an incomplete stop and keeps the deny policy; refresh and retry Off.
+Do not interpret the switch or the active-service list as a verified physical
+hardware mute or camera LED measurement. Other local processes are not measured.
+
+Control owns `/usr/share/lumenos/services/wakeword.json` so wakeword is listed even
+when its optional daemon/config/models are absent. The wakeword package must not
+also claim that installed path in its receipt. Missing local setup refuses On.
+The fixed built-in sensor units and camera hub receive native systemd allow-gate
+conditions. A future app installer must put the corresponding conditions in its
+fixed unit template for every declared sensor; this does not install apps.
+
+Fresh images have no `/etc/lumenos/privacy/{camera,microphone}-allowed` files, so
+starts are blocked. These root-owned atomic files are the authority, not a second
+JSON copy. Existing running services are not stopped by staging/installing the
+component: after an upgrade, check the view and explicitly Block if needed. A
+blocked-but-active/unknown consumer is shown as unconfirmed, not as stopped.
+
+The gain route probes only the fixed ALSA `Mic Capture Volume` control and exposes
+0–100 percent when available; no client can choose a device or command. The
+five-second microphone level test is explicitly **unavailable in this build**:
+it needs the separately reviewed protected platform indicator and bounded capture
+shutdown integration. No test recording is opened or saved through this route.
+There is no camera preview endpoint or raw audio endpoint. Agent keys cannot
+access any owner privacy route. The draft meter worker is not packaged.
+
+Upgrade the matched control files, native units/conditions, registry and receipt,
+run `systemctl daemon-reload`, and activate the privacy socket with the other
+control sockets before restarting the web service. Use the reviewed overlay
+packer and `tar --no-overwrite-dir`; keep the prior matched set for rollback.
+Never bypass a missing or unconfirmed protected indicator with an ordinary toast.

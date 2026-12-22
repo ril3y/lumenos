@@ -37,7 +37,7 @@ class Services(unittest.TestCase):
             if create:path.mkdir(mode=0o700,exist_ok=True)
             return os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         patch=mock.patch.object(P,'directory',isolated_directory);patch.start();self.addCleanup(patch.stop)
-        self.backend=Backend();self.manager=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid())
+        self.backend=Backend();self.manager=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid(),privacy=mock.Mock(blocked=lambda uses:[]))
     def request(self,op,id='motion',**kw):return self.manager.dispatch({'op':op,'id':id,**({'policy':P.policy_pin(self.registry[id])}if op!='status'and id in self.registry else {}),**kw})
     def test_registry_denies_critical_units_bad_ids_paths_and_unknown_fields(self):
         row=dict(self.registry['motion'])
@@ -88,7 +88,7 @@ class Services(unittest.TestCase):
         self.assertEqual(before,self.backend.calls)
     def test_rate_limit_is_shared_across_manager_instances(self):
         for _ in range(12):self.request('mode','dim',mode='manual')
-        other=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid())
+        other=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid(),privacy=mock.Mock(blocked=lambda uses:[]))
         with self.assertRaisesRegex(P.ServiceError,'service_rate_limited'):other.dispatch({'op':'mode','id':'dim','mode':'manual','policy':P.policy_pin(self.registry['dim'])})
     def test_empty_existing_prototype_gate_is_supported_and_app_mode_starts_off(self):
         self.manager._directories();marker=self.base/'markers'/P.MARKERS['motion-marker'];marker.write_bytes(b'');marker.chmod(0o644)

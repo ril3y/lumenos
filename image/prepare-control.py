@@ -17,7 +17,8 @@ RECEIPT='usr/share/lumenos/control-component.json'
 LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
        'etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket':'../lumenos-control-auth.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-service-control.socket':'../lumenos-service-control.socket',
-       'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket'}
+       'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket',
+       'etc/systemd/system/sockets.target.wants/lumenos-control-privacy.socket':'../lumenos-control-privacy.socket'}
 # API 2: owner/agent API + /display feed. API 3 adds face delivery: GET /face on the Unix
 # listener and face_tag in /display. API4 adds negotiated face schemas 1/2, pages and rules.
 PLATFORM_API=4
@@ -116,7 +117,7 @@ def validate(root,receipt=None,*,owner=0):
     if receipt.get('face_schemas')!=[1,2]or any(type(n)is not int for n in receipt.get('face_schemas',[])):raise ValueError('control component face schemas differ')
     if json.loads((root/RECEIPT).read_text())!=receipt or receipt.get('symlinks')!=LINKS:raise ValueError('control component receipt differs')
     stage=module('control_expected_source',REPO/'services/lumenos-control/server/stage-control.py')
-    expected={'usr/local/lib/lumenos-control/'+f for f in stage.FILES}|{'etc/systemd/system/'+f for f in stage.UNITS}|{'usr/share/lumenos/services/'+Path(f).name for f in stage.REGISTRY}|{'usr/local/libexec/lumenos-control-pam','etc/pam.d/lumenos-control','usr/lib/sysusers.d/lumenos-control.conf'}
+    expected={'usr/local/lib/lumenos-control/'+f for f in stage.FILES}|{'etc/systemd/system/'+f for f in stage.UNITS}|{'usr/share/lumenos/services/'+Path(f).name for f in stage.REGISTRY}|set(stage.PRIVACY_DROPINS)|{'usr/local/libexec/lumenos-control-pam','etc/pam.d/lumenos-control','usr/lib/sysusers.d/lumenos-control.conf'}
     if set(receipt.get('files',{}))!=expected:raise ValueError('control component file set differs')
     if not set(FACE_FILES)<=expected:raise ValueError('control component lacks face delivery')
     for name,record in receipt['files'].items():
