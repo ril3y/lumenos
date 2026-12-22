@@ -68,17 +68,22 @@ class Vectors(unittest.TestCase):
         self.assertEqual(F.DEFAULT_RULES,DEFAULT2['rules'])
         self.assertEqual((F.MAX_BYTES2,F.MAX_PAGES,F.TOTAL_CONTAINERS,F.TOTAL_PLACEMENTS,F.MAX_WINDOWS),(49152,6,60,90,12))
     def test_valid_documents(self):
-        names=sorted(p.name for p in (FIX/'pages/valid').glob('*.json'));self.assertEqual(names,['limits.json','three-pages.json'])
+        names=sorted(p.name for p in (FIX/'pages/valid').glob('*.json'));self.assertEqual(names,['limits.json','motion-home.json','three-pages.json'])
         for name in names:
             value=fixture('pages/valid/'+name);self.assertEqual(F.validate(value),value);self.assertEqual(F.normalize(value),value)
         self.assertGreater(len(F.canonical(LIMITS).encode()),16384)
         self.assertEqual(F.warnings(THREE),[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}])
+        home=fixture('pages/valid/motion-home.json');self.assertEqual(home['rules']['motion']['page'],'home') # spec 8.9: Home may be the motion page
+        self.assertEqual(F.warnings(home),F.warnings(THREE))
+        bad=doc(home);bad['rules']['windows'][0]['page']='home'
+        with self.assertRaises(F.Refused)as cm:F.validate(bad)
+        self.assertEqual((cm.exception.code,cm.exception.at),('face_rule_invalid','rules.windows[0].page')) # windows still exclude Home
     def test_every_invalid_vector_gives_exactly_expect(self):
         names=[]
         for path in sorted((FIX/'pages/invalid').glob('*.json')):
             v=json.loads(path.read_text());names.append(path.name)
             with self.subTest(path.name):self.assertEqual(outcome(patched(fixture('pages/valid/%s.json'%v['base']),v['patch'])),v['expect'])
-        self.assertEqual(len(names),72)
+        self.assertEqual(len(names),71)
         codes={json.loads((FIX/'pages/invalid'/n).read_text())['expect']['error']for n in names}
         self.assertTrue({'face_page_invalid','face_page_duplicate','face_home_required','face_rule_invalid','face_page_slot_missing','face_limit','face_too_large'}<=codes,codes)
     def test_every_schema1_fixture_migrates_and_projects_back(self):
@@ -105,7 +110,7 @@ class Vectors(unittest.TestCase):
             with self.subTest(file=name,case=case):
                 self.assertEqual(F.local_time(lt['epochS'],lt['tz']),{'day':lt['day'],'minute':lt['minute']})
                 self.assertEqual(F.active_page(face,lt,c['presence'],c['latch'],rules),c['expect'])
-        self.assertEqual(n,78)
+        self.assertEqual(n,88)
     def test_local_time_unknown_zone_is_utc(self):
         self.assertEqual(F.local_time(EPOCH['mon-0930'],'Nowhere/Atlantis'),F.local_time(EPOCH['mon-0930'],'UTC'))
         self.assertEqual(F.local_time(EPOCH['mon-0930'],NY),{'day':1,'minute':570})

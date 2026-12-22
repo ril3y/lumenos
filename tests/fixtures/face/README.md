@@ -94,6 +94,7 @@ Schema 1 stays exactly as above and is accepted everywhere; it is normalized to 
 |---|---|
 | `face-pages.schema.json` | JSON Schema for schema 2: the schema-1 `$defs` plus `page`, `rules`, `time`, `days`. |
 | `pages/valid/three-pages.json` | Home (today's default boxes), `morning` and `hello`; sleep 22:30-06:30 every day, `morning` 09:00-10:00 weekdays, motion page `hello`. The base of most vectors. |
+| `pages/valid/motion-home.json` | `three-pages.json` with motion page `home` (allowed since 2026-12-22): Home comes back over a page time while someone is there. Same warnings as `three-pages.json`. |
 | `pages/valid/limits.json` | Six pages, 60 containers and 90 placements (the totals), 12 windows, 24-code-point non-ASCII page names (astral too), Home renamed; canonical JSON 17711 bytes (over 16 KiB). |
 | `pages/migrated/<name>.json` | The schema-2 normalization of every `valid/<name>.json` (one per schema-1 valid fixture). |
 | `pages/invalid/*.json` | Refusal vectors, base `pages/valid/<base>.json`, same format as `invalid/`. |
@@ -149,7 +150,8 @@ present keys in input order before missing required keys, booleans and floats ar
       `.end`; then `days`. Disabled sleep is still checked (it keeps its times).
    2. windows: more than 12 at `rules.windows`; then each window in order: `page` must name a
       page other than `pages[0]` (`.page`), then `start`, `end`, `end == start` (`.end`), `days`.
-   3. motion: a non-null `page` must name a page other than `pages[0]` (`rules.motion.page`).
+   3. motion: a non-null `page` must name a page of this document, Home (`pages[0]`) included
+      (`rules.motion.page`). Only windows exclude Home (amended 2026-12-22, spec 8.9).
    Days: an empty array at `.days`; otherwise each item in order must be an integer 0-6
    (0 = Sunday) not already listed, else `.days[k]`.
 

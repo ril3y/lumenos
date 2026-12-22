@@ -64,6 +64,8 @@ file `rules`, else the face's own `rules` (an override replaces the whole `rules
 6. Otherwise `asleep: false` and: `motion.page` if set and the latch is active (`why: "motion"`),
    else W (`why: "window"`), else `pages[0].id` (`why: "home"`). Woken from sleep follows the same
    precedence: motion page > window > Home.
+   `motion.page` may be Home: then Home shows over W while the latch is active and `why` is
+   `"motion"`, not `"home"` (`why: "home"` means no rule applied).
 7. `nextBoundary`: wall-clock minutes from now to the next minute (1..10080 ahead) at which an
    enabled sleep range or any window starts or ends (a range's end belongs to the day after its
    start day when it crosses midnight); null if there are none or `clockValid` is false. Edges that
@@ -80,5 +82,6 @@ file `rules`, else the face's own `rules` (an override replaces the whole `rules
 | `windows.json` | first window wins (both orders), overnight windows, gaps, no rules (null boundary) |
 | `motion.json` | latch creation, single hold, jitter, new events, unknown, generation reset, absent, future/negative ages, no motion page, motion beats window |
 | `wake.json` | wakeOnMotion precedence motion > window > Home, unknown keeping an earlier latch, back to sleep, wake off |
+| `motion-home.json` | motion page Home: Home over a page time while held, back to the window after the hold, why motion (not home), wakeOnMotion wakes to Home, wake off, clock not credible |
 | `clock.json` | clock not credible: Home, schedules inactive, motion still applies |
 | `local-time.json` | DST skipped and repeated minutes (America/New_York 2026), wall-clock boundaries, zone changes |

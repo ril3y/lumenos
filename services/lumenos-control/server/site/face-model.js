@@ -107,7 +107,7 @@ function check2(d,catalog){
   const r=d.rules,target=id=>id!==HOME&&ids.has(id);range(r.sleep,'rules.sleep');
   if(r.windows.length>LIMITS2.windows)fail('face_rule_invalid','rules.windows');
   r.windows.forEach((w,j)=>{if(!target(w.page))fail('face_rule_invalid',`rules.windows[${j}].page`);range(w,`rules.windows[${j}]`);});
-  if(r.motion.page!==null&&!target(r.motion.page))fail('face_rule_invalid','rules.motion.page');
+  if(r.motion.page!==null&&!ids.has(r.motion.page))fail('face_rule_invalid','rules.motion.page');/* any page, Home included */
 }
 /* null when valid, else exactly {error, at} as the server would reply. */
 export function validate(doc,catalog){try{check(doc,catalog);return null;}catch(e){if(e instanceof Refusal)return {error:e.error,at:e.at};throw e;}}

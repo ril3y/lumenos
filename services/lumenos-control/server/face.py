@@ -399,7 +399,7 @@ def validate_pages(value):
     need(len(rules['windows'])<=MAX_WINDOWS,'face_rule_invalid','rules.windows')
     for j,w in enumerate(rules['windows']):
         need(w['page']in targets,'face_rule_invalid','rules.windows[%d].page'%j);range_ok(w,'rules.windows[%d]'%j)
-    need(rules['motion']['page']is None or rules['motion']['page']in targets,'face_rule_invalid','rules.motion.page')
+    need(rules['motion']['page']is None or rules['motion']['page']in ids,'face_rule_invalid','rules.motion.page') # Home allowed (spec 8.9)
     return copy.deepcopy(value)
 
 def upgrade(value):
