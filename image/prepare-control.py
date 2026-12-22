@@ -23,7 +23,7 @@ LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumeno
 # listener and face_tag in /display. API4 adds negotiated face schemas 1/2, pages and rules.
 PLATFORM_API=4
 SERVES_UI_API=[2,3,4]
-FACE_FILES=('usr/local/lib/lumenos-control/face.py','usr/local/lib/lumenos-control/site/app.js','usr/local/lib/lumenos-control/site/face.js','usr/local/lib/lumenos-control/site/face-model.js')
+FACE_FILES=('usr/local/lib/lumenos-control/face.py','usr/local/lib/lumenos-control/site/app.js','usr/local/lib/lumenos-control/site/face-model.js')
 def face_schemas(path):
     """Read the explicit source capability without importing/starting target code.
     The declaration is bound into the receipt; delivery behavior is replayed in tests.

@@ -31,7 +31,8 @@ export default defineConfig({
   },
   build: {
     outDir: here('../server/site'),
-    // Other served files (fonts, agent.html, face-model.js, qrcode.js) live in the same folder.
+    // Other files (fonts, agent.html and its owner.css, face-model.js, the vendored qrcode.js that
+    // the bundle imports) live in the same folder.
     emptyOutDir: false,
     assetsDir: '',
     cssCodeSplit: false,

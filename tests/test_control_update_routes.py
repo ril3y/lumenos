@@ -32,5 +32,5 @@ class Routes(unittest.IsolatedAsyncioTestCase):
  async def test_get_requires_same_origin_and_all_new_routes_are_documented(self):
   h=await self.login();bad={k:v for k,v in h.items()if k!='Origin'};r=await self.client.get('/owner/updates',headers=bad);self.assertEqual(r.status,403)
   r=await self.client.get('/openapi.json',headers=self.headers);paths=(await r.json())['paths']
-  for path in ('/owner/updates','/owner/updates/check-now','/owner/updates/install-now','/updates.js','/updates.css'):self.assertIn(path,paths)
+  for path in ('/owner/updates','/owner/updates/check-now','/owner/updates/install-now','/app.js','/app.css'):self.assertIn(path,paths)
 if __name__=='__main__':unittest.main()

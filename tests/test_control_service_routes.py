@@ -62,6 +62,6 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r['id']for r in value['services']},{'dim','lightsensor','motion','presence-cam','wakeword'})
     async def test_available_static_files_and_service_routes_are_documented(self):
         status,value=await self.req('GET','/openapi.json');self.assertEqual(status,200)
-        for path in ('/owner/services','/owner/services/{id}','/services.js','/services.css'):self.assertIn(path,value['paths'])
+        for path in ('/owner/services','/owner/services/{id}','/app.js','/app.css'):self.assertIn(path,value['paths'])
 
 if __name__=='__main__':unittest.main()

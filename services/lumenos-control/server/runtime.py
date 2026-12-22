@@ -133,8 +133,9 @@ def validate_networks(values):
     try:return CONFIG.networks(values)
     except ValueError as error:raise Refused(400,str(error))from None
 
-STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt',
-        '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css','/services.js':'services.js','/services.css':'services.css','/updates.js':'updates.js','/updates.css':'updates.css','/privacy.js':'privacy.js','/privacy.css':'privacy.css'} # face editor files are Track E's (spec I4)
+# The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
+# agent.html; face-model.js stays served because it is the shared face model (spec I4).
+STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/face-model.js':'face-model.js'}
 def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
@@ -260,7 +261,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     async def static(request):
         name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','app.js':'text/javascript','app.css':'text/css','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css','services.js':'text/javascript','services.css':'text/css','updates.js':'text/javascript','updates.css':'text/css','privacy.js':'text/javascript','privacy.css':'text/css'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','app.js':'text/javascript','app.css':'text/css','owner.css':'text/css','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face-model.js':'text/javascript'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)

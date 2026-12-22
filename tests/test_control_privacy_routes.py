@@ -43,7 +43,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
   status,_=await self.req('/owner/privacy/microphone/test',{},h);self.assertEqual(status,200);self.assertEqual(self.backend.calls,[{'op':'status'},{'op':'gain','percent':42},{'op':'meter'}])
  async def test_routes_documented(self):
   r=await self.client.get('/openapi.json',headers=self.headers);v=await r.json()
-  for path in ('/owner/privacy','/owner/privacy/{sensor}','/owner/privacy/microphone/test','/owner/privacy/microphone/gain','/privacy.js','/privacy.css'):self.assertIn(path,v['paths'])
+  for path in ('/owner/privacy','/owner/privacy/{sensor}','/owner/privacy/microphone/test','/owner/privacy/microphone/gain','/app.js','/app.css'):self.assertIn(path,v['paths'])
  async def test_web_audit_failure_still_calls_off_but_refuses_on(self):
   h=await self.login()
   with mock.patch.object(self.control.tokens,'audit',side_effect=OSError('full')):

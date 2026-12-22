@@ -57,8 +57,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         trust=ssl.create_default_context(cafile=str(cert));url=f'https://127.0.0.1:{port}'
         async with ClientSession(connector=TCPConnector(ssl=trust))as c:
             async with c.get(url+'/',headers={'Host':'mirror.test:8443'})as r:
-                self.assertEqual(r.status,200);self.assertIn('Mirror password',await r.text());self.assertNotIn('unsafe-inline',r.headers['Content-Security-Policy'])
-            async with c.get(url+'/qrcode.js',headers={'Host':'mirror.test:8443'})as r:self.assertEqual(r.status,200)
+                self.assertEqual(r.status,200);self.assertIn('src="/app.js"',await r.text());self.assertNotIn('unsafe-inline',r.headers['Content-Security-Policy'])
+            # The sign-in form is rendered by the owner site bundle (site-src), not static markup.
+            async with c.get(url+'/app.js',headers={'Host':'mirror.test:8443'})as r:self.assertEqual(r.status,200);self.assertIn('Mirror password',await r.text())
             async with c.post(url+'/owner/login',headers={'Host':'mirror.test:8443','Origin':'https://mirror.test:8443'},json={'password':'synthetic-password'})as r:
                 self.assertEqual(r.status,200);cookie=r.headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
         async with ClientSession()as c:

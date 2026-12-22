@@ -379,7 +379,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(R.refusal_body(C.Refused(400,'face_fields','containers[2].visibility.fadeInMs')),{'error':'face_fields','at':'containers[2].visibility.fadeInMs'})
         for at in ('a'*129,'containers[2].<script>','x y',None,7):self.assertEqual(R.refusal_body(C.Refused(400,'face_fields',at)),{'error':'face_fields'})
         self.assertEqual(R.refusal_body(C.Refused(401,'owner_login_required')),{'error':'owner_login_required'})
-        for path,mime in (('/face.js','text/javascript'),('/face-model.js','text/javascript'),('/face.css','text/css')):
+        for path,mime in (('/app.js','text/javascript'),('/face-model.js','text/javascript'),('/app.css','text/css')):
             resp=await self.client.get(path,headers={'Host':'mirror.test:8443'});self.assertEqual((resp.status,resp.content_type),(200,mime))
             self.assertEqual(await resp.read(),(BASE/'site'/path[1:]).read_bytes());self.assertIn("script-src 'self'",resp.headers['Content-Security-Policy'])
 
@@ -480,7 +480,7 @@ class OpenAPIAndPackaging(unittest.TestCase):
             self.assertIn({'name':'Origin','in':'header','required':True},[{k:p[k]for k in ('name','in','required')}for p in op['parameters']])
             self.assertEqual(op['requestBody']['content']['application/json']['schema'],{'$ref':'#/components/schemas/'+schema})
         self.assertEqual(paths['/owner/face']['put']['requestBody']['content']['application/json']['schema'],{'$ref':'#/components/schemas/FaceChange'})
-        for path,mime in (('/face.js','text/javascript'),('/face-model.js','text/javascript'),('/face.css','text/css')):self.assertIn(mime,paths[path]['get']['responses']['200']['content'])
+        for path,mime in (('/app.js','text/javascript'),('/face-model.js','text/javascript'),('/app.css','text/css')):self.assertIn(mime,paths[path]['get']['responses']['200']['content'])
         self.assertIn('get',doc['x-local-unix-routes']['/face']);self.assertNotIn('/face',paths)
         self.assertIn('at',schemas['Error']['properties']);self.assertIn('containers_overlap',schemas['Error']['x-face-error-codes'])
         self.assertTrue({'face_too_large','face_revision_changed','face_history_unknown'}<=set(schemas['Error']['x-face-error-codes']))
@@ -499,11 +499,11 @@ class OpenAPIAndPackaging(unittest.TestCase):
             finally:core.close()
     def test_stage_files_and_overlay_ship_face(self):
         S=load('face_stage',BASE/'stage-control.py')
-        self.assertTrue({'face.py','site/face.js','site/face-model.js','site/face.css'}<=set(S.FILES))
+        self.assertTrue({'face.py','site/app.js','site/face-model.js','site/app.css'}<=set(S.FILES))
         with tempfile.TemporaryDirectory()as d:
             d=Path(d);helper=d/'arm64';helper.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+(183).to_bytes(2,'little')+bytes(100))
             rows=S.stage(d/'overlay',helper)
-            for f in ('face.py','site/face.js','site/face-model.js','site/face.css'):self.assertIn('usr/local/lib/lumenos-control/'+f,rows)
+            for f in ('face.py','site/app.js','site/face-model.js','site/app.css'):self.assertIn('usr/local/lib/lumenos-control/'+f,rows)
             api=json.loads((d/'overlay/usr/local/lib/lumenos-control/site/openapi.json').read_text());self.assertIn('/owner/face',api['paths'])
             # Installed layout is flat: the staged contract must find the staged face.py beside it.
             flat=d/'overlay/usr/local/lib/lumenos-control';staged=load('face_staged_contract',flat/'contract.py')

@@ -23,8 +23,9 @@ Routes:
   may. A container crossing a keep-clear guide is only a warning
   (`keep_clear_crossed`). The face has its own revision and SQLite table, so
   settings saves never conflict with layout saves; audit rows carry revision
-  numbers, never document contents. Editor files `/face.js`, `/face-model.js` and
-  `/face.css` are served from `site/`. The owner font `/manrope.woff2` ships with its
+  numbers, never document contents. The editor is part of the owner site bundle
+  (`/app.js`, `/app.css`, built from `site-src/`); the shared model `/face-model.js`
+  is served from `site/` unchanged. The owner font `/manrope.woff2` ships with its
   copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
   and listed in the staged component receipt).
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
