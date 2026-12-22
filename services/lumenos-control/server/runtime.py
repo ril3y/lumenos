@@ -126,7 +126,7 @@ def validate_networks(values):
     try:return CONFIG.networks(values)
     except ValueError as error:raise Refused(400,str(error))from None
 
-STATIC={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2',
+STATIC={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt',
         '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css'} # face editor files are Track E's (spec I4)
 def create_app(control,*,origin,networks):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
@@ -253,7 +253,7 @@ def create_app(control,*,origin,networks):
     async def static(request):
         name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)

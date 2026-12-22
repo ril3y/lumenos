@@ -236,6 +236,12 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status,401)
         owner=await self.login();self.auth.epoch='changed-account'
         resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
+    async def test_font_notice_is_served_beside_the_font(self):
+        response=await self.client.get('/manrope-OFL.txt',headers={'Host':'mirror.test:8443'})
+        self.assertEqual(response.status,200);self.assertTrue(response.headers['Content-Type'].startswith('text/plain'))
+        self.assertIn('The Manrope Project Authors',await response.text())
+        doc=await (await self.client.get('/openapi.json',headers={'Host':'mirror.test:8443'})).json()
+        self.assertIn('/manrope-OFL.txt',doc['paths'])
     async def test_public_openapi_is_host_checked_and_discoverable(self):
         response=await self.client.get('/openapi.json',headers={'Host':'mirror.test:8443'})
         self.assertEqual(response.status,200);doc=await response.json()

@@ -24,7 +24,9 @@ Routes:
   (`keep_clear_crossed`). The face has its own revision and SQLite table, so
   settings saves never conflict with layout saves; audit rows carry revision
   numbers, never document contents. Editor files `/face.js`, `/face-model.js` and
-  `/face.css` are served from `site/`.
+  `/face.css` are served from `site/`. The owner font `/manrope.woff2` ships with its
+  copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
+  and listed in the staged component receipt).
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
   GET `/v1/state`. Write POSTs need `Idempotency-Key`. Grants are cards:write and
   state:read; notify uses cards:write. Keys are shown once as text/QR, only SHA-256

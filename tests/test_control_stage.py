@@ -21,6 +21,13 @@ class Stage(unittest.TestCase):
             self.assertFalse(any('key.pem'in x or 'control.json'in x for x in rows))
             with self.assertRaises(FileExistsError):load('stage-control').stage(d/'overlay',helper)
             self.assertTrue((d/'overlay/control-component.json').exists())
+            import json
+            receipt=json.loads((d/'overlay/control-component.json').read_text())['files']
+            lib='usr/local/lib/lumenos-control/site/'
+            for font in [x for x in rows if x.endswith('.woff2')]:
+                notice=font.replace('.woff2','-OFL.txt');self.assertIn(notice,rows);self.assertIn(notice,receipt)
+            text=(d/'overlay'/lib/'manrope-OFL.txt').read_text()
+            for required in ('Copyright 2018 The Manrope Project Authors','SIL OPEN FONT LICENSE Version 1.1','PERMISSION & CONDITIONS'):self.assertIn(required,text)
             helper.write_bytes(b'not ARM64')
             with self.assertRaises(ValueError):load('stage-control').stage(d/'bad',helper)
             self.assertFalse((d/'bad').exists())
