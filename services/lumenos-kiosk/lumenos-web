@@ -34,9 +34,18 @@ FACE_TAG_RE = re.compile(r'[rp][0-9]{1,12}')
 FACE_LIMIT = 65536
 
 
+PREVIEW_MAX_MS = 120000
+
+
 def face_reply(value):
-    """GET /face from the control core: {tag, face} only, tag ^[rp][0-9]{1,12}$."""
-    if set(value) != {'tag', 'face'} or not isinstance(value['tag'], str) or not FACE_TAG_RE.fullmatch(value['tag']) or not isinstance(value['face'], dict):
+    """GET /face from the control core: exactly {tag, face, expires_in_ms} (or the legacy
+    {tag, face}), tag ^[rp][0-9]{1,12}$, expires_in_ms null or an int 1..120000 (remaining
+    preview lifetime). Passed through unchanged."""
+    if not isinstance(value, dict) or set(value) not in ({'tag', 'face'}, {'tag', 'face', 'expires_in_ms'}) \
+            or not isinstance(value['tag'], str) or not FACE_TAG_RE.fullmatch(value['tag']) or not isinstance(value['face'], dict):
+        raise ValueError('face reply invalid')
+    expires = value.get('expires_in_ms')
+    if expires is not None and (type(expires) is not int or not 1 <= expires <= PREVIEW_MAX_MS):
         raise ValueError('face reply invalid')
     return value
 

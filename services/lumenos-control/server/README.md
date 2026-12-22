@@ -35,7 +35,10 @@ Routes:
   card contents and are bounded to 2048 entries.
 - Separate kernel-peer-checked Unix listener: GET `/display` (now with
   `face_tag`, `r<revision>` or `p<seq>` while a preview is active), GET `/face`
-  (`{tag, face}`), POST `/dismiss`. `lumenos-web` proxies only those paths to the
+  (`{tag, face, expires_in_ms}`: remaining preview lifetime in ms, 1..120000, from the
+  preview's monotonic clock for a `p` tag, `null` for a stored `r` tag; repeated reads
+  never renew a preview, and `p` numbering starts from a per-process random base so tags
+  do not repeat across daemon restarts), POST `/dismiss`. `lumenos-web` proxies only those paths to the
   face (`/api/display`, `/api/face` with the same Host check and a 64 KiB cap,
   `/api/display/dismiss`), and the face gets no LAN credentials. Dismissal carries the observed revision. Feed TTL is monotonic.
   Messages are volatile, namespaces are per key, revocation clears its messages.

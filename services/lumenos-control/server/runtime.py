@@ -283,8 +283,8 @@ def create_kiosk_app(control,*,uid):
         return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag()},headers={'Cache-Control':'no-store'})
     async def face(request):
         # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag.
-        tag,value=control.face_document(control.kiosk_principal)
-        return web.json_response({'tag':tag,'face':value},headers={'Cache-Control':'no-store'})
+        tag,value,expires_in_ms=control.face_document(control.kiosk_principal)
+        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'})
     async def dismiss(request):
         value=await body(request)
         need(set(value)=={'publisher','id','revision'}and identifier(value['publisher'])and identifier(value['id'])and type(value['revision'])is int,400,'dismiss_invalid')

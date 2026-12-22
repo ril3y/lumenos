@@ -376,7 +376,9 @@ class DisplayCore:
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
         self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={};self.peer_buckets={}
         self.generation=secrets.token_hex(16);self.seq=0;self.face_seen=None;self.face_layout=None;self.bucket_sweep=0;self.kiosk_principal=object();self.owner_principal=object()
-        self.face_preview=None;self.face_preview_seq=0;self.face_preview_audit=None
+        # Preview tags start from a per-process random base so a restarted daemon never reissues a p-tag
+        # a renderer may still cache (p%d stays within ^[rp][0-9]{1,12}$: base < 2**31, +1 per preview).
+        self.face_preview=None;self.face_preview_seq=secrets.randbelow(2**31);self.face_preview_audit=None
     def clock_ready(self):
         now=self._utc()
         return math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high
@@ -593,10 +595,14 @@ class DisplayCore:
         return 'r%d'%self.tokens.db.execute('SELECT revision FROM face WHERE id=1').fetchone()[0]
     @policy_entry
     def face_document(self,principal):
-        """Kiosk delivery: (tag, document). The preview wins while active; NULL resolves to DEFAULT."""
-        revision,value=self.read_face(principal)
-        if self.preview_state()['active']:return 'p%d'%self.face_preview['seq'],copy.deepcopy(self.face_preview['value'])
-        return 'r%d'%revision,FACE.resolve(value)
+        """Kiosk delivery: (tag, document, expires_in_ms). The preview wins while active and carries its
+        remaining monotonic lifetime in ms (>=1, <=120000) so the renderer can drop it on its own deadline
+        even if the daemon is gone; stored faces (r-tags) never expire (None). NULL resolves to DEFAULT."""
+        revision,value=self.read_face(principal);now=self.clock();preview=self.face_preview
+        if preview and preview['expires']>now:
+            return 'p%d'%preview['seq'],copy.deepcopy(preview['value']),max(1,min(120000,math.floor((preview['expires']-now)*1000)))
+        self.face_preview=None
+        return 'r%d'%revision,FACE.resolve(value),None
 
     @policy_entry
     def create_key(self,principal,name,scopes,expiry):
