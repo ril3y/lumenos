@@ -6,14 +6,19 @@
 #   scripts/check-owner-site-build.sh          # check (installs deps from the lockfile if needed)
 #   scripts/check-owner-site-build.sh --update # rebuild in place instead (same as npm run build)
 #
-# Without node/npm it prints SKIP and exits 0, so it can run anywhere.
+# Without node/npm it prints SKIP and exits 0, unless LUMENOS_REQUIRE_OWNER_BUILD=1 (build-system.sh
+# --mode checks and CI set it), which makes a missing toolchain a failure.
+# LUMENOS_OWNER_SITE_DIR overrides the compared folder (tests only).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/services/lumenos-control/site-src"
-SITE="$REPO/services/lumenos-control/server/site"
+SITE="${LUMENOS_OWNER_SITE_DIR:-$REPO/services/lumenos-control/server/site}"
 OUTPUTS=(index.html app.js app.css owner.css)
 
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    if [[ "${LUMENOS_REQUIRE_OWNER_BUILD:-0}" == 1 ]]; then
+        echo "owner site build check needs node/npm (pinned in site-src/package.json engines)" >&2; exit 1
+    fi
     echo "SKIP owner site build check: node/npm not installed"
     exit 0
 fi
@@ -38,6 +43,11 @@ if [[ "${1:-}" == "--update" ]]; then
     npx --no-install vite build --logLevel warn
     exit 0
 fi
+
+# Source gates: strict typecheck, lint (react-hooks compiler rules), formatting.
+npm run --silent typecheck >&2
+npm run --silent lint >&2
+npm run --silent format:check >/dev/null
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

@@ -6,6 +6,7 @@ may run `npm ci` once (registry or npm cache) when site-src/node_modules is miss
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -70,11 +71,40 @@ class CommittedOutput(unittest.TestCase):
         for path in ('/app.js','/app.css'):self.assertIn(path,spec['paths'])
 
 
+class SiteInventory(unittest.TestCase):
+    # server/site holds exactly these. qrcode.js is build-only (imported by the bundle): never served or staged.
+    EXPECTED={'index.html','app.js','app.css','owner.css','face-model.js','agent.html','manrope.woff2','manrope-OFL.txt','qrcode.js'}
+    def test_site_folder_holds_only_known_files(self):
+        self.assertEqual({p.name for p in SITE.iterdir()},self.EXPECTED)
+    def test_served_and_staged_assets_exist_and_qrcode_is_build_only(self):
+        import runtime as R
+        served=set(R.STATIC.values());stage=load('stage_control_inv',BASE/'stage-control.py')
+        staged={f[5:] for f in stage.FILES if f.startswith('site/')}-{'openapi.json','skill.md'}
+        for name in served|staged:self.assertTrue((SITE/name).is_file(),name)
+        self.assertNotIn('qrcode.js',served);self.assertNotIn('qrcode.js',staged)
+        self.assertEqual(served|staged|{'qrcode.js'},self.EXPECTED)
+
+
 @unittest.skipUnless(shutil.which('node') and shutil.which('npm'),'node and npm required to rebuild the owner site')
 class FreshBuild(unittest.TestCase):
     def test_committed_output_matches_a_fresh_build(self):
         result=subprocess.run([str(ROOT/'scripts/check-owner-site-build.sh')],capture_output=True,text=True,timeout=600)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_stale_or_tampered_output_fails(self):
+        import tempfile
+        for name in BUILT:
+            with self.subTest(name=name),tempfile.TemporaryDirectory() as folder:
+                copy=Path(folder)/'site';shutil.copytree(SITE,copy)
+                with open(copy/name,'ab') as f:f.write(b'\n/* stale */\n')
+                env={**os.environ,'LUMENOS_OWNER_SITE_DIR':str(copy)}
+                result=subprocess.run([str(ROOT/'scripts/check-owner-site-build.sh')],capture_output=True,text=True,timeout=600,env=env)
+                self.assertEqual(result.returncode,1,result.stdout+result.stderr);self.assertIn('STALE',result.stderr)
+    def test_missing_toolchain_fails_when_required(self):
+        env={'PATH':'/nonexistent','LUMENOS_REQUIRE_OWNER_BUILD':'1'}
+        result=subprocess.run(['/bin/bash',str(ROOT/'scripts/check-owner-site-build.sh')],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+        result=subprocess.run(['/bin/bash',str(ROOT/'scripts/check-owner-site-build.sh')],capture_output=True,text=True,env={'PATH':'/nonexistent'})
+        self.assertEqual(result.returncode,0);self.assertIn('SKIP',result.stdout)
 
 
 if __name__=='__main__':
