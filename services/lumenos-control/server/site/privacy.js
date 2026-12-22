@@ -44,6 +44,6 @@ function render(value){
   }
   const link=n('a','Manage services');link.href='#services';card.append(link);list.append(card);
  }
- root.querySelector('.privacy-checked').textContent='Checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
+ root.querySelector('.view-head button').disabled=false;root.querySelector('.privacy-checked').textContent='Checked '+new Date().toLocaleTimeString()+'. Refresh to check again.';
 }
 export async function mount(options){({api,status,signin,withPassword}=options);root=document.getElementById('view-privacy');if(!root.dataset.mounted){const css=n('link');css.rel='stylesheet';css.href='/privacy.css';document.head.append(css);const head=n('header',undefined,'view-head');head.append(n('h1','Camera & microphone'),n('p','Choose whether registered services may use these sensors. Access is blocked until you allow it.','lede'),button('Refresh privacy status',read));const result=n('p','','privacy-result');result.setAttribute('role','status');root.append(head,result,n('p','','privacy-checked'),n('div',undefined,'privacy-list'));root.dataset.mounted='true';}await read();}
