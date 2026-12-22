@@ -195,7 +195,7 @@ class Manager:
                 turning_on=op in ('start','restart')or op=='mode'and mode=='automatic'
                 if turning_on:
                     for other in row['conflicts']:
-                        conflict=self.status(other);require(conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')
+                        conflict=self.status(other);require(conflict['mode']=='off'and conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')
                 if op in ('start','restart'):require(before['requires_ok'],'service_is_off')
                 if op=='mode':
                     self.backend.command('enable'if mode=='automatic'else 'disable',row['unit'])

@@ -63,6 +63,11 @@ class Services(unittest.TestCase):
         self.request('mode',mode='automatic');before=list(self.backend.calls)
         with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode','presence-cam',mode='automatic')
         self.assertEqual(self.backend.calls,before)
+    def test_other_feeder_must_be_off_not_merely_stopped_manual(self):
+        self.request('mode','presence-cam',mode='manual')
+        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode',mode='automatic')
+        self.request('mode','presence-cam',mode='off');self.request('mode',mode='automatic')
+        self.assertEqual(self.request('status')['active'],'active')
     def test_partial_failure_reports_truth_and_never_says_off_if_running(self):
         self.request('mode',mode='automatic');self.backend.fail='stop'
         with self.assertRaises(P.ServiceError):self.request('mode',mode='off')
