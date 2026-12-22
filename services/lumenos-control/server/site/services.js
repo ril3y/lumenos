@@ -46,7 +46,7 @@ async function change(row,body,verb){
   const panel=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');
   const needsPassword=!!sensorOf(row)&&turnsOn(body);let problem='',message,failed=false;
   for(;;){
-    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';if(problem){await read();setResult('Change cancelled. Nothing was changed.','info');}return;}body.password=password;}
+    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';if(problem&&await read())setResult('Change cancelled. Nothing was changed.','info');return;}body.password=password;}
     lock();if(panel)panel.textContent='Applying…';
     try{await api('/owner/services/'+row.id,'POST',body);message=row.name+': change confirmed.';failed=false;}
     catch(error){failed=true;message=errorMessage(error);
