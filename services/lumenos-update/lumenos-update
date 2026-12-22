@@ -239,7 +239,10 @@ def stage_release(component, channel, fetcher=fetch):
     base = component_dir(component)
     base.mkdir(parents=True, exist_ok=True)
     # Public signed UI payload, independent of a caller's private job umask.
-    os.chmod(OPT, 0o755)
+    # The existing /opt/lumenos parent is read-only in the service sandbox.
+    # New CLI/test prefixes need explicit mode; an already-public parent needs no write.
+    if OPT.stat().st_mode & 0o777 != 0o755:
+        os.chmod(OPT, 0o755)
     os.chmod(base, 0o755)
     staging = Path(tempfile.mkdtemp(prefix='.staging-', dir=base))
     try:
