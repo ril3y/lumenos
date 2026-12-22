@@ -1,7 +1,12 @@
 # Camera light and motion readings
 
-The image includes `lumenos-lightsensor.service` and `lumenos-motion.service`
-but does **not** enable them (nor camhub, lumenos-dim or lumenos-presence-cam):
+> **2026-12-22:** `lumenos-motion` (`/run/lumenos/motion.json`) is **retired**. Motion and presence
+> come from `lumenos-presence-cam` (shown as "Motion & presence" in Services), which writes the
+> shared `/run/lumenos/presence` signal that the display state, dimmer and motion pages read.
+> The motion sections below are kept as history.
+
+The image includes `lumenos-lightsensor.service` but does **not** enable it
+(nor camhub, lumenos-dim or lumenos-presence-cam):
 the owner turns each on in the owner site's Services view (Manual/Automatic),
 which writes the prototype opt-in marker and the boot link together. Each pulls
 in camhub through `Wants=` when started. A generic image with any of their boot

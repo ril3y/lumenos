@@ -28,30 +28,30 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         resp=await self.client.post('/owner/login',json={'password':'synthetic-password'},headers=self.headers);value=await resp.json()
         self.assertEqual(resp.status,200,value);return {**self.headers,'Cookie':resp.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':value['csrf']}
     async def test_agent_and_missing_cookie_cannot_read_or_control_services(self):
-        for method,path,body in [('GET','/owner/services',None),('POST','/owner/services/motion',{'action':'stop'})]:
+        for method,path,body in [('GET','/owner/services',None),('POST','/owner/services/presence-cam',{'action':'stop'})]:
             status,_=await self.req(method,path,body,{**self.headers,'Authorization':'Bearer synthetic-key'});self.assertEqual(status,401)
         self.assertEqual(self.backend.calls,[])
     async def test_csrf_origin_and_id_boundaries_never_reach_helper(self):
         headers=await self.login()
         for bad in ({k:v for k,v in headers.items()if k!='X-CSRF-Token'},{**headers,'Origin':'https://evil.test'}):
-            status,_=await self.req('POST','/owner/services/motion',{'mode':'automatic','password':'synthetic-password'},bad);self.assertEqual(status,403)
+            status,_=await self.req('POST','/owner/services/presence-cam',{'mode':'automatic','password':'synthetic-password'},bad);self.assertEqual(status,403)
         status,_=await self.req('POST','/owner/services/control',{'action':'stop'},headers);self.assertEqual(status,404)
-        status,_=await self.req('POST','/owner/services/motion',{'action':'stop','unit':'sshd.service'},headers);self.assertEqual(status,400)
+        status,_=await self.req('POST','/owner/services/presence-cam',{'action':'stop','unit':'sshd.service'},headers);self.assertEqual(status,400)
         self.assertEqual(self.backend.calls,[])
     async def test_camera_and_light_sensor_on_need_reauthentication_but_stop_off_do_not(self):
         headers=await self.login()
-        for id in ('motion','lightsensor','presence-cam'):
+        for id in ('lightsensor','presence-cam'):
             status,_=await self.req('POST','/owner/services/'+id,{'mode':'automatic'},headers);self.assertEqual(status,401)
-        status,_=await self.req('POST','/owner/services/motion',{'mode':'automatic','password':'wrong'},headers);self.assertEqual(status,401)
+        status,_=await self.req('POST','/owner/services/presence-cam',{'mode':'automatic','password':'wrong'},headers);self.assertEqual(status,401)
         self.assertEqual(self.backend.calls,[])
-        status,_=await self.req('POST','/owner/services/motion',{'mode':'automatic','password':'synthetic-password'},headers);self.assertEqual(status,200)
-        status,_=await self.req('POST','/owner/services/motion',{'mode':'off'},headers);self.assertEqual(status,200)
-        status,_=await self.req('POST','/owner/services/motion',{'action':'stop'},headers);self.assertEqual(status,200)
+        status,_=await self.req('POST','/owner/services/presence-cam',{'mode':'automatic','password':'synthetic-password'},headers);self.assertEqual(status,200)
+        status,_=await self.req('POST','/owner/services/presence-cam',{'mode':'off'},headers);self.assertEqual(status,200)
+        status,_=await self.req('POST','/owner/services/presence-cam',{'action':'stop'},headers);self.assertEqual(status,200)
         status,_=await self.req('POST','/owner/services/dim',{'mode':'automatic'},headers);self.assertEqual(status,200)
         rows=self.control.tokens.db.execute("SELECT event,subject FROM audit WHERE event LIKE 'service.%'").fetchall()
         self.assertTrue(rows);self.assertNotIn('synthetic-password',str(rows));self.assertNotIn('password',str(self.backend.calls))
     async def test_optional_wakeword_microphone_start_requires_password(self):
-        entries=self.backend.entries();entries['wakeword']={**entries['motion'],'id':'wakeword','unit':'lumenos-wakeword.service','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
+        entries=self.backend.entries();entries['wakeword']={**entries['presence-cam'],'id':'wakeword','unit':'lumenos-wakeword.service','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
         self.backend.entries=lambda:entries;headers=await self.login()
         status,_=await self.req('POST','/owner/services/wakeword',{'mode':'automatic'},headers);self.assertEqual(status,401);self.assertEqual(self.backend.calls,[])
         status,_=await self.req('POST','/owner/services/wakeword',{'mode':'automatic','password':'synthetic-password'},headers);self.assertEqual(status,200)
@@ -59,7 +59,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         headers=await self.login();bad={k:v for k,v in headers.items()if k!='Origin'}
         status,_=await self.req('GET','/owner/services',headers=bad);self.assertEqual(status,403)
         status,value=await self.req('GET','/owner/services',headers=headers);self.assertEqual(status,200)
-        self.assertEqual({r['id']for r in value['services']},{'dim','lightsensor','motion','presence-cam','wakeword'})
+        self.assertEqual({r['id']for r in value['services']},{'dim','lightsensor','presence-cam','wakeword'})
     async def test_available_static_files_and_service_routes_are_documented(self):
         status,value=await self.req('GET','/openapi.json');self.assertEqual(status,200)
         for path in ('/owner/services','/owner/services/{id}','/app.js','/app.css'):self.assertIn(path,value['paths'])

@@ -176,7 +176,6 @@ chmod 644 "$ROOT/etc/xdg/weston/weston.ini" \
     "$ROOT/etc/lumenos/graphics-profile" \
     "$ROOT/etc/systemd/system/lumenos-compositor.service" \
     "$ROOT/etc/systemd/system/lumenos-lightsensor.service" \
-    "$ROOT/etc/systemd/system/lumenos-motion.service" \
     "$ROOT/etc/systemd/system/lumenos-ui.service" \
     "$ROOT/etc/tmpfiles.d/lumenos-sensors.conf" \
     "$ROOT/etc/modprobe.d/lumenos-caam.conf" \

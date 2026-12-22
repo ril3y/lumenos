@@ -79,10 +79,10 @@ class Privacy(unittest.TestCase):
   for raw in (b'{"op":"camera-preview"}\n',b'{"op":"set","sensor":"camera","allowed":false,"unit":"sshd"}\n',b'{"op":"status","op":"meter"}\n'):
    with self.assertRaises(helper.P.S.ServiceError):helper.decode(raw)
  def test_shared_service_manager_refuses_start_when_master_is_off(self):
-  self.c.manager.set_gate(self.registry['motion'],True)
+  self.c.manager.set_gate(self.registry['presence-cam'],True)
   with self.assertRaisesRegex(P.S.ServiceError,'service_privacy_blocked'):
-   self.c.manager.dispatch({'op':'start','id':'motion','policy':P.S.policy_pin(self.registry['motion'])})
-  self.assertNotIn(('start','lumenos-motion.service'),self.backend.calls)
+   self.c.manager.dispatch({'op':'start','id':'presence-cam','policy':P.S.policy_pin(self.registry['presence-cam'])})
+  self.assertNotIn(('start','lumenos-presence-cam.service'),self.backend.calls)
  def test_master_and_service_changes_share_the_exact_lock(self):
   import fcntl
   fd,lock=self.c._locked()

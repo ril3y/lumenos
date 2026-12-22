@@ -46,11 +46,7 @@ export interface GroupSpec {
 
 /** Rows are shown in these groups; any other registered service goes under "Other". */
 export const GROUPS: readonly GroupSpec[] = [
-  {
-    title: 'Presence',
-    ids: ['motion', 'presence-cam'],
-    note: 'Pick one motion detector. Pages and the dimmer follow whichever is on.',
-  },
+  { title: 'Presence', ids: ['presence-cam'] },
   { title: 'Display', ids: ['dim', 'lightsensor'] },
   { title: 'Voice', ids: ['wakeword'] },
 ];

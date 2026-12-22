@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "id": "presence-cam",
-  "name": "Presence camera (provisional)",
+  "name": "Motion & presence",
   "unit": "lumenos-presence-cam.service",
-  "description": "Alternative camera motion feeder. Choose either this or Motion sensor.",
+  "description": "Uses the camera to notice someone in front of the Mirror. Motion pages, dimming and screen sleep follow it.",
   "uses": [
     "camera"
   ],
@@ -16,8 +16,6 @@
   "requires": [
     "presence-marker"
   ],
-  "conflicts": [
-    "motion"
-  ],
+  "conflicts": [],
   "logs": false
 }

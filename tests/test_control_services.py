@@ -38,16 +38,16 @@ class Services(unittest.TestCase):
             return os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         patch=mock.patch.object(P,'directory',isolated_directory);patch.start();self.addCleanup(patch.stop)
         self.backend=Backend();self.manager=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid(),privacy=mock.Mock(blocked=lambda uses:[]))
-    def request(self,op,id='motion',**kw):return self.manager.dispatch({'op':op,'id':id,**({'policy':P.policy_pin(self.registry[id])}if op!='status'and id in self.registry else {}),**kw})
+    def request(self,op,id='presence-cam',**kw):return self.manager.dispatch({'op':op,'id':id,**({'policy':P.policy_pin(self.registry[id])}if op!='status'and id in self.registry else {}),**kw})
     def test_registry_denies_critical_units_bad_ids_paths_and_unknown_fields(self):
-        row=dict(self.registry['motion'])
-        for patch in ({'id':'../motion'},{'unit':'lumenos-control.service'},{'unit':'sshd.service'},{'unit':'lumenos-kiosk@x.service'},{'requires':['/etc/passwd']},{'shell':'true'},{'uses':[]}):
-            with self.subTest(patch=patch),self.assertRaises(P.ServiceError):P.validate_entry({**row,**patch},'motion')
+        row=dict(self.registry['presence-cam'])
+        for patch in ({'id':'../presence-cam'},{'unit':'lumenos-control.service'},{'unit':'sshd.service'},{'unit':'lumenos-kiosk@x.service'},{'requires':['/etc/passwd']},{'shell':'true'},{'uses':[]}):
+            with self.subTest(patch=patch),self.assertRaises(P.ServiceError):P.validate_entry({**row,**patch},'presence-cam')
         with self.assertRaises(P.ServiceError):self.request('start','control')
-        with self.assertRaises(P.ServiceError):self.manager.dispatch({'op':'status','id':'motion','unit':'sshd.service'})
+        with self.assertRaises(P.ServiceError):self.manager.dispatch({'op':'status','id':'presence-cam','unit':'sshd.service'})
         self.assertEqual(self.backend.calls,[])
     def test_real_units_match_registered_gate_and_camera_flags(self):
-        sources={'motion':ROOT/'rootfs/overlay/etc/systemd/system/lumenos-motion.service','lightsensor':ROOT/'rootfs/overlay/etc/systemd/system/lumenos-lightsensor.service',
+        sources={'lightsensor':ROOT/'rootfs/overlay/etc/systemd/system/lumenos-lightsensor.service',
                  'dim':ROOT/'services/lumenos-dim/lumenos-dim.service','presence-cam':ROOT/'services/lumenos-dim/lumenos-presence-cam.service'}
         for id,path in sources.items():
             row=self.registry[id];self.assertIn('ConditionPathExists=/etc/lumenos/sensors/'+P.MARKERS[row['requires'][0]],path.read_text())
@@ -55,35 +55,43 @@ class Services(unittest.TestCase):
     def test_off_manual_automatic_and_stop_restart(self):
         self.assertEqual(self.request('status')['mode'],'off')
         with self.assertRaisesRegex(P.ServiceError,'service_is_off'):self.request('start')
-        self.request('mode',mode='manual');self.assertEqual(self.request('status')['mode'],'manual');self.assertEqual(self.backend.calls,[('disable','lumenos-motion.service')])
+        self.request('mode',mode='manual');self.assertEqual(self.request('status')['mode'],'manual');self.assertEqual(self.backend.calls,[('disable','lumenos-presence-cam.service')])
         self.request('start');self.assertEqual(self.request('status')['active'],'active')
         self.request('mode',mode='manual');self.assertEqual(self.request('status')['active'],'active')
         self.request('restart');self.request('stop');self.assertEqual(self.request('status')['mode'],'manual')
         self.request('mode',mode='automatic');self.assertEqual(self.request('status')['mode'],'automatic');self.assertEqual(self.request('status')['active'],'active')
-        self.request('mode',mode='off');self.assertEqual(self.request('status')['mode'],'off');self.assertFalse((self.base/'markers'/P.MARKERS['motion-marker']).exists())
+        self.request('mode',mode='off');self.assertEqual(self.request('status')['mode'],'off');self.assertFalse((self.base/'markers'/P.MARKERS['presence-marker']).exists())
         events=[json.loads(x)for x in (self.base/'state/audit.jsonl').read_text().splitlines()];self.assertTrue(any(x['event']=='service.intent'for x in events));self.assertTrue(any(x['event']=='service.result'for x in events))
+    def rival(self):
+        # Test-only second camera feeder: no shipped service conflicts today (lumenos-motion was retired), but the
+        # one-detector-at-a-time rule stays covered. It conflicts with presence-cam; presence-cam stays the subject.
+        row={**self.registry['presence-cam'],'id':'app-test-feeder','unit':'lumenos-app-test-feeder.service','name':'Test feeder','requires':[],'conflicts':['presence-cam']}
+        P.validate_entry(row,'app-test-feeder');self.registry['app-test-feeder']=row;return 'app-test-feeder'
     def test_conflict_refuses_without_touching_other_feeder(self):
-        self.request('mode',mode='automatic');before=list(self.backend.calls)
-        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode','presence-cam',mode='automatic')
+        rival=self.rival();self.request('mode',mode='automatic');before=list(self.backend.calls)
+        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode',rival,mode='automatic')
         self.assertEqual(self.backend.calls,before)
     def test_other_feeder_must_be_off_not_merely_stopped_manual(self):
-        self.request('mode','presence-cam',mode='manual')
-        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode',mode='automatic')
-        self.request('mode','presence-cam',mode='off');self.request('mode',mode='automatic')
-        self.assertEqual(self.request('status')['active'],'active')
+        rival=self.rival();self.request('mode',mode='manual')
+        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode',rival,mode='automatic')
+        self.backend.rows['lumenos-presence-cam.service']={**self.backend.status('lumenos-presence-cam.service'),'UnitFileState':'enabled'};self.request('mode',mode='off')
+        self.request('mode',rival,mode='automatic');self.assertEqual(self.request('status',rival)['active'],'active')
+    def test_boot_enabled_but_gated_off_feeder_still_conflicts(self):
+        rival=self.rival();self.backend.rows['lumenos-presence-cam.service']={**self.backend.status('lumenos-presence-cam.service'),'UnitFileState':'enabled'}
+        with self.assertRaisesRegex(P.ServiceError,'service_conflict'):self.request('mode',rival,mode='automatic')
     def test_partial_failure_reports_truth_and_never_says_off_if_running(self):
         self.request('mode',mode='automatic');self.backend.fail='stop'
         with self.assertRaises(P.ServiceError):self.request('mode',mode='off')
         row=self.request('status');self.assertEqual(row['active'],'active');self.assertTrue(row['requires_ok']);self.assertEqual(row['mode'],'manual')
     def test_gate_symlink_and_registry_symlink_are_refused(self):
-        self.manager._directories();(self.base/'markers'/P.MARKERS['motion-marker']).symlink_to(self.base/'elsewhere')
+        self.manager._directories();(self.base/'markers'/P.MARKERS['presence-marker']).symlink_to(self.base/'elsewhere')
         with self.assertRaises(P.ServiceError):self.request('mode',mode='manual')
-        folder=self.base/'bad-registry';folder.mkdir();(folder/'motion.json').symlink_to(BASE/'services/motion.json')
+        folder=self.base/'bad-registry';folder.mkdir();(folder/'presence-cam.json').symlink_to(BASE/'services/presence-cam.json')
         with self.assertRaises(P.ServiceError):P.load_registry(folder,owner=os.getuid(),check_ancestors=False)
     def test_failed_start_is_not_success_and_missing_unit_cannot_be_activated(self):
         self.backend.fail='start'
         with self.assertRaises(P.ServiceError):self.request('mode',mode='automatic')
-        self.backend.rows['lumenos-motion.service']={'LoadState':'not-found'};before=list(self.backend.calls)
+        self.backend.rows['lumenos-presence-cam.service']={'LoadState':'not-found'};before=list(self.backend.calls)
         with self.assertRaisesRegex(P.ServiceError,'service_unavailable'):self.request('mode',mode='off')
         self.assertEqual(before,self.backend.calls)
     def test_rate_limit_is_shared_across_manager_instances(self):
@@ -91,7 +99,7 @@ class Services(unittest.TestCase):
         other=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid(),privacy=mock.Mock(blocked=lambda uses:[]))
         with self.assertRaisesRegex(P.ServiceError,'service_rate_limited'):other.dispatch({'op':'mode','id':'dim','mode':'manual','policy':P.policy_pin(self.registry['dim'])})
     def test_empty_existing_prototype_gate_is_supported_and_app_mode_starts_off(self):
-        self.manager._directories();marker=self.base/'markers'/P.MARKERS['motion-marker'];marker.write_bytes(b'');marker.chmod(0o644)
+        self.manager._directories();marker=self.base/'markers'/P.MARKERS['presence-marker'];marker.write_bytes(b'');marker.chmod(0o644)
         self.assertEqual(self.request('status')['mode'],'manual')
         row={**self.registry['dim'],'id':'app-example','unit':'lumenos-app-example.service','name':'Example app','requires':[]}
         P.validate_entry(row,'app-example');self.registry['app-example']=row
@@ -101,11 +109,11 @@ class Services(unittest.TestCase):
     def test_systemctl_is_fixed_argv_timeout_no_shell_and_no_prompt(self):
         with mock.patch.object(P.subprocess,'run')as run:
             run.return_value=mock.Mock(returncode=0,stdout=b'')
-            P.Systemd().command('stop','lumenos-motion.service')
+            P.Systemd().command('stop','lumenos-presence-cam.service')
             args,kw=run.call_args
-            self.assertEqual(args[0],['/usr/bin/systemctl','--no-pager','--no-ask-password','stop','--','lumenos-motion.service'])
+            self.assertEqual(args[0],['/usr/bin/systemctl','--no-pager','--no-ask-password','stop','--','lumenos-presence-cam.service'])
             self.assertNotIn('shell',kw);self.assertEqual(kw['timeout'],5);self.assertEqual(kw['stdin'],P.subprocess.DEVNULL)
-        with self.assertRaises(P.ServiceError):P.Systemd().command('cat','lumenos-motion.service')
+        with self.assertRaises(P.ServiceError):P.Systemd().command('cat','lumenos-presence-cam.service')
     def test_unsafe_ancestor_and_symlink_walk_are_refused(self):
         # Exercise the real production directory walk, not the isolated Manager fixture adapter.
         code=load('services_real_walk',BASE/'service_policy.py')
@@ -126,8 +134,8 @@ class Services(unittest.TestCase):
         self.assertTrue(self.request('status')['requires_ok'])
         self.assertEqual(self.request('status')['active'],'active')
     def test_registry_changed_after_owner_consent_is_refused_before_effects(self):
-        old=P.policy_pin(self.registry['motion']);self.registry['motion']['description']='Updated policy'
-        with self.assertRaisesRegex(P.ServiceError,'service_registry_changed'):self.manager.dispatch({'op':'mode','id':'motion','mode':'automatic','policy':old})
+        old=P.policy_pin(self.registry['presence-cam']);self.registry['presence-cam']['description']='Updated policy'
+        with self.assertRaisesRegex(P.ServiceError,'service_registry_changed'):self.manager.dispatch({'op':'mode','id':'presence-cam','mode':'automatic','policy':old})
         self.assertEqual(self.backend.calls,[]);self.assertFalse((self.base/'state').exists())
     def test_durable_audit_failure_refuses_before_any_systemd_command(self):
         with mock.patch.object(self.manager,'audit',side_effect=P.ServiceError('service_audit_untrusted')):
@@ -146,7 +154,7 @@ class Services(unittest.TestCase):
         socket=(BASE/'lumenos-service-control.socket').read_text()
         for line in ('SocketGroup=lumenos-control','SocketMode=0660','Accept=yes','MaxConnections=4'):self.assertIn(line,socket.splitlines())
     def test_wakeword_marker_requires_local_configuration_before_any_enable(self):
-        row={**self.registry['motion'],'id':'wakeword','unit':'lumenos-wakeword.service','name':'Wake word','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
+        row={**self.registry['presence-cam'],'id':'wakeword','unit':'lumenos-wakeword.service','name':'Wake word','uses':['microphone','network'],'requires':['wakeword-marker'],'conflicts':[]}
         P.validate_entry(row,'wakeword');self.registry['wakeword']=row;folder=self.base/'config';folder.mkdir();config=folder/'wakeword.json'
         with mock.patch.dict(P.PRECONDITIONS,{'wakeword':config}):
             self.assertFalse(self.request('status','wakeword')['configured'])
@@ -158,7 +166,7 @@ class Services(unittest.TestCase):
     def test_helper_peer_and_protocol_boundaries(self):
         H=load('services_helper_test',BASE/'service-helper.py')
         self.assertFalse(H.peer_allowed(0,123));self.assertTrue(H.peer_allowed(123,123))
-        for raw in (b'{}\n',b'{"op":"status","op":"start","id":"motion"}\n',b'x'*4097,b'{"op":"start","id":"motion"}\n{}\n'):
+        for raw in (b'{}\n',b'{"op":"status","op":"start","id":"presence-cam"}\n',b'x'*4097,b'{"op":"start","id":"presence-cam"}\n{}\n'):
             with self.subTest(raw=raw[:30]),self.assertRaises(H.P.ServiceError):H.decode(raw)
 
 if __name__=='__main__':unittest.main()

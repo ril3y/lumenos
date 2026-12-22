@@ -19,6 +19,12 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
 fi
 
 cd "$SRC"
+# The build is only byte-reproducible with the pinned Node/npm (package.json engines). Refuse others.
+want_node=$(node -p "require('./package.json').engines.node"); want_npm=$(node -p "require('./package.json').engines.npm")
+have_node=$(node --version); have_node=${have_node#v}; have_npm=$(npm --version)
+if [[ "$have_node" != "$want_node" || "$have_npm" != "$want_npm" ]]; then
+    echo "WRONG TOOLCHAIN: need node $want_node / npm $want_npm, have node $have_node / npm $have_npm" >&2; exit 1
+fi
 # Build with exactly the pinned toolchain: (re)install from package-lock.json when node_modules is
 # missing or was installed from a different lockfile (the stamp records the lockfile it came from).
 STAMP=node_modules/.lumenos-package-lock.sha256

@@ -2,6 +2,12 @@
 import { SENSOR_TITLES } from './messages';
 import type { Sensor, SensorState } from './types';
 
+/** Friendly names for fixed broker units. lumenos-motion is retired but may linger on upgraded Mirrors. */
+const BROKER_LABELS: Readonly<Record<string, string>> = {
+  'camhub.service': 'Camera hub',
+  'lumenos-motion.service': 'Old motion sensor (retired)',
+};
+
 interface Props {
   sensor: Sensor;
   row: SensorState;
@@ -22,7 +28,7 @@ export function ConsumerList({ sensor, row }: Props) {
       ))}
       {brokers.map((broker, index) => (
         <li key={'b' + index}>
-          {(broker.unit === 'camhub.service' ? 'Camera hub' : broker.unit) + ' · ' + broker.active}
+          {(BROKER_LABELS[broker.unit] ?? broker.unit) + ' · ' + broker.active}
         </li>
       ))}
     </ul>

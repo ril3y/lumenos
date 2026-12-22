@@ -11,7 +11,8 @@ from pathlib import Path
 import shutil
 
 BASE=Path(__file__).resolve().parent
-REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','motion','presence-cam','wakeword')]
+REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','presence-cam','wakeword')]
+# lumenos-motion.service is retired (not registered) but stays here so camera Block still stops it on upgraded Mirrors.
 PRIVACY_UNITS={'camera':('camhub.service','camhttp@.service','lumenos-motion.service','lumenos-presence-cam.service','lumenos-lightsensor.service'),'microphone':('lumenos-wakeword.service',)}
 PRIVACY_DROPINS={'etc/systemd/system/'+unit+'.d/50-lumenos-privacy.conf':sensor for sensor,units in PRIVACY_UNITS.items()for unit in units}
 FILES=['privacy_policy.py','privacy_routes.py','privacy-helper.py','updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','service_policy.py','service-helper.py','service_routes.py','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/app.js','site/app.css','site/owner.css','site/manrope.woff2','site/manrope-OFL.txt','site/face-model.js','site/agent.html','site/skill.md','site/openapi.json']
