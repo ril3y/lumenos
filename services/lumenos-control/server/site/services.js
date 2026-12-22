@@ -6,7 +6,7 @@ const ERRORS={service_privacy_blocked:'Camera or microphone access is blocked. A
 const GROUPS=[['Presence',['motion','presence-cam'],'Pick one motion detector. Pages and the dimmer follow whichever is on.'],['Display',['dim','lightsensor']],['Voice',['wakeword']]];
 const MODES=[['off','Off'],['manual','Manual'],['automatic','Automatic']];
 const SVG='http://www.w3.org/2000/svg';
-let mounted,api,status,signin,withPassword,busy=false;const openDetails=new Set();
+let mounted,api,status,signin,withPassword,busy=false,lastRows=[];const openDetails=new Set();
 function button(label,fn,cls='secondary'){const b=node('button',label,cls);b.type='button';b.onclick=fn;return b;}
 function icon(id){const s=document.createElementNS(SVG,'svg');s.setAttribute('class','icon');s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG,'use');u.setAttribute('href','#'+id);s.append(u);return s;}
 function errorMessage(error){return ERRORS[error.code]||(error.code?.startsWith('service_')?'Service control did not confirm the request. Refresh to check the actual state before retrying.':error.message)||'The change was not confirmed. Refresh before retrying.';}
@@ -35,7 +35,7 @@ async function change(row,body,verb){
       if(r.cancelled){if(panel)panel.textContent='';if(r.retried&&await read())setResult('Change cancelled. Nothing was changed.','info');return;}}
     else await run();
     message=row.name+': change confirmed.';
-  }catch(error){failed=true;message=errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
+  }catch(error){failed=true;message=error.code==='service_conflict'?conflictMessage(row):errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
   const checked=await read();if(!checked){failed=true;message+=' Status could not be refreshed. Refresh before another change.';}
   setResult(message,failed?'error':'info');status(message,failed?'error':'info');
   const again=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');if(again&&failed)again.textContent=message;
@@ -86,7 +86,12 @@ function rowFor(row,rows){
   const panel=node('p','','svc-feedback');panel.setAttribute('aria-live','polite');
   card.append(main,controls,more,panel);return card;
 }
-function render(rows){
+function conflictMessage(row){
+  const blockers=lastRows.filter(x=>row.conflicts.includes(x.id)&&(x.active==='active'||x.mode==='manual'||x.mode==='automatic'||x.enabled==='enabled'));
+  if(!blockers.length)return ERRORS.service_conflict;
+  return 'Only one motion detector can be on. '+blockers.map(x=>x.name+(x.active==='active'?' is running':x.mode!=='off'?' is set to '+x.mode:' is still set to start at boot')).join(', ')+'. Choose '+(blockers.some(x=>x.mode==='off'&&x.active!=='active')?'“Turn off at boot”':'Off')+' on '+(blockers.length>1?'them':'it')+' first, then try again.';
+}
+function render(rows){lastRows=rows;
   const target=mounted.querySelector('.svc-list');target.replaceChildren();
   if(!rows.length){target.append(node('p','No background services are registered on this build.','hint'));return;}
   const placed=new Set();
