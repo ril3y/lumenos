@@ -36,6 +36,109 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ui_release_fixture as FIXTURE  # noqa: E402
 
 
+CONTROL = load('ui_control_component', 'image/prepare-control.py')
+WEB = load('ui_web_component', 'image/prepare-web-kiosk.py')
+PROFILE = load('ui_image_profile', 'image/check-image-profile.py')
+
+
+class FakeHelperBuilder:
+    """Stands in ONLY for the ARM64 PAM helper ELF/ABI provenance (real builds are covered by
+    test_control_image with LS_CONTROL_DIST). Everything else is the real staged component."""
+    SOURCE = REPO / 'services/lumenos-control/server/pam-helper.c'
+    NEEDED = ['libc.so.6', 'libpam.so.0']
+
+    @staticmethod
+    def sha(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    @classmethod
+    def elf(cls, path):
+        return list(cls.NEEDED)
+
+    @classmethod
+    def validate_dist(cls, directory):
+        binary = Path(directory) / 'lumenos-control-pam'
+        return {'schema': 1, 'source_sha256': cls.sha(cls.SOURCE), 'sha256': cls.sha(binary),
+                'bytes': binary.stat().st_size, 'needed': list(cls.NEEDED), 'target_elf_executed': False}
+
+
+class UiApi3Admission(unittest.TestCase):
+    """A real staged import: web component + control overlay from this tree, then the API3 UI lock."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.root = base / 'root'; self.cache = base / 'cache'; self.dist = base / 'helper'
+        self.root.mkdir(); self.dist.mkdir()
+        (self.dist / 'lumenos-control-pam').write_bytes(b'\x7fELF\x02\x01' + bytes(10) + (3).to_bytes(2, 'little') + (183).to_bytes(2, 'little') + bytes(100))
+        real = CONTROL.module
+        self.patch = mock.patch.object(CONTROL, 'module', lambda name, path: FakeHelperBuilder if 'helper' in name else real(name, path))
+        self.patch.start()
+        policies = {'prepare-control': CONTROL, 'prepare-web-kiosk': WEB}
+        self.policy = mock.patch.object(PREP, 'load_policy', lambda name: policies[name])
+        self.policy.start()
+        self.lock = FIXTURE.build(self.cache, platform_api=3)
+
+    def tearDown(self):
+        self.policy.stop(); self.patch.stop(); self.tmp.cleanup()
+
+    def web(self):
+        (self.root / 'home/mirror').mkdir(parents=True)
+        zone = self.root / 'usr/share/zoneinfo/America/New_York'
+        zone.parent.mkdir(parents=True); zone.write_bytes(b'fixture tzdata')
+        return WEB.install(self.root)
+
+    def control(self):
+        return CONTROL.install(self.root, self.dist)
+
+    def rewrite(self, name, **change):
+        path = self.root / name
+        value = json.loads(path.read_text()); value.update(change)
+        path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
+
+    def refused(self, pattern):
+        with self.assertRaisesRegex(ValueError, pattern):
+            PREP.prepare(self.lock, self.root, self.cache)
+        self.assertFalse(os.path.lexists(self.root / 'opt/lumenos/ui/current'))
+
+    def test_face_capable_image_admits_api3_release(self):
+        self.web(); control = self.control()
+        self.assertEqual((control['platform_api'], control['serves_ui_api']), (3, [2, 3]))
+        self.assertIn('usr/local/lib/lumenos-control/face.py', control['files'])
+        self.assertEqual(json.loads((self.root / 'usr/share/lumenos/update/platform.json').read_text())['ui_api'], [1, 2, 3])
+        receipt = PREP.prepare(self.lock, self.root, self.cache)
+        self.assertEqual(receipt['platform_api'], 3)
+        self.assertTrue((self.root / 'opt/lumenos/ui/current/www/index.html').is_file())
+        self.assertEqual(PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)['serves_ui_api'], [2, 3])
+        self.rewrite('usr/share/lumenos/update/platform.json', ui_api=[1, 2, 3, 4])
+        with self.assertRaisesRegex(ValueError, r'declares UI platform_api \[4\]'):
+            PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)
+
+    def test_image_declaring_only_api_1_2_refuses_api3(self):
+        self.web(); self.control()
+        (self.root / 'usr/share/lumenos/update/platform.json').write_text('{"schema": 1, "ui_api": [1, 2]}\n')
+        self.refused(r'platform_api 3 is not supported by this image \[1, 2\]')
+
+    def test_image_without_control_component_refuses_api3(self):
+        self.web()
+        self.refused('control component receipt missing')
+
+    def test_pre_face_control_component_refuses_api3(self):
+        self.web(); self.control()
+        self.rewrite(CONTROL.RECEIPT, platform_api=2, serves_ui_api=[2])
+        self.refused('control component identity differs')
+        with self.assertRaisesRegex(ValueError, 'control component identity differs'):
+            PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)
+
+    def test_web_component_without_face_proxy_refuses_api3(self):
+        self.web(); self.control()
+        self.rewrite(WEB.RECEIPT, serves_ui_api=[1, 2])
+        self.refused('UI API declaration differs')
+        self.rewrite(WEB.RECEIPT, serves_ui_api=[1, 2, 3])
+        web = self.root / 'usr/local/sbin/lumenos-web'; web.write_bytes(web.read_bytes() + b'# older proxy\n')
+        self.refused('installed lumenos-web differs')
+
+
 class UiRelease(unittest.TestCase):
     """The image installs the pinned web UI release with the updater's verifier."""
 
@@ -77,10 +180,20 @@ class UiRelease(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.root / 'opt/lumenos/ui/current'))
         self.assertEqual([p.name for p in (self.root / 'opt/lumenos/ui').iterdir()], [])
 
+    def test_api2_requires_control_before_ui_mutation(self):
+        lock=FIXTURE.build(self.cache,platform_api=2)
+        with self.assertRaisesRegex(ValueError,'control component'):
+            PREP.prepare(lock,self.root,self.cache)
+        self.assertFalse((self.root/'opt/lumenos/ui').exists())
+
     def test_unsupported_platform_api_and_malformed_locks_refused(self):
-        lock = json.loads(FIXTURE.build(self.cache, platform_api=2))
+        lock = json.loads(FIXTURE.build(self.cache, platform_api=4))
         with self.assertRaisesRegex(ValueError, 'platform_api'):
             PREP.check_lock(lock)
+        api3 = json.loads(FIXTURE.build(self.cache, platform_api=3))
+        self.assertEqual(PREP.check_lock(api3)['platform_api'], 3)
+        with self.assertRaisesRegex(ValueError, r'platform_api 3 is not supported by this image \[1, 2\]'):
+            PREP.check_lock(api3, {'schema': 1, 'ui_api': [1, 2]})
         for change in ('http', 'tag', 'schema'):
             bad = json.loads(FIXTURE.build(self.cache))
             if change == 'http':
@@ -91,6 +204,11 @@ class UiRelease(unittest.TestCase):
                 bad['schema'] = 1
             with self.subTest(change=change), self.assertRaises(ValueError):
                 PREP.check_lock(bad)
+
+    def test_api3_without_components_refuses_before_ui_mutation(self):
+        with self.assertRaisesRegex(ValueError, 'control component'):
+            PREP.prepare(FIXTURE.build(self.cache, platform_api=3), self.root, self.cache)
+        self.assertFalse((self.root / 'opt/lumenos/ui').exists())
 
     def test_links_traversal_and_unlisted_members_rejected(self):
         link = tarfile.TarInfo('www/link'); link.type = tarfile.SYMTYPE; link.linkname = '/etc/shadow'

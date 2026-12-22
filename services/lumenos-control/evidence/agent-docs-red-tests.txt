@@ -1,0 +1,20 @@
+..........F....
+======================================================================
+FAIL: test_public_skill_is_canonical_secret_free_and_host_checked (test_control_runtime.Runtime.test_public_skill_is_canonical_secret_free_and_host_checked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 188, in test_public_skill_is_canonical_secret_free_and_host_checked
+    self.assertEqual(response.status,200)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 404 != 200
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.512s
+
+FAILED (failures=1)

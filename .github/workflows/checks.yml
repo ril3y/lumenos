@@ -7,9 +7,18 @@ permissions:
 jobs:
   contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Declared check dependencies: the control HTTP/Unix transport tests need aiohttp, the PAM
+      # helper gate needs cc + PAM headers. build-system.sh sets LUMENOS_REQUIRE_TRANSPORT=1, so a
+      # missing one fails the job instead of skipping. Node (>= 18, preinstalled) runs the
+      # owner face-model tests.
+      - name: Install check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-aiohttp libpam0g-dev gcc openssl
+          node --version
       - run: bash scripts/build-system.sh --mode checks

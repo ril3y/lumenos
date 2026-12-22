@@ -1,0 +1,10 @@
+[Unit]
+Description=LumenOS debug status every 30 s (debug build)
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

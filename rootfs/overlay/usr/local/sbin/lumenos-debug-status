@@ -1,0 +1,27 @@
+#!/bin/sh
+# DEBUG BUILD: snapshot boot/network/display state every 30 s to
+# /var/log/lumenos-debug/ so a black-screen boot can be diagnosed offline.
+# Read-only observations; no secrets (no Wi-Fi PSK, no passwords).
+D=/var/log/lumenos-debug
+mkdir -p "$D"
+OUT="$D/status.txt"; TMP="$OUT.tmp"
+{
+  echo "== $(date -Is) uptime=$(cut -d' ' -f1 /proc/uptime)s boot=$(cat /proc/sys/kernel/random/boot_id)"
+  echo "== ip"; ip -br addr 2>&1; ip route 2>&1
+  echo "== wifi"; iw dev wlan0 link 2>&1; nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev 2>&1
+  echo "== nm connection"; nmcli -t -f NAME,UUID,DEVICE,ACTIVE con show 2>&1
+  echo "== failed units"; systemctl --failed --no-legend --plain 2>&1
+  for u in lumenos-compositor lumenos-kiosk lumenos-ui lumenos-gc520-session lumenos-graphics-fallback ssh NetworkManager mirror-firstboot mirror-firstboot-optional; do
+    echo "== $u: $(systemctl is-active $u 2>&1) $(systemctl show -p ExecMainStatus,NRestarts --value $u 2>/dev/null | tr '\n' ' ')"
+  done
+  echo "== drm"; for c in /sys/class/drm/card*-*; do [ -e "$c/status" ] && echo "$c $(cat $c/status) $(cat $c/enabled 2>/dev/null)"; done
+  ls -l /dev/dri 2>&1
+  echo "== compositor/kiosk journal"; journalctl -b --no-pager -o short-monotonic -n 80 -u lumenos-compositor -u lumenos-kiosk -u lumenos-ui -u lumenos-gc520-session 2>&1
+  echo "== warnings this boot"; journalctl -b --no-pager -o short-monotonic -p warning -n 120 2>&1
+  echo "== dmesg tail"; dmesg 2>&1 | tail -n 60
+} > "$TMP" 2>&1
+mv -f "$TMP" "$OUT"
+cp -f "$OUT" "$D/status-$(cat /proc/sys/kernel/random/boot_id | cut -c1-8).txt"
+sync -f "$OUT" 2>/dev/null || sync
+# One line on the kernel console too, in case the panel shows the console.
+printf 'lumenos-debug: %s ip=%s\n' "$(cut -d' ' -f1 /proc/uptime)s" "$(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')" > /dev/kmsg 2>/dev/null || true

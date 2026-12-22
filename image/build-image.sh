@@ -6,7 +6,7 @@
 # at flash time (flash-mirror.sh) or extracted by the mirror itself on first boot.
 #
 # Needs root, debootstrap, qemu-user-static, dosfstools, e2fsprogs, xz-utils, internet.
-# Usage: sudo image/build-image.sh [work-dir] --kernel-dist PATH --gc520-sdk PATH
+# Usage: sudo image/build-image.sh [work-dir] --kernel-dist PATH --gc520-sdk PATH --control-dist PATH
 # The kernel is always the source-built set (--kernel-dist); there is no prebuilt input.
 set -euo pipefail
 
@@ -16,10 +16,12 @@ if [[ ${1:-} != --* && $# -gt 0 ]]; then WORK_ARG=$1; shift; fi
 KERNEL_DIST=
 MESA_ARCHIVE=${LUMENOS_MESA_ARCHIVE:-$REPO/mesa-candidate/prebuilt/mesa-26.3.1-nv12-r1.arm64.tar.xz}
 GC520_SDK=${LUMENOS_GC520_SDK:-}
+CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 while (( $# )); do
     case "$1" in
         --kernel-dist) KERNEL_DIST="$(realpath -e "${2:?missing kernel dist}")"; shift 2 ;;
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?missing GC520 SDK}")"; shift 2 ;;
+        --control-dist) CONTROL_DIST="$(realpath -e "${2:?missing control helper dist}")"; shift 2 ;;
         --mesa-archive) MESA_ARCHIVE="$(realpath -e "${2:?missing Mesa archive}")"; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -40,6 +42,10 @@ fi
 GC520_SDK="$(realpath -e "$GC520_SDK")"
 [[ "$GC520_SDK" != "$WORK" && "$GC520_SDK" != "$WORK"/* ]] || { echo "GC520 SDK must be outside destructive image work" >&2; exit 2; }
 python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --verify-sdk
+[[ -n "$CONTROL_DIST" ]] || { echo "reviewed --control-dist PATH required" >&2; exit 2; }
+CONTROL_DIST="$(realpath -e "$CONTROL_DIST")"
+[[ "$CONTROL_DIST" != "$WORK" && "$CONTROL_DIST" != "$WORK"/* ]] || { echo "control helper must be outside destructive image work" >&2; exit 2; }
+python3 "$REPO/scripts/build-control-helper.py" --verify-dist "$CONTROL_DIST" >/dev/null
 # Fail before debootstrap/image mutation on a missing/unpinned candidate input.
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --verify-only
 if [[ -n "$KERNEL_DIST" ]]; then
@@ -189,6 +195,8 @@ in_root useradd -m -s /bin/bash -G sudo,input,video,audio,render mirror
 in_root passwd -l mirror
 in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
+python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
+in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # Visible-console profile (codex panel-scope, 2026-12-05): a login prompt on the LVDS
 # panel for the first on-device test. getty@tty1 on the DRM framebuffer console; and
 # screen-off.service is MASKED (not enabled) so it cannot blank the backlight at boot.

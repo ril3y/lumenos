@@ -1,0 +1,2 @@
+# DEBUG build: mirror-compositor starts Weston with --debug so the screen can be
+# captured over SSH with weston-screenshooter. Never ship in a release image.

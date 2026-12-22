@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "canvas": {"w": 1080, "h": 1920},
+  "theme": {"preset": "amber", "colors": null, "font": "manrope", "clockWeight": 300,
+            "tint": {"color": "#1a1208", "alphaPct": 6}},
+  "containers": [
+    {"id": "main", "x": 60, "y": 440, "w": 960, "h": 1000, "z": 0, "mode": "stack", "align": "start", "cycle": null,
+     "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+     "apps": [{"app": "agent-main", "opts": {}}]},
+    {"id": "glance", "x": 60, "y": 60, "w": 960, "h": 300, "z": 1, "mode": "cycle", "align": "start",
+     "cycle": {"dwellS": 5, "crossfadeMs": 400},
+     "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+     "apps": [{"app": "weather-now", "opts": {"showRange": true, "showDescription": false}},
+              {"app": "forecast", "opts": {"days": 5}},
+              {"app": "tides", "opts": {"showCurve": true}}]},
+    {"id": "time", "x": 60, "y": 1440, "w": 520, "h": 420, "z": 1, "mode": "stack", "align": "start", "cycle": null,
+     "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+     "apps": [{"app": "clock", "opts": {"size": "display", "format": "24h"}},
+              {"app": "date", "opts": {"style": "long"}}]},
+    {"id": "brief", "x": 600, "y": 1440, "w": 420, "h": 200, "z": 1, "mode": "stack", "align": "end", "cycle": null,
+     "visibility": {"when": "presence", "holdS": 30, "fadeInMs": 1500, "fadeOutMs": 3000, "onUnknown": "show"},
+     "apps": [{"app": "brief", "opts": {"lines": 2}}]},
+    {"id": "toasts", "x": 60, "y": 1196, "w": 960, "h": 240, "z": 2, "mode": "stack", "align": "start", "cycle": null,
+     "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+     "apps": [{"app": "toasts", "opts": {"max": 3}}]}
+  ]
+}

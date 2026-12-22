@@ -1,0 +1,24 @@
+E
+======================================================================
+ERROR: test_control_image (unittest.loader._FailedTest.test_control_image)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_control_image
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/unittest/loader.py", line 396, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "/usr/lib/python3.13/unittest/loader.py", line 339, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_image.py", line 9, in <module>
+    spec=importlib.util.spec_from_file_location('control_image',ROOT/'image/prepare-control.py');P=importlib.util.module_from_spec(spec);spec.loader.exec_module(P)
+                                                                                                                                         ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "<frozen importlib._bootstrap_external>", line 1022, in exec_module
+  File "<frozen importlib._bootstrap_external>", line 1159, in get_code
+  File "<frozen importlib._bootstrap_external>", line 1217, in get_data
+FileNotFoundError: [Errno 2] No such file or directory: '/fast-pool/projects/lumenos-code-lulu-agent-api/image/prepare-control.py'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)

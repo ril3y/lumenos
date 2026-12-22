@@ -189,12 +189,29 @@ def media_activation(root, owner=0):
     return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
             "registered_assets": len(registry["assets"]), "hardware_qualified": False}
 
+def control_activation(root,owner=0,policy=None):
+    try:path=image_path(root,'usr/share/lumenos/update/platform.json')
+    except FileNotFoundError:return {'state':'not-declared'}
+    platform=json.loads(path.read_text())
+    declared=[api for api in platform.get('ui_api',[]) if type(api) is int and api>=2]
+    if not declared:return {'state':'not-declared'}
+    if policy is None:
+        spec=importlib.util.spec_from_file_location('image_control_policy',Path(__file__).with_name('prepare-control.py'))
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+    result=policy.validate(root,owner=owner)
+    # An image may only advertise a UI API (2: control API, 3: face delivery) its control component serves.
+    missing=[api for api in declared if api not in result['serves_ui_api']]
+    if missing:raise ValueError('image declares UI platform_api %r its control component does not serve'%missing)
+    return result
+
+
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
                  gc520_component=None, gc520_dependencies=None, gc520_packages=None,
                  hardware_packages=None):
     root = Path(root).resolve(strict=True)
+    control=control_activation(root,owner)
     # Refuse known per-unit data in generic output. Test lexically too: dangling
     # links at these paths are not acceptable substitutes for absent firmware.
     for name in NO_GENERIC_FIRMWARE:
@@ -422,7 +439,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "media_activation": media_activation(root, owner),
-            "web": web, "web_packages": web_runtime_packages,
+            "web": web, "web_packages": web_runtime_packages, "control":control,
             "hardware_acceptance_packages": diagnostics,
             "boot_components": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)}
                                 for p in (Path(image), dtb)]}

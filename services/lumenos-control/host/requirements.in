@@ -1,0 +1,2 @@
+# Match the supported Hermes checkout's MCP extra, in a separate environment.
+mcp==2.3.0

@@ -1,0 +1,6 @@
+[Unit]
+Description=LumenOS debug status snapshot (debug build)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumenos-debug-status

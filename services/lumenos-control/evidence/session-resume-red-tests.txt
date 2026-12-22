@@ -1,0 +1,35 @@
+...F..........F..
+======================================================================
+FAIL: test_home_session_idle_absolute_and_account_policy_limits (test_control_runtime.Runtime.test_home_session_idle_absolute_and_account_policy_limits)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 217, in test_home_session_idle_absolute_and_account_policy_limits
+    resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,200)
+                                                                  ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 401 != 200
+
+======================================================================
+FAIL: test_session_resume_recovers_csrf_only_on_same_origin_and_still_reauths_keys (test_control_runtime.Runtime.test_session_resume_recovers_csrf_only_on_same_origin_and_still_reauths_keys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 204, in test_session_resume_recovers_csrf_only_on_same_origin_and_still_reauths_keys
+    resp,_=await self.request('GET','/owner/state',headers=headers);self.assertEqual(resp.status,403)
+                                                                    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 200 != 403
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.535s
+
+FAILED (failures=2)

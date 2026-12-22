@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "add", "path": "/containers/4/apps/-", "value": {"app": "clock", "opts": {"size": "title", "format": "locale"}}}], "expect": {"error": "face_app_duplicate", "at": "containers[4].apps[2].app"}}

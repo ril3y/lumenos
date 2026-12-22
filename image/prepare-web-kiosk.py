@@ -11,6 +11,9 @@ REPO = Path(__file__).resolve().parents[1]
 WEB = 'usr/share/lumenos/www/'
 UI_WWW = '/opt/lumenos/ui/current/www'
 RECEIPT = 'usr/share/lumenos/web-component.json'
+# UI platform APIs this lumenos-web serves: 1 kiosk/static, 2 /api/display + dismiss
+# proxies, 3 the /api/face proxy (face_reply incl. preview expires_in_ms).
+SERVES_UI_API = [1, 2, 3]
 UNITS = ('lumenos-web', 'lumenos-kiosk', 'lumenos-ui-state',
          'lumenos-conditions', 'lumenos-brief')
 WEB_ELFS = (
@@ -111,7 +114,7 @@ def install(root, repo=REPO):
     receipt = {'schema': 1, 'id': 'lumenos-web-kiosk', 'state': 'installed',
                'source_tree_sha256': hashlib.sha256(json.dumps(records, sort_keys=True,
                    separators=(',', ':')).encode()).hexdigest(),
-               'files': records, 'units': list(UNITS),
+               'files': records, 'units': list(UNITS), 'serves_ui_api': SERVES_UI_API,
                'url': 'http://127.0.0.1:8080/ui/lumenos-ui/?kiosk=1&input=native',
                'default_timezone': 'America/New_York',
                'symlinks': {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
@@ -132,6 +135,8 @@ def validate_receipt(receipt):
         raise ValueError('web component missing required source files/units')
     if receipt.get('hardware_qualified') is not False:
         raise ValueError('source packaging cannot claim target qualification')
+    if receipt.get('serves_ui_api') != SERVES_UI_API:
+        raise ValueError('web component UI API declaration differs')
     expected_links = {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
                       'home/mirror/lumenos': UI_WWW}
     if receipt.get('symlinks') != expected_links or receipt.get('default_timezone') != 'America/New_York':
