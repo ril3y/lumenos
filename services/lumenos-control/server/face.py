@@ -13,6 +13,10 @@ import json
 import math
 import re
 
+# Face document schemas this server accepts and delivers (1: single face; 2: pages + rules,
+# negotiated with ?schema=2). Read by image/prepare-control.py as a literal; keep it literal.
+FACE_SCHEMAS = (1, 2)
+
 SCHEMA=json.loads(r'''{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "lumenos:face/1",

@@ -32,6 +32,8 @@ MEDIA_CONTROL = '/run/lumenos-media/control'
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 FACE_TAG_RE = re.compile(r'[rp][0-9]{1,12}')
 FACE_LIMIT = 65536
+# Face schemas this proxy forwards (2 only via the fixed ?schema=2 requests). Literal; read by image/prepare-web-kiosk.py.
+FACE_SCHEMAS = (1, 2)
 
 
 PREVIEW_MAX_MS = 120000
