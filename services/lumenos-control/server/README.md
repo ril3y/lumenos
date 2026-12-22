@@ -432,3 +432,104 @@ Idempotency receipts are in memory for 3600 seconds. The no-reclaim retry rule
 applies during that window. After an hour (or service restart), a reused key can
 be treated as a new request and reclaim foreground. Agents must retry promptly;
 a delayed old answer needs a fresh owner request, not an indefinite replay.
+
+## Registered background services
+
+The owner site's **Services** view controls only root-registered units. Agent keys
+cannot read or change these routes. Registry files live under
+`/usr/share/lumenos/services/`, owned by root with no group/world write access,
+including their ancestors. The helper reloads and validates the registry for each
+request. There is no network registration, arbitrary-unit, command, path or journal
+endpoint. Optional log viewing is deferred.
+
+Built-ins and their actual `ConditionPathExists` gates:
+
+| ID | Unit | Marker under `/etc/lumenos/sensors/` | Sensor |
+|---|---|---|---|
+| motion | lumenos-motion.service | enable-motion-prototype | camera |
+| presence-cam | lumenos-presence-cam.service | enable-presence-cam-prototype | camera |
+| dim | lumenos-dim.service | enable-dim-prototype | existing presence only |
+| lightsensor | lumenos-lightsensor.service | enable-als-windows-prototype | camera |
+
+The helper creates a missing sensors directory securely, never follows symlinks,
+and accepts an existing empty, trusted regular marker (the units gate on existence).
+New markers contain `enabled\n`. No marker is created by packaging/installing the
+control component. Starting the control socket does not start a sensor.
+
+**Automatic** enables the unit, creates its gate, and starts it now. **Manual**
+disables boot startup, creates/preserves its gate, and preserves running state.
+**Off** disables and stops the unit, confirms it stopped, then removes the gate.
+**Stop** preserves the selected start mode; Automatic will still start at next boot.
+Off is a stop/disable/gate policy, not a systemd mask: an administrator can override
+it outside the API. Externally masked/missing units are unavailable here.
+
+Camera/microphone Start, Restart, Manual and Automatic require password re-entry
+using the current owner session. Stop and Off do not. Motion and presence-cam are
+mutually exclusive: to switch, explicitly set the previous feeder Off. No camera
+service is implicitly stopped or activated. Some services use `camhub` as a shared
+dependency; stopping a feeder does not prove the camera or another sensor consumer
+is off. The UI makes that limitation explicit. This control does not grant remote
+camera frames, microphone data, or logs, and does not implement a new privacy LED.
+
+The unprivileged server sends only a registry ID and a fixed operation to
+`/run/lumenos-service-control.sock` (root:lumenos-control 0660). The socket-activated
+root helper verifies `SO_PEERCRED`, resolves the root registry itself, and executes
+`/usr/bin/systemctl` with fixed argv, no shell, no password prompt and bounded
+subprocess deadlines. It has no network and no capabilities, a restricted syscall
+set, a 50-second runtime cap and bounded instances. The server UID is the trusted
+owner-consent adapter, just as for key management; compromising that UID defeats
+web-session policy, but does not allow arbitrary units or arbitrary paths through
+the helper. App sandbox UIDs must never join lumenos-control.
+
+The helper serializes changes under a root-owned lock and enforces a shared
+12-changes/minute boot-bound limit. Root intent and result records are fsynced to
+`/var/lib/lumenos-service-control/audit.jsonl`; a crashed operation can leave an
+intent without a result, which is an uncertain outcome. The web audit additionally
+records a non-secret session digest reference, service ID and action, never a
+password or cookie. Failed/partial changes are not rolled back blindly: status
+reports actual active state, boot enablement and gate separately. Refresh before
+retrying. A timed-out request may have reached systemd; an HTTP failure is not proof
+that nothing happened.
+
+Owner API: `GET /owner/services` uses a same-origin owner session;
+`POST /owner/services/{id}` uses cookie + exact Origin + CSRF, and exactly either
+`{"action":"start|stop|restart","password":"..."}` or
+`{"mode":"automatic|manual|off","password":"..."}` (password optional for
+unprotected changes). No agent scope grants access. The new files and generated
+OpenAPI are included in the component receipt and checked by image admission.
+
+A future root package installer may register `app-<id>` with the matching
+`lumenos-app-<id>.service`, declared uses and no free-form marker paths. Its fixed
+unit template must gate startup on the helper-controlled
+`/etc/lumenos/sensors/enable-app-<id>` file. Package install/uninstall, permission
+approval, egress sandboxing and app publication are separate work; the owner API
+cannot create such a registration.
+
+### Offline verification and later approved deployment
+
+Run `python3 -m unittest discover -s tests -p 'test_control_service*.py'` and
+`python3 tests/control-services-browser.py --out <review-directory>` from the repo.
+The browser test uses a synthetic HTTPS server, fake credentials and fake systemd;
+it never invokes a host service or sensor. The image tests use an existing reviewed
+ARM64 PAM helper; the service helper is architecture-independent Python.
+
+Follow the canonical verified overlay packer and the upgrade procedure above;
+extract with `--no-overwrite-dir`. Include the new socket and instance unit,
+registry files, Python modules, site files and receipt together, then daemon-reload.
+Image installs include the new socket activation link. A manually approved upgrade
+must enable/start `lumenos-service-control.socket` along with the existing control
+socket/timer before restarting control. Do not start a camera feeder as a deployment
+smoke test. Verify the passive status view first; camera activation requires Riley's
+separate OK and password confirmation.
+
+Before rollback, record current status, set any services enabled during testing to
+Off through this helper, and verify stopped/disabled/gates removed. If that fails,
+resolve it explicitly with the owner before removing the helper. Stop/disable the
+new socket and instances before restoring an older component. Restoring old files
+alone does not undo systemd enablement or camera activation. Preserve the root audit.
+
+The server binds each change to the SHA-256 of the exact registry entry it checked
+before requesting password confirmation. The root helper compares that value to
+its independently loaded entry before any change; a concurrent package/registry
+update yields `service_registry_changed`, requiring refresh and fresh confirmation.
+The digest is a continuity check, not an alternate source of policy authority.

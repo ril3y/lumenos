@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "presence-cam",
+  "name": "Presence camera (provisional)",
+  "unit": "lumenos-presence-cam.service",
+  "description": "Alternative camera motion feeder. Choose either this or Motion sensor.",
+  "uses": [
+    "camera"
+  ],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "presence-marker"
+  ],
+  "conflicts": [
+    "motion"
+  ],
+  "logs": false
+}

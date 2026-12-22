@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "motion",
+  "name": "Motion sensor",
+  "unit": "lumenos-motion.service",
+  "description": "Uses the camera to detect movement for presence-aware pages.",
+  "uses": [
+    "camera"
+  ],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "motion-marker"
+  ],
+  "conflicts": [
+    "presence-cam"
+  ],
+  "logs": false
+}

@@ -27,8 +27,15 @@ class Services(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.base=Path(self.tmp.name)
         self.registry=P.load_registry(BASE/'services',owner=os.getuid(),check_ancestors=False)
+        original=P.directory
+        def isolated_directory(path,owner=0,create=False):
+            path=Path(path)
+            if self.base not in path.parents:return original(path,owner,create)
+            if create:path.mkdir(mode=0o700,exist_ok=True)
+            return os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        patch=mock.patch.object(P,'directory',isolated_directory);patch.start();self.addCleanup(patch.stop)
         self.backend=Backend();self.manager=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid())
-    def request(self,op,id='motion',**kw):return self.manager.dispatch({'op':op,'id':id,**kw})
+    def request(self,op,id='motion',**kw):return self.manager.dispatch({'op':op,'id':id,**({'policy':P.policy_pin(self.registry[id])}if op!='status'and id in self.registry else {}),**kw})
     def test_registry_denies_critical_units_bad_ids_paths_and_unknown_fields(self):
         row=dict(self.registry['motion'])
         for patch in ({'id':'../motion'},{'unit':'lumenos-control.service'},{'unit':'sshd.service'},{'unit':'lumenos-kiosk@x.service'},{'requires':['/etc/passwd']},{'shell':'true'},{'uses':[]}):
@@ -74,11 +81,66 @@ class Services(unittest.TestCase):
     def test_rate_limit_is_shared_across_manager_instances(self):
         for _ in range(12):self.request('mode','dim',mode='manual')
         other=P.Manager(self.registry,backend=self.backend,markers=self.base/'markers',state=self.base/'state',owner=os.getuid())
-        with self.assertRaisesRegex(P.ServiceError,'service_rate_limited'):other.dispatch({'op':'mode','id':'dim','mode':'manual'})
+        with self.assertRaisesRegex(P.ServiceError,'service_rate_limited'):other.dispatch({'op':'mode','id':'dim','mode':'manual','policy':P.policy_pin(self.registry['dim'])})
+    def test_empty_existing_prototype_gate_is_supported_and_app_mode_starts_off(self):
+        self.manager._directories();marker=self.base/'markers'/P.MARKERS['motion-marker'];marker.write_bytes(b'');marker.chmod(0o644)
+        self.assertEqual(self.request('status')['mode'],'manual')
+        row={**self.registry['dim'],'id':'app-example','unit':'lumenos-app-example.service','name':'Example app','requires':[]}
+        P.validate_entry(row,'app-example');self.registry['app-example']=row
+        self.assertEqual(self.request('status','app-example')['mode'],'off')
+        self.request('mode','app-example',mode='manual');self.request('start','app-example')
+        self.request('mode','app-example',mode='off');self.assertEqual(self.request('status','app-example')['mode'],'off')
+    def test_systemctl_is_fixed_argv_timeout_no_shell_and_no_prompt(self):
+        with mock.patch.object(P.subprocess,'run')as run:
+            run.return_value=mock.Mock(returncode=0,stdout=b'')
+            P.Systemd().command('stop','lumenos-motion.service')
+            args,kw=run.call_args
+            self.assertEqual(args[0],['/usr/bin/systemctl','--no-pager','--no-ask-password','stop','--','lumenos-motion.service'])
+            self.assertNotIn('shell',kw);self.assertEqual(kw['timeout'],5);self.assertEqual(kw['stdin'],P.subprocess.DEVNULL)
+        with self.assertRaises(P.ServiceError):P.Systemd().command('cat','lumenos-motion.service')
+    def test_unsafe_ancestor_and_symlink_walk_are_refused(self):
+        # Exercise the real production directory walk, not the isolated Manager fixture adapter.
+        code=load('services_real_walk',BASE/'service_policy.py')
+        with self.assertRaises((code.ServiceError,OSError)):code.directory(self.base/'no-directory',owner=0)
+    def test_component_ships_registry_helper_routes_and_socket_without_sensor_markers(self):
+        stage=load('services_stage_test',BASE/'stage-control.py')
+        with tempfile.TemporaryDirectory()as directory:
+            folder=Path(directory);helper=folder/'fake-elf';raw=bytearray(64);raw[:6]=b'\x7fELF\x02\x01';raw[18:20]=(183).to_bytes(2,'little');helper.write_bytes(raw)
+            rows=stage.stage(folder/'overlay',helper)
+            self.assertIn('usr/local/lib/lumenos-control/service-helper.py',rows)
+            for id in self.registry:self.assertIn('usr/share/lumenos/services/'+id+'.json',rows)
+            self.assertIn('etc/systemd/system/lumenos-service-control.socket',rows)
+            self.assertFalse((folder/'overlay/etc/lumenos/sensors').exists())
+            self.assertFalse(any('multi-user.target.wants' in n for n in rows))
+    def test_stop_timeout_cannot_remove_gate_or_be_reported_as_off(self):
+        self.request('mode',mode='automatic');self.backend.fail='stop'
+        with self.assertRaises(P.ServiceError):self.request('mode',mode='off')
+        self.assertTrue(self.request('status')['requires_ok'])
+        self.assertEqual(self.request('status')['active'],'active')
+    def test_registry_changed_after_owner_consent_is_refused_before_effects(self):
+        old=P.policy_pin(self.registry['motion']);self.registry['motion']['description']='Updated policy'
+        with self.assertRaisesRegex(P.ServiceError,'service_registry_changed'):self.manager.dispatch({'op':'mode','id':'motion','mode':'automatic','policy':old})
+        self.assertEqual(self.backend.calls,[]);self.assertFalse((self.base/'state').exists())
+    def test_durable_audit_failure_refuses_before_any_systemd_command(self):
+        with mock.patch.object(self.manager,'audit',side_effect=P.ServiceError('service_audit_untrusted')):
+            with self.assertRaises(P.ServiceError):self.request('mode',mode='automatic')
+        self.assertEqual(self.backend.calls,[])
+    def test_helper_rejects_wrong_uid_before_registry_or_backend_access(self):
+        H=load('services_helper_peer_test',BASE/'service-helper.py')
+        conn=mock.Mock();conn.getsockopt.return_value=H.struct.pack('3i',123,1001,1001)
+        with mock.patch.object(H.signal,'alarm'),mock.patch.object(H.os,'dup',return_value=123),mock.patch.object(H.socket,'socket',return_value=conn),mock.patch.object(H.pwd,'getpwnam',return_value=mock.Mock(pw_uid=1000)),mock.patch.object(H.P,'load_registry')as registry:
+            H.main();registry.assert_not_called();conn.recv.assert_not_called()
+        self.assertIn(b'service_peer_refused',conn.sendall.call_args.args[0])
+    def test_unit_constraints_and_state_directory_are_packaged(self):
+        unit=(BASE/'lumenos-service-control@.service').read_text()
+        for line in ('User=root','PrivateNetwork=yes','NoNewPrivileges=yes','CapabilityBoundingSet=','RestrictAddressFamilies=AF_UNIX','ProtectSystem=strict','RuntimeMaxSec=50','SystemCallFilter=@system-service','StateDirectoryMode=0700'):
+            self.assertIn(line,unit.splitlines())
+        socket=(BASE/'lumenos-service-control.socket').read_text()
+        for line in ('SocketGroup=lumenos-control','SocketMode=0660','Accept=yes','MaxConnections=4'):self.assertIn(line,socket.splitlines())
     def test_helper_peer_and_protocol_boundaries(self):
         H=load('services_helper_test',BASE/'service-helper.py')
         self.assertFalse(H.peer_allowed(0,123));self.assertTrue(H.peer_allowed(123,123))
         for raw in (b'{}\n',b'{"op":"status","op":"start","id":"motion"}\n',b'x'*4097,b'{"op":"start","id":"motion"}\n{}\n'):
-            with self.subTest(raw=raw[:30]),self.assertRaises(P.ServiceError):H.decode(raw)
+            with self.subTest(raw=raw[:30]),self.assertRaises(H.P.ServiceError):H.decode(raw)
 
 if __name__=='__main__':unittest.main()

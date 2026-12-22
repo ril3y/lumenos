@@ -1,0 +1,77 @@
+"""Synthetic HTTPS Services walkthrough. No host units, PAM, camera or device calls."""
+import argparse
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+from aiohttp import web
+from playwright.sync_api import sync_playwright,expect
+ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
+import runtime as R
+class Auth:
+    async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
+class Backend:
+    def __init__(self):self.calls=[];self.mode={};self.running={}
+    def entries(self):return {p.stem:json.loads(p.read_text())for p in (BASE/'services').glob('*.json')}
+    async def request(self,value):
+        self.calls.append(value.copy());id=value['id'];mode=self.mode.get(id,'off');active=self.running.get(id,False)
+        if value['op']=='mode':
+            mode=value['mode'];self.mode[id]=mode
+            if mode=='automatic':active=True
+            if mode=='off':active=False
+        if value['op']in ('start','restart'):active=True
+        if value['op']=='stop':active=False
+        self.running[id]=active
+        return {**self.entries()[id],'mode':mode,'active':'active'if active else 'inactive','sub':'running'if active else 'dead','available':True,'enabled':'enabled'if mode=='automatic'else 'disabled','requires_ok':mode!='off','since':'','inconsistent':False}
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory()as folder:
+        base=Path(folder);key=base/'key';cert=base/'cert'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+        sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
+        ready=threading.Event();stop=threading.Event();errors=[];backend=Backend()
+        async def serve():
+            control=R.Control(base,auth=Auth());runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],service_client=backend),access_log=None)
+            await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
+            try:
+                while not stop.is_set():await asyncio.sleep(.05)
+            finally:await runner.cleanup();control.close()
+        def thread():
+            try:asyncio.run(serve())
+            except BaseException as error:errors.append(error);ready.set()
+        worker=threading.Thread(target=thread);worker.start();assert ready.wait(5)
+        try:
+            assert not errors,errors
+            with sync_playwright()as playwright:
+                browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+                for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
+                    backend.mode.clear();backend.running.clear();page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                    js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#services')
+                    page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+                    motion=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Motion sensor',exact=True))
+                    expect(motion.get_by_role('button',name='Start',exact=True)).to_be_disabled()
+                    motion.get_by_label('Start mode for Motion sensor',exact=True).select_option('automatic');motion.get_by_role('button',name='Apply mode').click()
+                    expect(motion.locator('.svc-feedback')).to_contain_text('Confirm your Mirror password')
+                    motion.get_by_label('Confirm Mirror password for Motion sensor',exact=True).fill('wrong');motion.get_by_role('button',name='Apply mode').click()
+                    expect(page.locator('.svc-result')).to_contain_text('Password not confirmed')
+                    motion.get_by_label('Start mode for Motion sensor',exact=True).select_option('automatic');motion.get_by_label('Confirm Mirror password for Motion sensor',exact=True).fill('synthetic-password');motion.get_by_role('button',name='Apply mode').click()
+                    expect(motion.locator('.svc-state')).to_have_text('Running');expect(motion.get_by_role('button',name='Start',exact=True)).to_be_disabled();expect(motion.get_by_role('button',name='Stop',exact=True)).to_be_enabled()
+                    page.screenshot(path=str(args.out/('services-running-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    motion.get_by_role('button',name='Stop',exact=True).click();expect(motion.locator('.svc-state')).to_have_text('Stopped')
+                    motion.get_by_label('Start mode for Motion sensor',exact=True).select_option('off');motion.get_by_role('button',name='Apply mode').click();expect(motion.get_by_role('button',name='Start',exact=True)).to_be_disabled()
+                    page.reload();expect(page.locator('#owner')).to_be_visible();expect(motion).to_be_visible()
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                    page.screenshot(path=str(args.out/('services-off-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    assert not js,js;page.close()
+                browser.close()
+        finally:stop.set();worker.join(10)
+        assert not errors,errors
+    print('Services HTTPS walkthrough PASS (1120/540/390px, DPR 1/2)')
+if __name__=='__main__':main()
