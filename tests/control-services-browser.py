@@ -63,7 +63,7 @@ def main():
                     expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_disabled()
                     page.screenshot(path=str(args.out/('services-loading-%s-dpr%s.png'%(width,scale))),full_page=True)
                     motion=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Motion sensor',exact=True))
-                    modes=motion.get_by_role('group',name='Start mode for Motion sensor',exact=True);dialog=page.locator('dialog.svc-confirm')
+                    modes=motion.get_by_role('group',name='Start mode for Motion sensor',exact=True);dialog=page.locator('dialog.pw-confirm')
                     expect(motion).to_contain_text('Set to start at boot but switched off here.')
                     expect(motion.get_by_role('button',name='Turn off at boot',exact=True)).to_be_enabled()
                     expect(motion.get_by_role('button',name='Start',exact=True)).to_be_hidden()

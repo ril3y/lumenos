@@ -6,7 +6,7 @@ const ERRORS={service_privacy_blocked:'Camera or microphone access is blocked. A
 const GROUPS=[['Presence',['motion','presence-cam'],'Pick one motion detector. Pages and the dimmer follow whichever is on.'],['Display',['dim','lightsensor']],['Voice',['wakeword']]];
 const MODES=[['off','Off'],['manual','Manual'],['automatic','Automatic']];
 const SVG='http://www.w3.org/2000/svg';
-let mounted,api,status,signin,busy=false,dialog;const openDetails=new Set();
+let mounted,api,status,signin,withPassword,busy=false;const openDetails=new Set();
 function button(label,fn,cls='secondary'){const b=node('button',label,cls);b.type='button';b.onclick=fn;return b;}
 function icon(id){const s=document.createElementNS(SVG,'svg');s.setAttribute('class','icon');s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG,'use');u.setAttribute('href','#'+id);s.append(u);return s;}
 function errorMessage(error){return ERRORS[error.code]||(error.code?.startsWith('service_')?'Service control did not confirm the request. Refresh to check the actual state before retrying.':error.message)||'The change was not confirmed. Refresh before retrying.';}
@@ -15,25 +15,6 @@ const turnsOn=body=>body.action==='start'||body.action==='restart'||body.mode===
 function lock(){busy=true;mounted.setAttribute('aria-busy','true');mounted.querySelectorAll('button,input').forEach(x=>x.disabled=true);}
 function unlock(){busy=false;mounted.removeAttribute('aria-busy');}
 function setResult(text,tone){const r=mounted.querySelector('.svc-result');r.textContent=text;r.dataset.tone=tone;}
-
-/* One shared password dialog. Resolves to the typed password, or null when cancelled. */
-function askPassword(row,verb,problem){
-  if(!dialog){
-    dialog=node('dialog',undefined,'svc-confirm');dialog.setAttribute('aria-labelledby','svc-confirm-title');
-    const form=node('form');form.method='dialog';
-    const title=node('h2','Confirm with your Mirror password');title.id='svc-confirm-title';
-    const label=node('label','Mirror password');label.className='field';const input=node('input');input.type='password';input.autocomplete='current-password';input.maxLength=256;input.required=true;label.append(input);
-    const actions=node('div',undefined,'actions');const cancel=button('Cancel',()=>dialog.close('cancel'));const ok=node('button','Turn on','primary');ok.type='submit';ok.value='ok';actions.append(ok,cancel);
-    form.append(title,node('p','','svc-confirm-why'),node('p','','svc-confirm-problem'),label,actions);dialog.append(form);document.body.append(dialog);
-    dialog.addEventListener('cancel',()=>dialog.returnValue='cancel');
-  }
-  const input=dialog.querySelector('input'),sensor=sensorOf(row);
-  dialog.querySelector('.svc-confirm-why').textContent=row.name+' will use the '+sensor+'. Enter your Mirror password to confirm.';
-  dialog.querySelector('.svc-confirm-problem').textContent=problem||'';
-  dialog.querySelector('button[type=submit]').textContent=verb;
-  input.value='';dialog.returnValue='';dialog.showModal();input.focus();
-  return new Promise(resolve=>dialog.addEventListener('close',()=>{const value=dialog.returnValue==='ok'&&input.value?input.value:null;input.value='';resolve(value);},{once:true}));
-}
 
 async function read(){
   if(busy)return false;lock();setResult('Checking services…','info');
@@ -44,17 +25,17 @@ async function read(){
 async function change(row,body,verb){
   if(busy)return;
   const panel=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');
-  const needsPassword=!!sensorOf(row)&&turnsOn(body);let problem='',message,failed=false;
-  for(;;){
-    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';if(problem&&await read())setResult('Change cancelled. Nothing was changed.','info');return;}body.password=password;}
-    lock();if(panel)panel.textContent='Applying…';
-    try{await api('/owner/services/'+row.id,'POST',body);message=row.name+': change confirmed.';failed=false;}
-    catch(error){failed=true;message=errorMessage(error);
-      if(needsPassword&&(error.code==='login_failed'||error.code==='service_password_required')){unlock();if(panel)panel.textContent='';problem='Password not confirmed. Try again.';setResult('Password not confirmed.','error');continue;}
-      if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
-    finally{delete body.password;unlock();}
-    break;
-  }
+  const needsPassword=!!sensorOf(row)&&turnsOn(body);let message,failed=false;
+  const run=async password=>{if(password)body.password=password;lock();if(panel)panel.textContent='Applying…';
+    try{return await api('/owner/services/'+row.id,'POST',body);}
+    catch(error){if(needsPassword&&(error.code==='login_failed'||error.code==='service_password_required')){if(panel)panel.textContent='';setResult('Password not confirmed.','error');}throw error;}
+    finally{delete body.password;unlock();}};
+  try{
+    if(needsPassword){const r=await withPassword({why:row.name+' will use the '+sensorOf(row)+'. Enter your Mirror password to confirm.',verb},run);
+      if(r.cancelled){if(panel)panel.textContent='';if(r.retried&&await read())setResult('Change cancelled. Nothing was changed.','info');return;}}
+    else await run();
+    message=row.name+': change confirmed.';
+  }catch(error){failed=true;message=errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
   const checked=await read();if(!checked){failed=true;message+=' Status could not be refreshed. Refresh before another change.';}
   setResult(message,failed?'error':'info');status(message,failed?'error':'info');
   const again=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');if(again&&failed)again.textContent=message;
@@ -119,7 +100,7 @@ function render(rows){
   }
 }
 export async function mount(options){
-  ({api,status,signin}=options);mounted=document.getElementById('view-services');
+  ({api,status,signin,withPassword}=options);mounted=document.getElementById('view-services');
   if(!mounted.dataset.mounted){
     const css=node('link');css.rel='stylesheet';css.href='/services.css';document.head.append(css);
     const head=node('header',undefined,'view-head');

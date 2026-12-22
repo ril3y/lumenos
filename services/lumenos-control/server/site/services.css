@@ -49,14 +49,6 @@ button.svc-mode:disabled{opacity:.35;cursor:not-allowed}
 .svc-more>button{margin-top:12px;min-height:36px;padding:0 14px;font-size:14px}
 .svc-feedback{grid-column:1/-1;margin:8px 0 0;font-size:14px;color:var(--muted)}
 .svc-feedback:empty{display:none}
-.svc-confirm{width:min(28rem,calc(100vw - 32px));padding:28px;border:1px solid var(--line-2);border-radius:14px;background:var(--raise);color:var(--text);box-shadow:0 24px 64px rgba(0,0,0,.6)}
-.svc-confirm::backdrop{background:rgba(0,0,0,.7)}
-.svc-confirm h2{margin:0 0 8px;font-size:18px;letter-spacing:0;text-transform:none}
-.svc-confirm p{margin:0 0 16px;color:var(--muted);font-size:15px}
-.svc-confirm-problem{color:var(--danger)!important}
-.svc-confirm-problem:empty{display:none}
-.svc-confirm .field input{width:100%;margin-top:6px}
-.svc-confirm .actions{margin-top:20px}
 @media(max-width:640px){
   .svc-row{grid-template-columns:1fr;row-gap:14px;padding:16px}
   .svc-controls{justify-content:space-between;flex-wrap:wrap}

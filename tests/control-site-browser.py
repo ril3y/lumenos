@@ -92,8 +92,8 @@ with tempfile.TemporaryDirectory()as folder:
                 expect(page.locator('#view-home')).to_be_visible();expect(page.locator('#face-state')).to_be_visible()
                 expect(page.locator('.rail nav a[data-view="face"]')).to_have_count(1);expect(page.get_by_role('link',name='Face',exact=True)).to_have_attribute('href','#face')
                 page.get_by_role('link',name='Agents',exact=True).click()
-                page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
-                page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')
+                page.get_by_label('Key name').fill('Sample agent');assert page.locator('#owner input[type=password]').count()==0
+                dialog=page.locator('dialog.pw-confirm');page.get_by_role('button',name='Create key',exact=True).click();expect(dialog).to_contain_text('Sample agent');dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Create key',exact=True).click();expect(dialog).to_be_hidden();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
                 secret=page.locator('#key').inner_text();assert len(secret)==43
                 import json
@@ -125,8 +125,8 @@ with tempfile.TemporaryDirectory()as folder:
                     assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth'),view
                     page.screenshot(path=str(out/f'owner-{view.lower()}-{width}x{height}-dpr{scale}.png'),full_page=True)
                 page.get_by_role('link',name='Agents',exact=True).click()
-                page.locator('#keys li').last.get_by_role('textbox').fill('synthetic-password')
-                page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(page.locator('#keys li')).to_have_count(0)
+                page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(dialog).to_be_visible();dialog.get_by_role('button',name='Cancel',exact=True).click();expect(page.locator('#keys li')).to_have_count(1)
+                page.locator('#keys li').last.get_by_role('button',name='Revoke').click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Revoke key',exact=True).click();expect(page.locator('#keys li')).to_have_count(0)
                 home_and_logout(page,width==1120)
                 assert not errors,errors
                 page.close()

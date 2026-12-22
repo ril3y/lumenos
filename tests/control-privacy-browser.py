@@ -50,6 +50,7 @@ def main():
             with sync_playwright()as playwright:
                 browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
                 for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
+                    clock[0]+=600  # each viewport starts with a refilled owner-password budget (6 per 5 min)
                     clock[0]+=61;backend.allowed={'camera':False,'microphone':False};backend.gain=50;backend.camera_active=True;page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#privacy')
                     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
@@ -62,10 +63,13 @@ def main():
                     camera.get_by_role('button',name='Stop camera users',exact=True).click()
                     expect(camera.locator('.privacy-usage')).to_contain_text('No registered consumer is active')
                     expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
-                    camera.get_by_role('button',name='Allow camera',exact=True).click();expect(page.locator('.privacy-result')).to_contain_text('Enter your Mirror password')
-                    camera.get_by_label('Mirror password for Camera').fill('synthetic-password');camera.get_by_role('button',name='Allow camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed')
+                    dialog=page.locator('dialog.pw-confirm');assert page.locator('#view-privacy input[type=password]').count()==0
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_visible();dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_contain_text('Password not confirmed')
+                    page.keyboard.press('Escape');expect(dialog).to_be_hidden();expect(page.locator('.privacy-result')).to_contain_text('Change cancelled');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_enabled()
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed')
                     camera.get_by_role('button',name='Block camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
-                    mic.get_by_label('Mirror password for Microphone').fill('synthetic-password');mic.get_by_role('button',name='Allow microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed')
+                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Allow microphone',exact=True).click();expect(dialog).to_be_hidden();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed')
                     expect(mic.get_by_role('button',name='Test microphone for 5 seconds')).to_be_disabled()
                     expect(mic).to_contain_text('protected on-screen recording indicator is not ready')
                     mic.get_by_label('Microphone input gain').fill('42');mic.get_by_role('button',name='Save gain',exact=True).click();expect(mic.locator('output')).to_have_text('42%')

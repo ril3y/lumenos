@@ -135,7 +135,6 @@ input[type=checkbox] { accent-color: var(--accent); width: 20px; height: 20px; m
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 999px; color: var(--accent); background: var(--accent-dim); }
 .revoke { display: flex; gap: 8px; align-items: center; }
-.revoke input { margin: 0; width: 210px; min-height: 40px; font-size: 15px; }
 .revoke button { min-height: 40px; padding: 0 16px; }
 
 .secret { border: 1px solid rgba(193,243,226,.5); border-radius: 14px; padding: 24px; margin: 32px 0 8px; background: linear-gradient(180deg, rgba(193,243,226,.07), rgba(193,243,226,0) 60%); display: grid; gap: 14px; }
@@ -175,8 +174,17 @@ input[type=checkbox] { accent-color: var(--accent); width: 20px; height: 20px; m
   h1 { font-size: 28px; }
   .pair, .secret-body { grid-template-columns: minmax(0,1fr); }
   .keys li { grid-template-columns: minmax(0,1fr); }
-  .revoke input { flex: 1; width: auto; }
   .signin { padding-top: 10vh; }
 }
 @media (prefers-reduced-motion: reduce) { .view { animation: none; } * { transition: none !important; } }
 .doc { margin: 0 auto; } .doc p { margin-top: 16px; max-width: 66ch; color: var(--muted); } .doc h1 + p { color: var(--text); }
+
+/* Password confirmation: one dialog for every change that needs the Mirror password. */
+.pw-confirm { width: min(28rem, calc(100vw - 32px)); padding: 28px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--raise); color: var(--text); box-shadow: 0 24px 64px rgba(0,0,0,.6); }
+.pw-confirm::backdrop { background: rgba(0,0,0,.7); }
+.pw-confirm h2 { margin: 0 0 8px; font-size: 18px; letter-spacing: 0; text-transform: none; }
+.pw-confirm p { margin: 0 0 16px; color: var(--muted); font-size: 15px; }
+.pw-confirm .pw-problem { color: var(--danger); }
+.pw-confirm p:empty { display: none; }
+.pw-confirm .field input { width: 100%; margin-top: 6px; }
+.pw-confirm .actions { margin-top: 20px; }
