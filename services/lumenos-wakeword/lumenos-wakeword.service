@@ -36,7 +36,7 @@ CPUWeight=20
 CPUQuota=35%
 IOWeight=10
 MemoryMax=192M
-TasksMax=16
+TasksMax=32
 # Optional after the CPU check (README): keep it off the compositor's core.
 #AllowedCPUs=3
 
@@ -52,7 +52,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
-ProcSubset=pid
+# No ProcSubset=pid: onnxruntime's CPU feature detection reads /proc/cpuinfo on ARM.
 # Sound devices only.
 DevicePolicy=closed
 DeviceAllow=char-alsa rw
