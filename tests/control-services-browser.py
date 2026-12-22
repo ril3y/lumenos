@@ -67,6 +67,7 @@ def main():
                     expect(motion).to_contain_text('Set to start at boot but switched off here.')
                     expect(motion.get_by_role('button',name='Turn off at boot',exact=True)).to_be_enabled()
                     expect(motion.get_by_role('button',name='Start',exact=True)).to_be_hidden()
+                    for m in ('Off','Manual','Automatic'):expect(modes.get_by_role('button',name=m,exact=True)).to_have_attribute('aria-pressed','false')  # boot-enabled but switched off: nothing truly selected
                     assert page.locator('#view-services input[type=password]').count()==0
                     modes.get_by_role('button',name='Automatic',exact=True).click();expect(dialog).to_be_visible()
                     expect(dialog).to_contain_text('Motion sensor will use the camera');dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden()
@@ -97,7 +98,7 @@ def main():
                     expect(motion).to_contain_text('Allow camera access first to use it.')
                     expect(modes.get_by_role('button',name='Automatic',exact=True)).to_be_disabled();expect(modes.get_by_role('button',name='Off',exact=True)).to_be_enabled()
                     if True:
-                        motion.get_by_role('button',name='Turn off at boot',exact=True).click();expect(dialog).to_be_hidden();expect(motion).to_contain_text('Camera access is off.')
+                        (motion.get_by_role('button',name='Turn off at boot',exact=True) if width!=540 else modes.get_by_role('button',name='Off',exact=True)).click();expect(dialog).to_be_hidden();expect(motion).to_contain_text('Camera access is off.')
                     page.screenshot(path=str(args.out/('services-boot-off-%s-dpr%s.png'%(width,scale))),full_page=True)
                     page.route('**/owner/services',lambda route:route.fulfill(status=503,json={'error':'service_unavailable'}))
                     page.get_by_role('button',name='Refresh services',exact=True).click()
@@ -110,8 +111,12 @@ def main():
                     backend.mode['presence-cam']='manual';backend.blocked=[];page.get_by_role('button',name='Refresh services',exact=True).click();expect(motion.locator('.svc-state')).to_have_text('Stopped')
                     page.route('**/owner/services/motion',lambda route:route.fulfill(status=409,json={'error':'service_conflict'}))
                     modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click()
-                    expect(page.locator('.svc-result')).to_contain_text('Presence camera (provisional) is set to manual. Choose Off on it first, then try again.')
+                    expect(page.locator('.svc-result')).to_contain_text('Presence camera (provisional) is set to manual. Turn it off first, then try again.')
                     page.unroute('**/owner/services/motion')
+                    page.locator('.svc-result').get_by_role('button',name='Turn off Presence camera (provisional)',exact=True).click();expect(dialog).to_be_hidden()
+                    presence=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Presence camera (provisional)',exact=True))
+                    expect(presence.get_by_role('group',name='Start mode for Presence camera (provisional)').get_by_role('button',name='Off',exact=True)).to_have_attribute('aria-pressed','true')
+                    assert backend.mode['presence-cam']=='off'
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)

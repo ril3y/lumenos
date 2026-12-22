@@ -25,7 +25,7 @@ async function read(){
 async function change(row,body,verb){
   if(busy)return;
   const panel=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');
-  const needsPassword=!!sensorOf(row)&&turnsOn(body);let message,failed=false;
+  const needsPassword=!!sensorOf(row)&&turnsOn(body);let message,failed=false,conflicted=false;
   const run=async password=>{if(password)body.password=password;lock();if(panel)panel.textContent='Applying…';
     try{return await api('/owner/services/'+row.id,'POST',body);}
     catch(error){if(needsPassword&&(error.code==='login_failed'||error.code==='service_password_required')){if(panel)panel.textContent='';setResult('Password not confirmed.','error');}throw error;}
@@ -35,9 +35,10 @@ async function change(row,body,verb){
       if(r.cancelled){if(panel)panel.textContent='';if(r.retried&&await read())setResult('Change cancelled. Nothing was changed.','info');return;}}
     else await run();
     message=row.name+': change confirmed.';
-  }catch(error){failed=true;message=error.code==='service_conflict'?conflictMessage(row):errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
+  }catch(error){failed=true;conflicted=error.code==='service_conflict';message=conflicted?conflictMessage(row):errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
   const checked=await read();if(!checked){failed=true;message+=' Status could not be refreshed. Refresh before another change.';}
   setResult(message,failed?'error':'info');status(message,failed?'error':'info');
+  if(conflicted)for(const other of blockersOf(row)){const fix=button('Turn off '+other.name,()=>change(other,{mode:'off'},'Turn off'),'svc-link');mounted.querySelector('.svc-result').append(' ',fix);}
   const again=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');if(again&&failed)again.textContent=message;
 }
 function attention(row,rows){
@@ -67,7 +68,8 @@ function rowFor(row,rows){
   if(note){const p=node('p',note.text+' ',note.quiet?'svc-note':'svc-warning');if(note.fix)p.append(button(note.fix[0],()=>change(row,{...note.fix[1]},note.fix[0]),'svc-link'));if(note.link){const a=node('a',note.link[0]);a.href=note.link[1];p.append(a);}main.append(p);}
   const controls=node('div',undefined,'svc-controls');
   const seg=node('div',undefined,'svc-modes');seg.setAttribute('role','group');seg.setAttribute('aria-label','Start mode for '+row.name);
-  for(const [value,name] of MODES){const b=button(name,()=>{if(row.mode!==value)change(row,{mode:value},value==='off'?'Turn off':'Turn on');},'svc-mode');b.setAttribute('aria-pressed',String(row.mode===value));b.disabled=!row.available||(value!=='off'&&!usable);seg.append(b);}
+  for(const [value,name] of MODES){const half=!!row.inconsistent;/* set to start at boot but switched off: no mode is truly selected, and Off reconciles it */
+    const b=button(name,()=>{if(half||row.mode!==value)change(row,{mode:value},value==='off'?'Turn off':'Turn on');},'svc-mode');b.setAttribute('aria-pressed',String(!half&&row.mode===value));b.disabled=!row.available||(value!=='off'&&!usable);seg.append(b);}
   controls.append(seg);
   const power=active||['activating','deactivating'].includes(row.active)?button('Stop',()=>change(row,{action:'stop'},'Stop')):button('Start',()=>change(row,{action:'start'},'Start'));
   power.classList.add('svc-power');power.disabled=!row.available||(power.textContent==='Start'&&(!usable||row.mode==='off'));
@@ -86,10 +88,11 @@ function rowFor(row,rows){
   const panel=node('p','','svc-feedback');panel.setAttribute('aria-live','polite');
   card.append(main,controls,more,panel);return card;
 }
+const blockersOf=row=>lastRows.filter(x=>row.conflicts.includes(x.id)&&(x.active==='active'||x.mode==='manual'||x.mode==='automatic'||x.enabled==='enabled'));
 function conflictMessage(row){
   const blockers=lastRows.filter(x=>row.conflicts.includes(x.id)&&(x.active==='active'||x.mode==='manual'||x.mode==='automatic'||x.enabled==='enabled'));
   if(!blockers.length)return ERRORS.service_conflict;
-  return 'Only one motion detector can be on. '+blockers.map(x=>x.name+(x.active==='active'?' is running':x.mode!=='off'?' is set to '+x.mode:' is still set to start at boot')).join(', ')+'. Choose '+(blockers.some(x=>x.mode==='off'&&x.active!=='active')?'“Turn off at boot”':'Off')+' on '+(blockers.length>1?'them':'it')+' first, then try again.';
+  return 'Only one motion detector can be on. '+blockers.map(x=>x.name+(x.active==='active'?' is running':x.mode!=='off'?' is set to '+x.mode:' is still set to start at boot')).join(', ')+'. Turn '+(blockers.length>1?'them':'it')+' off first, then try again.';
 }
 function render(rows){lastRows=rows;
   const target=mounted.querySelector('.svc-list');target.replaceChildren();
