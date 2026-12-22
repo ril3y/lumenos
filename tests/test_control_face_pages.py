@@ -123,7 +123,7 @@ class Vectors(unittest.TestCase):
 
 class Store(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.epoch=EPOCH['wed-1200'];self.zone=NY;self.core=self.open()
+        self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.epoch=EPOCH['mon-0930']-77400;self.zone=NY;self.core=self.open() # Sunday noon: writes raise the clock floor, so tests only move forward from here
     def open(self):
         core=C.DisplayCore(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:float(self.epoch),zone=lambda:self.zone)
         core.face_preview_seq=0;core.face_projection_seq=0;return core
@@ -165,8 +165,9 @@ class Store(unittest.TestCase):
         self.assertEqual(self.refused(lambda:self.core.save_face(self.owner,CYCLE,4))[:2],(409,'face_upgrade_required'))
         # Reset is explicit; a schema-1 save over the default (NULL) row is fine.
         self.core.reset_face(self.owner,4);self.assertEqual(self.core.save_face(self.owner,DEFAULT,5),{'revision':6})
-        events=[e for e,_ in self.core.tokens.db.execute('SELECT event,subject FROM audit')]
-        self.assertNotIn('face_upgrade_required',' '.join(events)) # refusals are counted, never stored with content
+        rows=self.core.tokens.db.execute('SELECT event,subject FROM audit').fetchall()
+        self.assertIn('refused.face_upgrade_required',[e for e,_ in rows]) # audited like every refusal, never with document content
+        self.assertFalse(any('pages'in e+s or 'morning'in e+s for e,s in rows))
     def test_revert_schema1_history_creates_a_schema2_revision(self):
         self.core.save_face(self.owner,CYCLE,0)
         with self.core.tokens.db:self.core.tokens.db.execute('UPDATE face_history SET value=? WHERE revision=1',(F.canonical(CYCLE),)) # a pre-upgrade row

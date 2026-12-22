@@ -114,9 +114,9 @@ class Control(CORE.DisplayCore):
         token=request.headers.get('Authorization','');need(token.startswith('Bearer '),401,'key_required')
         return self.authenticate_key(token[7:])
 
-async def body(request):
+async def body(request,parser=None):
     need(request.content_type=='application/json' and not request.headers.get('Content-Encoding'),415,'json_required')
-    async with asyncio.timeout(5):return parse(await request.read())
+    async with asyncio.timeout(5):return (parser or parse)(await request.read())
 
 def config_policy():
     import importlib.util
@@ -205,20 +205,20 @@ def create_app(control,*,origin,networks):
     FACE=CORE.FACE
     async def face_read(request):
         same_origin(request);await control.owner(request)
-        revision,value=control.read_face(control.owner_principal);face=FACE.resolve(value)
-        return web.json_response({'revision':revision,'isDefault':value is None,'face':face,'default':FACE.resolve(None),'catalog':FACE.CATALOG,
-                                  'history':control.face_history(control.owner_principal),'preview':control.preview_state(),'warnings':FACE.warnings(face)})
+        return web.json_response(control.owner_face(control.owner_principal))
     async def face_change(request):
         # Session + exact Origin + CSRF; no password re-entry (history and reset make every change reversible).
-        await control.owner(request,True);value=await body(request);op=request.path[len('/owner/face'):]
+        # Face bodies have their own bound (CORE.face_body: a 48 KiB document plus the wrapper), not the generic one.
+        await control.owner(request,True);value=await body(request,CORE.face_body);op=request.path[len('/owner/face'):]
         shape={'':{'revision','face'},'/reset':{'revision'},'/revert':{'revision','to'},'/preview':{'face'},'/preview/clear':set()}[op]
-        need(set(value)==shape and all(type(value[k])is int for k in shape&{'revision','to'})and('face'not in shape or isinstance(value['face'],dict)),400,'face_fields')
+        if op=='/preview'and 'page'in value:shape={'face','page'}
+        need(set(value)==shape and all(type(value[k])is int for k in shape&{'revision','to'})and('face'not in shape or isinstance(value['face'],dict))and('page'not in shape or isinstance(value['page'],str)),400,'face_fields')
         if op=='':result=control.save_face(control.owner_principal,value['face'],value['revision'])
         elif op=='/reset':result=control.reset_face(control.owner_principal,value['revision'])
         elif op=='/revert':result=control.revert_face(control.owner_principal,value['revision'],value['to'])
-        elif op=='/preview':result=control.preview_face(control.owner_principal,value['face'])
+        elif op=='/preview':result=control.preview_face(control.owner_principal,value['face'],value.get('page'))
         else:return web.json_response(control.clear_preview(control.owner_principal))
-        return web.json_response({**result,'warnings':FACE.warnings(value['face'])}if 'face'in value else result)
+        return web.json_response({**result,'warnings':FACE.warnings(FACE.upgrade(value['face']))}if 'face'in value else result)
     async def show(request):
         client=control.agent(request);value=await body(request)
         result=control.action(client,request.headers.get('Idempotency-Key'),request.path.rsplit('/',1)[-1],value)
@@ -277,14 +277,22 @@ def create_kiosk_app(control,*,uid):
             return await handler(request)
         except Refused as exc:return web.json_response({'error':exc.code},status=exc.status)
     app=web.Application(middlewares=[peer],client_max_size=4096)
+    def schema(request,allowed):
+        # No query = schema 1 (API3). API4 negotiates schema=2 on both the poll and the fetch; anything else is refused.
+        keys=list(request.query.keys())
+        need(all(k in allowed for k in keys)and len(keys)==len(set(keys))and request.query.get('schema',None)in (None,'2'),400,'schema_invalid')
+        return 2 if request.query.get('schema')=='2'else 1
+    compact=lambda value:json.dumps(value,separators=(',',':'))
     async def feed(request):
+        version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag()},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version)},headers={'Cache-Control':'no-store'})
     async def face(request):
-        # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag.
-        tag,value,expires_in_ms=control.face_document(control.kiosk_principal)
-        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'})
+        # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag. Compact JSON: a 48 KiB
+        # document plus the envelope stays inside the web proxy's 64 KiB reply bound.
+        tag,value,expires_in_ms=control.face_document(control.kiosk_principal,schema(request,{'schema'}))
+        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'},dumps=compact)
     async def dismiss(request):
         value=await body(request)
         need(set(value)=={'publisher','id','revision'}and identifier(value['publisher'])and identifier(value['id'])and type(value['revision'])is int,400,'dismiss_invalid')
