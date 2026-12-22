@@ -79,14 +79,14 @@ class Spool:
         """Move one unreviewed clip into a reviewed category ('delete' removes it)."""
         if not NAME.fullmatch(name):
             raise ValueError('not a spool clip name')
+        if category not in ('positive', 'false_triggers', 'delete'):
+            raise ValueError('label must be positive, false_triggers or delete')
         source = self.root / 'unreviewed' / name
         if not source.is_file() or source.is_symlink():
             raise FileNotFoundError(name)
         if category == 'delete':
             source.unlink()
             return None
-        if category not in ('positive', 'false_triggers'):
-            raise ValueError('label must be positive, false_triggers or delete')
         target = self.root / category / name
         os.rename(source, target)
         return target
