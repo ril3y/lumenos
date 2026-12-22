@@ -38,7 +38,8 @@ except ImportError:
     aiohttp=None
 
 def fixture(name):return json.loads((FIX/name).read_text())
-DEFAULT=fixture('valid/default.json')
+DEFAULT=fixture('valid/default.json');DEFAULT2=fixture('pages/migrated/default.json') # stored and owner documents are schema 2
+def two(value):return F.normalize(value)
 def default():return copy.deepcopy(DEFAULT)
 def patched(doc,ops):
     """RFC 6902 add/remove/replace, the only ops the vectors use."""
@@ -100,7 +101,7 @@ class Validator(unittest.TestCase):
         self.assertEqual(F.DEFAULT_FACE,DEFAULT);self.assertEqual(F.CATALOG,fixture('catalog.json'))
         self.assertEqual(F.SCHEMA,fixture('face.schema.json'));self.assertEqual(F.PRESETS,fixture('catalog.json')['presets'])
         self.assertEqual(set(F.CATALOG['apps']),{k[2:]for k in F.SCHEMA['$defs']if k.startswith('a-')})
-        self.assertIsNot(F.resolve(None),F.DEFAULT_FACE);self.assertEqual(F.resolve(None),DEFAULT)
+        self.assertIsNot(F.resolve(None),F.DEFAULT_PAGES);self.assertEqual(F.resolve(None),DEFAULT2);self.assertEqual(F.project(F.resolve(None),'home'),DEFAULT)
     def test_bounds_plus_minus_one(self):
         cases=[('x',60,59),('x',900,901),('y',60,59),('y',1804,1805),('w',120,119),('h',56,55),('z',0,-1),('z',20,21)]
         for key,ok,bad in cases:
@@ -186,15 +187,16 @@ class Core(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.core=self.open()
     def open(self):
-        core=C.DisplayCore(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.+self.now);core.face_preview_seq=0;return core
+        core=C.DisplayCore(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.+self.now,zone=lambda:'UTC');core.face_preview_seq=0;core.face_projection_seq=0;return core
     def tearDown(self):self.core.close();self.tmp.cleanup()
     def audit(self):return self.core.tokens.db.execute('SELECT event,subject FROM audit ORDER BY seq').fetchall()
     def test_null_row_resolves_to_default_and_persists_revisions(self):
         owner=self.core.owner_principal
-        self.assertEqual(self.core.read_face(owner),(0,None));self.assertEqual(self.core.face_document(self.core.kiosk_principal),('r0',DEFAULT,None))
+        self.assertEqual(self.core.read_face(owner),(0,None));self.assertEqual(self.core.face_document(self.core.kiosk_principal,schema=2),('r0',DEFAULT2,None))
+        self.assertEqual(self.core.face_document(self.core.kiosk_principal),('r1',DEFAULT,None)) # API3: the projection (sequence tag) of today's face
         doc=fixture('valid/cycle-motion.json');self.assertEqual(self.core.save_face(owner,doc,0),{'revision':1})
         self.core.close();self.core=self.open()
-        self.assertEqual(self.core.read_face(self.core.kiosk_principal),(1,doc));self.assertEqual(self.core.face_tag(),'r1')
+        self.assertEqual(self.core.read_face(self.core.kiosk_principal),(1,two(doc)));self.assertEqual(self.core.face_tag(schema=2),'r1')
     def test_stale_revision_conflicts_and_invalid_never_writes(self):
         owner=self.core.owner_principal;self.core.save_face(owner,default(),0)
         with self.assertRaises(C.Refused)as cm:self.core.save_face(owner,default(),0)
@@ -213,7 +215,7 @@ class Core(unittest.TestCase):
         self.assertEqual([h['revision']for h in history],list(range(12,2,-1)));self.assertEqual(history[0]['ts'],2000000000.+1011)
         with self.assertRaises(C.Refused)as cm:self.core.revert_face(owner,12,2)
         self.assertEqual((cm.exception.status,cm.exception.code),(400,'face_history_unknown'))
-        self.assertEqual(self.core.revert_face(owner,12,3),{'revision':13});self.assertEqual(self.core.read_face(owner)[1]['containers'][6]['w'],122)
+        self.assertEqual(self.core.revert_face(owner,12,3),{'revision':13});self.assertEqual(self.core.read_face(owner)[1]['pages'][0]['containers'][6]['w'],122)
         with self.assertRaises(C.Refused)as cm:self.core.revert_face(owner,12,5)
         self.assertEqual(cm.exception.code,'face_revision_changed')
         self.assertEqual(self.core.reset_face(owner,13),{'revision':14});self.assertEqual(self.core.read_face(owner),(14,None))
@@ -235,35 +237,35 @@ class Core(unittest.TestCase):
         self.assertEqual(self.core.read_face(kiosk),(0,None))
     def test_preview_ttl_and_tag_transitions(self):
         owner=self.core.owner_principal;doc=fixture('valid/cycle-motion.json')
-        self.assertEqual(self.core.face_tag(),'r0');self.assertEqual(self.core.preview_state(),{'active':False,'expiresInS':0})
+        self.assertEqual(self.core.face_tag(schema=2),'r0');self.assertEqual(self.core.preview_state(),{'active':False,'expiresInS':0})
         self.assertEqual(self.core.preview_face(owner,doc),{'expiresInS':120})
         self.assertEqual(self.core.face_tag(),'p1');self.assertEqual(self.core.face_document(self.core.kiosk_principal),('p1',doc,120000))
         self.now+=119.5;self.assertEqual(self.core.preview_state(),{'active':True,'expiresInS':1})
         self.assertEqual(self.core.face_document(self.core.kiosk_principal)[2],500)
-        self.now+=.5;self.assertEqual(self.core.face_tag(),'r0');self.assertEqual(self.core.face_document(self.core.kiosk_principal),('r0',DEFAULT,None))
+        self.now+=.5;self.assertEqual(self.core.face_tag(schema=2),'r0');self.assertEqual(self.core.face_document(self.core.kiosk_principal,schema=2),('r0',DEFAULT2,None))
         self.core.preview_face(owner,doc);self.core.preview_face(owner,default());self.assertEqual(self.core.face_tag(),'p3')
         self.assertEqual(self.core.face_document(self.core.kiosk_principal)[1],DEFAULT)
         with self.assertRaises(C.Refused)as cm:self.core.preview_face(owner,patched(default(),[{'op':'replace','path':'/theme/font','value':'x'}]))
         self.assertEqual((cm.exception.code,cm.exception.at),('face_fields','theme.font'));self.assertEqual(self.core.face_tag(),'p3')
-        self.assertEqual(self.core.clear_preview(owner),{});self.assertEqual(self.core.face_tag(),'r0')
-        self.core.save_face(owner,doc,0);self.assertEqual(self.core.face_tag(),'r1')
+        self.assertEqual(self.core.clear_preview(owner),{});self.assertEqual(self.core.face_tag(schema=2),'r0')
+        self.core.save_face(owner,doc,0);self.assertEqual(self.core.face_tag(schema=2),'r1')
         previewed=[e for e in self.audit()if e[0]=='face.previewed'];self.assertEqual(previewed,[('face.previewed','1'),('face.previewed','2')]) # throttled 1/10 s
-        self.core.close();self.core=self.open();self.assertEqual(self.core.face_tag(),'r1') # restart clears the slot
+        self.core.close();self.core=self.open();self.assertEqual(self.core.face_tag(schema=2),'r1') # restart clears the slot
     def test_preview_expires_in_ms_counts_down_on_the_preview_clock_and_never_renews(self):
         owner=self.core.owner_principal;kiosk=self.core.kiosk_principal;doc=fixture('valid/cycle-motion.json')
-        self.core.save_face(owner,default(),0);self.assertEqual(self.core.face_document(kiosk),('r1',DEFAULT,None))
+        self.core.save_face(owner,default(),0);self.assertEqual(self.core.face_document(kiosk,schema=2),('r1',DEFAULT2,None))
         self.core.preview_face(owner,doc);seen=[]
         for step in (0,.0004,1.25,30,60,28.7492):
             self.now+=step;tag,face,left=self.core.face_document(kiosk);seen.append(left)
             self.assertEqual((tag,face),('p1',doc));self.assertIs(type(left),int);self.assertTrue(1<=left<=120000)
         self.assertEqual(seen,[120000,119999,118749,88749,28749,1]) # repeated reads never renew the same preview
-        self.now+=.001;self.assertEqual(self.core.face_document(kiosk),('r1',DEFAULT,None)) # absent after expiry
-        self.assertEqual(self.core.face_tag(),'r1');self.assertIsNone(self.core.face_preview)
+        self.now+=.001;self.assertEqual(self.core.face_document(kiosk,schema=2),('r1',DEFAULT2,None)) # absent after expiry
+        self.assertEqual(self.core.face_tag(schema=2),'r1');self.assertIsNone(self.core.face_preview)
         self.now+=1;self.core.preview_face(owner,doc);self.assertEqual(self.core.face_document(kiosk)[0::2],('p2',120000))
     def test_preview_tags_do_not_repeat_across_daemon_generations(self):
         tags=set();bases=set()
         for _ in range(8):
-            self.core.close();self.core=C.DisplayCore(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.+self.now)
+            self.core.close();self.core=C.DisplayCore(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.+self.now,zone=lambda:'UTC')
             bases.add(self.core.face_preview_seq);self.assertTrue(0<=self.core.face_preview_seq<2**31)
             self.core.preview_face(self.core.owner_principal,default());tag=self.core.face_tag()
             self.assertRegex(tag,r'^[rp][0-9]{1,12}$');self.assertNotIn(tag,tags);tags.add(tag)
@@ -274,10 +276,10 @@ class Core(unittest.TestCase):
         self.core.save_face(owner,default(),0);self.core.preview_face(owner,doc)
         with self.assertRaises(C.Refused):self.core.save_face(owner,default(),0) # a refused write keeps the preview
         self.assertEqual(self.core.face_tag(),'p1')
-        self.core.save_face(owner,doc,1);self.assertEqual(self.core.face_tag(),'r2');self.assertEqual(self.core.face_document(kiosk),('r2',doc,None))
+        self.core.save_face(owner,doc,1);self.assertEqual(self.core.face_tag(schema=2),'r2');self.assertEqual(self.core.face_document(kiosk,schema=2),('r2',two(doc),None))
         self.assertEqual(self.core.preview_state(),{'active':False,'expiresInS':0})
-        self.core.preview_face(owner,default());self.core.reset_face(owner,2);self.assertEqual(self.core.face_tag(),'r3')
-        self.core.preview_face(owner,default());self.core.revert_face(owner,3,2);self.assertEqual(self.core.face_document(kiosk),('r4',doc,None))
+        self.core.preview_face(owner,default());self.core.reset_face(owner,2);self.assertEqual(self.core.face_tag(schema=2),'r3')
+        self.core.preview_face(owner,default());self.core.revert_face(owner,3,2);self.assertEqual(self.core.face_document(kiosk,schema=2),('r4',two(doc),None))
     def test_out_of_range_integers_refuse_not_overflow(self):
         owner=self.core.owner_principal
         for call,status,code in ((lambda:self.core.save_face(owner,default(),2**70),409,'face_revision_changed'),
@@ -301,7 +303,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         async def check(self,password=None):return self.epoch if password is None or password=='synthetic-password'else None
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.now=1000.
-        self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,auth=self.Auth());self.service.face_preview_seq=0
+        self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,zone=lambda:'UTC',auth=self.Auth());self.service.face_preview_seq=0;self.service.face_projection_seq=0
         self.client=TestClient(TestServer(R.create_app(self.service,origin=self.ORIGIN,networks=['127.0.0.0/8'])));await self.client.start_server()
         self.host={'Host':'mirror.test:8443','Origin':self.ORIGIN}
     async def asyncTearDown(self):await self.client.close();self.service.close();self.tmp.cleanup()
@@ -319,10 +321,12 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         bare={k:v for k,v in owner.items()if k!='Origin'}
         resp,_=await self.call('GET','/owner/face',headers=bare);self.assertEqual(resp.status,403)
         resp,body=await self.call('GET','/owner/face',headers=dict(bare,**{'Sec-Fetch-Site':'same-origin'}));self.assertEqual(resp.status,200)
-        self.assertEqual(set(body),{'revision','isDefault','face','default','catalog','history','preview','warnings'})
+        self.assertEqual(set(body),{'revision','isDefault','face','default','catalog','history','preview','warnings','mirrorTime','nowShowing'})
         self.assertEqual((body['revision'],body['isDefault'],body['face'],body['default'],body['catalog'],body['history'],body['preview']),
-                         (0,True,DEFAULT,DEFAULT,fixture('catalog.json'),[],{'active':False,'expiresInS':0}))
-        self.assertEqual(body['warnings'],[{'warning':'keep_clear_crossed','at':'containers[2]'}])
+                         (0,True,DEFAULT2,DEFAULT2,fixture('catalog.json'),[],{'active':False,'expiresInS':0}))
+        self.assertEqual(body['warnings'],[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}])
+        self.assertEqual(body['mirrorTime'],{'epochS':2000000000,'tz':'UTC','clockValid':True})
+        self.assertEqual(body['nowShowing'],{'source':'schedule-prediction','page':'home','asleep':False,'why':'home','nextBoundary':None,'motion':'not-applied'})
     async def test_mutations_need_cookie_origin_and_csrf(self):
         change={'revision':0,'face':default()}
         routes=[('PUT','/owner/face',change),('POST','/owner/face/reset',{'revision':0}),('POST','/owner/face/revert',{'revision':0,'to':1}),
@@ -335,7 +339,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
             resp,body=await self.call(method,path,data,dict(owner,**{'X-CSRF-Token':'0'*64}));self.assertEqual(resp.status,403,path)
             resp,body=await self.call(method,path,data,dict(owner,Origin='https://evil.test'));self.assertEqual((resp.status,body),(403,{'error':'csrf_required'}),path)
             resp,body=await self.call(method,path,data,{k:v for k,v in owner.items()if k!='Origin'});self.assertEqual(resp.status,403,path)
-        self.assertEqual(self.service.read_face(self.service.owner_principal),(0,None));self.assertEqual(self.service.face_tag(),'r0')
+        self.assertEqual(self.service.read_face(self.service.owner_principal),(0,None));self.assertEqual(self.service.face_tag(schema=2),'r0')
     async def test_save_conflict_wrapper_and_refusal_pointer(self):
         owner=await self.login();doc=fixture('valid/cycle-motion.json')
         resp,body=await self.call('PUT','/owner/face',{'revision':0,'face':doc},owner);self.assertEqual((resp.status,body),(200,{'revision':1,'warnings':[]}))
@@ -349,7 +353,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
             resp,body=await self.call('PUT','/owner/face',{'revision':1,'face':vector},owner)
             self.assertEqual((resp.status,body),(400,expect),name)
         resp,body=await self.call('PUT','/owner/face',{'revision':1,'face':default()},owner)
-        self.assertEqual((resp.status,body),(200,{'revision':2,'warnings':[{'warning':'keep_clear_crossed','at':'containers[2]'}]}))
+        self.assertEqual((resp.status,body),(200,{'revision':2,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}))
         resp,body=await self.call('GET','/owner/face',headers=owner)
         self.assertEqual((body['revision'],body['isDefault'],[h['revision']for h in body['history']]),(2,False,[2,1]))
     async def test_reset_revert_preview_and_clear(self):
@@ -359,17 +363,17 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         resp,body=await self.call('POST','/owner/face/revert',{'revision':2,'to':9},owner);self.assertEqual((resp.status,body),(400,{'error':'face_history_unknown'}))
         resp,body=await self.call('POST','/owner/face/revert',{'revision':2,'to':1.0},owner);self.assertEqual((resp.status,body),(400,{'error':'face_fields'}))
         resp,body=await self.call('POST','/owner/face/revert',{'revision':2,'to':1},owner);self.assertEqual((resp.status,body),(200,{'revision':3}))
-        self.assertEqual(self.service.read_face(self.service.owner_principal),(3,doc))
+        self.assertEqual(self.service.read_face(self.service.owner_principal),(3,two(doc)))
         resp,body=await self.call('POST','/owner/face/reset',{'revision':2},owner);self.assertEqual((resp.status,body),(409,{'error':'face_revision_changed'}))
         resp,body=await self.call('POST','/owner/face/preview',{'face':default()},owner)
-        self.assertEqual((resp.status,body),(200,{'expiresInS':120,'warnings':[{'warning':'keep_clear_crossed','at':'containers[2]'}]}))
+        self.assertEqual((resp.status,body),(200,{'expiresInS':120,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}))
         self.assertEqual(self.service.face_tag(),'p1')
         resp,body=await self.call('GET','/owner/face',headers=owner);self.assertEqual(body['preview'],{'active':True,'expiresInS':120})
         resp,body=await self.call('POST','/owner/face/preview',{'face':patched(default(),[{'op':'remove','path':'/containers/5'}])},owner)
         self.assertEqual((resp.status,body),(400,{'error':'face_slot_invalid','at':'containers'}))
         resp,body=await self.call('POST','/owner/face/preview/clear',{'x':1},owner);self.assertEqual((resp.status,body),(400,{'error':'face_fields'}))
         resp,body=await self.call('POST','/owner/face/preview/clear',{},owner);self.assertEqual((resp.status,body),(200,{}))
-        self.assertEqual(self.service.face_tag(),'r3')
+        self.assertEqual(self.service.face_tag(schema=2),'r3')
     async def test_pointer_is_bounded_and_static_editor_files(self):
         self.assertEqual(R.refusal_body(C.Refused(400,'face_fields','')),{'error':'face_fields','at':''})
         self.assertEqual(R.refusal_body(C.Refused(400,'face_fields','containers[2].visibility.fadeInMs')),{'error':'face_fields','at':'containers[2].visibility.fadeInMs'})
@@ -384,7 +388,7 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.sock=str(Path(self.tmp.name)/'kiosk.sock')
         (Path(self.tmp.name)/'state').mkdir(mode=0o700)
-        self.core=R.Control(Path(self.tmp.name)/'state',clock=lambda:self.now,utc=lambda:2000000000.,auth=object());self.core.face_preview_seq=0
+        self.core=R.Control(Path(self.tmp.name)/'state',clock=lambda:self.now,utc=lambda:2000000000.,zone=lambda:'UTC',auth=object());self.core.face_preview_seq=0;self.core.face_projection_seq=0
     async def asyncTearDown(self):self.core.close();self.tmp.cleanup()
     async def serve(self,uid):
         runner=web.AppRunner(R.create_kiosk_app(self.core,uid=uid));await runner.setup();await web.UnixSite(runner,self.sock).start();return runner
@@ -394,14 +398,16 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
     async def test_display_carries_face_tag_and_face_follows_it(self):
         runner=await self.serve(os.getuid())
         try:
-            status,body=await self.get('/display');self.assertEqual((status,body['face_tag']),(200,'r0'))
-            self.assertEqual(await self.get('/face'),(200,{'tag':'r0','face':DEFAULT,'expires_in_ms':None}))
+            status,body=await self.get('/display');self.assertEqual((status,body['face_tag']),(200,'r1')) # API3: projection sequence
+            self.assertEqual(await self.get('/face'),(200,{'tag':'r1','face':DEFAULT,'expires_in_ms':None}))
+            self.assertEqual(await self.get('/face?schema=2'),(200,{'tag':'r0','face':DEFAULT2,'expires_in_ms':None}))
             doc=fixture('valid/cycle-motion.json');self.core.preview_face(self.core.owner_principal,doc)
             self.assertEqual((await self.get('/display'))[1]['face_tag'],'p1');self.assertEqual(await self.get('/face'),(200,{'tag':'p1','face':doc,'expires_in_ms':120000}))
             self.now+=100.5;self.assertEqual(await self.get('/face'),(200,{'tag':'p1','face':doc,'expires_in_ms':19500}))
-            self.now+=19.5;self.assertEqual(await self.get('/face'),(200,{'tag':'r0','face':DEFAULT,'expires_in_ms':None}))
+            self.now+=19.5;self.assertEqual(await self.get('/face'),(200,{'tag':'r1','face':DEFAULT,'expires_in_ms':None}))
             self.core.save_face(self.core.owner_principal,doc,0)
-            self.assertEqual((await self.get('/display'))[1]['face_tag'],'r1');self.assertEqual(await self.get('/face'),(200,{'tag':'r1','face':doc,'expires_in_ms':None}))
+            self.assertEqual((await self.get('/display'))[1]['face_tag'],'r2');self.assertEqual(await self.get('/face'),(200,{'tag':'r2','face':doc,'expires_in_ms':None}))
+            self.assertEqual((await self.get('/display?schema=2'))[1]['face_tag'],'r1');self.assertEqual(await self.get('/face?schema=2'),(200,{'tag':'r1','face':two(doc),'expires_in_ms':None}))
         finally:await runner.cleanup()
     async def test_wrong_peer_uid_refused(self):
         runner=await self.serve(os.getuid()+1)
@@ -466,7 +472,7 @@ class LumenosWeb(unittest.TestCase):
 class OpenAPIAndPackaging(unittest.TestCase):
     def test_openapi_binds_face_routes_schemas_and_unix_path(self):
         O=load('face_openapi',BASE/'openapi_spec.py');doc=O.build(BASE/'display-v1.json');paths=doc['paths'];schemas=doc['components']['schemas']
-        self.assertEqual(schemas['Face'],fixture('face.schema.json'))
+        self.assertEqual(schemas['Face'],fixture('face.schema.json'));self.assertEqual(schemas['FacePages'],fixture('face-pages.schema.json'))
         self.assertEqual(paths['/owner/face']['get']['security'],[{'ownerSession':[]}])
         for path,method,schema in [('/owner/face','put','FaceChange'),('/owner/face/reset','post','FaceReset'),('/owner/face/revert','post','FaceRevert'),
                                    ('/owner/face/preview','post','FacePreview'),('/owner/face/preview/clear','post','Empty')]:
