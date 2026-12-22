@@ -69,5 +69,44 @@ class Plan(unittest.TestCase):
             DERIVE.debugfs_plan(old, new, '/stage')
 
 
+
+
+class DefaultOffLinks(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.wants = self.root / 'etc/systemd/system/multi-user.target.wants'
+        self.wants.mkdir(parents=True)
+
+    def test_parent_stale_boot_links_are_pruned_and_others_kept(self):
+        for unit in DERIVE.DEFAULT_OFF_UNITS + ('lumenos-web.service', 'ssh.service'):
+            (self.wants / unit).symlink_to('/etc/systemd/system/' + unit)
+        removed = DERIVE.prune_default_off_links(self.root)
+        self.assertEqual(sorted(removed), sorted(DERIVE.DEFAULT_OFF_UNITS))
+        self.assertEqual(sorted(p.name for p in self.wants.iterdir()), ['lumenos-web.service', 'ssh.service'])
+        self.assertEqual(DERIVE.prune_default_off_links(self.root), [])
+
+    def test_link_target_is_not_followed(self):
+        target = self.root / 'etc/systemd/system/lumenos-motion.service'
+        target.write_text('[Unit]\n')
+        (self.wants / 'lumenos-motion.service').symlink_to(target)
+        DERIVE.prune_default_off_links(self.root)
+        self.assertTrue(target.exists())
+
+    def test_symlinked_systemd_path_or_directory_entry_refuses(self):
+        (self.wants / 'camhub.service').mkdir()
+        with self.assertRaisesRegex(ValueError, 'non-link'):
+            DERIVE.prune_default_off_links(self.root)
+        (self.wants / 'camhub.service').rmdir()
+        elsewhere = self.root / 'elsewhere'; elsewhere.mkdir()
+        self.wants.rmdir(); self.wants.symlink_to(elsewhere)
+        with self.assertRaisesRegex(ValueError, 'symlinked'):
+            DERIVE.prune_default_off_links(self.root)
+
+    def test_missing_wants_directory_is_a_no_op(self):
+        self.wants.rmdir()
+        self.assertEqual(DERIVE.prune_default_off_links(self.root), [])
+
 if __name__ == '__main__':
     unittest.main()

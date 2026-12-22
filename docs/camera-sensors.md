@@ -1,9 +1,12 @@
 # Camera light and motion readings
 
-The image includes and enables `lumenos-lightsensor.service` and
-`lumenos-motion.service`, but both are **skipped by default** behind absent
-prototype opt-in markers. This integrates the code without making an
-unqualified control/acquisition loop part of boot or the GPU baseline.
+The image includes `lumenos-lightsensor.service` and `lumenos-motion.service`
+but does **not** enable them (nor camhub, lumenos-dim or lumenos-presence-cam):
+the owner turns each on in the owner site's Services view (Manual/Automatic),
+which writes the prototype opt-in marker and the boot link together. Each pulls
+in camhub through `Wants=` when started. A generic image with any of their boot
+links is refused by `image/check-image-profile.py`, and `derive-from-parent.py`
+removes the links an older parent image carried.
 Both consume camhub's UYVY loopback (`/dev/video10`
 by default); neither starts another physical-camera stream or changes kernel
 configuration. They have no NetworkManager/SSH/firstboot ordering dependency.

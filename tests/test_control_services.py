@@ -51,7 +51,7 @@ class Services(unittest.TestCase):
                  'dim':ROOT/'services/lumenos-dim/lumenos-dim.service','presence-cam':ROOT/'services/lumenos-dim/lumenos-presence-cam.service'}
         for id,path in sources.items():
             row=self.registry[id];self.assertIn('ConditionPathExists=/etc/lumenos/sensors/'+P.MARKERS[row['requires'][0]],path.read_text())
-            if id!='dim':self.assertIn('camera',row['uses'])
+            if id!='dim':self.assertIn('camera',row['uses']);self.assertIn('Wants=camhub.service',path.read_text())  # camhub is not boot-enabled
     def test_off_manual_automatic_and_stop_restart(self):
         self.assertEqual(self.request('status')['mode'],'off')
         with self.assertRaisesRegex(P.ServiceError,'service_is_off'):self.request('start')

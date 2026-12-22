@@ -141,6 +141,9 @@ def file_record(root, name, elf=False):
 
 
 
+# Owner-controlled in Services (registry default off): no boot links in a generic image.
+DEFAULT_OFF_UNITS = ("camhub.service", "lumenos-lightsensor.service", "lumenos-motion.service",
+                     "lumenos-dim.service", "lumenos-presence-cam.service", "lumenos-wakeword.service")
 MEDIA_MARKERS = ("etc/lumenos/gc520/enable-player-prototype", "etc/lumenos/media/enable-player-prototype")
 MEDIA_WIRING = {
     "usr/local/sbin/lumenos-gc520-session": 0o755,
@@ -235,6 +238,11 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                     "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session"):
         if list(root.glob(pattern)):
             raise ValueError(f"credentials/provisioned state in generic image: {pattern}")
+    for unit in DEFAULT_OFF_UNITS:
+        for wants in ("etc/systemd/system/multi-user.target.wants", "etc/systemd/system/default.target.wants",
+                      "etc/systemd/system/graphical.target.wants"):
+            if os.path.lexists(Path(root) / wants / unit):
+                raise ValueError(f"owner-controlled service enabled at boot in generic image: {unit}")
     packages = json.loads(Path(package_manifest).read_text())
     if packages.get("target_architecture") != "arm64" or not packages.get("packages"):
         raise ValueError("missing arm64 installed-package evidence")

@@ -143,6 +143,9 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):
         run(sys.executable, '-I', REPO / script, '--root', root, *extra)
+    # As build-image.sh: owner-controlled services start disabled, so a parent's stale
+    # boot links (older images enabled them) are removed from the generic staged image.
+    prune_default_off_links(root)
     # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
     for target, unit in (('timers.target', 'lumenos-update.timer'),
                          ('timers.target', 'lumenos-debug-status.timer'),  # DEBUG build only
@@ -154,6 +157,33 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         link = wants / unit
         if not os.path.lexists(link):
             link.symlink_to('/etc/systemd/system/' + unit)
+
+
+# Owner-controlled in Services (registry default off); never boot-enabled in a generic image.
+DEFAULT_OFF_UNITS = ('camhub.service', 'lumenos-lightsensor.service', 'lumenos-motion.service',
+                     'lumenos-dim.service', 'lumenos-presence-cam.service', 'lumenos-wakeword.service')
+
+
+def prune_default_off_links(root):
+    """Remove multi-user.target.wants links for DEFAULT_OFF_UNITS in a staged image root.
+    Only a symlink or regular file directly inside a real (non-symlink) wants directory is
+    removed; nothing is followed and nothing outside that directory is touched."""
+    wants = Path(root) / 'etc/systemd/system/multi-user.target.wants'
+    for part in (Path(root) / 'etc', Path(root) / 'etc/systemd', Path(root) / 'etc/systemd/system', wants):
+        if part.is_symlink():
+            raise ValueError('refusing symlinked systemd path in staged image: ' + str(part.relative_to(root)))
+    if not wants.is_dir():
+        return []
+    removed = []
+    for unit in DEFAULT_OFF_UNITS:
+        link = wants / unit
+        if not os.path.lexists(link):
+            continue
+        if not (link.is_symlink() or stat.S_ISREG(link.lstat().st_mode)):
+            raise ValueError('unexpected non-link boot entry: ' + unit)
+        link.unlink()
+        removed.append(unit)
+    return removed
 
 
 def debugfs_plan(old, new, stage_root, allowed=ALLOWED):
