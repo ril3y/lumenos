@@ -63,6 +63,7 @@ def main():
                     assert any(v=={'op':'gain','percent':42}for v in backend.calls)
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(mic).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                    tab=page.locator('[data-view=privacy]');expect(tab).to_be_in_viewport(ratio=1)
                     page.screenshot(path=str(args.out/('privacy-%s-dpr%s.png'%(width,scale))),full_page=True)
                     mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('Access blocked')
                     assert not js,js;page.close()

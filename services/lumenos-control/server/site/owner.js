@@ -55,7 +55,7 @@ async function refreshHome(){if($('owner').hidden||homeBusy)return;homeBusy=true
 $('home-refresh').onclick=refreshHome;
 /* No timer polling: each read counts as owner activity, so only an explicit show, return-to-tab or Refresh re-reads. */
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('view-home').hidden)refreshHome();});
-$('login').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{const result=await api('/owner/login','POST',{password:f.elements.password.value});f.reset();csrf=result.csrf;await refresh();$('login').hidden=true;$('owner').hidden=false;dispatchEvent(new Event('lumenos:signed-in'));if(location.hash==='#face')face();});};
+$('login').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{const result=await api('/owner/login','POST',{password:f.elements.password.value});f.reset();csrf=result.csrf;await refresh();$('login').hidden=true;$('owner').hidden=false;dispatchEvent(new Event('lumenos:signed-in'));});};
 $('settings').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{await api('/owner/settings','PUT',{revision,settings:{units:f.elements.units.value,idleSleepSec:Number(f.elements.sleep.value),textScale:Number(f.elements.scale.value)}});await refresh();});};
 $('create').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{hide();const scopes=[];if(f.elements.display.checked)scopes.push('cards:write');if(f.elements.state.checked)scopes.push('state:read');const value=await api('/owner/keys','POST',{name:f.elements.name.value,scopes,expires_at:f.elements.days.value?Date.now()/1000+Number(f.elements.days.value)*86400:null,password:f.elements.password.value});f.elements.password.value='';$('key').textContent=value.key;$('qr').append(qr(value.key));$('secret').hidden=false;hideTimer=setTimeout(hide,60000);await refresh();});};
 $('hide').onclick=hide;/* Sign-out is only reported once the server confirms it (2xx) or says the session is already gone (401). */
@@ -71,7 +71,7 @@ $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigat
 
 async function restoreSession(){
   $('login').hidden=true;status('Checking your existing session…');
-  try{await refresh();$('owner').hidden=false;status('');if(FACE_VIEWS.includes(location.hash.slice(1)))face(location.hash.slice(1));if(location.hash==='#services')services();if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();}
+  try{await refresh();$('owner').hidden=false;status('');show(location.hash.slice(1));}
   catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;if(error.status===401)status('Sign in with your Mirror password.');else status(error.message,'error');}
 }
 restoreSession();
@@ -79,7 +79,7 @@ restoreSession();
 /* Sections: hash-routed views inside one page. */
 const VIEWS=['home','display','face','schedules','motion','agents','connect','services','updates','privacy'],FACE_VIEWS=['face','schedules','motion'];
 function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(FACE_VIEWS.includes(view))face(view);if(view==='services')services();if(view==='updates')updates();if(view==='privacy')privacy();if(view==='home'&&wasHidden)refreshHome();
-  document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);}
+  document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);if(!$('owner').hidden)requestAnimationFrame(()=>document.querySelector('[data-view][aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'}));}
 document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'','#'+a.dataset.view);show(a.dataset.view);}));
 window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
 show(location.hash.slice(1));
@@ -95,11 +95,11 @@ $('settings').elements.scale.addEventListener('change',preview);$('settings').el
 
 let servicesModule;
 async function services(){if($('owner').hidden)return;try{servicesModule=servicesModule||await import('/services.js');await servicesModule.mount({api,status,signin});}catch(error){status(error.message||'Services could not load.','error');}}
-addEventListener('lumenos:signed-in',()=>{if(location.hash==='#services')services();if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();if(location.hash==='#privacy')privacy();});
 
 let updatesModule;
 async function updates(){if($('owner').hidden)return;try{updatesModule=updatesModule||await import('/updates.js');await updatesModule.mount({api,status,signin});}catch(error){status(error.message||'Updates could not load.','error');}}
-addEventListener('lumenos:signed-in',()=>{if(location.hash==='#updates')updates();if(location.hash==='#privacy')privacy();if(location.hash==='#privacy')privacy();});
 
 let privacyModule;
 async function privacy(){if($('owner').hidden)return;try{privacyModule=privacyModule||await import('/privacy.js');await privacyModule.mount({api,status,signin});}catch(error){status(error.message||'Privacy controls could not load.','error');}}
+
+addEventListener('lumenos:signed-in',()=>show(location.hash.slice(1)));

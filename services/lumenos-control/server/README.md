@@ -614,6 +614,8 @@ owner session, exact Origin and CSRF, but no password re-entry. It first removes
 and fsyncs the native allow gate, then disables/stops every registered consumer
 and the fixed camera hub (or microphone-test job). If a stop cannot be confirmed,
 it reports an incomplete stop and keeps the deny policy; refresh and retry Off.
+Block is not held behind the enabling rate budget. If audit storage fails, root
+still attempts deny and every stop, but returns an unconfirmed result.
 Do not interpret the switch or the active-service list as a verified physical
 hardware mute or camera LED measurement. Other local processes are not measured.
 
