@@ -106,27 +106,34 @@ function box(c,i,warn){const k=kind(c),slot=M.slotApp(c,S.catalog),f=k==='ordina
     'aria-label':nameOf(c)+', '+c.apps.map(a=>M.TITLES[a.app]||a.app).join(', ')+'. '+where(c)});
   vars(b,{x:c.x,y:c.y,w:c.w,h:c.h,zi:zi(c,k)});
   const content=h('div',{class:'fe-content','data-align':c.align});const dropped=new Set(f.dropped.map(d=>d.i));
+  /* Footer ladder: draw the level the Mirror settles on (days, icons, curve, station, one tide line, lows), each ladder app at the
+     height the Mirror gives it, with the Mirror's gap, bottom-aligned like the Mirror's band. */
+  const ladder=k==='ordinary'&&M.ladderBox(c,S.catalog),view=ladder?M.ladderView(S.catalog,f.level):null;
+  const fitted=(n,a)=>{if(view&&S.catalog.ladder.apps.includes(a.app))vars(n,{ah:M.appHeight(a,S.catalog,S.scale,c.w,f.level)});return n;};
+  if(ladder){content.dataset.ladder='';content.dataset.fit=String(f.level);vars(content,{gap:S.catalog.ladder.gap[f.level]});}
   if(slot==='toasts')content.append(h('div',{class:'fe-slot-body'},'Up to '+c.apps[0].opts.max+' notifications'));
   else if(c.mode==='cycle'){const avail=avails(c,f),st=S.cyc[c.id],cur=st&&st.index!==undefined?st.index:avail.indexOf(true);vars(content,{xf:c.cycle?c.cycle.crossfadeMs+'ms':'0ms'});
-    c.apps.forEach((a,j)=>content.append(h('div',{class:'fe-layer'+(j===cur?' active':''),'data-app':a.app},sample(a))));}
-  else c.apps.forEach((a,j)=>content.append(h('div',{class:'fe-app'+(dropped.has(j)?' dropped':''),'data-app':a.app},sample(a))));
+    c.apps.forEach((a,j)=>content.append(h('div',{class:'fe-layer'+(j===cur?' active':''),'data-app':a.app},fitted(h('div',{class:'fe-fit','data-app':a.app},sample(a,view)),a))));}
+  else c.apps.forEach((a,j)=>content.append(fitted(h('div',{class:'fe-app'+(dropped.has(j)?' dropped':''),'data-app':a.app},sample(a,view)),a)));
   const bits=[k==='ordinary'?c.id:k==='guide'?'Keep clear':M.TITLES[slot]];
   if(c.mode==='cycle'&&c.cycle)bits.push('cycles '+c.cycle.dwellS+' s');if(c.visibility.when==='presence')bits.push('on motion');
   if(f.dropped.length)bits.push(f.dropped.map(d=>M.TITLES[d.app]).join(', ')+' drop'+(f.dropped.length>1?'':'s'));
   b.append(content,h('span',{class:'fe-tag'},bits.join(' · ')),...['n','s','e','w','ne','nw','se','sw'].map(e=>h('span',{class:'fe-h','data-edge':e,'aria-hidden':'true'})));return b;}
 const avails=(c,f)=>c.apps.map((a,j)=>M.hasData(a.app,S.scenario)&&!f.dropped.some(d=>d.i===j));
-function sample(a){const s=M.SAMPLES[S.scenario],o=a.opts||{};switch(a.app){
+function sample(a,view){const s=M.SAMPLES[S.scenario],o=a.opts||{};switch(a.app){
   case 'clock':return h('div',{class:'s-clock','data-size':o.size},o.format==='24h'&&S.scenario==='longest'?'00:58':s.clock,o.format==='12h'?h('small',{},S.scenario==='longest'?'PM':'AM'):null);
   case 'greeting':return h('div',{class:'s-greet'},s.greeting);
   case 'date':return h('div',{class:'s-date'},o.style==='short'?s.date.replace(/^(\w{3})\w*, (\w{3})\w* (\d+)$/,'$1, $2 $3'):s.date);
   case 'brief':return vars(h('div',{class:'s-brief'},s.brief.length?s.brief.slice(0,o.lines).map(t=>h('p',{},t)):h('p',{class:'s-none'},'No brief yet')),{lines:o.lines});
   case 'weather-now':return s.weather?h('div',{class:'s-wx'},h('b',{},s.weather.temp),o.showDescription?h('span',{},s.weather.desc):null,o.showRange?h('small',{},s.weather.range):null):h('div',{class:'s-wx s-none'},h('b',{},'—'),h('span',{},'Conditions not live'));
-  case 'forecast':return s.forecast?h('div',{class:'s-fc'},s.forecast.slice(0,o.days).map(([d,hi,lo])=>h('div',{},h('span',{},d),h('b',{},hi),h('small',{},lo)))):h('div',{class:'s-none s-date'},'Forecast unavailable');
-  case 'tides':return s.tides?h('div',{class:'s-tide'},h('span',{},s.tides.label),h('small',{},s.tides.sub),o.showCurve?curve():null):h('div',{class:'s-none s-date'},'Tides unavailable');
+  case 'forecast':{const v=view||M.ladderView(S.catalog,0);return s.forecast?h('div',{class:'s-fc'},s.forecast.slice(0,Math.min(o.days,v.days)).map(([d,hi,lo,icon])=>h('div',{},h('span',{},d),v.icons?h('i',{'aria-hidden':'true'},icon):null,h('b',{},hi),v.lows?h('small',{},lo):null))):h('div',{class:'s-none s-date'},'Forecast unavailable');}
+  case 'tides':{const v=view||M.ladderView(S.catalog,0);return s.tides?h('div',{class:'s-tide','data-one-line':String(v.oneLine)},o.showCurve?curve():null,h('span',{},s.tides.label),v.station?h('small',{},s.tides.sub):null):h('div',{class:'s-none s-date'},'Tides unavailable');}
   case 'wordmark':return h('div',{class:'s-mark'},'LumenOS');default:return h('div',{});}}
 const SVG='http://www.w3.org/2000/svg';
-function curve(){const s=document.createElementNS(SVG,'svg'),p=document.createElementNS(SVG,'path');s.setAttribute('class','s-curve');s.setAttribute('viewBox','0 0 400 60');s.setAttribute('aria-hidden','true');
-  p.setAttribute('d','M0 44C50 44 60 10 110 10S170 50 220 50 290 14 340 14 390 30 400 32');s.append(p);return s;}
+/* The Mirror's tide curve (apps/tides.js tideCurve, viewBox 0 0 200 36, stretched): one cycle, low to high to low, with the dot at the phase. */
+function curve(){const s=document.createElementNS(SVG,'svg'),p=document.createElementNS(SVG,'path'),d=document.createElementNS(SVG,'circle');s.setAttribute('class','s-curve');s.setAttribute('viewBox','0 0 200 36');s.setAttribute('preserveAspectRatio','none');s.setAttribute('aria-hidden','true');
+  const pt=t=>[8+184*t,18+11*Math.cos(t*Math.PI*2)];p.setAttribute('d',Array.from({length:49},(_,i)=>{const [x,y]=pt(i/48);return (i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);}).join(''));
+  const [x,y]=pt(0.3);d.setAttribute('cx',x.toFixed(1));d.setAttribute('cy',y.toFixed(1));d.setAttribute('r','3.5');s.append(p,d);return s;}
 function agentOverlay(){const o=h('div',{class:'fe-agent','aria-hidden':'true'}),find=n=>S.draft.containers.find(c=>M.slotApp(c,S.catalog)===n);
   if(S.overlay==='toasts'){const t=find('toasts');if(t){const lane=vars(h('div',{class:'fe-toasts'}),{x:t.x,y:t.y,w:t.w,h:t.h});
     [['Hermes','Package delivered to the porch'],['Calendar','Dentist in 30 minutes'],['Home','Garage door is open']].slice(0,t.apps[0].opts.max).forEach(([a,m])=>lane.append(h('div',{class:'fe-toast'},h('b',{},a),h('span',{},m))));o.append(lane);}}

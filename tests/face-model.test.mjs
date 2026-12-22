@@ -63,3 +63,18 @@ test('presence tri-state, visibility formula and fade choice (I7)',()=>{const b=
   assert.equal(M.fadeMs(b.visibility,true),1500);assert.equal(M.fadeMs(b.visibility,false),3000);});
 test('foreground yield: ordinary boxes over Main plus occluded apps',()=>{const d=base.default;
   assert.equal(M.yielded(d.containers[1],d,catalog,true),true);assert.equal(M.yielded(d.containers[2],d,catalog,true),false);assert.equal(M.yielded(d.containers[1],d,catalog,false),false);});
+/* Footer fit parity: footer-fit.json is the renderer measured in Chromium (UI repo tests/face-footer-fit-browser.py); the editor must
+   predict the same data-fit level, the same dropped apps and the same overflow for every box and text scale. */
+const footer=json('footer-fit.json');
+const footerBox=(g,h)=>({id:'footer',x:60,y:1860-h,w:g.w,h,z:2,mode:g.mode,align:'start',cycle:g.mode==='cycle'?{dwellS:600,crossfadeMs:0}:null,visibility:{...M.VISIBILITY},apps:g.apps});
+test('catalog ladder is the measured renderer ladder',()=>{assert.deepEqual(catalog.ladder,footer.ladder);});
+test('editor fit == renderer fit for every measured footer box (ladder before drops)',()=>{let n=0;const bad=[];
+  for(const g of footer.cases)for(const [h,level,dropped,overflow] of g.results){const f=M.fit(footerBox(g,h),catalog,g.scale),got=[f.level,f.dropped.map(d=>d.app),f.overflow];n++;
+    if(JSON.stringify(got)!==JSON.stringify([level,dropped,overflow]))bad.push({mode:g.mode,w:g.w,apps:g.apps.map(a=>a.app).join('+'),scale:g.scale,h,want:[level,dropped,overflow],got});}
+  assert.deepEqual(bad.slice(0,10),[],`${bad.length} of ${n} boxes differ`);assert.ok(n>=1000,n);});
+test("Riley's footer (960 x 264, forecast 5 + tides with curve) keeps the tide curve at Compact and Standard",()=>{
+  const c=footerBox({w:960,mode:'stack',apps:[{app:'forecast',opts:{days:5}},{app:'tides',opts:{showCurve:true}}]},264);
+  for(const s of [0.85,1]){const f=M.fit(c,catalog,s),v=M.ladderView(catalog,f.level);assert.deepEqual(f.dropped,[],String(s));assert.deepEqual(f.shown,[0,1]);assert.equal(f.overflow,false);assert.ok(v.curve>0);}
+  assert.equal(M.fit(c,catalog,1).level,7);assert.equal(M.fit(c,catalog,0.85).level,4);
+  assert.deepEqual(M.ladderView(catalog,7),{level:7,days:3,icons:false,lows:false,station:false,oneLine:true,curve:56});
+  assert.deepEqual(M.fit(c,catalog,1.5).dropped.map(d=>d.app+':'+d.why),['tides:space']);});

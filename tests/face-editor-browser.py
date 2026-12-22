@@ -235,6 +235,27 @@ with sync_playwright() as p:
     expect(page.locator('.fe-board .fe-box')).to_have_count(7);expect(page.locator('#fe')).not_to_have_attribute('aria-busy','true')
     assert page.evaluate('window.__csp')==[],page.evaluate('window.__csp');assert not errors,errors;ctx.close()
 
+    # Riley's footer (960 x 264 at y 1596, forecast 5 + tides with curve): the artboard draws what the Mirror draws. The Mirror
+    # compacts through the footer ladder before it drops anything (tests/fixtures/face/footer-fit.json, measured in the renderer):
+    # Compact level 4 and Default level 7 keep the tides with the curve; only Large and Extra large drop the tides.
+    mock=Mock();low=json.loads(json.dumps(DEFAULT));f=next(c for c in low['containers'] if c['id']=='footer');f.update(y=1596,h=264);mock.bump(low)
+    ctx=browser.new_context(viewport={'width':1120,'height':860},device_scale_factor=1)
+    page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
+    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.evaluate('document.fonts.ready.then(()=>true)')
+    FOOT='''b=>{const r=b.getBoundingClientRect(),q=s=>b.querySelector(s),vis=e=>!!e&&e.getClientRects().length>0&&e.getBoundingClientRect().height>0;
+      const kids=[...b.querySelectorAll('.fe-app:not(.dropped)')];return {tag:q('.fe-tag').textContent,fit:q('.fe-content').dataset.fit,
+        days:b.querySelectorAll('.s-fc > div').length,icons:b.querySelectorAll('.s-fc i').length,lows:b.querySelectorAll('.s-fc small').length,
+        curve:vis(q('.s-curve'))?Math.round(q('.s-curve').getBoundingClientRect().height/r.height*264):0,station:vis(q('.s-tide small')),
+        tides:vis(q('.fe-app[data-app="tides"]:not(.dropped)')),inside:kids.every(k=>k.getBoundingClientRect().bottom<=r.bottom+1&&k.getBoundingClientRect().top>=r.top-1)}}'''
+    want={0.85:('4',3,0,3,48,True,True),1:('7',3,0,0,48,False,True),1.25:('7',3,0,0,0,False,False),1.5:('7',3,0,0,0,False,False)}
+    for sc,(fit,days,icons,lows,curve,station,tides) in want.items():
+        page.locator('#fe-scale').select_option(str(sc).rstrip('0').rstrip('.') if sc!=1 else '1');got=box(page,'footer').evaluate(FOOT)
+        assert (got['fit'],got['days'],got['icons'],got['lows'],got['curve'],got['station'],got['tides'])==(fit,days,icons,lows,curve,station,tides),(sc,got)
+        assert got['inside'],(sc,got);assert ('Tides drops' in got['tag'])==(not tides),(sc,got['tag'])
+        if sc in (0.85,1):page.screenshot(path=str(OUT/f'face-editor-footer-264-{sc}-1120x860.png'),full_page=True)
+    print('footer 960x264: artboard keeps the tide curve at Compact (level 4) and Default (level 7), drops tides only at 1.25/1.5;',OUT/'face-editor-footer-264-1-1120x860.png',flush=True)
+    assert page.evaluate('window.__csp')==[],page.evaluate('window.__csp');assert not errors,errors;ctx.close()
+
     # Phone: artboard on top, panel below; tap selects, numeric fields edit, drag still works, no horizontal overflow.
     mock=Mock();ctx=browser.new_context(viewport={'width':540,'height':960},device_scale_factor=2,has_touch=True,is_mobile=True)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)

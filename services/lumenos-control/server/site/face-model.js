@@ -117,19 +117,37 @@ export const placed=doc=>new Set(doc.containers.flatMap(c=>c.apps.map(a=>a.app))
 /* Preview simulator (spec 5, 6.2, 6.3). */
 export const SAMPLES={
   typical:{clock:'10:21',greeting:'Good morning',date:'Monday, December 21',brief:['Rain after 3 PM; take the umbrella.','Dentist at 4:30.','Package arrives tomorrow.'],weather:{temp:'71°',desc:'Overcast',range:'H 74°  L 62°'},
-    forecast:[['Mon','74°','62°'],['Tue','76°','63°'],['Wed','71°','60°'],['Thu','69°','58°'],['Fri','72°','61°']],tides:{label:'High tide at 9:59 PM',sub:'Low at 3:41 AM'}},
+    forecast:[['Today','74°','62°','⛅'],['Tue','76°','63°','☀'],['Wed','71°','60°','☁'],['Thu','69°','58°','🌧'],['Fri','72°','61°','☀']],tides:{label:'Rising · High 9:59 PM',sub:'Placida'}},
   longest:{clock:'12:58',greeting:'Good afternoon',date:'Wednesday, September 30',brief:['Thunderstorms likely through the evening commute, with gusts near forty miles an hour.','Two meetings moved: the design review is now at 4:45 and the call with the contractor is tomorrow.','Recycling goes out tonight.'],
-    weather:{temp:'104°',desc:'Thunderstorms and heavy rain',range:'H 104°  L 88°'},forecast:[['Wed','104°','88°'],['Thu','101°','86°'],['Fri','99°','84°'],['Sat','103°','87°'],['Sun','100°','85°']],tides:{label:'King tide at 11:58 PM',sub:'Low at 5:12 AM, minus 1.4 ft'}},
+    weather:{temp:'104°',desc:'Thunderstorms and heavy rain',range:'H 104°  L 88°'},forecast:[['Today','104°','88°','⛈'],['Thu','101°','86°','⛈'],['Fri','99°','84°','🌧'],['Sat','103°','87°','⛅'],['Sun','100°','85°','☀']],tides:{label:'Falling · Low 11:58 PM',sub:'Boca Grande Pass'}},
   none:{clock:'10:21',greeting:'Good morning',date:'Monday, December 21',brief:[],weather:null,forecast:null,tides:null}};
 /* Cycle skip rules: brief empty, conditions not live, tides unavailable. */
 export function hasData(app,scenario){const s=SAMPLES[scenario]||SAMPLES.typical;return app==='brief'?s.brief.length>0:app==='weather-now'?!!s.weather:app==='forecast'?!!s.forecast:app==='tides'?!!s.tides:true;}
-/* Fit, in the renderer's order of retreat: scale drops, (app-internal ladders), trailing stack drops, clamp. */
-export function fit(c,catalog,scale){const dropped=[],kept=[];
+/* Footer ladder (catalog "ladder", measured from the renderer by the UI repo's tests/face-footer-fit-browser.py): a box holding the
+   forecast and/or tides steps through data-fit levels 0-7 (fewer days, no icons, a shorter curve, no station, one tide line, no lows)
+   before any app drops. Heights are canvas px at a text scale; the tide text wraps by box width. */
+export const LEVELS=8;
+export const ladderBox=(c,catalog)=>!!catalog.ladder&&c.apps.some(a=>catalog.ladder.apps.includes(a.app));
+export function ladderView(catalog,level){const l=catalog.ladder;if(!l)return {level:0,days:5,icons:true,lows:true,station:true,oneLine:false,curve:98};return {level,days:l.days[level],icons:l.icons[level],lows:l.lows[level],station:l.station[level],oneLine:l.oneLine[level],curve:l.curve[level]};}
+export function tideLines(catalog,scale,w,level){const l=catalog.ladder;if(l.oneLine[level])return 1;
+  const runs=l.tideLines[scaleKey(scale)][l.station[level]?'station':'bare'];let n=runs[0][1];for(const [from,k] of runs)if(w>=from)n=k;return n;}
+/* The height an app takes in a w-wide box at a ladder level: measured for the ladder apps, the catalog minimum for the rest. */
+export function appHeight(a,catalog,scale,w,level=0){const l=catalog.ladder;
+  if(l&&a.app==='forecast')return l.forecast[scaleKey(scale)][level];
+  if(l&&a.app==='tides')return (a.opts&&a.opts.showCurve===false?0:l.curve[level])+tideLines(catalog,scale,w,level)*l.tideLine[scaleKey(scale)];
+  return minH(a,catalog,scale);}
+/* The renderer measures with 0.5 px of slack (apps/face.js fits). */
+const SLACK=0.5;
+/* Fit, in the renderer's order of retreat (apps/face.js fit): 1 scale drops, 2 the footer ladder (first level where everything fits),
+   3 stack only: trailing apps drop, at the last level, until the rest fit, 4 clamp. Returns the level the Mirror settles on. */
+export function fit(c,catalog,scale){const dropped=[],kept=[],ladder=ladderBox(c,catalog);
   c.apps.forEach((a,i)=>(dropsAt(a,catalog,scale)?dropped.push({i,app:a.app,why:'scale'}):kept.push(i)));
-  if(c.mode==='cycle')return {shown:kept,dropped,overflow:kept.some(i=>minH(c.apps[i],catalog,scale)>c.h)};
-  let sum=kept.reduce((n,i)=>n+minH(c.apps[i],catalog,scale),0);
-  while(kept.length>1&&sum>c.h){const i=kept.pop();sum-=minH(c.apps[i],catalog,scale);dropped.push({i,app:c.apps[i].app,why:'space'});}
-  return {shown:kept,dropped:dropped.sort((a,b)=>a.i-b.i),overflow:sum>c.h};}
+  const H=i=>L=>appHeight(c.apps[i],catalog,scale,c.w,L),fits=need=>need<=c.h+SLACK;
+  const need=c.mode==='cycle'?(ix,L)=>Math.max(0,...ix.map(i=>H(i)(L))):(ix,L)=>ix.reduce((n,i)=>n+H(i)(L),0)+(ladder?catalog.ladder.gap[L]:0)*Math.max(0,ix.length-1);
+  let level=0;
+  if(ladder){while(level<LEVELS-1&&!fits(need(kept,level)))level++;}
+  if(c.mode==='stack')while(kept.length>1&&!fits(need(kept,level))){const i=kept.pop();dropped.push({i,app:c.apps[i].app,why:'space'});}
+  return {shown:kept,dropped:dropped.sort((a,b)=>a.i-b.i),overflow:!fits(need(kept,level)),level};}
 export function cycleStep(s,now,avail,paused,dwellMs){const n=avail.length,first=from=>{for(let k=0;k<n;k++){const i=(from+k)%n;if(avail[i])return i;}return -1;};
   if(paused)return {...s,paused:true};
   if(!s||s.paused||s.index===undefined)return {index:first(0),since:now,paused:false};

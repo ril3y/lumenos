@@ -18,7 +18,8 @@ Source: `mirror-notes/face-editor-spec.md` section 3, as amended by section 15
 | File | What it is |
 |---|---|
 | `face.schema.json` | JSON Schema (draft 2020-12) for the face document. Section 3.1 plus the `keep-clear` app. |
-| `catalog.json` | App catalog: roles, slot flag, drop scale, provisional minimum sizes, presets. Section 3.3 plus `keep-clear`. |
+| `catalog.json` | App catalog: roles, slot flag, drop scale, provisional minimum sizes, presets, and the footer data-fit `ladder` (per-level forecast/tide heights, tide line wraps by width) the editor uses to predict the renderer's fit. Section 3.3 plus `keep-clear`. |
+| `footer-fit.json` | Renderer footer fit measured in Chromium by the UI repo's `tests/face-footer-fit-browser.py` (`--write` regenerates it there; copy it here): the `ladder` (must equal `catalog.json` `ladder`) and, for 1042 forecast/tides boxes (stack and cycle, widths 960/600/400, heights from the catalog minimum to 460, every scale), the data-fit level, dropped apps and overflow. The editor (`face-model.js fit`) must predict every row. |
 | `valid/default.json` | DEFAULT face = today's face, plus one keep-clear guide at the old face gap (x 470, y 60, w 222, h 380). |
 | `valid/cycle-motion.json` | Example layout: cycling glance box, presence-faded brief, moved toasts, amber preset with tint. |
 | `invalid/*.json` | Refusal vectors, one per file. |
