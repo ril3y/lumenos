@@ -31,7 +31,11 @@ try:
     from aiohttp import web
     from aiohttp.test_utils import TestClient,TestServer
     sys.path.insert(0,str(BASE));R=load('face_runtime',BASE/'runtime.py')
-except ImportError:aiohttp=None
+except ImportError:
+    # CI (scripts/build-system.sh --mode checks) sets LUMENOS_REQUIRE_TRANSPORT=1: the HTTP/Unix
+    # transport tests below must run there, so a missing aiohttp fails loudly instead of skipping.
+    if os.environ.get('LUMENOS_REQUIRE_TRANSPORT')=='1':raise
+    aiohttp=None
 
 def fixture(name):return json.loads((FIX/name).read_text())
 DEFAULT=fixture('valid/default.json')
@@ -65,8 +69,24 @@ class Validator(unittest.TestCase):
         for name,doc,expect in vectors():
             names.append(name)
             with self.subTest(name):self.assertEqual(outcome(doc),expect)
-        self.assertEqual(len(names),30);self.assertIn('containers-overlap.json',names);self.assertIn('guide-shared.json',names)
+        self.assertEqual(len(names),31);self.assertIn('containers-overlap.json',names);self.assertIn('guide-shared.json',names)
+        self.assertIn('missing-slot-and-bad-slot.json',names) # slot shape is checked before required-slot presence
         for n in ('order-document.json','order-missing-after-extra.json','order-option-extra.json'):self.assertIn(n,names)
+    def test_fixture_manifest_is_exact(self):
+        """Fixture edits must be deliberate: MANIFEST.sha256 lists every file with its hash. The UI repo
+        keeps a byte-identical copy (manifest included); set LUMENOS_UI_REPO to compare against it."""
+        import hashlib
+        lines=(FIX/'MANIFEST.sha256').read_text().splitlines();listed={}
+        for line in lines:
+            digest,name=line.split('  ',1);self.assertRegex(digest,'^[0-9a-f]{64}$');self.assertNotIn(name,listed);listed[name]=digest
+        present=sorted(str(p.relative_to(FIX))for p in FIX.rglob('*')if p.is_file()and p.name!='MANIFEST.sha256'and '__pycache__'not in p.parts)
+        self.assertEqual(sorted(listed),present,'fixture added/removed without regenerating MANIFEST.sha256')
+        for name,digest in listed.items():self.assertEqual(hashlib.sha256((FIX/name).read_bytes()).hexdigest(),digest,name)
+        ui=os.environ.get('LUMENOS_UI_REPO')
+        if ui:
+            other=Path(ui)/'tests/fixtures/face'
+            self.assertEqual((other/'MANIFEST.sha256').read_bytes(),(FIX/'MANIFEST.sha256').read_bytes(),'UI fixture manifest differs')
+            for name in listed:self.assertEqual((other/name).read_bytes(),(FIX/name).read_bytes(),name)
     def test_valid_fixtures_and_keep_clear_warnings(self):
         for name in ('default','cycle-motion'):
             doc=fixture('valid/%s.json'%name);self.assertEqual(F.validate(doc),doc)
@@ -482,7 +502,11 @@ class OpenAPIAndPackaging(unittest.TestCase):
             # Installed layout is flat: the staged contract must find the staged face.py beside it.
             flat=d/'overlay/usr/local/lib/lumenos-control';staged=load('face_staged_contract',flat/'contract.py')
             self.assertEqual(Path(staged.FACE.__spec__.origin).resolve(),(flat/'face.py').resolve())
-    def test_ci_checks_run_this_suite(self):
-        self.assertIn('test_control_face.py',(ROOT/'scripts/build-system.sh').read_text())
+    def test_ci_checks_run_every_control_suite_node_tests_and_fixture_manifest(self):
+        script=(ROOT/'scripts/build-system.sh').read_text();checks=script.split('if [[ "$MODE" == checks ]]; then',1)[1].split('\nfi\n',1)[0]
+        for required in ('for suite in tests/test_control_*.py; do','export LUMENOS_REQUIRE_TRANSPORT=1',"python3 -I -c 'import aiohttp'",
+                         'node --test tests/face-model.test.mjs','sha256sum --strict --quiet -c MANIFEST.sha256'):self.assertIn(required,checks)
+        workflow=(ROOT/'.github/workflows/checks.yml').read_text()
+        self.assertIn('python3-aiohttp',workflow);self.assertIn('libpam0g-dev',workflow);self.assertIn('bash scripts/build-system.sh --mode checks',workflow)
 
 if __name__=='__main__':unittest.main()

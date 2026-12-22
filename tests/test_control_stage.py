@@ -8,6 +8,10 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'services/lumenos-control/server'
+# The PAM helper gate is the owner-auth transport. CI sets LUMENOS_REQUIRE_TRANSPORT=1 and installs the
+# build headers, so these never skip there; elsewhere they skip only when the headers are absent.
+PAM_BUILD=bool(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists())
+if os.environ.get('LUMENOS_REQUIRE_TRANSPORT')=='1' and not PAM_BUILD:raise RuntimeError('LUMENOS_REQUIRE_TRANSPORT=1 needs cc and PAM headers (libpam0g-dev)')
 def load(name):
     spec=importlib.util.spec_from_file_location(name,BASE/(name+'.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 class Stage(unittest.TestCase):
@@ -31,7 +35,7 @@ class Stage(unittest.TestCase):
             helper.write_bytes(b'not ARM64')
             with self.assertRaises(ValueError):load('stage-control').stage(d/'bad',helper)
             self.assertFalse((d/'bad').exists())
-    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    @unittest.skipUnless(PAM_BUILD,'PAM build headers required')
     def test_helper_compiles_and_unprivileged_stdin_cannot_authenticate(self):
         with tempfile.TemporaryDirectory()as d:
             binary=Path(d)/'helper'
@@ -43,7 +47,7 @@ class Stage(unittest.TestCase):
         c=(BASE/'pam-helper.c').read_text()
         for required in ('SO_PEERCRED','pam_authenticate','pam_acct_mgmt','PAM_DISALLOW_NULL_AUTHTOK','PAM_USER','sp_pwdp','before_sp'):self.assertIn(required,c)
         for absent in ('pam_open_session','pam_chauthtok','system(', 'execl('):self.assertNotIn(absent,c)
-    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    @unittest.skipUnless(PAM_BUILD,'PAM build headers required')
     def test_native_helper_gate_persists_backoff_and_excludes_parallel_auth(self):
         # Exercise the production C gate with synthetic time/files. No PAM calls.
         with tempfile.TemporaryDirectory()as folder:
@@ -84,7 +88,7 @@ int main(int argc,char **argv){
         passwd=next(x for x in calls if isinstance(x.args[0],ast.List)and ast.literal_eval(x.args[0])==['chpasswd'])
         self.assertTrue(any(x.arg=='check'and ast.literal_eval(x.value)is True for x in passwd.keywords))
         self.assertIn("config['PASSWORD']",ast.unparse(passwd))
-    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    @unittest.skipUnless(PAM_BUILD,'PAM build headers required')
     def test_root_permit_is_bound_and_priority_lane_still_throttles(self):
         with tempfile.TemporaryDirectory()as folder:
             folder=Path(folder);driver=folder/'priority.c';binary=folder/'priority'
@@ -114,7 +118,7 @@ int main(int argc,char **argv){
             self.assertTrue((BASE/Path(target).name).is_file())
             self.assertNotIn('multi-user.target.wants',name)
         self.assertEqual(len(policy.LINKS),2)
-    @unittest.skipUnless(shutil.which('cc')and Path('/usr/include/security/pam_appl.h').exists(),'PAM build headers required')
+    @unittest.skipUnless(PAM_BUILD,'PAM build headers required')
     def test_native_lock_contention_waits_without_false_authentication_failure(self):
         with tempfile.TemporaryDirectory()as folder:
             folder=Path(folder);driver=folder/'locks.c';binary=folder/'locks'
