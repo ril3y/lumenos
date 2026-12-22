@@ -317,6 +317,17 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(self.m.in_window(conf, at(1)))
         self.assertFalse(self.m.in_window(conf, at(10)))
 
+    def test_check_persists_signed_availability_without_installing(self):
+        self.publish('0.4.0')
+        result=self.m.check('ui',self.conf,self.platform,self.fetch)
+        self.assertEqual(result['available'],'0.4.0')
+        state=self.m.load_state()['components']['ui']
+        self.assertGreater(state['last_check'],0);self.assertEqual(state['available'],'0.4.0')
+        self.assertIsNone(self.m.installed_version('ui'));self.assertEqual(self.calls,[])
+    def test_numeric_prerelease_order_prevents_development_downgrade(self):
+        v=self.m.parse_version
+        self.assertLess(v('0.4.0-dev.2'),v('0.4.0-dev.10'))
+        self.assertLess(v('0.4.0-dev.10'),v('0.4.0'))
     def test_version_order(self):
         v = self.m.parse_version
         self.assertLess(v('1.0.0-beta.1'), v('1.0.0'))
