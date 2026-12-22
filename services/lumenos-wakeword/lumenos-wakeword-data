@@ -8,8 +8,12 @@
   lumenos-wakeword-data purge <category>
 
 Everything stays in the spool on the Mirror. Copying to zeus is a separate, manual step
-(tools/wakeword-pull-samples.sh on zeus). Recording shows on-glass prompts when the
-config's notify backend is "control" and --control-key-file is given.
+(tools/wakeword-pull-samples.py on zeus).
+
+Order for record/background, all before the microphone is opened: validate the arguments
+and (background) the household-consent flag; check root; acquire the protected
+'mic-recording' indicator lease from control's local adapter. No lease -> exit 3, the mic is
+never opened. If the lease is lost while recording, recording stops at once.
 """
 import argparse
 import os
@@ -21,28 +25,45 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lumenos_wakeword import config as config_mod  # noqa: E402
 from lumenos_wakeword.audio import ProcessCapture  # noqa: E402
 from lumenos_wakeword.engine import FRAME, SAMPLE_RATE  # noqa: E402
-from lumenos_wakeword.net import ControlNotifier, LogNotifier  # noqa: E402
+from lumenos_wakeword.indicator import IndicatorClient, IndicatorUnavailable, Lease  # noqa: E402
+from lumenos_wakeword.net import LocalNotifier  # noqa: E402
 from lumenos_wakeword.spool import Spool  # noqa: E402
 
 import numpy as np  # noqa: E402
 
 
-def notifier(cfg, key_file):
-    if cfg['notify']['backend'] == 'control' and key_file:
-        with open(key_file, encoding='utf-8') as handle:
-            return ControlNotifier(cfg['notify'], key=handle.read().strip())
-    return LogNotifier()
+class LeaseLost(Exception):
+    pass
 
 
-def take(frames, seconds):
+def take(frames, seconds, lease):
     need = int(seconds * SAMPLE_RATE / FRAME)
-    return np.concatenate([next(frames) for _ in range(need)])
+    out = []
+    for _ in range(need):
+        if not lease.valid():
+            raise LeaseLost('protected microphone indicator lost; recording stopped')
+        out.append(next(frames))
+    return np.concatenate(out)
+
+
+def invalid(args):
+    """Argument/consent problems, checked before anything touches the microphone."""
+    if args.cmd == 'record':
+        if not (1 <= args.count <= 200 and 1.0 <= args.seconds <= 4.0
+                and re.fullmatch(r'[a-z0-9_-]{1,24}', args.speaker)):
+            return 'count 1..200, seconds 1..4, speaker [a-z0-9_-]{1,24}'
+    if args.cmd == 'background':
+        if not args.i_have_household_consent:
+            return ('background audio can contain speech: everyone in the room must agree first. '
+                    'Re-run with --i-have-household-consent.')
+        if not 0 < args.minutes <= 240:
+            return 'minutes 0..240'
+    return None
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog='lumenos-wakeword-data', description=__doc__.splitlines()[0])
     p.add_argument('--config', default='/etc/lumenos/wakeword.json')
-    p.add_argument('--control-key-file', help='cards:write key for on-glass prompts (root 0600)')
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('list')
     lab = sub.add_parser('label')
@@ -59,6 +80,10 @@ def main(argv=None):
     pur.add_argument('category')
     args = p.parse_args(argv)
 
+    problem = invalid(args)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     cfg = config_mod.load(args.config)
     c = cfg['collect']
     spool = Spool(c['spool'], c['max_files'], c['max_bytes'])
@@ -77,41 +102,40 @@ def main(argv=None):
     if os.geteuid() != 0:
         print('recording writes the root-only spool: run as root', file=sys.stderr)
         return 2
-    spool.ensure()
-    note = notifier(cfg, args.control_key_file)
-    capture = ProcessCapture(cfg['capture'])
-    frames = capture.frames()
     try:
+        client = IndicatorClient.from_config(cfg['indicator'])
+        lease = Lease(client, 'mic-recording', ttl_s=cfg['indicator']['lease_ttl_s']).acquire()
+    except IndicatorUnavailable as exc:
+        print('refused: no protected microphone indicator (%s). Recording needs control\'s local '
+              'indicator adapter; a toast is not enough.' % exc, file=sys.stderr)
+        return 3
+    capture = None
+    try:
+        note = LocalNotifier(client)
+        spool.ensure()
+        capture = ProcessCapture(cfg['capture'])
+        frames = capture.frames()
         if args.cmd == 'record':
-            if not (1 <= args.count <= 200 and 1.0 <= args.seconds <= 4.0
-                    and re.fullmatch(r'[a-z0-9_-]{1,24}', args.speaker)):
-                print('count 1..200, seconds 1..4, speaker [a-z0-9_-]{1,24}', file=sys.stderr)
-                return 2
-            note.toast('Recording "hey lumen" samples for training', ttl_s=30, slot='collect')
             for i in range(args.count):
                 note.toast('Say "hey lumen" now (%d/%d)' % (i + 1, args.count), ttl_s=5, slot='prompt')
                 print('[%d/%d] say "hey lumen"' % (i + 1, args.count), flush=True)
-                take(frames, 0.3)                     # let the prompt land
-                path = spool.save('positive', take(frames, args.seconds), 'pos-' + args.speaker)
+                take(frames, 0.3, lease)                     # let the prompt land
+                path = spool.save('positive', take(frames, args.seconds, lease), 'pos-' + args.speaker)
                 print('  saved', path.name)
-                take(frames, 0.7)
+                take(frames, 0.7, lease)
             note.toast('Sample recording finished', ttl_s=5, slot='prompt')
-        elif args.cmd == 'background':
-            if not args.i_have_household_consent:
-                print('background audio can contain speech: everyone in the room must agree first. '
-                      'Re-run with --i-have-household-consent.', file=sys.stderr)
-                return 2
-            if not 0 < args.minutes <= 240:
-                print('minutes 0..240', file=sys.stderr)
-                return 2
+        else:
             end = time.monotonic() + args.minutes * 60
-            note.toast('Recording room audio for wake-word training', ttl_s=3600, level='warning', slot='collect')
             while time.monotonic() < end:
-                path = spool.save('background', take(frames, 10.0), 'bg')
+                path = spool.save('background', take(frames, 10.0, lease), 'bg')
                 print('saved', path.name, flush=True)
-            note.toast('Room audio recording finished', ttl_s=5, slot='collect')
+    except LeaseLost as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     finally:
-        capture.close()
+        if capture is not None:
+            capture.close()
+        lease.release()
     return 0
 
 
