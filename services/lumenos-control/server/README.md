@@ -10,15 +10,37 @@ Routes:
 - Owner page `/`; POST `/owner/login`, `/owner/logout`; GET `/owner/state`;
   PUT `/owner/settings` (revisioned units + requested idle timeout);
   POST `/owner/keys`, DELETE `/owner/keys/{id}`. Key changes recheck the password.
+- Owner face layout (`face.py`, contract `tests/fixtures/face/`): GET `/owner/face`
+  (same-origin rule of `/owner/state`; resolved face, DEFAULT, catalog, newest-10
+  history, preview slot, `warnings[]`); PUT `/owner/face` `{revision, face}`; POST
+  `/owner/face/reset` `{revision}`, `/owner/face/revert` `{revision, to}`,
+  `/owner/face/preview` `{face}` (unsaved draft on the glass for 120 s, one volatile
+  slot; a successful save, reset or revert ends it) and `/owner/face/preview/clear` `{}`. Mutations need cookie + exact Origin +
+  X-CSRF-Token, not password re-entry: history and reset make each change
+  reversible. Refusals are `{"error": "face_*", "at": "containers[2].w"}`; a
+  stale revision is 409 `face_revision_changed`. Ordinary containers may not
+  overlap (`containers_overlap`); the agent and toast slots and `keep-clear` guides
+  may. A container crossing a keep-clear guide is only a warning
+  (`keep_clear_crossed`). The face has its own revision and SQLite table, so
+  settings saves never conflict with layout saves; audit rows carry revision
+  numbers, never document contents. Editor files `/face.js`, `/face-model.js` and
+  `/face.css` are served from `site/`. The owner font `/manrope.woff2` ships with its
+  copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
+  and listed in the staged component receipt).
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
   GET `/v1/state`. Write POSTs need `Idempotency-Key`. Grants are cards:write and
   state:read; notify uses cards:write. Keys are shown once as text/QR, only SHA-256
   hashes persist. Optional expiry, created/last-used metadata and revocation are
   stored with FULL-synchronous SQLite. Audit rows exclude passwords, keys and
   card contents and are bounded to 2048 entries.
-- Separate kernel-peer-checked Unix listener: GET `/display`, POST `/dismiss`.
-  `lumenos-web` proxies only those paths to the face, and the face gets no LAN
-  credentials. Dismissal carries the observed revision. Feed TTL is monotonic.
+- Separate kernel-peer-checked Unix listener: GET `/display` (now with
+  `face_tag`, `r<revision>` or `p<seq>` while a preview is active), GET `/face`
+  (`{tag, face, expires_in_ms}`: remaining preview lifetime in ms, 1..120000, from the
+  preview's monotonic clock for a `p` tag, `null` for a stored `r` tag; repeated reads
+  never renew a preview, and `p` numbering starts from a per-process random base so tags
+  do not repeat across daemon restarts), POST `/dismiss`. `lumenos-web` proxies only those paths to the
+  face (`/api/display`, `/api/face` with the same Host check and a 64 KiB cap,
+  `/api/display/dismiss`), and the face gets no LAN credentials. Dismissal carries the observed revision. Feed TTL is monotonic.
   Messages are volatile, namespaces are per key, revocation clears its messages.
 
 The checked-in display schema comes from the UI's `schemas/display-v1.json`.
@@ -42,8 +64,9 @@ The page labels it accordingly. Updates/apps are visibly unavailable.
    installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
    in `/usr/share/lumenos/control-component.json`. The builder creates the service
    account with systemd-sysusers and declares python3-aiohttp, libpam0g and
-   libpam-modules. API 2 advertisement and UI installation require that validated
-   component. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
+   libpam-modules. API 2 and API 3 (face delivery: `GET /face`, `face_tag`)
+   advertisement and UI installation require that validated component; its receipt
+   records `platform_api: 3` and `serves_ui_api: [2, 3]`. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
    The auth socket is local to the control UID. No per-unit secrets are baked in.
 3. After trusted time is established, run `provision-tls.py --output NEW_DIR
    --hostname mirror.local --ip LAN_IP`. It refuses replacement and a 1970 clock,

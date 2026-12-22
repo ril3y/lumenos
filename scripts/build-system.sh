@@ -23,9 +23,34 @@ cd "$REPO"
 if [[ "$MODE" == checks ]]; then
     mkdir -p "$REPO/build/out/test-tmp"
     export TMPDIR="$REPO/build/out/test-tmp"
+    # Declared check dependencies (CI installs them; see .github/workflows/checks.yml):
+    # python3-aiohttp for the HTTP/Unix transport tests, cc + libpam0g-dev for the PAM helper
+    # gate, openssl, and Node >= 18 for the owner face-model tests. A missing one fails here
+    # instead of turning into a silent skip.
+    export LUMENOS_REQUIRE_TRANSPORT=1
+    python3 -I -c 'import aiohttp' || { echo "checks need python3-aiohttp" >&2; exit 1; }
+    command -v openssl >/dev/null || { echo "checks need openssl" >&2; exit 1; }
+    node -e 'process.exit(Number(process.versions.node.split(".")[0])>=18?0:1)' \
+        || { echo "checks need Node >= 18 for node --test" >&2; exit 1; }
     for suite in test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
+    # Every control suite, including the face, owner-site, runtime and transport tests.
+    for suite in tests/test_control_*.py; do
+        python3 -I -m unittest discover -s tests -p "${suite#tests/}"
+    done
+    # Face fixtures are the cross-repo contract: edits must regenerate MANIFEST.sha256 (the UI
+    # repo keeps a byte-identical copy and checks the same manifest).
+    (cd tests/fixtures/face && sha256sum --strict --quiet -c MANIFEST.sha256)
+    python3 -I - <<'PY'
+from pathlib import Path
+root = Path('tests/fixtures/face')
+listed = sorted(line.split('  ', 1)[1] for line in (root / 'MANIFEST.sha256').read_text().splitlines())
+present = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() and p.name != 'MANIFEST.sha256')
+if listed != present:
+    raise SystemExit('face fixtures differ from MANIFEST.sha256: %r' % sorted(set(listed) ^ set(present)))
+PY
+    node --test tests/face-model.test.mjs
     bash -n image/build-image.sh scripts/build-kernel.sh scripts/build-system.sh scripts/build-in-container.sh
     exit
 fi

@@ -1,0 +1,143 @@
+/* Face document model for the owner-site editor. Pure (no DOM): validation that mirrors the server (spec 3.2 as amended by 15),
+   geometry and snapping, and the preview simulator that follows the renderer's fit, cycle and presence rules (spec I7). */
+export const CANVAS={w:1080,h:1920},SAFE={x0:60,y0:60,x1:1020,y1:1860},BANDS=[440,1440,1860],SCALES=[0.85,1,1.25,1.5],RHYTHM=8,COLUMN=82;
+export const COLUMNS=Array.from({length:12},(_,i)=>[60+i*COLUMN,118+i*COLUMN]);
+export const LIMITS={containers:12,placements:24,bytes:16384,apps:6,minW:120,minH:56};
+export const SLOT_RECT={'agent-main':{w:[600,960],h:[480,1800]},toasts:{w:[480,960],h:[120,480]}};
+export const STAGE={y:30,h:140};
+export const PRESETS=['scene','warm','cool','amber','mono','custom'],WEIGHTS=[200,250,300,400,500,600],FONTS=['manrope'];
+export const SCENE={ink:'#f4f2ee',soft:'#a9a6a0',accent:'#e8c27a'};
+export const TITLES={clock:'Clock',greeting:'Greeting',date:'Date',brief:'Brief','weather-now':'Weather now',forecast:'Forecast',tides:'Tides',wordmark:'Wordmark','agent-main':'Agent foreground',toasts:'Toast area','keep-clear':'Keep clear'};
+export const BLURBS={clock:'The time, in three sizes.',greeting:'Good morning, afternoon or evening.',date:'Today’s date.',brief:'Your agent’s one- to three-line brief.','weather-now':'Current temperature and conditions.',forecast:'Three to five days ahead.',tides:'Next tide, with an optional curve.',wordmark:'The LumenOS mark.','agent-main':'Where agents’ cards appear. System slot.',toasts:'Where agent notifications appear. System slot.','keep-clear':'A zone to keep empty, like your face. Draws nothing.'};
+/* Option schemas (face.schema.json $defs/a-*): e = enum, i = [min,max] integer, b = boolean. */
+export const OPTS={clock:{size:{e:['display','hero','title']},format:{e:['locale','12h','24h']}},greeting:{},date:{style:{e:['long','short']}},brief:{lines:{i:[1,3]}},
+  'weather-now':{showRange:{b:1},showDescription:{b:1}},forecast:{days:{i:[3,5]}},tides:{showCurve:{b:1}},wordmark:{show:{e:['onwake','always','never']}},'agent-main':{},toasts:{max:{i:[1,3]}},'keep-clear':{}};
+export const OPT_DEFAULTS={clock:{size:'hero',format:'locale'},greeting:{},date:{style:'long'},brief:{lines:2},'weather-now':{showRange:true,showDescription:true},forecast:{days:5},tides:{showCurve:true},wordmark:{show:'onwake'},'agent-main':{},toasts:{max:3},'keep-clear':{}};
+export const OPT_LABELS={size:'Size',format:'Format',style:'Style',lines:'Lines',showRange:'Show high and low',showDescription:'Show description',days:'Days',showCurve:'Show tide curve',show:'Show',max:'Most at once',
+  display:'Display (150)',hero:'Hero (120)',title:'Title (64)',locale:'Mirror locale','12h':'12-hour','24h':'24-hour',long:'Long',short:'Short',onwake:'On wake',always:'Always',never:'Never'};
+export const VISIBILITY={when:'always',holdS:30,fadeInMs:0,fadeOutMs:0,onUnknown:'show'};
+
+const HEX=/^#[0-9a-f]{6}$/,ID=/^[a-z][a-z0-9-]{0,23}$/;
+const isInt=v=>typeof v==='number'&&Number.isInteger(v),isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v),has=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+const join=(at,k)=>at?at+'.'+k:k;
+class Refusal{constructor(error,at){this.error=error;this.at=at;}}
+const fail=(error,at)=>{throw new Refusal(error,at);};
+/* Like the server's schema walk: present keys in input order (unknown key, else its value), then missing required keys. */
+function walk(o,at,spec,code='face_fields'){if(!isObj(o))fail(code,at);for(const k of Object.keys(o)){if(!has(spec,k))fail(code,join(at,k));spec[k](o[k],join(at,k));}for(const k of Object.keys(spec))if(!has(o,k))fail(code,join(at,k));}
+const int=(v,at,lo,hi,step)=>{if(!isInt(v)||v<lo||v>hi||(step&&v%step))fail('face_fields',at);};
+const oneOf=(v,at,list)=>{if(!list.includes(v))fail('face_fields',at);};
+const hex=(v,at)=>{if(typeof v!=='string'||!HEX.test(v))fail('face_fields',at);};
+
+/* Canonical JSON as the server sizes it: sorted keys, compact, non-ASCII escaped. */
+export function canonical(v){if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(isObj(v))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+  return JSON.stringify(v).replace(/[\u0080-￿]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));}
+export function luminance(h){const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2];}
+export const contrast=h=>(luminance(h)+0.05)/0.05;
+export const CONTRAST_FLOOR={ink:0.30,soft:0.175,accent:0.175};
+export const tintSafe=t=>!t||luminance(t.color)*t.alphaPct/100<=0.004;
+export const scaleKey=s=>String(s);
+
+export function kind(c,catalog){const apps=(c&&c.apps)||[];if(apps.some(a=>catalog.apps[a.app]&&catalog.apps[a.app].slot))return 'slot';if(apps.some(a=>catalog.apps[a.app]&&catalog.apps[a.app].role==='guide'))return 'guide';return 'ordinary';}
+export const slotApp=(c,catalog)=>{const a=(c.apps||[]).find(a=>catalog.apps[a.app]&&catalog.apps[a.app].slot);return a?a.app:null;};
+export function minW(a,catalog){const c=catalog.apps[a.app];if(!c)return LIMITS.minW;if(c.minWPerDay)return c.minWPerDay*((a.opts&&a.opts.days)||5);return isObj(c.minW)?c.minW[a.opts.size]:c.minW;}
+export function minH(a,catalog,scale){const c=catalog.apps[a.app];if(!c)return LIMITS.minH;const m=a.app==='clock'?c.minH[a.opts.size]:c.minH;return m[scaleKey(scale)];}
+const dropsAt=(a,catalog,scale)=>{const d=catalog.apps[a.app]&&catalog.apps[a.app].dropAtScale;return d!==null&&d!==undefined&&d<=scale;};
+export const intersects=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+
+const I=(lo,hi,step)=>(v,at)=>int(v,at,lo,hi,step),E=list=>(v,at)=>oneOf(v,at,list),K=c=>(v,at)=>{if(v!==c)fail('face_fields',at);},N=f=>(v,at)=>{if(v!==null)f(v,at);},O=spec=>(v,at)=>walk(v,at,spec);
+const LIST=(lo,hi,item)=>(v,at)=>{if(!Array.isArray(v)||v.length<lo||v.length>hi)fail('face_fields',at);v.forEach((x,i)=>item(x,`${at}[${i}]`));};
+const APP=O({app:(v,at)=>{if(typeof v!=='string')fail('face_fields',at);},opts:(v,at)=>{if(!isObj(v))fail('face_fields',at);}});
+const CONTAINER=O({id:(v,at)=>{if(typeof v!=='string'||!ID.test(v))fail('face_fields',at);},x:I(60,900),y:I(60,1804),w:I(120,960),h:I(56,1800),z:I(0,20),mode:E(['stack','cycle']),align:E(['start','center','end']),
+  cycle:N(O({dwellS:I(3,600),crossfadeMs:I(0,2000,100)})),visibility:O({when:E(['always','presence']),holdS:I(5,3600),fadeInMs:I(0,10000,100),fadeOutMs:I(0,10000,100),onUnknown:E(['show','hide'])}),apps:LIST(1,LIMITS.apps,APP)});
+/* Phase 2. The containers count is phase 6, so only the schema minimum applies here. */
+const FIELDS={schema:K(1),canvas:O({w:K(1080),h:K(1920)}),theme:O({preset:E(PRESETS),colors:N(O({ink:hex,soft:hex,accent:hex})),font:E(FONTS),clockWeight:E(WEIGHTS),tint:N(O({color:hex,alphaPct:I(1,8)}))}),containers:LIST(2,Infinity,CONTAINER)};
+const fields=d=>walk(d,'',FIELDS);
+function options(a,at){const spec=OPTS[a.app]||{},code='face_option_invalid';
+  walk(a.opts,at,Object.fromEntries(Object.entries(spec).map(([k,s])=>[k,(v,p)=>{if(s.e&&!s.e.includes(v))fail(code,p);if(s.i&&(!isInt(v)||v<s.i[0]||v>s.i[1]))fail(code,p);if(s.b&&typeof v!=='boolean')fail(code,p);}])),code);}
+
+function check(d,catalog){
+  if(canonical(d).length>LIMITS.bytes)fail('face_too_large','');
+  fields(d);const cs=d.containers,each=f=>cs.forEach((c,i)=>f(c,`containers[${i}]`,i));
+  each((c,at)=>c.apps.forEach((a,j)=>{if(!has(catalog.apps,a.app))fail('face_app_unknown',`${at}.apps[${j}].app`);}));
+  each((c,at)=>c.apps.forEach((a,j)=>options(a,`${at}.apps[${j}].opts`)));
+  const ids=new Set();each((c,at)=>{if(ids.has(c.id))fail('face_id_duplicate',at+'.id');ids.add(c.id);});
+  if(cs.length>LIMITS.containers||cs.reduce((n,c)=>n+c.apps.length,0)>LIMITS.placements)fail('face_limit','containers');
+  const seen=new Set();each((c,at)=>c.apps.forEach((a,j)=>{if(catalog.apps[a.app].role==='guide')return;if(seen.has(a.app))fail('face_app_duplicate',`${at}.apps[${j}].app`);seen.add(a.app);}));
+  each((c,at)=>{if(kind(c,catalog)==='ordinary')return;if(c.apps.length!==1)fail('face_slot_invalid',at+'.apps');if(c.mode!=='stack')fail('face_slot_invalid',at+'.mode');
+    if(c.cycle!==null)fail('face_slot_invalid',at+'.cycle');if(c.visibility.when!=='always')fail('face_slot_invalid',at+'.visibility.when');});
+  for(const s of ['agent-main','toasts'])if(!seen.has(s))fail('face_slot_invalid','containers');
+  each((c,at)=>{if(c.x+c.w>SAFE.x1)fail('face_rect_invalid',at+'.w');if(c.y+c.h>SAFE.y1)fail('face_rect_invalid',at+'.h');});
+  each((c,at)=>{const r=SLOT_RECT[slotApp(c,catalog)];if(!r)return;if(c.w<r.w[0]||c.w>r.w[1])fail('face_rect_invalid',at+'.w');if(c.h<r.h[0]||c.h>r.h[1])fail('face_rect_invalid',at+'.h');});
+  each((c,at,i)=>{if(kind(c,catalog)!=='ordinary')return;for(let k=0;k<i;k++)if(kind(cs[k],catalog)==='ordinary'&&intersects(cs[k],c))fail('containers_overlap',at);});
+  each((c,at)=>{if(c.w<Math.max(...c.apps.map(a=>minW(a,catalog))))fail('face_too_small',at+'.w');});
+  each((c,at)=>{const need=c.mode==='cycle'?Math.max(...c.apps.map(a=>minH(a,catalog,1.5))):(a=>a?minH(a,catalog,1.5):0)(c.apps.find(a=>!dropsAt(a,catalog,1.5)));if(c.h<need)fail('face_too_small',at+'.h');});
+  each((c,at)=>{if(c.mode==='cycle'){if(c.cycle===null)fail('face_timing',at+'.cycle');if(c.apps.length<2)fail('face_timing',at+'.apps');}else if(c.cycle!==null)fail('face_timing',at+'.cycle');});
+  const t=d.theme;if((t.preset==='custom')!==(t.colors!==null))fail('face_fields','theme.colors');
+  if(t.colors)for(const k of ['ink','soft','accent'])if(luminance(t.colors[k])<CONTRAST_FLOOR[k])fail('face_contrast','theme.colors.'+k);
+  if(!tintSafe(t.tint))fail('face_tint','theme.tint');
+}
+/* null when valid, else exactly {error, at} as the server would reply. */
+export function validate(doc,catalog){try{check(doc,catalog);return null;}catch(e){if(e instanceof Refusal)return {error:e.error,at:e.at};throw e;}}
+/* Editor notes; never refusals. keep_clear_crossed matches the server's warnings[] entries; like the server, an invalid face has no notes (its error is shown instead). */
+export function warnings(doc,catalog){if(validate(doc,catalog))return [];const out=[],cs=doc.containers||[],guides=cs.filter(c=>kind(c,catalog)==='guide');
+  cs.forEach((c,i)=>{if(kind(c,catalog)!=='guide'&&guides.some(g=>intersects(g,c)))out.push({warning:'keep_clear_crossed',at:`containers[${i}]`});});
+  cs.forEach((c,i)=>{if(c.visibility&&c.visibility.when==='presence'&&c.visibility.onUnknown==='hide')out.push({warning:'hidden_until_presence',at:`containers[${i}].visibility.onUnknown`});});
+  return out;}
+
+/* Geometry */
+export function overlapping(doc,catalog,index,rect){const c=doc.containers[index];if(kind(c,catalog)!=='ordinary')return [];
+  return doc.containers.filter((o,i)=>i!==index&&kind(o,catalog)==='ordinary'&&intersects(o,rect)).map(o=>o.id);}
+export function clampRect(r,mins={w:LIMITS.minW,h:LIMITS.minH}){const w=Math.max(mins.w,Math.min(r.w,SAFE.x1-SAFE.x0)),h=Math.max(mins.h,Math.min(r.h,SAFE.y1-SAFE.y0));
+  return {x:Math.max(SAFE.x0,Math.min(r.x,SAFE.x1-w)),y:Math.max(SAFE.y0,Math.min(r.y,SAFE.y1-h)),w,h};}
+export function snapTargets(doc,skip){const x=[SAFE.x0,SAFE.x1,...COLUMNS.flat()],y=[SAFE.y0,...BANDS];
+  (doc.containers||[]).forEach((c,i)=>{if(i!==skip){x.push(c.x,c.x+c.w);y.push(c.y,c.y+c.h);}});return {x:[...new Set(x)],y:[...new Set(y)]};}
+const rhythm=v=>SAFE.x0+Math.round((v-SAFE.x0)/RHYTHM)*RHYTHM;
+function nearest(values,targets,threshold){let best=null;for(const [i,v] of values.entries())for(const t of targets){const d=t-v;if(Math.abs(d)<=threshold&&(!best||Math.abs(d)<Math.abs(best.d)))best={d,t,i};}return best;}
+/* Move: shift the whole rect so its nearest edge meets a target, else onto the 8 px rhythm. */
+export function snapMove(r,targets,threshold=12){const guides={x:[],y:[]},out={...r};
+  const bx=nearest([r.x,r.x+r.w],targets.x,threshold);if(bx){out.x=r.x+bx.d;guides.x.push(bx.t);}else out.x=rhythm(r.x);
+  const by=nearest([r.y,r.y+r.h],targets.y,threshold);if(by){out.y=r.y+by.d;guides.y.push(by.t);}else out.y=rhythm(r.y);return {rect:out,guides};}
+/* Resize: only the moving edges snap. edges is a subset of 'nswe'. */
+export function snapResize(r,edges,targets,threshold=12){const guides={x:[],y:[]};let {x,y,w,h}=r;
+  const one=(v,ts,axis)=>{const b=nearest([v],ts,threshold);if(b){guides[axis].push(b.t);return b.t;}return rhythm(v);};
+  if(edges.includes('w')){const nx=one(x,targets.x,'x');w+=x-nx;x=nx;}if(edges.includes('e'))w=one(x+w,targets.x,'x')-x;
+  if(edges.includes('n')){const ny=one(y,targets.y,'y');h+=y-ny;y=ny;}if(edges.includes('s'))h=one(y+h,targets.y,'y')-y;return {rect:{x,y,w,h},guides};}
+export function nextId(doc){const ids=new Set(doc.containers.map(c=>c.id));for(let n=1;;n++)if(!ids.has('c-'+n))return 'c-'+n;}
+/* A new container for app at the catalog minimum at 1.5, nearest free spot to (x,y). null when there is no room. */
+export function newContainer(doc,catalog,app,at={x:60,y:60}){const a={app,opts:{...(OPT_DEFAULTS[app]||{})}},guide=catalog.apps[app].role==='guide';
+  const w=Math.ceil(Math.max(minW(a,catalog),guide?240:LIMITS.minW)/RHYTHM)*RHYTHM,h=Math.ceil(Math.max(minH(a,catalog,1.5),guide?160:LIMITS.minH)/RHYTHM)*RHYTHM;
+  const c={id:nextId(doc),x:60,y:60,w,h,z:guide?0:2,mode:'stack',align:'start',cycle:null,visibility:{...VISIBILITY},apps:[a]};
+  const free=r=>guide||!doc.containers.some(o=>kind(o,catalog)==='ordinary'&&intersects(o,r));
+  const start=clampRect({x:rhythm(at.x-w/2),y:rhythm(at.y-h/2),w,h});if(free(start))return {...c,...start};
+  let best=null;for(let y=SAFE.y0;y+h<=SAFE.y1;y+=RHYTHM)for(let x=SAFE.x0;x+w<=SAFE.x1;x+=RHYTHM){const r={x,y,w,h};if(free(r)){const d=Math.hypot(x-start.x,y-start.y);if(!best||d<best.d)best={d,r};}}
+  return best?{...c,...best.r}:null;}
+export const placements=doc=>doc.containers.reduce((n,c)=>n+c.apps.length,0);
+export const placed=doc=>new Set(doc.containers.flatMap(c=>c.apps.map(a=>a.app)));
+
+/* Preview simulator (spec 5, 6.2, 6.3). */
+export const SAMPLES={
+  typical:{clock:'10:21',greeting:'Good morning',date:'Monday, December 21',brief:['Rain after 3 PM; take the umbrella.','Dentist at 4:30.','Package arrives tomorrow.'],weather:{temp:'71°',desc:'Overcast',range:'H 74°  L 62°'},
+    forecast:[['Mon','74°','62°'],['Tue','76°','63°'],['Wed','71°','60°'],['Thu','69°','58°'],['Fri','72°','61°']],tides:{label:'High tide at 9:59 PM',sub:'Low at 3:41 AM'}},
+  longest:{clock:'12:58',greeting:'Good afternoon',date:'Wednesday, September 30',brief:['Thunderstorms likely through the evening commute, with gusts near forty miles an hour.','Two meetings moved: the design review is now at 4:45 and the call with the contractor is tomorrow.','Recycling goes out tonight.'],
+    weather:{temp:'104°',desc:'Thunderstorms and heavy rain',range:'H 104°  L 88°'},forecast:[['Wed','104°','88°'],['Thu','101°','86°'],['Fri','99°','84°'],['Sat','103°','87°'],['Sun','100°','85°']],tides:{label:'King tide at 11:58 PM',sub:'Low at 5:12 AM, minus 1.4 ft'}},
+  none:{clock:'10:21',greeting:'Good morning',date:'Monday, December 21',brief:[],weather:null,forecast:null,tides:null}};
+/* Cycle skip rules: brief empty, conditions not live, tides unavailable. */
+export function hasData(app,scenario){const s=SAMPLES[scenario]||SAMPLES.typical;return app==='brief'?s.brief.length>0:app==='weather-now'?!!s.weather:app==='forecast'?!!s.forecast:app==='tides'?!!s.tides:true;}
+/* Fit, in the renderer's order of retreat: scale drops, (app-internal ladders), trailing stack drops, clamp. */
+export function fit(c,catalog,scale){const dropped=[],kept=[];
+  c.apps.forEach((a,i)=>(dropsAt(a,catalog,scale)?dropped.push({i,app:a.app,why:'scale'}):kept.push(i)));
+  if(c.mode==='cycle')return {shown:kept,dropped,overflow:kept.some(i=>minH(c.apps[i],catalog,scale)>c.h)};
+  let sum=kept.reduce((n,i)=>n+minH(c.apps[i],catalog,scale),0);
+  while(kept.length>1&&sum>c.h){const i=kept.pop();sum-=minH(c.apps[i],catalog,scale);dropped.push({i,app:c.apps[i].app,why:'space'});}
+  return {shown:kept,dropped:dropped.sort((a,b)=>a.i-b.i),overflow:sum>c.h};}
+export function cycleStep(s,now,avail,paused,dwellMs){const n=avail.length,first=from=>{for(let k=0;k<n;k++){const i=(from+k)%n;if(avail[i])return i;}return -1;};
+  if(paused)return {...s,paused:true};
+  if(!s||s.paused||s.index===undefined)return {index:first(0),since:now,paused:false};
+  if(s.index<0||!avail[s.index])return {index:first(s.index<0?0:s.index),since:now,paused:false};
+  if(now-s.since>=dwellMs)return {index:first((s.index+1)%n),since:now,paused:false};return s;}
+export function presenceSignal(snap,holdS){if(snap&&snap.fresh&&snap.source!=='sim'&&snap.presenceStatus==='fresh'&&typeof snap.presenceAge==='number'&&Number.isFinite(snap.presenceAge))return snap.presenceAge<=holdS?'present':'absent';return 'unknown';}
+export function shown(c,sim){const v=c.visibility;return !!(sim.awake&&!sim.quiet&&!sim.stage&&!sim.yielded&&(v.when==='always'||sim.sig==='present'||(sim.sig==='unknown'&&v.onUnknown==='show')));}
+export const fadeMs=(v,showing)=>showing?v.fadeInMs:v.fadeOutMs;
+export function yielded(c,doc,catalog,foreground){if(!foreground||kind(c,catalog)!=='ordinary')return false;const main=doc.containers.find(o=>slotApp(o,catalog)==='agent-main');
+  return (main&&intersects(main,c))||c.apps.some(a=>(catalog.occludedByForeground||[]).includes(a.app));}
+export const clone=v=>JSON.parse(JSON.stringify(v));

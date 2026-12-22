@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/containers/3/apps/0", "value": {"app": "camera", "opts": {}}}], "expect": {"error": "face_app_unknown", "at": "containers[3].apps[0].app"}}

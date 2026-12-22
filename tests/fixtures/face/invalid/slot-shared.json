@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "add", "path": "/containers/0/apps/-", "value": {"app": "greeting", "opts": {}}}, {"op": "remove", "path": "/containers/2/apps/1"}], "expect": {"error": "face_slot_invalid", "at": "containers[0].apps"}}

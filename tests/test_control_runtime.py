@@ -142,6 +142,18 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(R.Refused)as cm:await pending
         self.assertEqual(cm.exception.status,401)
 
+    async def test_logout_revokes_without_pam_but_keeps_origin_and_csrf(self):
+        owner=await self.login();resumed={'Host':'mirror.test:8443','Cookie':owner['Cookie'],'Sec-Fetch-Site':'same-origin'}
+        async def unavailable(password=None):raise OSError('synthetic PAM outage')
+        self.auth.check=unavailable
+        resp,_=await self.request('GET','/owner/state',headers=resumed);self.assertEqual(resp.status,503)
+        for bad in (dict(owner,Origin='https://wrong.test'),{k:v for k,v in owner.items()if k!='X-CSRF-Token'},dict(owner,**{'X-CSRF-Token':'0'*64})):
+            resp,body=await self.request('POST','/owner/logout',{},bad);self.assertEqual((resp.status,body['error']),(403,'csrf_required'))
+        resp,_=await self.request('POST','/owner/logout',{},owner);self.assertEqual(resp.status,200)
+        self.assertEqual(self.service.sessions,{})
+        resp,body=await self.request('POST','/owner/logout',{},owner);self.assertEqual((resp.status,body['error']),(401,'owner_login_required'))
+        self.auth.check=Auth.check.__get__(self.auth)
+        resp,_=await self.request('GET','/owner/state',headers=resumed);self.assertEqual(resp.status,401)
     async def test_four_text_scale_presets_persist_but_arbitrary_scales_refuse(self):
         owner=await self.login();revision=0
         for scale in (.85,1.,1.25,1.5):
@@ -224,6 +236,12 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status,401)
         owner=await self.login();self.auth.epoch='changed-account'
         resp,_=await self.request('GET','/owner/state',headers=owner);self.assertEqual(resp.status,401)
+    async def test_font_notice_is_served_beside_the_font(self):
+        response=await self.client.get('/manrope-OFL.txt',headers={'Host':'mirror.test:8443'})
+        self.assertEqual(response.status,200);self.assertTrue(response.headers['Content-Type'].startswith('text/plain'))
+        self.assertIn('The Manrope Project Authors',await response.text())
+        doc=await (await self.client.get('/openapi.json',headers={'Host':'mirror.test:8443'})).json()
+        self.assertIn('/manrope-OFL.txt',doc['paths'])
     async def test_public_openapi_is_host_checked_and_discoverable(self):
         response=await self.client.get('/openapi.json',headers={'Host':'mirror.test:8443'})
         self.assertEqual(response.status,200);doc=await response.json()

@@ -19,9 +19,9 @@ with tempfile.TemporaryDirectory()as folder:
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
-    ready=threading.Event();stop=threading.Event();failures=[]
+    ready=threading.Event();stop=threading.Event();failures=[];shared={}
     async def serve():
-        control=R.Control(base,auth=FakeAuth());control.certificate_sha256='synthetic-test-fingerprint'
+        control=R.Control(base,auth=FakeAuth());control.certificate_sha256='synthetic-test-fingerprint';shared.update(core=control,loop=asyncio.get_running_loop())
         runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8']),access_log=None)
         await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
         try:
@@ -31,6 +31,52 @@ with tempfile.TemporaryDirectory()as folder:
         try:asyncio.run(serve())
         except BaseException as error:failures.append(error);ready.set()
     worker=threading.Thread(target=thread);worker.start();ready.wait(5)
+    def on_server(fn):
+        done=threading.Event();box=[]
+        def run():
+            try:box.append(fn(shared['core']))
+            finally:done.set()
+        shared['loop'].call_soon_threadsafe(run);assert done.wait(5);return box[0] if box else None
+    def face_live(core,title):
+        core.face_seen=core.clock();core.face_layout='regions-v2'
+        core.messages[('synthetic','new')]={'publisher':'synthetic','revision':1,'expires':core.clock()+120,'message':{'schema':1,'id':'new','type':'text','title':title,'placement':'card','content':{'body':'synthetic private body'}}}
+    def face_gone(core):core.face_seen=None;core.messages.clear()
+    def home_and_logout(page,first):
+        # Home re-reads only the face summary: on show, on return-to-visible and on Refresh; never on a timer.
+        page.get_by_role('link',name='Display',exact=True).click()
+        page.get_by_label('Text size',exact=True).select_option('1');on_server(lambda c:face_live(c,'Shown on show'))
+        page.get_by_role('link',name='Home',exact=True).click()
+        expect(page.locator('#showing li')).to_have_count(1);expect(page.locator('#showing')).to_contain_text('Shown on show')
+        expect(page.locator('#face-state')).to_have_text('Mirror display connected');expect(page.locator('#home-checked')).to_contain_text('Checked ')
+        assert 'synthetic private body' not in page.content()
+        page.get_by_role('link',name='Display',exact=True).click();expect(page.get_by_label('Text size',exact=True)).to_have_value('1') # unsaved edit kept
+        page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_role('link',name='Home',exact=True).click()
+        on_server(face_gone);page.get_by_role('button',name='Refresh',exact=True).click()
+        expect(page.locator('#showing li')).to_have_count(0);expect(page.locator('#face-state')).to_have_text('Mirror display not reporting')
+        expect(page.locator('#showing-empty')).to_have_text('No active agent messages.')
+        on_server(lambda c:face_live(c,'Shown on return'));page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator('#showing')).to_contain_text('Shown on return')
+        reads=[];page.on('request',lambda r:reads.append(r.url) if r.url.endswith('/owner/state') else None)
+        on_server(face_gone);page.wait_for_timeout(3000 if first else 500);assert reads==[],reads # no background polling extends the session
+        expect(page.locator('#showing')).to_contain_text('Shown on return')
+        page.route('**/owner/state',lambda r:r.fulfill(status=503,json={'error':'authentication_unavailable'}))
+        page.get_by_role('button',name='Refresh',exact=True).click()
+        expect(page.locator('#home-checked')).to_contain_text('Could not check the Mirror. Last checked ');expect(page.locator('#home-checked')).to_have_attribute('data-stale','true')
+        page.reload();page.wait_for_selector('#login:not([hidden])')
+        expect(page.locator('#status')).to_have_attribute('data-tone','error');expect(page.locator('#status')).to_contain_text('Sign-in service is busy')
+        page.unroute('**/owner/state');page.reload();page.wait_for_selector('#owner:not([hidden])')
+        # Failed sign-out: secrets scrubbed, sticky error with Retry, and the honest reload still finds the live session.
+        page.route('**/owner/logout',lambda r:r.fulfill(status=503,json={'error':'authentication_unavailable'}))
+        page.get_by_role('button',name='Sign out',exact=True).click();expect(page.locator('#owner')).to_be_hidden()
+        expect(page.locator('#status')).to_contain_text('Sign-out not confirmed.');expect(page.locator('#status')).to_have_attribute('data-tone','error')
+        assert page.locator('#key').inner_text()=='' and page.locator('#agent-setup').input_value()==''
+        if first:page.wait_for_timeout(5000);expect(page.locator('#status')).to_contain_text('Sign-out not confirmed.')
+        assert 'Signed out' not in page.locator('#status').inner_text()
+        page.reload();page.wait_for_selector('#owner:not([hidden])')
+        page.get_by_role('button',name='Sign out',exact=True).click();expect(page.locator('#status')).to_contain_text('Sign-out not confirmed.')
+        page.unroute('**/owner/logout');page.locator('#status').get_by_role('button',name='Retry').click()
+        expect(page.locator('#status')).to_have_text('Signed out.')
+        page.reload();page.wait_for_selector('#login:not([hidden])');expect(page.locator('#owner')).to_be_hidden()
     try:
         assert not failures,failures
         out=ROOT/'services/lumenos-control/evidence';out.mkdir(exist_ok=True)
@@ -43,6 +89,9 @@ with tempfile.TemporaryDirectory()as folder:
                 page.wait_for_selector('#owner:not([hidden])')
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
+                expect(page.locator('#view-home')).to_be_visible();expect(page.locator('#face-state')).to_be_visible()
+                expect(page.locator('.rail nav a[data-view="face"]')).to_have_count(1);expect(page.get_by_role('link',name='Face',exact=True)).to_have_attribute('href','#face')
+                page.get_by_role('link',name='Agents',exact=True).click()
                 page.get_by_label('Key name').fill('Sample agent');page.get_by_label('Confirm Mirror password',exact=True).fill('synthetic-password')
                 page.get_by_role('button',name='Create key',exact=True).click();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
@@ -66,16 +115,22 @@ with tempfile.TemporaryDirectory()as folder:
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''
+                page.get_by_role('link',name='Display',exact=True).click()
                 page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
                 expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
-                page.screenshot(path=str(out/f'owner-{width}x{height}-dpr{scale}.png'),full_page=True)
+                page.evaluate('document.fonts.ready.then(()=>true)');assert page.evaluate("document.fonts.check('16px Manrope')")
+                for view in ['Home','Display','Agents','Connect']:
+                    page.get_by_role('link',name=view,exact=True).click();page.wait_for_timeout(450)
+                    assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth'),view
+                    page.screenshot(path=str(out/f'owner-{view.lower()}-{width}x{height}-dpr{scale}.png'),full_page=True)
+                page.get_by_role('link',name='Agents',exact=True).click()
                 page.locator('#keys li').last.get_by_role('textbox').fill('synthetic-password')
                 page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(page.locator('#keys li')).to_have_count(0)
-                page.get_by_role('button',name='Sign out',exact=True).click();expect(page.locator('#owner')).to_be_hidden()
+                home_and_logout(page,width==1120)
                 assert not errors,errors
                 page.close()
             browser.close()
-        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, logout, public skill, secret-free setup copy and reload/resume at 2 viewports')
+        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, Home show/visibility/manual refresh without polling, failed+retried logout with reload, public skill, secret-free setup copy and reload/resume at 2 viewports')
     finally:stop.set();worker.join(5)
     assert not failures,failures

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "scales": [0.85, 1, 1.25, 1.5],
+  "apps": {
+    "clock":       {"role": "time", "slot": false, "dropAtScale": null,
+                    "minW": {"display": 420, "hero": 300, "title": 180},
+                    "minH": {"display": {"0.85":136,"1":136,"1.25":136,"1.5":136},
+                             "hero":    {"0.85":112,"1":112,"1.25":112,"1.5":112},
+                             "title":   {"0.85":64, "1":64, "1.25":64, "1.5":64}}},
+    "greeting":    {"role": null, "slot": false, "dropAtScale": 1.5,  "minW": 240, "minH": {"0.85":69, "1":78, "1.25":91, "1.5":105}},
+    "date":        {"role": null, "slot": false, "dropAtScale": null, "minW": 300, "minH": {"0.85":43, "1":50, "1.25":60, "1.5":71}},
+    "brief":       {"role": null, "slot": false, "dropAtScale": 1.25, "minW": 240, "minH": {"0.85":49, "1":55, "1.25":64, "1.5":73}},
+    "weather-now": {"role": "temp", "slot": false, "dropAtScale": null, "minW": 280, "minH": {"0.85":201,"1":215,"1.25":238,"1.5":260}},
+    "forecast":    {"role": null, "slot": false, "dropAtScale": null, "minWPerDay": 120, "minH": {"0.85":180,"1":200,"1.25":232,"1.5":264}},
+    "tides":       {"role": null, "slot": false, "dropAtScale": null, "minW": 400, "minH": {"0.85":150,"1":160,"1.25":180,"1.5":200}},
+    "wordmark":    {"role": null, "slot": false, "dropAtScale": null, "minW": 240, "minH": {"0.85":56, "1":56, "1.25":56, "1.5":56}},
+    "agent-main":  {"role": "main",  "slot": true, "dropAtScale": null, "minW": 600, "minH": {"0.85":480,"1":480,"1.25":480,"1.5":480}},
+    "toasts":      {"role": "toast", "slot": true, "dropAtScale": null, "minW": 480, "minH": {"0.85":120,"1":120,"1.25":120,"1.5":120}},
+    "keep-clear":  {"role": "guide", "slot": false, "dropAtScale": null, "minW": 120, "minH": {"0.85":56, "1":56, "1.25":56, "1.5":56}}
+  },
+  "occludedByForeground": ["wordmark"],
+  "presets": {
+    "warm":  {"ink": "#f4f2ee", "soft": "#a9a6a0", "accent": "#e8c27a"},
+    "cool":  {"ink": "#eef3f7", "soft": "#9fb0bd", "accent": "#8cc8e8"},
+    "amber": {"ink": "#ffd9a0", "soft": "#c9a26a", "accent": "#ffb347"},
+    "mono":  {"ink": "#ffffff", "soft": "#b0b0b0", "accent": "#ffffff"}
+  }
+}

@@ -15,6 +15,7 @@ import ssl
 import socket
 import struct
 import pwd
+import re
 import stat
 import time
 import signal
@@ -26,6 +27,10 @@ COOKIE='__Host-lumenos'
 OWNER_IDLE_SECONDS=12*3600
 OWNER_MAX_SECONDS=24*3600
 ORIGIN=web.AppKey('origin',str)
+AT=re.compile(r'[a-zA-Z0-9_.\[\]]{0,128}')
+def refusal_body(exc):
+    at=getattr(exc,'at',None)
+    return {'error':exc.code,**({'at':at}if isinstance(at,str)and AT.fullmatch(at)else {})}
 def hashed(value):return hashlib.sha256(value.encode()).hexdigest()
 
 def trusted_file(path,*,private=False,root_only=False):
@@ -121,6 +126,8 @@ def validate_networks(values):
     try:return CONFIG.networks(values)
     except ValueError as error:raise Refused(400,str(error))from None
 
+STATIC={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt',
+        '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css'} # face editor files are Track E's (spec I4)
 def create_app(control,*,origin,networks):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
@@ -135,13 +142,13 @@ def create_app(control,*,origin,networks):
             control.rate_peer('requests',str(ip),120,60)
             response=await handler(request)
         except Refused as exc:
-            control.refusal(exc.code);response=web.json_response({'error':exc.code},status=exc.status)
+            control.refusal(exc.code);response=web.json_response(refusal_body(exc),status=exc.status)
         except (asyncio.TimeoutError,TimeoutError):response=web.json_response({'error':'request_timed_out'},status=408)
         except web.HTTPException as exc:response=web.json_response({'error':'route_not_found' if exc.status==404 else 'http_refused'},status=exc.status)
         except Exception:response=web.json_response({'error':'operation_unavailable'},status=503)
         if response.status==429:response.headers['Retry-After']='60'
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
         return response
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
@@ -162,15 +169,21 @@ def create_app(control,*,origin,networks):
         if evicted:control.sessions.pop(evicted,None)
         control.sessions[hashed(token)]={'epoch':epoch,'created':now,'seen':now,'auth_ticket':ticket}
         response=web.json_response({'csrf':csrf});response.set_cookie(COOKIE,token,secure=True,httponly=True,samesite='Strict',path='/');return response
-    async def owner_state(request):
+    def same_origin(request):
         sent_origin=request.headers.get('Origin')
         need(sent_origin==origin or sent_origin is None and request.headers.get('Sec-Fetch-Site')=='same-origin',403,'same_origin_required')
+    async def owner_state(request):
+        same_origin(request)
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
-                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False}})
+                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
     async def logout(request):
-        await control.owner(request,True);control.sessions.pop(hashed(request.cookies[COOKIE]),None)
+        # Dropping authority needs only the live cookie + exact Origin + CSRF; it must not depend on PAM being available.
+        control.expire();token=request.cookies.get(COOKIE,'');row=control.sessions.get(hashed(token))if len(token)==43 else None
+        need(row is not None,401,'owner_login_required')
+        need(request.headers.get('Origin')==origin and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(control.csrf_for(token))),403,'csrf_required')
+        control.sessions.pop(hashed(token),None)
         response=web.json_response({'status':'logged_out'});response.del_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='Strict');return response
     async def create_key(request):
         owner=await control.owner(request,True);control.rate('reauth',10,300);value=await body(request)
@@ -189,6 +202,23 @@ def create_app(control,*,origin,networks):
         await control.owner(request,True);value=await body(request)
         need(set(value)=={'revision','settings'} and type(value['revision'])is int,400,'settings_fields')
         return web.json_response(control.save_settings(control.owner_principal,value['settings'],value['revision']))
+    FACE=CORE.FACE
+    async def face_read(request):
+        same_origin(request);await control.owner(request)
+        revision,value=control.read_face(control.owner_principal);face=FACE.resolve(value)
+        return web.json_response({'revision':revision,'isDefault':value is None,'face':face,'default':FACE.resolve(None),'catalog':FACE.CATALOG,
+                                  'history':control.face_history(control.owner_principal),'preview':control.preview_state(),'warnings':FACE.warnings(face)})
+    async def face_change(request):
+        # Session + exact Origin + CSRF; no password re-entry (history and reset make every change reversible).
+        await control.owner(request,True);value=await body(request);op=request.path[len('/owner/face'):]
+        shape={'':{'revision','face'},'/reset':{'revision'},'/revert':{'revision','to'},'/preview':{'face'},'/preview/clear':set()}[op]
+        need(set(value)==shape and all(type(value[k])is int for k in shape&{'revision','to'})and('face'not in shape or isinstance(value['face'],dict)),400,'face_fields')
+        if op=='':result=control.save_face(control.owner_principal,value['face'],value['revision'])
+        elif op=='/reset':result=control.reset_face(control.owner_principal,value['revision'])
+        elif op=='/revert':result=control.revert_face(control.owner_principal,value['revision'],value['to'])
+        elif op=='/preview':result=control.preview_face(control.owner_principal,value['face'])
+        else:return web.json_response(control.clear_preview(control.owner_principal))
+        return web.json_response({**result,'warnings':FACE.warnings(value['face'])}if 'face'in value else result)
     async def show(request):
         client=control.agent(request);value=await body(request)
         result=control.action(client,request.headers.get('Idempotency-Key'),request.path.rsplit('/',1)[-1],value)
@@ -221,15 +251,17 @@ def create_app(control,*,origin,networks):
             return web.Response(body=raw,content_type='text/markdown',charset='utf-8')
         return web.Response(body=Path(__file__).with_name('site').joinpath('agent.html').read_bytes(),content_type='text/html',charset='utf-8')
     async def static(request):
-        name={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js'}.get(request.path)
+        name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
-    app.router.add_get('/',static);app.router.add_get('/owner.js',static);app.router.add_get('/owner.css',static);app.router.add_get('/qrcode.js',static)
+    for path in STATIC:app.router.add_get(path,static)
     app.router.add_post('/owner/login',login);app.router.add_post('/owner/logout',logout);app.router.add_get('/owner/state',owner_state)
     app.router.add_post('/owner/keys',create_key);app.router.add_delete('/owner/keys/{id}',revoke_key);app.router.add_put('/owner/settings',settings)
+    app.router.add_get('/owner/face',face_read);app.router.add_put('/owner/face',face_change)
+    for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
@@ -248,12 +280,16 @@ def create_kiosk_app(control,*,uid):
     async def feed(request):
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag()},headers={'Cache-Control':'no-store'})
+    async def face(request):
+        # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag.
+        tag,value,expires_in_ms=control.face_document(control.kiosk_principal)
+        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'})
     async def dismiss(request):
         value=await body(request)
         need(set(value)=={'publisher','id','revision'}and identifier(value['publisher'])and identifier(value['id'])and type(value['revision'])is int,400,'dismiss_invalid')
         control.dismiss(control.kiosk_principal,value['publisher'],value['id'],value['revision']);return web.json_response({'status':'dismissed'})
-    app.router.add_get('/display',feed);app.router.add_post('/dismiss',dismiss)
+    app.router.add_get('/display',feed);app.router.add_get('/face',face);app.router.add_post('/dismiss',dismiss)
     return app
 
 class PamClient:

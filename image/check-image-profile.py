@@ -189,14 +189,20 @@ def media_activation(root, owner=0):
     return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
             "registered_assets": len(registry["assets"]), "hardware_qualified": False}
 
-def control_activation(root,owner=0):
+def control_activation(root,owner=0,policy=None):
     try:path=image_path(root,'usr/share/lumenos/update/platform.json')
     except FileNotFoundError:return {'state':'not-declared'}
     platform=json.loads(path.read_text())
-    if 2 not in platform.get('ui_api',[]):return {'state':'not-declared'}
-    spec=importlib.util.spec_from_file_location('image_control_policy',Path(__file__).with_name('prepare-control.py'))
-    policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
-    return policy.validate(root,owner=owner)
+    declared=[api for api in platform.get('ui_api',[]) if type(api) is int and api>=2]
+    if not declared:return {'state':'not-declared'}
+    if policy is None:
+        spec=importlib.util.spec_from_file_location('image_control_policy',Path(__file__).with_name('prepare-control.py'))
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+    result=policy.validate(root,owner=owner)
+    # An image may only advertise a UI API (2: control API, 3: face delivery) its control component serves.
+    missing=[api for api in declared if api not in result['serves_ui_api']]
+    if missing:raise ValueError('image declares UI platform_api %r its control component does not serve'%missing)
+    return result
 
 
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,

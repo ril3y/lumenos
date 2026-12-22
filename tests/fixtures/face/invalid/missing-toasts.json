@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "remove", "path": "/containers/5"}], "expect": {"error": "face_slot_invalid", "at": "containers"}}
