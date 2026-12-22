@@ -25,13 +25,13 @@ class Backend:
         self.calls.append(value.copy());id=value['id'];mode=self.mode.get(id,'off');active=self.running.get(id,False)
         if value['op']=='mode':
             mode=value['mode'];self.mode[id]=mode
-            if id=='motion':self.boot_mismatch=False
+            if id=='presence-cam':self.boot_mismatch=False
             if mode=='automatic':active=True
             if mode=='off':active=False
         if value['op']in ('start','restart'):active=True
         if value['op']=='stop':active=False
         self.running[id]=active
-        return {**self.entries()[id],'mode':mode,'active':'active'if active else 'inactive','sub':'running'if active else 'dead','available':True,'enabled':'enabled'if mode=='automatic'or(id=='motion'and self.boot_mismatch)else 'disabled','requires_ok':mode!='off','since':'','inconsistent':id=='motion'and self.boot_mismatch,'privacy_blocked':[x for x in self.blocked if x in self.entries()[id]['uses']]}
+        return {**self.entries()[id],'mode':mode,'active':'active'if active else 'inactive','sub':'running'if active else 'dead','available':True,'enabled':'enabled'if mode=='automatic'or(id=='presence-cam'and self.boot_mismatch)else 'disabled','requires_ok':mode!='off','since':'','inconsistent':id=='presence-cam'and self.boot_mismatch,'privacy_blocked':[x for x in self.blocked if x in self.entries()[id]['uses']]}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory()as folder:
@@ -62,15 +62,15 @@ def main():
                     expect(page.locator('.svc-result')).to_have_text('Checking services…')
                     expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_disabled()
                     page.screenshot(path=str(args.out/('services-loading-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    motion=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Motion sensor',exact=True))
-                    modes=motion.get_by_role('group',name='Start mode for Motion sensor',exact=True);dialog=page.locator('dialog.pw-confirm')
+                    motion=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Motion & presence',exact=True))
+                    modes=motion.get_by_role('group',name='Start mode for Motion & presence',exact=True);dialog=page.locator('dialog.pw-confirm')
                     expect(motion).to_contain_text('Set to start at boot but switched off here.')
                     expect(motion.get_by_role('button',name='Turn off at boot',exact=True)).to_be_enabled()
                     expect(motion.get_by_role('button',name='Start',exact=True)).to_be_hidden()
                     for m in ('Off','Manual','Automatic'):expect(modes.get_by_role('button',name=m,exact=True)).to_have_attribute('aria-pressed','false')  # boot-enabled but switched off: nothing truly selected
                     assert page.locator('#view-services input[type=password]').count()==0
                     modes.get_by_role('button',name='Automatic',exact=True).click();expect(dialog).to_be_visible()
-                    expect(dialog).to_contain_text('Motion sensor will use the camera');dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden()
+                    expect(dialog).to_contain_text('Motion & presence will use the camera');dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden()
                     assert not any(c.get('mode')=='automatic' for c in backend.calls)
                     modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Turn on',exact=True).click()
                     expect(dialog).to_be_visible();expect(dialog).to_contain_text('Password not confirmed')
@@ -108,15 +108,22 @@ def main():
                     expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_enabled()
                     page.unroute('**/owner/services');page.get_by_role('button',name='Refresh services',exact=True).click()
                     expect(motion.locator('.svc-state')).to_have_text('Stopped')
-                    backend.mode['presence-cam']='manual';backend.blocked=[];page.get_by_role('button',name='Refresh services',exact=True).click();expect(motion.locator('.svc-state')).to_have_text('Stopped')
-                    page.route('**/owner/services/motion',lambda route:route.fulfill(status=409,json={'error':'service_conflict'}))
+                    # No shipped service conflicts today (lumenos-motion retired). The client's one-detector rule is still
+                    # exercised by injecting a rival row into the real status response and answering the enable with 409.
+                    import json as _json;posted=[]
+                    def inject(route):
+                        resp=route.fetch(headers={**route.request.headers,'origin':origin});data=resp.json();assert 'services' in data,(resp.status,data);me=[r for r in data['services'] if r['id']=='presence-cam'][0]
+                        me['conflicts']=['app-test-feeder'];data['services'].append({**me,'id':'app-test-feeder','name':'Test feeder','unit':'lumenos-app-test-feeder.service','mode':'manual','active':'inactive','enabled':'disabled','conflicts':['presence-cam'],'inconsistent':False,'requires_ok':True})
+                        route.fulfill(json=data)
+                    backend.blocked=[];page.route('**/owner/services',inject);page.get_by_role('button',name='Refresh services',exact=True).click();expect(page.locator('.svc-result')).to_contain_text('Checked')
+                    page.route('**/owner/services/presence-cam',lambda route:route.fulfill(status=409,json={'error':'service_conflict'}))
+                    page.route('**/owner/services/app-test-feeder',lambda route:(posted.append(_json.loads(route.request.post_data)),route.fulfill(json={}))[-1])
                     modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click()
-                    expect(page.locator('.svc-result')).to_contain_text('Presence camera (provisional) is set to manual. Turn it off first, then try again.')
-                    page.unroute('**/owner/services/motion')
-                    page.locator('.svc-result').get_by_role('button',name='Turn off Presence camera (provisional)',exact=True).click();expect(dialog).to_be_hidden()
-                    presence=page.locator('.svc-row').filter(has=page.get_by_role('heading',name='Presence camera (provisional)',exact=True))
-                    expect(presence.get_by_role('group',name='Start mode for Presence camera (provisional)').get_by_role('button',name='Off',exact=True)).to_have_attribute('aria-pressed','true')
-                    assert backend.mode['presence-cam']=='off'
+                    expect(page.locator('.svc-result')).to_contain_text('Test feeder is set to manual. Turn it off first, then try again.')
+                    page.locator('.svc-result').get_by_role('button',name='Turn off Test feeder',exact=True).click();expect(dialog).to_be_hidden()
+                    expect.poll(lambda:posted) if hasattr(expect,'poll') else page.wait_for_timeout(800)
+                    assert posted==[{'mode':'off'}],posted
+                    page.unroute('**/owner/services/presence-cam');page.unroute('**/owner/services/app-test-feeder');page.unroute('**/owner/services')
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)

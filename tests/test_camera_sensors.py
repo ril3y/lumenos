@@ -91,32 +91,6 @@ class SensorTests(unittest.TestCase):
         light._ctl = ctl
         self.assertEqual(light.grab_luma(), (None, 0))
 
-    def motion_record(self, frames):
-        motion = load('lumenos-motion'); motion.N = 8; motion.grab = mock.Mock(side_effect=frames)
-        with tempfile.TemporaryDirectory() as tmp:
-            motion.OUT = Path(tmp) / 'motion.json'
-            with mock.patch.object(motion.time, 'sleep', side_effect=EndLoop()):
-                with self.assertRaises(EndLoop): motion.main()
-            return json.loads(motion.OUT.read_text())
-
-    def test_uniform_brightness_step_does_not_trigger_motion(self):
-        record = self.motion_record([[100] * 8, [150] * 8])
-        self.assertTrue(record['ok']); self.assertFalse(record['motion']); self.assertEqual(record['score_pct'], 0)
-
-    def test_local_change_triggers_motion_and_awake(self):
-        record = self.motion_record([[100] * 8, [160, 160] + [100] * 6])
-        self.assertTrue(record['ok']); self.assertTrue(record['motion']); self.assertTrue(record['awake'])
-        self.assertEqual(record['score_pct'], 25)
-
-    def test_missing_capture_is_not_a_valid_idle_measurement(self):
-        record = self.motion_record([None, None])
-        self.assertFalse(record['ok']); self.assertIsNone(record['score_pct'])
-
-    def test_unset_wall_clock_does_not_imply_motion_awake(self):
-        with mock.patch('time.time', return_value=1.0):
-            record = self.motion_record([[100] * 8, [100] * 8])
-        self.assertFalse(record['awake']); self.assertIsNone(record['last_motion_ts'])
-
 
 if __name__ == '__main__':
     unittest.main()

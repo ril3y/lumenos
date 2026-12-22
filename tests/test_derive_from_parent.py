@@ -110,6 +110,24 @@ class DefaultOffLinks(unittest.TestCase):
 
 
 
+class RetiredFiles(unittest.TestCase):
+    def test_parent_retired_motion_files_are_removed_not_followed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in DERIVE.RETIRED_FILES:
+                (root / name).parent.mkdir(parents=True, exist_ok=True); (root / name).write_text('old')
+            keep = root / 'usr/local/sbin/lumenos-lightsensor'; keep.write_text('keep')
+            self.assertEqual(sorted(DERIVE.remove_retired(root)), sorted(DERIVE.RETIRED_FILES))
+            self.assertTrue(keep.exists()); self.assertEqual(DERIVE.remove_retired(root), [])
+            target = root / 'outside'; target.write_text('x')
+            (root / DERIVE.RETIRED_FILES[1]).symlink_to(target)
+            DERIVE.remove_retired(root); self.assertTrue(target.exists())
+            (root / DERIVE.RETIRED_FILES[0]).mkdir()
+            with self.assertRaisesRegex(ValueError, 'not a file'):
+                DERIVE.remove_retired(root)
+
+
 class DimRestage(unittest.TestCase):
     """An old parent's dim units, receipt and boot links become the canonical staged component."""
     def test_old_parent_unit_and_receipt_become_canonical(self):

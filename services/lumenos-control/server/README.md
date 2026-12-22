@@ -446,8 +446,10 @@ Built-ins and their actual `ConditionPathExists` gates:
 
 | ID | Unit | Marker under `/etc/lumenos/sensors/` | Sensor |
 |---|---|---|---|
-| motion | lumenos-motion.service | enable-motion-prototype | camera |
-| presence-cam | lumenos-presence-cam.service | enable-presence-cam-prototype | camera |
+| presence-cam ("Motion & presence") | lumenos-presence-cam.service | enable-presence-cam-prototype | camera |
+
+`motion` (lumenos-motion.service, `/run/lumenos/motion.json`) was RETIRED on 2026-12-22: nothing on the display path read its output, and it duplicated presence-cam. It is no longer registered or shipped; privacy Block still stops `lumenos-motion.service` as a fixed legacy camera unit on upgraded Mirrors, and image derivation removes its files.
+
 | dim | lumenos-dim.service | enable-dim-prototype | existing presence only |
 | lightsensor | lumenos-lightsensor.service | enable-als-windows-prototype | camera |
 

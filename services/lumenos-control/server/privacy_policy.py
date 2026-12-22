@@ -11,7 +11,9 @@ spec=importlib.util.spec_from_file_location('privacy_services',Path(__file__).wi
 SENSORS=('camera','microphone')
 CAMHTTP=re.compile(r'camhttp@[A-Za-z0-9_.:@\\-]{1,128}\.service\Z')
 LEGACY_CAMERA=('camhttp@8080.service','camhttp@8081.service')
-BROKERS={'camera':('camhub.service',),'microphone':('lumenos-control-mic-test.service',)}
+# lumenos-motion.service is RETIRED (replaced by presence-cam, 2026-12-22) but may remain on upgraded Mirrors:
+# Block still stops it. On images without it the unit is not-found and is reported unavailable.
+BROKERS={'camera':('camhub.service','lumenos-motion.service'),'microphone':('lumenos-control-mic-test.service',)}
 
 class Backend(S.Systemd):
  def camera_units(self):

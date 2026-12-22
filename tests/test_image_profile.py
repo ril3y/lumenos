@@ -248,6 +248,15 @@ class ImageProfile(unittest.TestCase):
                 p.unlink()
         self.inspect()
 
+    def test_retired_motion_sensor_refused(self):
+        self.complete()
+        for name in PROFILE.RETIRED_FILES:
+            p = self.put(name)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "retired component"):
+                self.inspect()
+            p.unlink()
+        self.inspect()
+
     def test_build_script_does_not_enable_owner_controlled_services(self):
         text = (REPO / "image/build-image.sh").read_text()
         enables = []

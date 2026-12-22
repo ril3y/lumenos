@@ -45,8 +45,8 @@ NO_GENERIC_FIRMWARE = (
 RUNTIME_FILES = (
     "etc/xdg/weston/weston.ini", "etc/systemd/system/lumenos-compositor.service",
     "usr/local/sbin/mirror-compositor",
-    "etc/systemd/system/lumenos-lightsensor.service", "etc/systemd/system/lumenos-motion.service",
-    "usr/local/sbin/lumenos-lightsensor", "usr/local/sbin/lumenos-motion",
+    "etc/systemd/system/lumenos-lightsensor.service",
+    "usr/local/sbin/lumenos-lightsensor",
     "etc/tmpfiles.d/lumenos-sensors.conf",
     "etc/systemd/system/lumenos-ui.service", "usr/local/sbin/lumenos-ui-launch",
     "etc/lumenos/graphics-profile", "usr/local/sbin/lumenos-graphics-profile",
@@ -141,6 +141,8 @@ def file_record(root, name, elf=False):
 
 
 
+# Retired components (2026-12-22: lumenos-motion was replaced by lumenos-presence-cam, "Motion & presence").
+RETIRED_FILES = ("etc/systemd/system/lumenos-motion.service", "usr/local/sbin/lumenos-motion")
 # Owner-controlled in Services (registry default off): no boot links in a generic image.
 DEFAULT_OFF_UNITS = ("camhub.service", "lumenos-lightsensor.service", "lumenos-motion.service",
                      "lumenos-dim.service", "lumenos-presence-cam.service", "lumenos-wakeword.service")
@@ -238,6 +240,9 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                     "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session"):
         if list(root.glob(pattern)):
             raise ValueError(f"credentials/provisioned state in generic image: {pattern}")
+    for name in RETIRED_FILES:
+        if os.path.lexists(Path(root) / name):
+            raise ValueError(f"retired component in generic image: {name}")
     for unit in DEFAULT_OFF_UNITS:
         for wants in ("etc/systemd/system/multi-user.target.wants", "etc/systemd/system/default.target.wants",
                       "etc/systemd/system/graphical.target.wants"):

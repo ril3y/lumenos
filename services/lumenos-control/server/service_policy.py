@@ -14,8 +14,8 @@ import time
 ID=re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 UNIT=re.compile(r'lumenos-[a-z0-9][a-z0-9-]{0,63}\.service\Z')
 DENIED={'lumenos-control','lumenos-web','lumenos-kiosk','lumenos-compositor','lumenos-update','lumenos-os-update','lumenos-boot-ok','lumenos-gc520-session','lumenos-media'}
-MARKERS={'motion-marker':'enable-motion-prototype','presence-marker':'enable-presence-cam-prototype','dim-marker':'enable-dim-prototype','light-marker':'enable-als-windows-prototype','wakeword-marker':'enable-wakeword'}
-BUILTINS={'motion':('lumenos-motion.service','motion-marker',['camera']), 'presence-cam':('lumenos-presence-cam.service','presence-marker',['camera']),
+MARKERS={'presence-marker':'enable-presence-cam-prototype','dim-marker':'enable-dim-prototype','light-marker':'enable-als-windows-prototype','wakeword-marker':'enable-wakeword'}
+BUILTINS={'presence-cam':('lumenos-presence-cam.service','presence-marker',['camera']),
           'wakeword':('lumenos-wakeword.service','wakeword-marker',['microphone','network']),'dim':('lumenos-dim.service','dim-marker',[]),'lightsensor':('lumenos-lightsensor.service','light-marker',['camera'])}
 PRECONDITIONS={'wakeword':Path('/etc/lumenos/wakeword.json')}
 MODES=('automatic','manual','off')

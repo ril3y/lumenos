@@ -146,6 +146,7 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
     # As build-image.sh: owner-controlled services start disabled, so a parent's stale
     # boot links (older images enabled them) are removed from the generic staged image.
     prune_default_off_links(root)
+    remove_retired(root)
     restage_dim(root, out)
     # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
     for target, unit in (('timers.target', 'lumenos-update.timer'),
@@ -184,6 +185,27 @@ def prune_default_off_links(root):
             raise ValueError('unexpected non-link boot entry: ' + unit)
         link.unlink()
         removed.append(unit)
+    return removed
+
+
+# Retired components a parent image may still carry (lumenos-motion -> lumenos-presence-cam).
+RETIRED_FILES = ('etc/systemd/system/lumenos-motion.service', 'usr/local/sbin/lumenos-motion')
+
+
+def remove_retired(root):
+    """Delete RETIRED_FILES from a staged image root: only regular files or symlinks, never followed."""
+    removed = []
+    for name in RETIRED_FILES:
+        path = Path(root) / name
+        for parent in reversed(Path(name).parents[:-1]):
+            if (Path(root) / parent).is_symlink():
+                raise ValueError('refusing symlinked parent for retired file: ' + str(parent))
+        if not os.path.lexists(path):
+            continue
+        if not (path.is_symlink() or stat.S_ISREG(path.lstat().st_mode)):
+            raise ValueError('retired path is not a file: ' + name)
+        path.unlink()
+        removed.append(name)
     return removed
 
 
