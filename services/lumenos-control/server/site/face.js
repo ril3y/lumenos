@@ -437,10 +437,10 @@ function schedules(){const r=S.draft.rules,sl=r.sleep,set=(f,what)=>{f();commit(
       return h('div',{class:'fe-strip-row'},h('span',{class:'fe-strip-day'},M.WEEK[d]),h('div',{class:'fe-strip',role:'img','aria-label':label},segs.map(g=>vars(h('i',{'data-kind':g.kind,'data-tone':g.kind==='window'?String(colour(g.page)%6):null}),{from:g.from,to:g.to}))));}),
     h('p',{class:'fe-legend'},h('span',{'data-kind':'sleep'},'Asleep'),h('span',{'data-kind':'home'},S.draft.pages[0].name),others.map(p=>h('span',{'data-kind':'window','data-tone':String(colour(p.id)%6)},p.name))));
   return [h('div',{class:'fe-rules-grid'},h('div',{class:'fe-rules-col'},sleep,windows),strip)];}
-function motion(){const m=S.draft.rules.motion,set=(f,what)=>{f();commit(what);},others=S.draft.pages.slice(1);
+function motion(){const m=S.draft.rules.motion,set=(f,what)=>{f();commit(what);},pages=S.draft.pages;
   return [h('fieldset',{class:'fe-set fe-card-set','data-at':'rules.motion'},h('legend',{},'Show a page when someone is in front of the Mirror'),
-    pick('fe-motion-page','Page','rules.motion.page',m.page===null?'':m.page,[['','None'],...others.map(p=>[p.id,p.name])],v=>set(()=>m.page=v===''?null:v,v===''?'Motion shows no page':'Motion shows '+v)),
-    others.length?null:h('p',{class:'fe-help'},'Add a page in Face first. Home can’t be the motion page: it already shows when nothing else does.'),
+    pick('fe-motion-page','Page','rules.motion.page',m.page===null?'':m.page,[['','None'],...pages.map(p=>[p.id,p.name])],v=>set(()=>m.page=v===''?null:v,v===''?'Motion shows no page':'Motion shows '+v)),
+    h('p',{class:'fe-help'},'Choosing Home brings Home back over a scheduled page while someone is in front of the Mirror.'),
     m.page!==null?[h('div',{class:'fe-row2'},num('fe-motion-hold','Stay for','rules.motion.holdS',m.holdS,5,3600,1,v=>set(()=>m.holdS=Math.max(5,Math.min(3600,ints(v))),'Stays for '+ints(v)+' s'),'s')),
       h('div',{class:'fe-row2'},num('fe-motion-in','Fade in','rules.motion.fadeInMs',m.fadeInMs/1000,0,5,0.1,v=>set(()=>m.fadeInMs=Math.max(0,Math.min(5000,secs(v))),'Fade in changed'),'s'),
         num('fe-motion-out','Fade out','rules.motion.fadeOutMs',m.fadeOutMs/1000,0,5,0.1,v=>set(()=>m.fadeOutMs=Math.max(0,Math.min(5000,secs(v))),'Fade out changed'),'s')),

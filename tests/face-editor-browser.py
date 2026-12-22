@@ -303,7 +303,9 @@ with sync_playwright() as p:
     # Motion: one page, stay-for, fades; the sensor status links to Services and nothing turns it on.
     rail('Motion');page.locator('#fe-motion-page').select_option('morning');page.locator('#fe-motion-hold').fill('90');page.locator('#fe-motion-hold').press('Enter')
     expect(page.locator('.fe-sensor')).to_contain_text('Motion sensor not reporting — turn it on in Services');expect(page.locator('.fe-sensor a')).to_have_attribute('href','#services')
-    expect(page.locator('#fe-motion-page option')).to_have_count(3) # None + two pages, never Home
+    expect(page.locator('#fe-motion-page option')).to_have_count(4) # None + Home + the two other pages (spec 8.9: Home may be the motion page)
+    assert page.locator('#fe-motion-page option').evaluate_all('o=>o.map(x=>x.value)')==['','home','mornings','morning']
+    expect(page.locator('#fe-motion')).to_contain_text('Choosing Home brings Home back over a scheduled page while someone is in front of the Mirror.')
     page.screenshot(path=str(OUT/'face-editor-motion-1120x860.png'),full_page=True)
     # Save from Motion: one document carries pages and rules.
     page.locator('#fe-motion').get_by_role('button',name='Save',exact=True).click();expect(page.locator('#fe-motion .fe-state')).to_contain_text('Saved · revision 1')
