@@ -172,8 +172,8 @@ with sync_playwright() as p:
     # A server 400 `at` highlights the same field.
     mock.next400={'error':'face_rect_invalid','at':'containers[3].w'};box(page,'wordmark').focus();page.keyboard.press('ArrowUp');page.get_by_role('button',name='Save',exact=True).click()
     expect(page.locator('#fe-w')).to_have_attribute('aria-invalid','true');expect(box(page,'weather')).to_have_attribute('aria-pressed','true')
-    # Show on mirror: POST preview and a countdown; Clear.
-    page.get_by_role('button',name='Show on mirror').click();expect(page.locator('.fe-live-preview')).to_be_visible();expect(page.locator('.fe-count')).to_have_text(re.compile(r'^[12]:\d\d$'))
+    # Preview: POST preview and a countdown; Clear.
+    page.get_by_role('button',name='Preview',exact=True).click();expect(page.locator('.fe-live-preview')).to_be_visible();expect(page.locator('.fe-count')).to_have_text(re.compile(r'^[12]:\d\d$'))
     assert mock.posts[-1][0]=='/owner/face/preview' and set(mock.posts[-1][1])=={'face'}
     page.locator('.fe-live-preview').get_by_role('button',name='Clear').click();expect(page.locator('.fe-live-preview')).to_be_hidden()
     # History and reset to default (confirmed).
@@ -219,8 +219,8 @@ with sync_playwright() as p:
     assert page.locator('.fe-board').evaluate("b=>b.style.getPropertyValue('--ink')")=='#ffd9a0'
     mock.bump(DEFAULT);row=page.locator('.fe-hist').filter(has_text='Revision 4');row.get_by_role('button',name='Revert to this').click();row.get_by_role('button',name='Confirm revert').click()
     expect(page.locator('.fe-banner')).to_be_visible();assert mock.posts[-1]==('/owner/face/revert',{'revision':6,'to':4}) and mock.revision==7
-    # Show on mirror: the countdown expires by itself.
-    mock.previewS=2;page.get_by_role('button',name='Load theirs').click();page.get_by_role('button',name='Show on mirror').click();expect(page.locator('.fe-live-preview')).to_be_visible()
+    # Preview: the countdown expires by itself.
+    mock.previewS=2;page.get_by_role('button',name='Load theirs').click();page.get_by_role('button',name='Preview',exact=True).click();expect(page.locator('.fe-live-preview')).to_be_visible()
     expect(page.locator('.fe-live-preview')).to_be_hidden(timeout=4000)
     # Slot layers: z orders the two system slots only; boxes have no layer control.
     box(page,'weather').click();tab(page,'Box');expect(page.get_by_role('button',name='Bring forward')).to_have_count(0)

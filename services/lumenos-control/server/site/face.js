@@ -1,4 +1,4 @@
-/* Face editor (spec 7). A simulated 1080x1920 artboard under one scale; the server is authoritative and "Show on mirror" is the real preview.
+/* Face editor (spec 7). A simulated 1080x1920 artboard under one scale; the server is authoritative and "Preview" shows the draft on the Mirror.
    CSP: no inline styles or markup. Geometry, colours and timings go through CSSOM setProperty on whitelisted custom properties. */
 import * as M from '/face-model.js';
 const KEY='lumenos-face-draft',UNDO=100;
@@ -46,12 +46,12 @@ const where=c=>`${c.id}: x ${c.x} y ${c.y} w ${c.w} h ${c.h}`;
 function build(){
   els.live=h('p',{class:'fe-sr','aria-live':'polite'});
   els.state=h('p',{class:'fe-state'});els.undo=h('button',{type:'button',class:'ghost',onclick:undo,'aria-keyshortcuts':'Control+Z'},'Undo');els.redo=h('button',{type:'button',class:'ghost',onclick:redo,'aria-keyshortcuts':'Control+Shift+Z'},'Redo');
-  els.mirror=h('button',{type:'button',class:'secondary',onclick:showOnMirror},'Show on mirror');els.save=h('button',{type:'button',class:'primary',onclick:()=>save()},'Save');
+  els.mirror=h('button',{type:'button',class:'secondary',onclick:showOnMirror},'Preview');els.save=h('button',{type:'button',class:'primary',onclick:()=>save()},'Save');
   els.banner=h('div',{class:'fe-banner',hidden:true,role:'alert'});els.preview=h('div',{class:'fe-live-preview',hidden:true});
   const bar=h('div',{class:'fe-bar'},els.state,h('div',{class:'fe-bar-actions'},els.undo,els.redo,els.mirror,els.save));
   const sel=(label,id,opts,val,fn)=>h('label',{class:'fe-ctl',for:id},h('span',{},label),h('select',{id,onchange:e=>fn(e.target.value),value:String(val)},opts.map(([v,t])=>h('option',{value:String(v)},t))));
   els.play=h('button',{type:'button',class:'fe-toggle','aria-pressed':'false',onclick:()=>{S.play=!S.play;S.cyc={};els.play.setAttribute('aria-pressed',String(S.play));els.play.textContent=S.play?'Pause cycles':'Play cycles';renderBoard();}},'Play cycles');
-  const sim=h('div',{class:'fe-sim',role:'group','aria-label':'Preview'},
+  const sim=h('div',{class:'fe-sim',role:'group','aria-label':'Simulated face'},
     sel('Text size','fe-scale',SIZES,S.scale,v=>{S.scale=Number(v);renderBoard();}),
     h('button',{type:'button',class:'fe-toggle',onclick:checkAll},'Check all four'),
     sel('Sample','fe-scenario',[['typical','Typical'],['longest','Longest strings'],['none','No data']],S.scenario,v=>{S.scenario=v;S.cyc={};renderBoard();}),
@@ -59,7 +59,7 @@ function build(){
     sel('Presence','fe-presence',[['present','Present'],['absent','Absent'],['unknown','Unknown']],S.sig,v=>{S.sig=v;visibility();}),
     sel('Agents','fe-overlay',[['none','None'],['toasts','3 notifications'],['main','Main card'],['stage','Full screen (Stage)']],S.overlay,v=>{S.overlay=v;els.board.dataset.overlay=v;const n=agentOverlay();els.agent.replaceWith(n);els.agent=n;visibility();}),els.play);
   els.board=h('div',{class:'fe-board',role:'application',tabindex:-1,'aria-label':'Mirror face, 1080 by 1920. Tab to a box; arrows move it, Shift moves a column, Alt resizes.'});
-  els.frame=h('div',{class:'fe-frame'},els.board);els.wrap=h('div',{class:'fe-stagewrap'},els.frame,h('p',{class:'fe-caption'},'Approximate. Use Show on mirror for the real thing.'));
+  els.frame=h('div',{class:'fe-frame'},els.board);els.wrap=h('div',{class:'fe-stagewrap'},els.frame,h('p',{class:'fe-caption'},'Approximate. Preview shows it on the Mirror for two minutes.'));
   els.notes=h('ul',{class:'fe-notes','aria-label':'Checks'});els.check=h('div',{class:'fe-check',hidden:true});
   els.tabs=h('div',{class:'fe-tabs',role:'tablist','aria-label':'Editor panels'});els.panel=h('div',{class:'fe-panel',role:'tabpanel',id:'fe-panel'});
   const side=h('aside',{class:'fe-side'},els.tabs,els.panel);
