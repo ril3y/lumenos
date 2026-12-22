@@ -1,0 +1,60 @@
+.......F.........F..
+======================================================================
+FAIL: test_missing_skill_returns_explicit_unavailable (test_control_runtime.Runtime.test_missing_skill_returns_explicit_unavailable)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 255, in test_missing_skill_returns_explicit_unavailable
+    self.assertEqual(resp.status,503);self.assertEqual((await resp.json())['error'],'documentation_unavailable')
+                                      ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'operation_unavailable' != 'documentation_unavailable'
+- operation_unavailable
+?  ^ ^
++ documentation_unavailable
+? + ^^^ ^^
+
+
+======================================================================
+FAIL: test_successful_login_evicts_oldest_session_but_wrong_password_does_not (test_control_runtime.Runtime.test_successful_login_evicts_oldest_session_but_wrong_password_does_not)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 243, in test_successful_login_evicts_oldest_session_but_wrong_password_does_not
+    owner=await self.login();self.assertEqual(len(self.service.sessions),16)
+          ^^^^^^^^^^^^^^^^^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_runtime.py", line 37, in login
+    self.assertEqual(resp.status,200)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 429 != 200
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.693s
+
+FAILED (failures=2)
+....E...
+======================================================================
+ERROR: test_native_lock_contention_waits_without_false_authentication_failure (test_control_stage.Stage.test_native_lock_contention_waits_without_false_authentication_failure)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_stage.py", line 137, in test_native_lock_contention_waits_without_false_authentication_failure
+    subprocess.run([str(binary),str(folder/'synthetic-locks')],check=True,capture_output=True,timeout=6)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 577, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['/tmp/tmpmarho4nc/locks', '/tmp/tmpmarho4nc/synthetic-locks']' died with <Signals.SIGABRT: 6>.
+
+----------------------------------------------------------------------
+Ran 8 tests in 1.168s
+
+FAILED (errors=1)

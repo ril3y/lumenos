@@ -7,9 +7,23 @@ permissions:
 jobs:
   contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Owner site toolchain: exactly the Node in site-src/.nvmrc (its npm must match package.json
+      # engines; scripts/check-owner-site-build.sh refuses anything else).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: services/lumenos-control/site-src/.nvmrc
+      # Declared check dependencies: the control HTTP/Unix transport tests need aiohttp, the PAM
+      # helper gate needs cc + PAM headers. build-system.sh sets LUMENOS_REQUIRE_TRANSPORT=1, so a
+      # missing one fails the job instead of skipping. Node (pinned above) runs the owner
+      # face-model tests and the owner site build gate.
+      - name: Install check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-aiohttp libpam0g-dev gcc openssl openssh-client
+          node --version; npm --version
       - run: bash scripts/build-system.sh --mode checks

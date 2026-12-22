@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "wakeword",
+  "name": "Wake word",
+  "unit": "lumenos-wakeword.service",
+  "description": "Uses the microphone for a wake word and may send speech to a configured voice bridge. Review the installed wake-word component for its data handling.",
+  "uses": [
+    "microphone",
+    "network"
+  ],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "wakeword-marker"
+  ],
+  "conflicts": [],
+  "logs": false
+}

@@ -1,0 +1,192 @@
+{
+  "description": "Sleep: [start,end), overnight ranges belong to the day they start, Sunday wraps to Saturday, disabled sleep keeps its times but never applies, asleep resolves the stable underlying page.",
+  "face": "pages/valid/three-pages.json",
+  "cases": [
+    {
+      "name": "overnight, late evening",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 450}
+    },
+    {
+      "name": "start minute is inside",
+      "localTime": {"epochS": 1797996600, "tz": "America/New_York", "day": 2, "minute": 1350, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 480}
+    },
+    {
+      "name": "minute before start",
+      "localTime": {"epochS": 1797996540, "tz": "America/New_York", "day": 2, "minute": 1349, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "next morning, last minute inside",
+      "localTime": {"epochS": 1798025340, "tz": "America/New_York", "day": 3, "minute": 389, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "end minute is outside",
+      "localTime": {"epochS": 1798025400, "tz": "America/New_York", "day": 3, "minute": 390, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 150}
+    },
+    {
+      "name": "midnight is inside",
+      "localTime": {"epochS": 1798002000, "tz": "America/New_York", "day": 3, "minute": 0, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 390}
+    },
+    {
+      "name": "friday-only overnight: friday night",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798257600, "tz": "America/New_York", "day": 5, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 450}
+    },
+    {
+      "name": "friday-only overnight: saturday early belongs to friday",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798268400, "tz": "America/New_York", "day": 6, "minute": 120, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 270}
+    },
+    {
+      "name": "friday-only overnight: friday early belongs to thursday",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798182000, "tz": "America/New_York", "day": 5, "minute": 120, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 420}
+    },
+    {
+      "name": "friday-only overnight: saturday night is not a start day",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798344000, "tz": "America/New_York", "day": 6, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 2040}
+    },
+    {
+      "name": "saturday overnight wraps into sunday",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:00", "end": "07:00", "days": [6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797753600, "tz": "America/New_York", "day": 0, "minute": 180, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 240}
+    },
+    {
+      "name": "sunday overnight: monday early belongs to sunday",
+      "rules": {
+        "sleep": {"enabled": true, "start": "23:00", "end": "01:00", "days": [0], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797831000, "tz": "America/New_York", "day": 1, "minute": 30, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "sunday overnight: sunday early belongs to saturday",
+      "rules": {
+        "sleep": {"enabled": true, "start": "23:00", "end": "01:00", "days": [0], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797744600, "tz": "America/New_York", "day": 0, "minute": 30, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1350}
+    },
+    {
+      "name": "disabled sleep never applies and has no edges",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 600}
+    },
+    {
+      "name": "same-day sleep: start inside",
+      "rules": {
+        "sleep": {"enabled": true, "start": "13:00", "end": "15:00", "days": [1, 2, 3, 4, 5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798048800, "tz": "America/New_York", "day": 3, "minute": 780, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 120}
+    },
+    {
+      "name": "same-day sleep: end outside",
+      "rules": {
+        "sleep": {"enabled": true, "start": "13:00", "end": "15:00", "days": [1, 2, 3, 4, 5], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798056000, "tz": "America/New_York", "day": 3, "minute": 900, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1080}
+    },
+    {
+      "name": "asleep inside a window resolves the window page",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "06:00", "end": "07:00", "days": [0, 1, 2, 3, 4, 5, 6]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797938100, "tz": "America/New_York", "day": 2, "minute": 375, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 15}
+    },
+    {
+      "name": "awake again inside the same window",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "06:00", "end": "07:00", "days": [0, 1, 2, 3, 4, 5, 6]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797939000, "tz": "America/New_York", "day": 2, "minute": 390, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    }
+  ]
+}

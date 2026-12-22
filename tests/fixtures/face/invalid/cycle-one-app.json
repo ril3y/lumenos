@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/containers/3/mode", "value": "cycle"}, {"op": "replace", "path": "/containers/3/cycle", "value": {"dwellS": 5, "crossfadeMs": 400}}], "expect": {"error": "face_timing", "at": "containers[3].apps"}}

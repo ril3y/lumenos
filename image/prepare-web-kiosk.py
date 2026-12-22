@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package the actual source-controlled web kiosk; no services/target code run."""
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -11,6 +12,9 @@ REPO = Path(__file__).resolve().parents[1]
 WEB = 'usr/share/lumenos/www/'
 UI_WWW = '/opt/lumenos/ui/current/www'
 RECEIPT = 'usr/share/lumenos/web-component.json'
+# UI platform APIs this lumenos-web serves: 1 kiosk/static, 2 /api/display + dismiss
+# proxies, 3 the /api/face proxy, 4 negotiated face schemas 1/2 on poll + document.
+SERVES_UI_API = [1, 2, 3, 4]
 UNITS = ('lumenos-web', 'lumenos-kiosk', 'lumenos-ui-state',
          'lumenos-conditions', 'lumenos-brief')
 WEB_ELFS = (
@@ -19,6 +23,26 @@ WEB_ELFS = (
     'usr/lib/aarch64-linux-gnu/libWPEWebKit-2.0.so.1',
     'usr/lib/aarch64-linux-gnu/wpe-webkit-2.0/WPEWebProcess',
 )
+
+
+def face_schemas(path):
+    """Read the explicit source capability without importing/starting target code.
+    The declaration is bound into the receipt; delivery behavior is replayed in tests.
+    Missing, computed, duplicate, boolean or partial declarations fail closed.
+    """
+    try:
+        tree=ast.parse(Path(path).read_bytes())
+        declarations=[]
+        for node in tree.body:
+            targets=node.targets if isinstance(node,ast.Assign)else [node.target]if isinstance(node,ast.AnnAssign)else []
+            if any(isinstance(target,ast.Name)and target.id=='FACE_SCHEMAS'for target in targets):
+                declarations.append(ast.literal_eval(node.value))
+        if len(declarations)!=1:raise ValueError('missing/duplicate capability')
+        value=declarations[0]
+        if not isinstance(value,(list,tuple))or list(value)!=[1,2]or any(type(n)is not int for n in value):raise ValueError('unsupported capability')
+        return list(value)
+    except (OSError,ValueError,TypeError,SyntaxError)as error:
+        raise ValueError('web component source needs face schemas [1, 2]')from error
 
 
 def source_map(repo=REPO):
@@ -74,6 +98,7 @@ def install(root, repo=REPO):
         raise ValueError('staged image root required')
     if (root / RECEIPT).exists():
         raise ValueError('refuse overwrite of prepared web component')
+    face_capabilities=face_schemas(repo/'services/lumenos-kiosk/lumenos-web')
     records = {}
     # Validate all source bytes before first destination write.
     payloads = []
@@ -111,7 +136,7 @@ def install(root, repo=REPO):
     receipt = {'schema': 1, 'id': 'lumenos-web-kiosk', 'state': 'installed',
                'source_tree_sha256': hashlib.sha256(json.dumps(records, sort_keys=True,
                    separators=(',', ':')).encode()).hexdigest(),
-               'files': records, 'units': list(UNITS),
+               'files': records, 'units': list(UNITS), 'serves_ui_api': SERVES_UI_API, 'face_schemas':face_capabilities,
                'url': 'http://127.0.0.1:8080/ui/lumenos-ui/?kiosk=1&input=native',
                'default_timezone': 'America/New_York',
                'symlinks': {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
@@ -132,6 +157,10 @@ def validate_receipt(receipt):
         raise ValueError('web component missing required source files/units')
     if receipt.get('hardware_qualified') is not False:
         raise ValueError('source packaging cannot claim target qualification')
+    if receipt.get('face_schemas')!=[1,2]or any(type(n)is not int for n in receipt.get('face_schemas',[])):
+        raise ValueError('web component face schemas differ')
+    if receipt.get('serves_ui_api') != SERVES_UI_API:
+        raise ValueError('web component UI API declaration differs')
     expected_links = {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
                       'home/mirror/lumenos': UI_WWW}
     if receipt.get('symlinks') != expected_links or receipt.get('default_timezone') != 'America/New_York':
@@ -173,6 +202,7 @@ def validate(root, receipt, owner=0):
             parent = parent.parent
         if not path.is_file() or path.stat().st_size != record['bytes'] or hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256'] or stat.S_IMODE(path.stat().st_mode) != record['mode']:
             raise ValueError('web payload mismatch: ' + name)
+    face_schemas(root/'usr/local/sbin/lumenos-web')
     for name, target in receipt['symlinks'].items():
         path = root / name
         if not path.is_symlink() or os.readlink(path) != target:

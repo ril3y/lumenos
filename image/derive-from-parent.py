@@ -36,7 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 EPOCH = 1793365601
 DEBUGFS = '/usr/sbin/debugfs'
 # The runtime layer: paths this derivation may add, change or remove.
-ALLOWED = ('etc/', 'usr/local/', 'usr/share/lumenos/', 'opt/lumenos/ui', 'home/mirror/lumenos',
+ALLOWED = ('etc/', 'usr/local/', 'usr/share/lumenos/', 'opt/lumenos/ui', 'opt/lumenos/dim/', 'home/mirror/lumenos',
            'var/lib/lumenos-update')
 # With --gc520-dist only the component receipt may change: a reproducible rebuild
 # must give byte-identical binaries (anything else under the prefix is refused).
@@ -44,7 +44,7 @@ GC520_RECEIPT = 'opt/lumenos/gc520/0.1.0/component.json'
 # Parent receipts reused unchanged (they describe layers this derivation does not touch).
 REUSED = ('image-gpu-packages.json', 'image-hardware-acceptance-packages.json', 'gc520-component.json',
           'image-gc520-packages.json', 'gc520-tests-0.1.0.tar.xz', 'mesa-component.json',
-          'dim-component.json', 'image-web-packages.json', 'image-ui-packages.json',
+          'image-web-packages.json', 'image-ui-packages.json',
           'installed-packages.tsv', 'userspace-inputs.json', 'kernel-build.json', 'kernel-checks.json',
           'mirror-boot.img')
 
@@ -143,8 +143,14 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):
         run(sys.executable, '-I', REPO / script, '--root', root, *extra)
+    # As build-image.sh: owner-controlled services start disabled, so a parent's stale
+    # boot links (older images enabled them) are removed from the generic staged image.
+    prune_default_off_links(root)
+    remove_retired(root)
+    restage_dim(root, out)
     # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
     for target, unit in (('timers.target', 'lumenos-update.timer'),
+                         ('timers.target', 'lumenos-debug-status.timer'),  # DEBUG build only
                          ('lumenos-compositor.service', 'lumenos-gc520-session.service'),
                          ('lumenos-compositor.service', 'lumenos-media.service')):
         wants = root / 'etc/systemd/system' / (target + '.wants')
@@ -153,6 +159,62 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         link = wants / unit
         if not os.path.lexists(link):
             link.symlink_to('/etc/systemd/system/' + unit)
+
+
+# Owner-controlled in Services (registry default off); never boot-enabled in a generic image.
+DEFAULT_OFF_UNITS = ('camhub.service', 'lumenos-lightsensor.service', 'lumenos-motion.service',
+                     'lumenos-dim.service', 'lumenos-presence-cam.service', 'lumenos-wakeword.service')
+
+
+def prune_default_off_links(root):
+    """Remove multi-user.target.wants links for DEFAULT_OFF_UNITS in a staged image root.
+    Only a symlink or regular file directly inside a real (non-symlink) wants directory is
+    removed; nothing is followed and nothing outside that directory is touched."""
+    wants = Path(root) / 'etc/systemd/system/multi-user.target.wants'
+    for part in (Path(root) / 'etc', Path(root) / 'etc/systemd', Path(root) / 'etc/systemd/system', wants):
+        if part.is_symlink():
+            raise ValueError('refusing symlinked systemd path in staged image: ' + str(part.relative_to(root)))
+    if not wants.is_dir():
+        return []
+    removed = []
+    for unit in DEFAULT_OFF_UNITS:
+        link = wants / unit
+        if not os.path.lexists(link):
+            continue
+        if not (link.is_symlink() or stat.S_ISREG(link.lstat().st_mode)):
+            raise ValueError('unexpected non-link boot entry: ' + unit)
+        link.unlink()
+        removed.append(unit)
+    return removed
+
+
+# Retired components a parent image may still carry (lumenos-motion -> lumenos-presence-cam).
+# The registry entry matters most: the current service policy rejects it, so a stale copy breaks Services.
+RETIRED_FILES = ('etc/systemd/system/lumenos-motion.service', 'usr/local/sbin/lumenos-motion',
+                 'usr/share/lumenos/services/motion.json')
+
+
+def remove_retired(root):
+    """Delete RETIRED_FILES from a staged image root: only regular files or symlinks, never followed."""
+    removed = []
+    for name in RETIRED_FILES:
+        path = Path(root) / name
+        for parent in reversed(Path(name).parents[:-1]):
+            if (Path(root) / parent).is_symlink():
+                raise ValueError('refusing symlinked parent for retired file: ' + str(parent))
+        if not os.path.lexists(path):
+            continue
+        if not (path.is_symlink() or stat.S_ISREG(path.lstat().st_mode)):
+            raise ValueError('retired path is not a file: ' + name)
+        path.unlink()
+        removed.append(name)
+    return removed
+
+
+def restage_dim(root, out):
+    """As build-image.sh: re-package the dim component from this commit (never reuse the
+    parent's units or receipt) and write a fresh dim-component.json."""
+    run(sys.executable, '-I', REPO / 'image/prepare-dim.py', '--root', root, '--receipt', Path(out) / 'dim-component.json')
 
 
 def debugfs_plan(old, new, stage_root, allowed=ALLOWED):

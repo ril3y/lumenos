@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/rules/sleep/days", "value": [true]}],
+  "expect": {"error": "face_rule_invalid", "at": "rules.sleep.days[0]"}
+}

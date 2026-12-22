@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "presence-cam",
+  "name": "Motion & presence",
+  "unit": "lumenos-presence-cam.service",
+  "description": "Uses the camera to notice someone in front of the Mirror. Motion pages, dimming and screen sleep follow it.",
+  "uses": [
+    "camera"
+  ],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "presence-marker"
+  ],
+  "conflicts": [],
+  "logs": false
+}

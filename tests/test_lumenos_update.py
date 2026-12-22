@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -126,6 +127,27 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(self.apply(), 'installed')
         self.assertEqual(self.current(), '1.1.0')
         self.assertTrue((self.tmp / 'opt/ui/1.0.0').is_dir(), 'previous kept for rollback')
+
+    def test_release_is_readable_by_the_kiosk_under_private_worker_umask(self):
+        self.publish('1.0.0', {'www/index.html':b'face','www/assets/icon.svg':b'icon','lib/nested/feed.py':b'#'})
+        old=os.umask(0o077)
+        try:self.assertEqual(self.apply(),'installed')
+        finally:os.umask(old)
+        release=self.tmp/'opt/ui/1.0.0'
+        for folder in [self.tmp/'opt',self.tmp/'opt/ui',release,*[p for p in release.rglob('*')if p.is_dir()]]:
+            self.assertEqual(folder.stat().st_mode&0o777,0o755,str(folder))
+        for file in [p for p in release.rglob('*')if p.is_file()]:self.assertEqual(file.stat().st_mode&0o777,0o644,str(file))
+        self.assertEqual(self.tmp.stat().st_mode&0o777,0o700,'private fixture ancestor stays private')
+
+    def test_public_opt_parent_is_not_chmodded_through_a_readonly_unit_mount(self):
+        self.publish('1.0.0')
+        self.m.OPT.mkdir(mode=0o755)
+        real_chmod=os.chmod
+        def readonly_parent(path,mode,*args,**kwargs):
+            if Path(path)==self.m.OPT:raise OSError(30,'read-only unit parent mount')
+            return real_chmod(path,mode,*args,**kwargs)
+        with mock.patch.object(self.m.os,'chmod',side_effect=readonly_parent):
+            self.assertEqual(self.apply(),'installed')
 
     def test_failed_health_check_rolls_back_and_marks_bad(self):
         self.publish('1.0.0')
@@ -317,6 +339,23 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(self.m.in_window(conf, at(1)))
         self.assertFalse(self.m.in_window(conf, at(10)))
 
+    def test_check_persists_signed_availability_without_installing(self):
+        self.publish('0.4.0')
+        result=self.m.check('ui',self.conf,self.platform,self.fetch)
+        self.assertEqual(result['available'],'0.4.0')
+        state=self.m.load_state()['components']['ui']
+        self.assertGreater(state['last_check'],0);self.assertEqual(state['available'],'0.4.0')
+        self.assertIsNone(self.m.installed_version('ui'));self.assertEqual(self.calls,[])
+    def test_signed_older_development_channel_never_replaces_newer_install(self):
+        self.publish('0.4.0-dev.10')
+        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'installed')
+        self.publish('0.4.0-dev.2')
+        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'up-to-date')
+        self.assertEqual(self.m.installed_version('ui'),'0.4.0-dev.10')
+    def test_numeric_prerelease_order_prevents_development_downgrade(self):
+        v=self.m.parse_version
+        self.assertLess(v('0.4.0-dev.2'),v('0.4.0-dev.10'))
+        self.assertLess(v('0.4.0-dev.10'),v('0.4.0'))
     def test_version_order(self):
         v = self.m.parse_version
         self.assertLess(v('1.0.0-beta.1'), v('1.0.0'))

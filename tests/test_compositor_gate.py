@@ -165,6 +165,48 @@ class CompositorGate(unittest.TestCase):
         notified.assert_not_called()
         child.terminate.assert_called_once()
 
+    def weston_command(self, marker):
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        dev = self.root / "kms"
+        dev.write_text("fixture, never opened")
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        child = Mock(pid=12345, stdout=os.fdopen(reader, "rb", buffering=0))
+        child.poll.return_value = None
+        original = Path.stat
+
+        def metadata(path, *args, **kwargs):
+            if path == dev:
+                return SimpleNamespace(st_mode=0o020600, st_rdev=os.makedev(226, 9))
+            return original(path, *args, **kwargs)
+        os.chmod(self.root, 0o700)
+        with patch.object(GATE, "validate_session", return_value=runtime), \
+             patch.object(GATE, "select_lcdif", return_value=(dev, self.root)), \
+             patch.object(GATE.subprocess, "Popen", return_value=child) as popen, \
+             patch.object(GATE, "process_start", return_value="start"), \
+             patch.object(GATE, "notify"), patch.object(GATE, "DEBUG_SCREENSHOTS", str(marker)), \
+             patch.object(GATE, "STARTUP_SECONDS", -1), patch.object(Path, "stat", metadata):
+            GATE.supervise(self.root)
+        return popen.call_args.args[0]
+
+    def test_release_weston_has_no_debug_protocol(self):
+        self.assertNotIn("--debug", self.weston_command(self.root / "absent"))
+
+    def test_debug_marker_enables_weston_screenshots(self):
+        marker = self.root / "debug-screenshots"
+        marker.write_text("debug\n")
+        command = self.weston_command(marker)
+        self.assertEqual(command[0], "/usr/bin/weston")
+        self.assertEqual(command[-1], "--debug")
+
+    def test_symlinked_debug_marker_is_ignored(self):
+        target = self.root / "elsewhere"
+        target.write_text("debug\n")
+        marker = self.root / "debug-screenshots"
+        marker.symlink_to(target)
+        self.assertNotIn("--debug", self.weston_command(marker))
+
     def test_child_exit_after_ready_invalidates_receipt(self):
         runtime = self.root / "runtime"
         runtime.mkdir()

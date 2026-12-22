@@ -1,0 +1,35 @@
+.E.E.
+======================================================================
+ERROR: test_network_configuration_rejects_unsupported_ranges_explicitly (test_control_review.Review.test_network_configuration_rejects_unsupported_ranges_explicitly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_review.py", line 70, in test_network_configuration_rejects_unsupported_ranges_explicitly
+    with self.assertRaises(R.Refused):R.validate_networks([value])
+                                      ^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'review_runtime' has no attribute 'validate_networks'
+
+======================================================================
+ERROR: test_peer_rotation_cannot_consume_or_reset_a_grant_budget (test_control_review.Review.test_peer_rotation_cannot_consume_or_reset_a_grant_budget)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_review.py", line 61, in test_peer_rotation_cannot_consume_or_reset_a_grant_budget
+    for i in range(3000):core.rate_peer('requests','fd00::'+str(i),120,60)
+                         ^^^^^^^^^^^^^^
+AttributeError: 'Control' object has no attribute 'rate_peer'
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.041s
+
+FAILED (errors=2)

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "lightsensor",
+  "name": "Ambient light sensor",
+  "unit": "lumenos-lightsensor.service",
+  "description": "Uses the camera to estimate ambient light for brightness control.",
+  "uses": [
+    "camera"
+  ],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "light-marker"
+  ],
+  "conflicts": [],
+  "logs": false
+}

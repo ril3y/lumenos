@@ -55,6 +55,15 @@ support, the device refuses it and keeps the current version. Bump the UI's
 a feed path, a server behaviour, a unit name or a Cog feature. An image that
 adds such a feature adds the new API number to its list.
 
+Current numbers: API 1 is the static kiosk; API 2 adds the control component
+(owner/agent API, `/api/display` feed and dismissal proxy); API 3 adds face
+delivery (control `GET /face` + `face_tag`, the `lumenos-web` `/api/face` proxy
+with preview `expires_in_ms`). The image declares `[1, 2, 3]`; older UIs keep
+working. `image/prepare-ui-release.py` refuses an API 2 release unless the
+validated control component serves it, and an API 3 release unless both the
+control component (`serves_ui_api` in its receipt) and the installed web
+component (`serves_ui_api`, exact `lumenos-web` bytes) serve API 3.
+
 ## Hosting: GitHub Releases
 
 | Component | Repo | Stable URL the device polls |

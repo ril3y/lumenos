@@ -1,0 +1,7 @@
+[Unit]
+Description=Start the optional LumenOS control service without delaying boot
+[Timer]
+OnBootSec=15
+Unit=lumenos-control.service
+[Install]
+WantedBy=timers.target

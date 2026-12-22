@@ -11,3 +11,8 @@ gir1.2-gstreamer-1.0
 gir1.2-gst-plugins-base-1.0
 tzdata
 fonts-manrope
+
+# Owner HTTPS + fixed-account PAM helper (image API 2).
+python3-aiohttp
+libpam0g
+libpam-modules

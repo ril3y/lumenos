@@ -356,3 +356,27 @@ class SandboxProfile(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ControlBridge(unittest.TestCase):
+    def test_fixed_control_feed_and_revision_bound_dismissal(self):
+        calls=[]
+        def control(method,path,payload=None):
+            calls.append((method,path,payload));return {'display':{'schema':1,'generation':'synthetic','seq':1,'entries':[]}}
+        with tempfile.TemporaryDirectory()as folder:
+            server=ThreadingHTTPServer(('127.0.0.1',0),WEB.handler(Path(folder),b'{"version":"1.0.0","files":[]}',b'{}',control=control))
+            thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+            url=f'http://127.0.0.1:{server.server_port}'
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url+'/api/display',headers={'Host':'127.0.0.1:8080'}))as r:self.assertEqual(r.status,200)
+                with urllib.request.urlopen(urllib.request.Request(url+'/api/display',headers={'Host':'127.0.0.1:8080','X-LumenOS-Layout':'regions-v2'}))as r:self.assertEqual(r.status,200)
+                with self.assertRaises(urllib.error.HTTPError)as cm:urllib.request.urlopen(url+'/api/display')
+                self.assertEqual(cm.exception.code,403)
+                payload=json.dumps({'publisher':'agent','id':'card','revision':2}).encode()
+                headers={'Origin':WEB.ORIGIN,'X-LumenOS-Request':'1','Content-Type':'application/json'}
+                req=urllib.request.Request(url+'/api/display/dismiss',data=payload,headers=headers)
+                with urllib.request.urlopen(req)as r:self.assertEqual(r.status,200)
+                self.assertEqual(calls,[('GET','/display',None),('GET','/display?layout=regions-v2',None),('POST','/dismiss',{'publisher':'agent','id':'card','revision':2})])
+                req=urllib.request.Request(url+'/api/display/dismiss',data=payload,headers={'Content-Type':'application/json'})
+                with self.assertRaises(urllib.error.HTTPError)as cm:urllib.request.urlopen(req)
+                self.assertEqual(cm.exception.code,403);self.assertEqual(len(calls),3)
+            finally:server.shutdown();server.server_close();thread.join(2)

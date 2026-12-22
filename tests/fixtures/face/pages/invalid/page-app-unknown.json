@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/pages/2/containers/1/apps/0/app", "value": "stocks"}],
+  "expect": {"error": "face_app_unknown", "at": "pages[2].containers[1].apps[0].app"}
+}

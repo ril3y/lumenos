@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/containers/4/apps/0/opts/days", "value": 7}], "expect": {"error": "face_option_invalid", "at": "containers[4].apps[0].opts.days"}}

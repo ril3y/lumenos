@@ -1,0 +1,8 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {"op": "replace", "path": "/pages/1/containers/3/x", "value": 520},
+    {"op": "replace", "path": "/pages/2/containers/1/apps/0/app", "value": "stocks"}
+  ],
+  "expect": {"error": "containers_overlap", "at": "pages[1].containers[3]"}
+}

@@ -6,9 +6,11 @@ MODE=${1:-image}
 shift || true
 case "$MODE" in image|kernel|reproducibility|checks) ;; *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
 GC520_SDK=${LUMENOS_GC520_SDK:-}
+CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 BUILD_ARGS=()
 while (( $# )); do
     case "$1" in
+        --control-dist) CONTROL_DIST=${2:?missing control helper dist}; shift 2 ;;
         --gc520-sdk) GC520_SDK=${2:?missing GC520 SDK}; shift 2 ;;
         *) BUILD_ARGS+=("$1"); shift ;;
     esac
@@ -19,6 +21,13 @@ fi
 if [[ -n "$GC520_SDK" ]]; then
     GC520_SDK="$(realpath -e "$GC520_SDK")"
     [[ -d "$GC520_SDK" ]] || { echo 'GC520 SDK must be a prepared directory' >&2; exit 2; }
+fi
+if [[ "$MODE" == image || "$MODE" == reproducibility ]]; then
+    [[ -n "$CONTROL_DIST" ]] || { echo 'reviewed --control-dist PATH required before container build' >&2; exit 2; }
+fi
+if [[ -n "$CONTROL_DIST" ]]; then
+    CONTROL_DIST="$(realpath -e "$CONTROL_DIST")"
+    python3 "$REPO/scripts/build-control-helper.py" --verify-dist "$CONTROL_DIST" >/dev/null
 fi
 BASE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["builder_base"])' "$REPO/build/locks/userspace.json")"
 TAG=lumenos-build:locked
@@ -32,6 +41,9 @@ fi
 if [[ -n "$GC520_SDK" ]]; then
     DOCKER_FLAGS+=(--mount "type=bind,src=$GC520_SDK,dst=/inputs/gc520-sdk,readonly" \
         --env LUMENOS_GC520_SDK=/inputs/gc520-sdk)
+fi
+if [[ -n "$CONTROL_DIST" ]]; then
+    DOCKER_FLAGS+=(--mount "type=bind,src=$CONTROL_DIST,dst=/inputs/control-helper,readonly" --env LUMENOS_CONTROL_DIST=/inputs/control-helper)
 fi
 if [[ "$MODE" == image || "$MODE" == reproducibility ]]; then DOCKER_FLAGS+=(--privileged); fi
 docker run "${DOCKER_FLAGS[@]}" "$TAG" bash scripts/build-system.sh --mode "$MODE" "${BUILD_ARGS[@]}"

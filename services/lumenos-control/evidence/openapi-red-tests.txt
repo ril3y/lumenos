@@ -1,0 +1,17 @@
+E
+======================================================================
+ERROR: test_generated_request_schema_and_every_runtime_route (test_control_openapi.OpenAPI.test_generated_request_schema_and_every_runtime_route)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/fast-pool/projects/lumenos-code-lulu-agent-api/tests/test_control_openapi.py", line 8, in test_generated_request_schema_and_every_runtime_route
+    spec=importlib.util.spec_from_file_location('control_openapi',BASE/'openapi_spec.py');O=importlib.util.module_from_spec(spec);spec.loader.exec_module(O)
+                                                                                                                                  ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "<frozen importlib._bootstrap_external>", line 1022, in exec_module
+  File "<frozen importlib._bootstrap_external>", line 1159, in get_code
+  File "<frozen importlib._bootstrap_external>", line 1217, in get_data
+FileNotFoundError: [Errno 2] No such file or directory: '/fast-pool/projects/lumenos-code-lulu-agent-api/services/lumenos-control/server/openapi_spec.py'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+FAILED (errors=1)

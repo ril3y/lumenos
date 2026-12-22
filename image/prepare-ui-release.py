@@ -57,7 +57,7 @@ def check_lock(lock, platform=None):
         raise ValueError('UI lock version/tag invalid')
     if not isinstance(release.get('source_commit'), str) or not re.fullmatch(r'[0-9a-f]{40}', release['source_commit']):
         raise ValueError('UI lock needs the 40-hex source commit')
-    if release.get('platform_api') not in platform.get('ui_api', []):
+    if type(release.get('platform_api')) is not int or release.get('platform_api') not in platform.get('ui_api', []):
         raise ValueError('UI release platform_api %r is not supported by this image %r'
                          % (release.get('platform_api'), platform.get('ui_api')))
     for key in ('manifest', 'archive'):
@@ -90,12 +90,51 @@ def make_fetcher(release, cache=None, network=None):
     return fetch
 
 
+def load_policy(name):
+    spec = importlib.util.spec_from_file_location('ui_' + name.replace('-', '_') + '_policy', Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+
+def require_platform(root, api):
+    """API 1 needs only the web kiosk. API 2 needs the validated control component
+    (owner/agent API, /display feed). API 3 additionally needs face delivery: a control
+    component that serves GET /face + face_tag and a web component whose lumenos-web
+    proxies /api/face. API4 additionally requires both negotiated face schemas and the
+    full validated web payload. All checks precede UI image mutation."""
+    if api < 2:
+        return
+    control = load_policy('prepare-control').validate(root, owner=os.getuid())
+    if api not in control.get('serves_ui_api', []):
+        raise ValueError('control component does not serve UI platform_api %r' % api)
+    if api >= 3:
+        web = load_policy('prepare-web-kiosk')
+        try:
+            receipt = json.loads((root / web.RECEIPT).read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError('UI platform_api %r needs the web component receipt' % api) from error
+        web.validate_receipt(receipt)
+        if api not in receipt.get('serves_ui_api', []):
+            raise ValueError('web component does not serve UI platform_api %r' % api)
+        served = root / 'usr/local/sbin/lumenos-web'
+        if served.is_symlink() or not served.is_file() or sha(served.read_bytes()) != receipt['files']['usr/local/sbin/lumenos-web']['sha256']:
+            raise ValueError('installed lumenos-web differs from the web component receipt')
+        if api>=4:
+            if control.get('face_schemas')!=[1,2]or receipt.get('face_schemas')!=[1,2]:
+                raise ValueError('UI platform_api 4 needs negotiated face schemas [1, 2]')
+            web.validate(root,receipt,owner=os.getuid())
+
+
 def prepare(lock_bytes, root, cache=None, updater=None):
     root = Path(root).resolve(strict=True)
     if root == Path('/') or not root.is_dir():
         raise ValueError('UI destination must be a staged image root, never /')
     lock = json.loads(lock_bytes)
-    release = check_lock(lock)
+    # The staged image's own declaration (shipped by the web component) is what the
+    # device updater will enforce later; admit against it when it is already there.
+    declared = root / 'usr/share/lumenos/update/platform.json'
+    release = check_lock(lock, json.loads(declared.read_text()) if declared.is_file() and not declared.is_symlink() else None)
+    require_platform(root, release['platform_api'])
     updater = updater or load_updater()
     base = root / UI_DIR
     if os.path.lexists(base / 'current') or os.path.lexists(base / release['version']):

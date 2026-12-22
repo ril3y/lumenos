@@ -45,8 +45,8 @@ NO_GENERIC_FIRMWARE = (
 RUNTIME_FILES = (
     "etc/xdg/weston/weston.ini", "etc/systemd/system/lumenos-compositor.service",
     "usr/local/sbin/mirror-compositor",
-    "etc/systemd/system/lumenos-lightsensor.service", "etc/systemd/system/lumenos-motion.service",
-    "usr/local/sbin/lumenos-lightsensor", "usr/local/sbin/lumenos-motion",
+    "etc/systemd/system/lumenos-lightsensor.service",
+    "usr/local/sbin/lumenos-lightsensor",
     "etc/tmpfiles.d/lumenos-sensors.conf",
     "etc/systemd/system/lumenos-ui.service", "usr/local/sbin/lumenos-ui-launch",
     "etc/lumenos/graphics-profile", "usr/local/sbin/lumenos-graphics-profile",
@@ -141,6 +141,12 @@ def file_record(root, name, elf=False):
 
 
 
+# Retired components (2026-12-22: lumenos-motion was replaced by lumenos-presence-cam, "Motion & presence").
+RETIRED_FILES = ("etc/systemd/system/lumenos-motion.service", "usr/local/sbin/lumenos-motion",
+                 "usr/share/lumenos/services/motion.json")
+# Owner-controlled in Services (registry default off): no boot links in a generic image.
+DEFAULT_OFF_UNITS = ("camhub.service", "lumenos-lightsensor.service", "lumenos-motion.service",
+                     "lumenos-dim.service", "lumenos-presence-cam.service", "lumenos-wakeword.service")
 MEDIA_MARKERS = ("etc/lumenos/gc520/enable-player-prototype", "etc/lumenos/media/enable-player-prototype")
 MEDIA_WIRING = {
     "usr/local/sbin/lumenos-gc520-session": 0o755,
@@ -189,12 +195,37 @@ def media_activation(root, owner=0):
     return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
             "registered_assets": len(registry["assets"]), "hardware_qualified": False}
 
+def control_activation(root,owner=0,policy=None):
+    try:path=image_path(root,'usr/share/lumenos/update/platform.json')
+    except FileNotFoundError:return {'state':'not-declared'}
+    platform=json.loads(path.read_text())
+    declared=[api for api in platform.get('ui_api',[]) if type(api) is int and api>=2]
+    if not declared:return {'state':'not-declared'}
+    if policy is None:
+        spec=importlib.util.spec_from_file_location('image_control_policy',Path(__file__).with_name('prepare-control.py'))
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+    result=policy.validate(root,owner=owner)
+    # API2: control; API3: face; API4: negotiated pages/rules. Declarations need both components.
+    missing=[api for api in declared if api not in result['serves_ui_api']]
+    if missing:raise ValueError('image declares UI platform_api %r its control component does not serve'%missing)
+    if any(api>=4 for api in declared):
+        spec=importlib.util.spec_from_file_location('image_api4_web_policy',Path(__file__).with_name('prepare-web-kiosk.py'))
+        web=importlib.util.module_from_spec(spec);spec.loader.exec_module(web)
+        try:receipt=json.loads(image_path(root,web.RECEIPT).read_text())
+        except (OSError,ValueError)as error:raise ValueError('API4 needs a web component receipt')from error
+        web.validate(root,receipt,owner=owner)
+        if result.get('face_schemas')!=[1,2]or any(api not in receipt.get('serves_ui_api',[])for api in declared):
+            raise ValueError('API4 control/web capabilities differ')
+    return result
+
+
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
                  gc520_component=None, gc520_dependencies=None, gc520_packages=None,
                  hardware_packages=None):
     root = Path(root).resolve(strict=True)
+    control=control_activation(root,owner)
     # Refuse known per-unit data in generic output. Test lexically too: dangling
     # links at these paths are not acceptable substitutes for absent firmware.
     for name in NO_GENERIC_FIRMWARE:
@@ -210,6 +241,14 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                     "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session"):
         if list(root.glob(pattern)):
             raise ValueError(f"credentials/provisioned state in generic image: {pattern}")
+    for name in RETIRED_FILES:
+        if os.path.lexists(Path(root) / name):
+            raise ValueError(f"retired component in generic image: {name}")
+    for unit in DEFAULT_OFF_UNITS:
+        for wants in ("etc/systemd/system/multi-user.target.wants", "etc/systemd/system/default.target.wants",
+                      "etc/systemd/system/graphical.target.wants"):
+            if os.path.lexists(Path(root) / wants / unit):
+                raise ValueError(f"owner-controlled service enabled at boot in generic image: {unit}")
     packages = json.loads(Path(package_manifest).read_text())
     if packages.get("target_architecture") != "arm64" or not packages.get("packages"):
         raise ValueError("missing arm64 installed-package evidence")
@@ -422,7 +461,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "media_activation": media_activation(root, owner),
-            "web": web, "web_packages": web_runtime_packages,
+            "web": web, "web_packages": web_runtime_packages, "control":control,
             "hardware_acceptance_packages": diagnostics,
             "boot_components": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)}
                                 for p in (Path(image), dtb)]}

@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "remove", "path": "/pages/1/containers/4"}],
+  "expect": {"error": "face_page_slot_missing", "at": "pages[1].containers"}
+}

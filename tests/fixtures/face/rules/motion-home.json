@@ -1,0 +1,82 @@
+{
+  "description": "Motion page Home (spec 8.9, 2026-12-22): motion.page may be Home. Precedence is unchanged (asleep > motion > window > Home), so while the latch is active Home shows over a page time and wakeOnMotion wakes to Home; why is \"motion\" whenever the motion rule chose the page, even when that page is Home.",
+  "face": "pages/valid/motion-home.json",
+  "rules": {
+    "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": true},
+    "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+    "motion": {"page": "home", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+  },
+  "cases": [
+    {
+      "name": "inside a page time, nobody there: the window page",
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "inside a page time, someone there: Home over the window page, why motion",
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "motion", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": 30}
+    },
+    {
+      "name": "held Home through the last second of the hold",
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1054, "generation": "g1", "eventMonoS": 995},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {"page": "home", "asleep": false, "why": "motion", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": 30}
+    },
+    {
+      "name": "hold over: back to the window page",
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1055, "generation": "g1", "eventMonoS": 995},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "outside any page time: still why motion, not home",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "motion", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": 630}
+    },
+    {
+      "name": "outside any page time, nobody there: why home",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 630}
+    },
+    {
+      "name": "asleep, nobody there",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 450}
+    },
+    {
+      "name": "wake on motion wakes to Home",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "motion", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": 450}
+    },
+    {
+      "name": "wake off: sleep wins, latch still tracked",
+      "rules": {"sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false}, "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}], "motion": {"page": "home", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}},
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": 450}
+    },
+    {
+      "name": "clock not credible: motion Home is why motion",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": false},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "motion", "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055}, "nextBoundary": null}
+    }
+  ]
+}

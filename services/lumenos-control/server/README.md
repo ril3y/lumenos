@@ -1,0 +1,674 @@
+# Runnable control service — review checkpoint
+
+This is a local implementation, not installed or enabled on a Mirror. `entry.py`
+runs the HTTPS service as `lumenos-control`; PAM runs in a separate root,
+socket-activated C helper. No arbitrary command/config/path, camera/audio capture,
+update, app-install or native-player endpoint is exposed.
+
+Routes:
+
+- Owner page `/`; POST `/owner/login`, `/owner/logout`; GET `/owner/state`;
+  PUT `/owner/settings` (revisioned units + requested idle timeout);
+  POST `/owner/keys`, DELETE `/owner/keys/{id}`. Key changes recheck the password.
+- Owner face layout (`face.py`, contract `tests/fixtures/face/`): GET `/owner/face`
+  (same-origin rule of `/owner/state`; resolved face, DEFAULT, catalog, newest-10
+  history, preview slot, `warnings[]`); PUT `/owner/face` `{revision, face}`; POST
+  `/owner/face/reset` `{revision}`, `/owner/face/revert` `{revision, to}`,
+  `/owner/face/preview` `{face}` (unsaved draft on the glass for 120 s, one volatile
+  slot; a successful save, reset or revert ends it) and `/owner/face/preview/clear` `{}`. Mutations need cookie + exact Origin +
+  X-CSRF-Token, not password re-entry: history and reset make each change
+  reversible. Refusals are `{"error": "face_*", "at": "containers[2].w"}`; a
+  stale revision is 409 `face_revision_changed`. Ordinary containers may not
+  overlap (`containers_overlap`); the agent and toast slots and `keep-clear` guides
+  may. A container crossing a keep-clear guide is only a warning
+  (`keep_clear_crossed`). The face has its own revision and SQLite table, so
+  settings saves never conflict with layout saves; audit rows carry revision
+  numbers, never document contents. The editor is part of the owner site bundle
+  (`/app.js`, `/app.css`, built from `site-src/`); the shared model `/face-model.js`
+  is served from `site/` unchanged. The owner font `/manrope.woff2` ships with its
+  copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
+  and listed in the staged component receipt).
+- Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
+  GET `/v1/state`. Write POSTs need `Idempotency-Key`. Grants are cards:write and
+  state:read; notify uses cards:write. Keys are shown once as text/QR, only SHA-256
+  hashes persist. Optional expiry, created/last-used metadata and revocation are
+  stored with FULL-synchronous SQLite. Audit rows exclude passwords, keys and
+  card contents and are bounded to 2048 entries.
+- Separate kernel-peer-checked Unix listener: GET `/display` (now with
+  `face_tag`, `r<revision>` or `p<seq>` while a preview is active), GET `/face`
+  (`{tag, face, expires_in_ms}`: remaining preview lifetime in ms, 1..120000, from the
+  preview's monotonic clock for a `p` tag, `null` for a stored `r` tag; repeated reads
+  never renew a preview, and `p` numbering starts from a per-process random base so tags
+  do not repeat across daemon restarts), POST `/dismiss`. `lumenos-web` proxies only those paths to the
+  face (`/api/display`, `/api/face` with the same Host check and a 64 KiB cap,
+  `/api/display/dismiss`), and the face gets no LAN credentials. Dismissal carries the observed revision. Feed TTL is monotonic.
+  Messages are volatile, namespaces are per key, revocation clears its messages.
+
+The checked-in display schema comes from the UI's `schemas/display-v1.json`.
+Both validators enforce byte/text/table bounds; neither fetches URLs. Image and
+native playback capabilities are false in this checkpoint. The live core refuses image/gallery/media/audio with HTTP 422 capability_unavailable
+before publication. Plain text and the restricted DOM markdown renderer are supported;
+state lists both formats. Markdown creates text nodes/elements, never innerHTML. UI owner settings are
+persisted and published to the kiosk; units are applied there. The idle timeout is
+only a requested setting: physical backlight/dim integration is not implemented.
+The page labels it accordingly. Updates/apps are visibly unavailable.
+
+## Packaging / provisioning (image owner, after review)
+
+1. Build the helper offline with `scripts/build-control-helper.py --output NEW_DIST
+   --lib-dir IMAGE_ARM64_LIB_DIR --headers PAM_ABI_HEADERS`. The build freezes its
+   inputs, checks ARM64 PIE/interpreter/dependencies and emits `helper-build.json`.
+   It never executes the target ELF. Two local builds produced byte-identical
+   helper SHA-256 `1edc47eff3b3ed934b5014e3b8716901ebad1e3711680bc8874075ee57764ff3`.
+2. Fresh-image builds require `--control-dist NEW_DIST` (or LUMENOS_CONTROL_DIST).
+   The container maps it read-only. `image/prepare-control.py` validates the dist,
+   installs the static files, auth socket and fast boot-timer activation links, and records exact hashes/modes
+   in `/usr/share/lumenos/control-component.json`. The builder creates the service
+   account with systemd-sysusers and declares python3-aiohttp, libpam0g and
+   libpam-modules. API 2 and API 3 (face delivery: `GET /face`, `face_tag`)
+   advertisement and UI installation require that validated component; its receipt
+   records `platform_api: 3` and `serves_ui_api: [2, 3]`. Without `/etc/lumenos/control.json`, the HTTPS unit does not start.
+   The auth socket is local to the control UID. No per-unit secrets are baked in.
+3. After trusted time is established, run `provision-tls.py --output NEW_DIR
+   --hostname mirror.local --ip LAN_IP`. It refuses replacement and a 1970 clock,
+   creates a unique key/cert, and prints its SHA-256 fingerprint. Install private
+   key mode 0600, owned by the service, inside a private trusted directory.
+   Do not regenerate on ordinary boots. Installer must deliver the fingerprint
+   through its authenticated first-boot channel; a QR code is not browser trust.
+4. Reserve the Mirror IP in DHCP (or provision a static address). Origin, bind and
+   certificate SAN are deliberately fixed; an address change needs explicit config
+   and certificate/owner-pin migration, not silent regeneration. There is no avahi
+   dependency; the example uses the explicit LAN IP. Adapt `control.example.json` to the actual interface/address and subnet. Install
+   root-owned, non-writable `/etc/lumenos/control.json`. HTTPS only, fixed Host and
+   Origin, explicit LAN bind + peer subnet checks, no forwarded headers/CORS.
+   Do not expose through a proxy or router port-forward.
+5. Fresh images enable the socket and a 15-second boot timer; HTTPS remains
+   condition-gated by root-provisioned control.json. The timer activates the service
+   after network-online/time-sync without holding multi-user.target. For an existing
+   dev image, enable/start the socket and timer only after Riley's review/approval. The
+   normal web process refuses root. Account checks are fixed to `mirror`; no
+   root password, PAM session, password change or shared SSH lockout stack.
+   PAM authenticate + account management must both succeed; locked, empty or
+   expired passwords refuse. Actual PAM and on-device account policy are NOT
+   hardware-tested here. Root helper is compiled locally only, never run as root.
+
+The Unix socket is under a non-group-writable service directory and permits the
+Mirror user. Both sides verify SO_PEERCRED. Main daemon failure drops cards and
+sessions; durable grants survive. The service does not authorize device writes.
+Password attempts have independent per-peer web budgets (4 per 5 minutes) and a
+bounded exponential shared failure delay (up to 2 seconds, no global token-bucket
+lockout). The root helper separately serializes password checks and persists a
+boot-local root-only failure counter with exponential cooldown up to 60 seconds,
+including across helper restarts. A root-issued, account-generation-bound permit
+from a successful password check gives an existing owner session an independent,
+still-throttled lane. Anonymous failures cannot spend that lane. The permit remains
+in the web process only, never in browser/API results; no client flag bypasses PAM.
+Without a live owner session, an anonymous attacker winning one slot each cooldown
+can deny new owner sign-in indefinitely (including after reboot/restart/password
+change or session expiry). IPv6 address churn defeats an aggregate per-IP identity
+assumption. This is a known account-level availability limit, not merely a bounded
+wait and not a promise of no account lockout. Success resets the selected lane; account/session-only
+checks are not password guesses. An existing valid owner session has a separate lane; a new owner session does not.
+This is not an availability or password-strength guarantee. No SSH PAM lockout is
+shared. Root helper capabilities/syscalls/network are restricted in its unit.
+Peer tables are separately bounded LRU partitions (requests, anonymous passwords,
+owner passwords), not entries in the durable-grant rate table. Address churn cannot
+consume or reset a grant budget. The constructor no longer refuses an older boot clock: /health and the static page
+remain available, local TTL is monotonic, and clock-dependent authorization fails
+closed with clock_not_synchronized until UTC recovers. No UTC rollback can revive
+an expired key. No supervisor restart is needed to recover. A self-signed certificate
+still needs an explicit owner trust step; the MCP client uses its pinned cert and
+hostname verification. No `verify=False` or plaintext API fallback.
+
+## Local tests
+
+`python3 -m unittest discover -s tests -p 'test_control_runtime*.py'` uses injected
+synthetic PAM and loopback HTTP/TLS/Unix fixtures. `python3 tests/control-site-browser.py`
+walks login, key/QR/hide/revoke, settings and logout at two widths. Its browser-only
+self-signed-fixture exception is never a service/client option. Separate real TLS
+client test rejects an untrusted cert. `cc ... -lpam` compiles the helper with
+warnings as errors. Kiosk proxy tests remain in `tests/test_web_kiosk.py`.
+
+Transport docs: https://docs.aiohttp.org/en/stable/web_advanced.html
+PAM APIs: https://man7.org/linux/man-pages/man3/pam_authenticate.3.html and
+https://man7.org/linux/man-pages/man3/pam_acct_mgmt.3.html
+
+Reading-size follow-up: owner settings now persist `textScale` as exactly 0.85,
+1.0, 1.25 or 1.5; arbitrary values and booleans refuse. Missing old settings default
+to 1. The UI applies it to its reading tokens. Table columns support
+`{label,priority}` (integer 0–5, lower first); legacy strings normalize to priority
+2. `LS_DISPLAY_UI=/ABS/UI_WORKTREE python3 -m unittest discover -s tests -p
+ test_control_display_schema.py` replays all nine producer fixtures through the
+actual JavaScript validator and checks byte-equal schema artifacts.
+
+Placement defaults are ambient: notify→toast, video/media→stage, everything else
+(including gallery/audio)→card. show/notify accept the named enum only; arbitrary
+geometry refuses. Accepted responses report the normalized placement and state
+advertises toast/card/stage with half as a deprecated card alias. Regions-v2 keeps
+one foreground: newest acceptance retires the previous one atomically with audit,
+including another publisher's foreground. Clear, expiry or an idempotent retry
+cannot resurrect it. This is owner display policy, not cross-publisher DELETE.
+At most three toasts have an independent reserved lane; attention orders only
+toasts. Stage uses Main+Footer with a compact clock/weather Header. The kiosk
+reports X-LumenOS-Layout: regions-v2 through the trusted local web bridge; state
+advertises that layout only for a fresh matching heartbeat. Old renderer heartbeats
+clear the advertisement. The existing trusted-local HTTP limitation still applies.
+MCP exposes optional named placement too.
+For the Riley-present dev walkthrough use `host/demo-display.py` and
+`host/DEV-CALLS.md` in the parent directory. No actual device calls were made here.
+
+## Shared policy seam
+
+`contract.DisplayCore` owns live validation, persisted grants, placement, TTL,
+rate limits, idempotency, namespace ownership and audit (including refusals).
+`runtime.Control` adds HTTP owner sessions and credential adapters. An adapter
+maps an authenticated peer to an existing grant id; it cannot supply scopes.
+The core rechecks revocation/expiry before every action, even a cached retry.
+Owner and kiosk operations require separate opaque in-process principals; a
+remote grant id cannot impersonate either. Future voice/BLE adapters must map
+owner-approved identities to grants and call this same core. They are not shipped
+here. `LegacyContract` / the compatibility `Contract` alias remain offline models,
+not server authorization. No alternate daemon should be installed beside this one.
+
+## First-boot password and local trust boundary
+
+The generic image deliberately locks mirror. lemonshatter requires PASSWORD in
+mirror-config.txt; mirror-firstboot.apply_config runs checked chpasswd for mirror
+in critical provisioning. That is the same owner password used by PAM even when
+SSH is subsequently configured for keys only. There is no default credential and
+no owner login before that provisioning succeeds. The new regression pins this
+existing producer/consumer path; no host account was modified to test it.
+
+SO_PEERCRED protects the direct Unix socket and the root auth helper. The existing
+lumenos-web TCP proxy on 127.0.0.1:8080 is a trusted-local desktop interface: **any
+local UID able to reach that port can read/dismiss face messages through it**.
+It does not authenticate a kiosk process. This checkpoint is not isolation for
+untrusted local apps; do not expose that port on LAN or grant future app workers
+access to the host loopback service. A separate app sandbox/adapter review must
+close that boundary before third-party apps are enabled.
+
+Main service uses its dedicated group, not mirror. The trusted mirror account is
+added to the control group solely to traverse/read-write the private kiosk socket;
+state/key files remain owner-only, and the PAM socket is mode0600, not group-open.
+
+## Network scope and manual dev installation
+
+This release supports only explicitly configured subnets inside loopback, RFC1918,
+IPv4 link-local, IPv6 ULA or IPv6 link-local. Tailscale/CGNAT 100.64/10 and global
+IPv6 are **not supported** by this profile. Configuration admission now refuses
+unsupported ranges with unsupported_network_range before starting a listener;
+this matches the coarse systemd IP allowlist. A later overlay-network feature
+must update both policy and sandbox, not just change networks in JSON.
+
+After review and owner-approved copying of payload/dependencies/config, run as an
+operator (these commands have not been run by code-lulu):
+
+```sh
+sudo systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
+sudo systemctl daemon-reload
+sudo systemctl restart lumenos-web.service
+sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+```
+
+The web restart loads mirror's new supplementary group. The service has no Install
+section: enable the socket and timer. If the timer already fired before the per-unit
+config existed, start lumenos-control.service explicitly after provisioning.
+
+## Exceptional clock recovery (root operator only)
+
+A mistaken future clock can persist a high-water mark. There is deliberately no
+HTTP reset. First establish the correct UTC with trusted NTP; check
+`timedatectl show --property=NTPSynchronized --value` says yes and inspect the date.
+Stop the timer and daemon, and verify no lumenos-control process remains. As the
+service user, make a private SQLite backup, then in one transaction delete **all
+keys and the metadata high-water row**, and append an owner-clock-recovery audit
+event with the corrected time. Restart the timer/service, sign in with the Mirror
+password and issue new agent keys. Do not merely lower metadata while retaining
+keys: recovery must not revive a key that was previously treated as expired.
+A root-assisted example (run only after the checks and explicit owner approval):
+
+```sh
+sudo systemctl stop lumenos-control.timer lumenos-control.service
+sudo -u lumenos-control /usr/bin/python3 -I - <<'PY'
+import os, sqlite3, time
+from pathlib import Path
+state=Path('/var/lib/lumenos-control')
+now=time.time()
+assert now>=1767225600, 'correct trusted time first'
+backup=state/('control.sqlite.clock-recovery-'+str(time.time_ns()))
+fd=os.open(backup,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+os.close(fd)
+source=sqlite3.connect(state/'control.sqlite')
+target=sqlite3.connect(backup)
+source.backup(target);target.close()
+backup_fd=os.open(backup,os.O_RDONLY|os.O_NOFOLLOW)
+os.fsync(backup_fd);os.close(backup_fd)
+parent_fd=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+os.fsync(parent_fd);os.close(parent_fd)
+with source:
+    source.execute('DELETE FROM keys')
+    source.execute('DELETE FROM metadata')
+    source.execute('INSERT INTO audit(ts,event,subject) VALUES(?,?,?)',
+                   (now,'owner.clock-recovery','all agent keys revoked'))
+source.close()
+PY
+sudo systemctl start lumenos-control.timer lumenos-control.service
+```
+
+This is an exceptional, destructive-to-grants operator procedure, not a background
+repair or a command for an agent to execute during a running job. The backup
+contains sensitive key metadata and stays private. Owner sessions and cards are
+volatile and disappear when the daemon stops.
+
+The low-level stage-control.py receipt says staged-not-enabled because that tool
+creates no links. image/prepare-control.py emits the distinct installed receipt
+and adds socket/timer links. The shipped image overlay carries only the installed
+receipt. An always-running source test validates link targets without an ARM64
+dist; exact installed-role replay additionally requires LS_CONTROL_DIST and is
+mandatory for the review/package command, not an implied default-test result.
+
+## Public agent instructions and owner setup
+
+GET /agent/skill.md serves the exact shipped canonical Mirror skill as
+text/markdown; charset=utf-8. GET /agent/ is a short guide. Both are unauthenticated
+but retain the same Host, LAN peer and request limits; neither contains secrets.
+The skill is packaged in the validated static component, not fetched from a remote
+repository at runtime. /v1/state adds the origin-bound docs.skill URL at the HTTPS
+adapter, leaving the core independent of HTTP addresses.
+
+The owner page links these instructions and, beside each one-time key/QR, offers a
+copyable agent setup block: device-origin base_url, certificate SHA-256, skill_url,
+private token-file guidance and nested mcp_client_config. The block never contains
+the key. The owner saves the separate key in a mode-0600 host file and verifies the
+certificate through the trusted channel. URLs/docs never carry credentials; reading
+the instructions does not authorize registration or device changes.
+
+## Session resume on reload
+
+The browser first fetches GET /owner/state and restores a live session before
+showing the sign-in form. This cookie-authenticated route requires exact Host
+plus exact Origin, or absent Origin with Sec-Fetch-Site:same-origin. No CORS,
+no-store, and the ordinary PAM account-generation check still apply. It returns a
+CSRF token derived with the process-random HMAC-SHA256 secret and the HttpOnly
+session cookie. A reload recovers the same binding without storing credentials
+or CSRF in localStorage. A different session has a different token; logout and
+account changes invalidate it. The server does not persist owner sessions.
+
+Home-device policy is now 12 hours idle and 24 hours absolute. Browser-close may
+clear its session cookie; daemon restart always ends sessions. Key create/revoke
+still require password re-entry, and root permits use a rolling account-level lease; see below.
+This is not a password-free key-management session. The UI hides the login form
+while checking the cookie, then either restores Settings or gives the sign-in
+reason; a lost one-time key is never recovered on reload.
+
+GET /openapi.json is public under the same Host/LAN checks. OpenAPI3.1 uses the
+canonical display-v1.json verbatim in its Display component, with Notify constraining
+the same schema. It documents bearer scopes, Idempotency-Key, error envelope and
+all registered HTTPS routes, including automatic HEAD. Owner-cookie/CSRF routes
+are clearly separate from agent permissions. Kernel-UID Unix routes appear only as
+x-local-unix-routes metadata, never LAN paths. A live-router enumeration test fails
+on an undocumented or nonexistent route, and package tests compare embedded schema
+bytes. Build staging generates the JSON; there is no separately maintained request
+schema copy. /v1/state docs and owner setup include both skill and OpenAPI URLs.
+
+## Shared permit and anonymous-lane availability limits
+
+The root permit is shared by the account-file generation, **not bound to one web
+session**. Every successful password authentication extends that permit's expiry
+by 24 hours; logout removes the web session's access to it but does not revoke the
+shared root permit. Other live sessions can keep it current. It is private to the
+service/root helper, never returned to a browser/agent, and always requires another
+password/PAM check. The owner lane is independently throttled; it is not a bypass.
+Web sessions still have their own 12h idle/24h absolute limits and account checks.
+
+If no live session survives, an unauthenticated attacker can keep winning the
+anonymous lane and deny sign-in indefinitely. There is no unreviewed bottom-button
+or trusted-IP bypass. Recovery requires a trusted local administrator to first
+isolate hostile LAN requests while retaining their trusted admin access, then wait
+out the cooldown/sign in. Root may instead stop the daemon, socket and helper
+instances and reset only the known boot-local limiter files while isolated. Do
+not repeatedly reset them with the attacker still connected. No physical recovery
+path has been implemented or tested on the Mirror by this work.
+
+## In-place upgrade precheck and coordinated replacement
+
+Before stopping or replacing the working installation, run the NEW reviewed
+candidate's dependency-free config gate (root-owned existing config required):
+
+```sh
+sudo /usr/bin/python3 -I /ABS/REVIEWED/OVERLAY/usr/local/lib/lumenos-control/preinstall-check.py --config /etc/lumenos/control.json
+```
+
+A nonzero result aborts installation and leaves r2 running. This checks config
+shape, admitted networks, bind/origin/port and absolute paths; it does not qualify
+assigned IP, TLS, PAM or unit sandbox. It does not import aiohttp, connect to a
+listener or write anything. Runtime imports the same config policy.
+
+Replace **helper, Python/static payload and units as one reviewed set**. New Python
+uses P<permit> against the helper; an old helper refuses that protocol and gives
+empty replies/503. Do not update just Python over a live old helper. After precheck,
+use the following operator commands with reviewed paths. These commands are
+instructions, not actions run by code-lulu. Run them in a root shell; the candidate
+has already been unpacked into CANDIDATE and its archive hash checked.
+
+```sh
+set -eu
+CANDIDATE=/ABS/REVIEWED/OVERLAY
+ARCHIVE=/ABS/REVIEWED/lumenos-control-overlay.tar
+BRIDGE=/ABS/REVIEWED/lumenos-web
+BACKUP=/var/backups/lumenos-control-before-upgrade
+/usr/bin/python3 -I "$CANDIDATE/usr/local/lib/lumenos-control/preinstall-check.py" --config /etc/lumenos/control.json
+# Continue only if the precheck exits zero and reports ready:true.
+mkdir -m 0700 "$BACKUP"
+systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
+systemctl stop 'lumenos-control-auth@*.service'
+systemctl stop lumenos-web.service
+tar -C / -cpf "$BACKUP/payload.tar" \
+  etc/pam.d/lumenos-control \
+  etc/systemd/system/lumenos-control-auth.socket \
+  etc/systemd/system/lumenos-control-auth@.service \
+  etc/systemd/system/lumenos-control.service \
+  etc/systemd/system/lumenos-control.timer \
+  usr/lib/sysusers.d/lumenos-control.conf \
+  usr/local/lib/lumenos-control usr/local/libexec/lumenos-control-pam \
+  usr/share/lumenos/control-component.json \
+  usr/local/sbin/lumenos-web usr/share/lumenos/web-component.json
+cp -a /etc/lumenos/control.json "$BACKUP/control.json"
+# Stop if any backup command fails. Never extract over an incomplete backup.
+tar --no-same-owner --no-overwrite-dir -C / -xpf "$ARCHIVE"
+install -o root -g root -m 0755 "$BRIDGE" /usr/local/sbin/lumenos-web
+systemd-sysusers
+systemctl daemon-reload
+systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+systemctl start lumenos-web.service lumenos-control.service
+```
+
+Use a fresh BACKUP directory, retain it until health and real PAM tests pass, and
+stop on any command failure. The archive contains root-owned payloads, never TLS
+keys, account passwords, config or the grants database. This coordinated upgrade
+includes the separately reviewed web bridge, so restart lumenos-web for the code
+change. Group membership alone needs no restart if it is unchanged. The backup
+includes the bridge and web receipt; rollback restores both with the control set.
+For a dev hand-install, record the reviewed binary override with the backups;
+do not misrepresent the old web receipt as a newly built component. Production
+image builds must regenerate the web component through prepare-web-kiosk.py.
+If qualification fails, restore the entire matched payload together:
+
+```sh
+systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
+systemctl stop 'lumenos-control-auth@*.service'
+systemctl stop lumenos-web.service
+rm -rf /usr/local/lib/lumenos-control
+tar --no-overwrite-dir -C / -xpf "$BACKUP/payload.tar"
+cp -a "$BACKUP/control.json" /etc/lumenos/control.json
+systemctl daemon-reload
+systemctl start lumenos-web.service lumenos-control-auth.socket lumenos-control.timer lumenos-control.service
+```
+
+The helper holds its lane lock across PAM. Anonymous checks therefore serialize;
+a busy or slow PAM check can exhaust another first login's 10-second alarm and
+return 503. The web password budget refunds helper unavailability, including
+timeouts, but this does not guarantee login availability under sustained load.
+Wrong passwords still consume the per-peer budget. A corrupt boot-local gate
+fails closed until reboot; alarm-terminated helper instances may appear failed
+in the journal.
+
+Successful sign-in now evicts the least-recently-used owner session when the
+16-session cap is full. Wrong password attempts cannot evict a session. Eviction
+is audited before memory state changes; a failed audit cannot displace the old
+session. Valid owner attempts skip the anonymous soft failure delay, while both
+root lanes and per-peer owner budget remain enforced.
+
+
+## Safe offline archive creation
+
+Use scripts/package-control-overlay.py --root STAGED_OVERLAY --output NEW.tar.
+It verifies the component, packages only children (no '.' or './' entry), fixes
+archive directory modes at 0755 and refuses replacement of an existing archive.
+Use --no-overwrite-dir on extraction and rollback even with reviewed archives.
+Do not package an overlay with `tar -C STAGED_OVERLAY ... .`: the staging root's
+mode must never become an archive entry for the installed filesystem root.
+
+Idempotency receipts are in memory for 3600 seconds. The no-reclaim retry rule
+applies during that window. After an hour (or service restart), a reused key can
+be treated as a new request and reclaim foreground. Agents must retry promptly;
+a delayed old answer needs a fresh owner request, not an indefinite replay.
+
+## Registered background services
+
+The owner site's **Services** view controls only root-registered units. Agent keys
+cannot read or change these routes. Registry files live under
+`/usr/share/lumenos/services/`, owned by root with no group/world write access,
+including their ancestors. The helper reloads and validates the registry for each
+request. There is no network registration, arbitrary-unit, command, path or journal
+endpoint. Optional log viewing is deferred.
+
+Built-ins and their actual `ConditionPathExists` gates:
+
+| ID | Unit | Marker under `/etc/lumenos/sensors/` | Sensor |
+|---|---|---|---|
+| presence-cam ("Motion & presence") | lumenos-presence-cam.service | enable-presence-cam-prototype | camera |
+
+`motion` (lumenos-motion.service, `/run/lumenos/motion.json`) was RETIRED on 2026-12-22: nothing on the display path read its output, and it duplicated presence-cam. It is no longer registered or shipped; privacy Block still stops `lumenos-motion.service` as a fixed legacy camera unit on upgraded Mirrors, and image derivation removes its files.
+
+| dim | lumenos-dim.service | enable-dim-prototype | existing presence only |
+| lightsensor | lumenos-lightsensor.service | enable-als-windows-prototype | camera |
+
+The helper creates a missing sensors directory securely, never follows symlinks,
+and accepts an existing empty, trusted regular marker (the units gate on existence).
+New markers contain `enabled\n`. No marker is created by packaging/installing the
+control component. Starting the control socket does not start a sensor.
+
+**Automatic** enables the unit, creates its gate, and starts it now. **Manual**
+disables boot startup, creates/preserves its gate, and preserves running state.
+**Off** disables and stops the unit, confirms it stopped, then removes the gate.
+**Stop** preserves the selected start mode; Automatic will still start at next boot.
+Off is a stop/disable/gate policy, not a systemd mask: an administrator can override
+it outside the API. Externally masked/missing units are unavailable here.
+
+Camera/microphone Start, Restart, Manual and Automatic require password re-entry
+using the current owner session. Stop and Off do not. Motion and presence-cam are
+mutually exclusive: to switch, explicitly set the previous feeder Off. No camera
+service is implicitly stopped or activated. Some services use `camhub` as a shared
+dependency; stopping a feeder does not prove the camera or another sensor consumer
+is off. The UI makes that limitation explicit. This control does not grant remote
+camera frames, microphone data, or logs, and does not implement a new privacy LED.
+
+The unprivileged server sends only a registry ID and a fixed operation to
+`/run/lumenos-service-control.sock` (root:lumenos-control 0660). The socket-activated
+root helper verifies `SO_PEERCRED`, resolves the root registry itself, and executes
+`/usr/bin/systemctl` with fixed argv, no shell, no password prompt and bounded
+subprocess deadlines. It has no network and no capabilities, a restricted syscall
+set, a 50-second runtime cap and bounded instances. The server UID is the trusted
+owner-consent adapter, just as for key management; compromising that UID defeats
+web-session policy, but does not allow arbitrary units or arbitrary paths through
+the helper. App sandbox UIDs must never join lumenos-control.
+
+The helper serializes changes under a root-owned lock and enforces a shared
+12-changes/minute boot-bound limit. Root intent and result records are fsynced to
+`/var/lib/lumenos-service-control/audit.jsonl`; a crashed operation can leave an
+intent without a result, which is an uncertain outcome. The web audit additionally
+records a non-secret session digest reference, service ID and action, never a
+password or cookie. Failed/partial changes are not rolled back blindly: status
+reports actual active state, boot enablement and gate separately. Refresh before
+retrying. A timed-out request may have reached systemd; an HTTP failure is not proof
+that nothing happened.
+
+Owner API: `GET /owner/services` uses a same-origin owner session;
+`POST /owner/services/{id}` uses cookie + exact Origin + CSRF, and exactly either
+`{"action":"start|stop|restart","password":"..."}` or
+`{"mode":"automatic|manual|off","password":"..."}` (password optional for
+unprotected changes). No agent scope grants access. The new files and generated
+OpenAPI are included in the component receipt and checked by image admission.
+
+A future root package installer may register `app-<id>` with the matching
+`lumenos-app-<id>.service`, declared uses and no free-form marker paths. Its fixed
+unit template must gate startup on the helper-controlled
+`/etc/lumenos/sensors/enable-app-<id>` file. Package install/uninstall, permission
+approval, egress sandboxing and app publication are separate work; the owner API
+cannot create such a registration.
+
+### Offline verification and later approved deployment
+
+Run `python3 -m unittest discover -s tests -p 'test_control_service*.py'` and
+`python3 tests/control-services-browser.py --out <review-directory>` from the repo.
+The browser test uses a synthetic HTTPS server, fake credentials and fake systemd;
+it never invokes a host service or sensor. The image tests use an existing reviewed
+ARM64 PAM helper; the service helper is architecture-independent Python.
+
+Follow the canonical verified overlay packer and the upgrade procedure above;
+extract with `--no-overwrite-dir`. Include the new socket and instance unit,
+registry files, Python modules, site files and receipt together, then daemon-reload.
+Image installs include the new socket activation link. A manually approved upgrade
+must enable/start `lumenos-service-control.socket` along with the existing control
+socket/timer before restarting control. Do not start a camera feeder as a deployment
+smoke test. Verify the passive status view first; camera activation requires Riley's
+separate OK and password confirmation.
+
+Before rollback, record current status, set any services enabled during testing to
+Off through this helper, and verify stopped/disabled/gates removed. If that fails,
+resolve it explicitly with the owner before removing the helper. Stop/disable the
+new socket and instances before restoring an older component. Restoring old files
+alone does not undo systemd enablement or camera activation. Preserve the root audit.
+
+The server binds each change to the SHA-256 of the exact registry entry it checked
+before requesting password confirmation. The root helper compares that value to
+its independently loaded entry before any change; a concurrent package/registry
+update yields `service_registry_changed`, requiring refresh and fresh confirmation.
+The digest is a continuity check, not an alternate source of policy authority.
+
+## Owner Updates view
+
+`GET /owner/updates` is passive: owner session and same-origin rules, no network
+check or install. It reports installed/cached signed-channel UI versions, last check,
+install hours and queued/running/outcome state. It never forwards raw updater errors,
+credentials or arbitrary logs. OS metadata is read from fixed local files;
+`qualified:false` is unconditional and there is no OS apply route. Apps is reserved
+as an empty list until package management exists.
+
+`POST /owner/updates/check-now` and `/owner/updates/install-now` require owner cookie,
+exact Origin, CSRF and an empty JSON object. Agent keys cannot invoke them. They
+return **202 Queued**, not completion. The browser polls while an update job is
+running and stops when the view is hidden or the job ends. Unknown status disables
+mutation buttons until Refresh succeeds. Install now bypasses `INSTALL_HOURS` but
+retains the updater's signatures, platform admission, exclusive lock, no-downgrade
+check, activation health check and rollback. No component, channel, URL, command,
+version override or rollback argument can be supplied through these endpoints.
+
+A separate peer-UID-checked Unix root adapter queues only the two fixed image-owned
+units, `lumenos-control-ui-check.service` and `lumenos-control-ui-install.service`.
+They run the existing UI updater through `update-worker.py` under bounded runtime,
+memory and task limits. The controller cannot stop/control the OS or arbitrary
+system units. The root adapter itself has no network; the two download jobs have
+only the networking needed by the existing signed updater. The existing updater
+lock still arbitrates with the automatic timer. Queued/running jobs and outcomes
+are durable under `/var/lib/lumenos-control-updates`; boot identity and monotonic
+time detect an interrupted job without wall-clock/NTP extensions. A killed updater
+may leave its own pending activation; Install now offers Finish recovery in that
+case and invokes the existing recovery path.
+
+`updates-backend.json` binds the exact expected updater script hash/length into the
+control component. The root adapter checks trusted ownership/path and that pin,
+then passes a held script inode to `/usr/bin/python3 -I` rather than reopening its
+pathname. A partial control-only upgrade over an older updater fails closed. The
+new updater check command persists signed availability/last-check under its lock;
+version ordering compares numeric prerelease identifiers numerically, so
+`dev.10` cannot be replaced by `dev.2`.
+
+**Package ownership:** the updater remains owned by the web component, not duplicated
+inside the control archive. A fresh image must stage both from the same reviewed
+source. A manual upgrade must install the matching updater and update/revalidate
+its web-component receipt along with the control archive; preserve configured
+channel/timezone and other per-unit settings. A control-only archive is not a
+complete Updates deployment. No install/swap was performed by these build tools.
+Enable/start the new passive `lumenos-control-updates.socket` for an approved manual
+upgrade; do not start the check/install worker units as a deployment smoke test.
+Back up receipts/files and wait for both background and timer updates to be idle
+before replacing or rolling back either component.
+
+Offline checks: `tests/test_control_updates.py`, `test_control_update_routes.py`,
+`test_lumenos_update.py`, and `control-updates-browser.py --out <review-directory>`.
+Tests use injected systemd/credentials/downloads, real local TLS/Unix plumbing and
+locally signed synthetic update fixtures. The real root sandbox, network access,
+restart/rollback behavior and automatic timer race still need approved on-device
+qualification before claiming hardware readiness.
+
+### Optional wake-word service registration
+
+The Services helper recognizes an optional root-installed `wakeword` entry only
+with unit `lumenos-wakeword.service`, uses `[microphone,network]` and the fixed gate
+`/etc/lumenos/sensors/enable-wakeword`. The wake-word component owns that registry
+file and unit; control does not install a model, config, registry entry or microphone
+activation by itself. A missing/untrusted `/etc/lumenos/wakeword.json` refuses
+Start/Restart/Manual/Automatic before enablement or gate creation. This checks the
+configuration's presence/trusted regular-file geometry, not its model/bridge validity;
+the wake-word unit's own preflight remains responsible for semantic validation.
+Stop and Off still work if configuration is removed. Owner password re-entry is
+required for microphone activation, as for camera services. This integration is
+not approval of unattended wake-word capture or collection: protected indicator,
+spool safety and target qualification are reviewed separately.
+
+### Camera and microphone masters
+
+The owner-only Camera & microphone view controls a persistent root permission for
+registered consumers, separately from their Automatic/Manual/Off service mode.
+Allow requires the current Mirror password and starts nothing. Block needs the
+owner session, exact Origin and CSRF, but no password re-entry. It first removes
+and fsyncs the native allow gate, then disables/stops every registered consumer
+and the fixed camera hub (or microphone-test job). If a stop cannot be confirmed,
+it reports an incomplete stop and keeps the deny policy; refresh and retry Off.
+Block is not held behind the enabling rate budget. If audit storage fails, root
+still attempts deny and every stop, but returns an unconfirmed result.
+Do not interpret the switch or the active-service list as a verified physical
+hardware mute or camera LED measurement. Other local processes are not measured.
+
+Control owns `/usr/share/lumenos/services/wakeword.json` so wakeword is listed even
+when its optional daemon/config/models are absent. The wakeword package must not
+also claim that installed path in its receipt. Missing local setup refuses On.
+The fixed built-in sensor units and camera hub receive native systemd allow-gate
+conditions. A future app installer must put the corresponding conditions in its
+fixed unit template for every declared sensor; this does not install apps.
+
+Fresh images have no `/etc/lumenos/privacy/{camera,microphone}-allowed` files, so
+starts are blocked. These root-owned atomic files are the authority, not a second
+JSON copy. Existing running services are not stopped by staging/installing the
+component: after an upgrade, check the view and explicitly Block if needed. A
+blocked-but-active/unknown consumer is shown as unconfirmed, not as stopped.
+
+The gain route probes only the fixed ALSA `Mic Capture Volume` control and exposes
+0–100 percent when available; no client can choose a device or command. The
+five-second microphone level test is explicitly **unavailable in this build**:
+it needs the separately reviewed protected platform indicator and bounded capture
+shutdown integration. No test recording is opened or saved through this route.
+There is no camera preview endpoint or raw audio endpoint. Agent keys cannot
+access any owner privacy route. The draft meter worker is not packaged.
+
+Upgrade the matched control files, native units/conditions, registry and receipt,
+run `systemctl daemon-reload`, and activate the privacy socket with the other
+control sockets before restarting the web service. Use the reviewed overlay
+packer and `tar --no-overwrite-dir`; keep the prior matched set for rollback.
+Never bypass a missing or unconfirmed protected indicator with an ordinary toast.
+
+
+Review follow-up: legacy `camhttp@*.service` is not an owner camera-preview API.
+Its template receives the master condition plus `ConditionPathExists=!/`, an
+always-false native condition, so allowing the Camera master cannot expose its
+unauthenticated LAN stream. Block discovers loaded and installed instances via
+fixed systemctl queries and stops/disables them, including already-running ones;
+8080/8081 are also checked explicitly. Discovery failure reports unknown/incomplete
+and still attempts the known stops. This is distinct from the future authenticated
+camera-preview design. Do not remove this guard merely to enable a motion feeder.
+
+Block first attempts durable deny before validating the control lock, then repeats
+it under the shared lock to serialize against an in-flight Allow. A corrupt lock
+still makes stops unconfirmed; it does not leave a valid allow gate merely because
+an unrelated lock file has a stray hard link. An already-open owner session can
+Block with cookie+Origin+CSRF while PAM is unavailable; Allow still requires the
+live password checks. The UI renders the authenticated Block response directly,
+so a follow-up PAM outage cannot leave the old Allowed state labelled confirmed.
+
+Owner UI installation uses UMask=0022; stage_release also explicitly publishes
+UI directories0755 and all payload/manifest files0644, independent of caller
+umask. Private updater/job state remains in its0700 state directories. The root
+updater script changed again: rebuild its pin and web receipt with the matched
+control component; the older paired script must not be reused with this update.

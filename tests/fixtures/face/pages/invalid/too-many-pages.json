@@ -1,0 +1,306 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/pages/-",
+      "value": {
+        "id": "p-0",
+        "name": "P-0",
+        "containers": [
+          {
+            "id": "main",
+            "x": 60,
+            "y": 440,
+            "w": 960,
+            "h": 1000,
+            "z": 0,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "agent-main", "opts": {}}]
+          },
+          {
+            "id": "clock",
+            "x": 60,
+            "y": 60,
+            "w": 960,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "center",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "clock", "opts": {"size": "display", "format": "24h"}}]
+          },
+          {
+            "id": "weather",
+            "x": 60,
+            "y": 1460,
+            "w": 470,
+            "h": 380,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "weather-now", "opts": {"showRange": true, "showDescription": true}}]
+          },
+          {
+            "id": "today",
+            "x": 550,
+            "y": 1460,
+            "w": 470,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "date", "opts": {"style": "long"}}, {"app": "brief", "opts": {"lines": 3}}]
+          },
+          {
+            "id": "toasts",
+            "x": 470,
+            "y": 460,
+            "w": 550,
+            "h": 240,
+            "z": 3,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "toasts", "opts": {"max": 3}}]
+          }
+        ]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/-",
+      "value": {
+        "id": "p-1",
+        "name": "P-1",
+        "containers": [
+          {
+            "id": "main",
+            "x": 60,
+            "y": 440,
+            "w": 960,
+            "h": 1000,
+            "z": 0,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "agent-main", "opts": {}}]
+          },
+          {
+            "id": "clock",
+            "x": 60,
+            "y": 60,
+            "w": 960,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "center",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "clock", "opts": {"size": "display", "format": "24h"}}]
+          },
+          {
+            "id": "weather",
+            "x": 60,
+            "y": 1460,
+            "w": 470,
+            "h": 380,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "weather-now", "opts": {"showRange": true, "showDescription": true}}]
+          },
+          {
+            "id": "today",
+            "x": 550,
+            "y": 1460,
+            "w": 470,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "date", "opts": {"style": "long"}}, {"app": "brief", "opts": {"lines": 3}}]
+          },
+          {
+            "id": "toasts",
+            "x": 470,
+            "y": 460,
+            "w": 550,
+            "h": 240,
+            "z": 3,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "toasts", "opts": {"max": 3}}]
+          }
+        ]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/-",
+      "value": {
+        "id": "p-2",
+        "name": "P-2",
+        "containers": [
+          {
+            "id": "main",
+            "x": 60,
+            "y": 440,
+            "w": 960,
+            "h": 1000,
+            "z": 0,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "agent-main", "opts": {}}]
+          },
+          {
+            "id": "clock",
+            "x": 60,
+            "y": 60,
+            "w": 960,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "center",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "clock", "opts": {"size": "display", "format": "24h"}}]
+          },
+          {
+            "id": "weather",
+            "x": 60,
+            "y": 1460,
+            "w": 470,
+            "h": 380,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "weather-now", "opts": {"showRange": true, "showDescription": true}}]
+          },
+          {
+            "id": "today",
+            "x": 550,
+            "y": 1460,
+            "w": 470,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "date", "opts": {"style": "long"}}, {"app": "brief", "opts": {"lines": 3}}]
+          },
+          {
+            "id": "toasts",
+            "x": 470,
+            "y": 460,
+            "w": 550,
+            "h": 240,
+            "z": 3,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "toasts", "opts": {"max": 3}}]
+          }
+        ]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/-",
+      "value": {
+        "id": "p-3",
+        "name": "P-3",
+        "containers": [
+          {
+            "id": "main",
+            "x": 60,
+            "y": 440,
+            "w": 960,
+            "h": 1000,
+            "z": 0,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "agent-main", "opts": {}}]
+          },
+          {
+            "id": "clock",
+            "x": 60,
+            "y": 60,
+            "w": 960,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "center",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "clock", "opts": {"size": "display", "format": "24h"}}]
+          },
+          {
+            "id": "weather",
+            "x": 60,
+            "y": 1460,
+            "w": 470,
+            "h": 380,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "weather-now", "opts": {"showRange": true, "showDescription": true}}]
+          },
+          {
+            "id": "today",
+            "x": 550,
+            "y": 1460,
+            "w": 470,
+            "h": 200,
+            "z": 2,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "date", "opts": {"style": "long"}}, {"app": "brief", "opts": {"lines": 3}}]
+          },
+          {
+            "id": "toasts",
+            "x": 470,
+            "y": 460,
+            "w": 550,
+            "h": 240,
+            "z": 3,
+            "mode": "stack",
+            "align": "start",
+            "cycle": null,
+            "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+            "apps": [{"app": "toasts", "opts": {"max": 3}}]
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {"error": "face_limit", "at": "pages"}
+}

@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "add", "path": "/pages/1/containers/3/apps/-", "value": {"app": "clock", "opts": {"size": "title", "format": "locale"}}}],
+  "expect": {"error": "face_app_duplicate", "at": "pages[1].containers[3].apps[2].app"}
+}

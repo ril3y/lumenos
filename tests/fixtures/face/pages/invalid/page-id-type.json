@@ -1,0 +1,1 @@
+{"base": "three-pages", "patch": [{"op": "replace", "path": "/pages/2/id", "value": 7}], "expect": {"error": "face_fields", "at": "pages[2].id"}}

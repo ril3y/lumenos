@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "scales": [0.85, 1, 1.25, 1.5],
+  "apps": {
+    "clock":       {"role": "time", "slot": false, "dropAtScale": null,
+                    "minW": {"display": 420, "hero": 300, "title": 180},
+                    "minH": {"display": {"0.85":136,"1":136,"1.25":136,"1.5":136},
+                             "hero":    {"0.85":112,"1":112,"1.25":112,"1.5":112},
+                             "title":   {"0.85":64, "1":64, "1.25":64, "1.5":64}}},
+    "greeting":    {"role": null, "slot": false, "dropAtScale": 1.5,  "minW": 240, "minH": {"0.85":69, "1":78, "1.25":91, "1.5":105}},
+    "date":        {"role": null, "slot": false, "dropAtScale": null, "minW": 300, "minH": {"0.85":43, "1":50, "1.25":60, "1.5":71}},
+    "brief":       {"role": null, "slot": false, "dropAtScale": 1.25, "minW": 240, "minH": {"0.85":49, "1":55, "1.25":64, "1.5":73}},
+    "weather-now": {"role": "temp", "slot": false, "dropAtScale": null, "minW": 280, "minH": {"0.85":201,"1":215,"1.25":238,"1.5":260}},
+    "forecast":    {"role": null, "slot": false, "dropAtScale": null, "minWPerDay": 120, "minH": {"0.85":180,"1":200,"1.25":232,"1.5":264}},
+    "tides":       {"role": null, "slot": false, "dropAtScale": null, "minW": 400, "minH": {"0.85":150,"1":160,"1.25":180,"1.5":200}},
+    "wordmark":    {"role": null, "slot": false, "dropAtScale": null, "minW": 240, "minH": {"0.85":56, "1":56, "1.25":56, "1.5":56}},
+    "agent-main":  {"role": "main",  "slot": true, "dropAtScale": null, "minW": 600, "minH": {"0.85":480,"1":480,"1.25":480,"1.5":480}},
+    "toasts":      {"role": "toast", "slot": true, "dropAtScale": null, "minW": 480, "minH": {"0.85":120,"1":120,"1.25":120,"1.5":120}},
+    "keep-clear":  {"role": "guide", "slot": false, "dropAtScale": null, "minW": 120, "minH": {"0.85":56, "1":56, "1.25":56, "1.5":56}}
+  },
+  "ladder": {
+    "apps": ["forecast", "tides"],
+    "gap": [40, 24, 24, 24, 24, 24, 24, 24],
+    "days": [5, 5, 4, 3, 3, 3, 3, 3],
+    "icons": [true, true, true, true, false, false, false, false],
+    "lows": [true, true, true, true, true, true, true, false],
+    "station": [true, true, true, true, true, false, false, false],
+    "oneLine": [false, false, false, false, false, false, true, true],
+    "curve": [98, 56, 56, 56, 56, 56, 56, 56],
+    "forecast": {
+      "0.85": [167.375, 167.375, 167.375, 167.375, 116.46875, 116.46875, 116.46875, 78.828125],
+      "1": [195.171875, 195.171875, 195.171875, 195.171875, 135.984375, 135.984375, 135.984375, 92.390625],
+      "1.25": [241.5, 241.5, 241.5, 241.5, 168.5, 168.5, 168.5, 115.0],
+      "1.5": [287.78125, 287.78125, 287.78125, 287.78125, 200.984375, 200.984375, 200.984375, 137.59375]
+    },
+    "tideLine": {
+      "0.85": 53.03125,
+      "1": 62.390625,
+      "1.25": 78.0,
+      "1.5": 93.59375
+    },
+    "tideLines": {
+      "0.85": {"station": [[400, 2], [497, 1]], "bare": [[400, 2], [419, 1]]},
+      "1": {"station": [[400, 2], [581, 1]], "bare": [[400, 2], [488, 1]]},
+      "1.25": {"station": [[400, 3], [480, 2], [720, 1]], "bare": [[400, 2], [604, 1]]},
+      "1.5": {"station": [[400, 4], [437, 3], [571, 2], [859, 1]], "bare": [[400, 3], [432, 2], [720, 1]]}
+    }
+  },
+  "occludedByForeground": ["wordmark"],
+  "presets": {
+    "warm":  {"ink": "#f4f2ee", "soft": "#a9a6a0", "accent": "#e8c27a"},
+    "cool":  {"ink": "#eef3f7", "soft": "#9fb0bd", "accent": "#8cc8e8"},
+    "amber": {"ink": "#ffd9a0", "soft": "#c9a26a", "accent": "#ffb347"},
+    "mono":  {"ink": "#ffffff", "soft": "#b0b0b0", "accent": "#ffffff"}
+  }
+}

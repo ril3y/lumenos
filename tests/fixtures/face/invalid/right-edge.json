@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/containers/3/w", "value": 400}], "expect": {"error": "face_rect_invalid", "at": "containers[3].w"}}

@@ -1,0 +1,12 @@
+[Unit]
+Description=LumenOS owner control-privacy socket
+[Socket]
+ListenStream=/run/lumenos-control-privacy.sock
+SocketUser=root
+SocketGroup=lumenos-control
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

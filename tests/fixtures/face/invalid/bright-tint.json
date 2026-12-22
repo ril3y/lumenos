@@ -1,0 +1,1 @@
+{"base": "default", "patch": [{"op": "replace", "path": "/theme/tint", "value": {"color": "#ffffff", "alphaPct": 2}}], "expect": {"error": "face_tint", "at": "theme.tint"}}

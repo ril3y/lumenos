@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Loopback server: packaged assets, three bounded scalar JSON feeds, media control.
+"""Loopback server: packaged assets, three bounded scalar JSON feeds, media control,
+and fixed control-core proxies (display feed, dismissal, owner face layout).
 
 No directory listing, uploads, CGI, settings writes, arbitrary home files, device
 access or symlink traversal. The install receipt defines the static asset set.
@@ -9,6 +10,9 @@ origin and a custom header, which a cross-origin page cannot send without a
 CORS preflight this server never grants.
 """
 import hashlib
+import http.client
+import pwd
+import struct
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
@@ -26,6 +30,26 @@ FEEDS = {f'/ui/lumenos-ui/{name}.json': f'/run/lumenos/ui/{name}.json'
 ORIGIN = 'http://127.0.0.1:8080'
 MEDIA_CONTROL = '/run/lumenos-media/control'
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+FACE_TAG_RE = re.compile(r'[rp][0-9]{1,12}')
+FACE_LIMIT = 65536
+# Face schemas this proxy forwards (2 only via the fixed ?schema=2 requests). Literal; read by image/prepare-web-kiosk.py.
+FACE_SCHEMAS = (1, 2)
+
+
+PREVIEW_MAX_MS = 120000
+
+
+def face_reply(value):
+    """GET /face from the control core: exactly {tag, face, expires_in_ms} (or the legacy
+    {tag, face}), tag ^[rp][0-9]{1,12}$, expires_in_ms null or an int 1..120000 (remaining
+    preview lifetime). Passed through unchanged."""
+    if not isinstance(value, dict) or set(value) not in ({'tag', 'face'}, {'tag', 'face', 'expires_in_ms'}) \
+            or not isinstance(value['tag'], str) or not FACE_TAG_RE.fullmatch(value['tag']) or not isinstance(value['face'], dict):
+        raise ValueError('face reply invalid')
+    expires = value.get('expires_in_ms')
+    if expires is not None and (type(expires) is not int or not 1 <= expires <= PREVIEW_MAX_MS):
+        raise ValueError('face reply invalid')
+    return value
 
 
 def media_request(request, control=MEDIA_CONTROL):
@@ -45,6 +69,27 @@ def media_request(request, control=MEDIA_CONTROL):
         raise ValueError('media manager reply is not an object')
     return response
 
+
+# Fixed Unix requests only, never an arbitrary query: API4 renderers negotiate face schema 2 with exactly ?schema=2.
+CONTROL_OPERATIONS=(('GET','/display'),('GET','/display?layout=regions-v2'),('GET','/display?schema=2'),('GET','/display?layout=regions-v2&schema=2'),
+                    ('GET','/face'),('GET','/face?schema=2'),('POST','/dismiss'))
+def control_request(method,path,payload=None,*,socket_path='/run/lumenos-control/kiosk.sock'):
+    if (method,path) not in CONTROL_OPERATIONS:raise ValueError('control operation refused')
+    limit=FACE_LIMIT if path.startswith('/face') else 1048576
+    conn=http.client.HTTPConnection('localhost',timeout=3)
+    sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    try:
+        sock.settimeout(3);sock.connect(socket_path)
+        uid=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+        if uid!=pwd.getpwnam('lumenos-control').pw_uid:raise ValueError('control peer refused')
+        conn.sock=sock
+        conn.request(method,path,body=None if payload is None else json.dumps(payload),headers={'Content-Type':'application/json'})
+        response=conn.getresponse();raw=response.read(limit+1)
+        if response.status!=200 or len(raw)>limit:raise ValueError('control reply refused')
+        value=json.loads(raw)
+        if not isinstance(value,dict):raise ValueError('control reply invalid')
+        return value
+    finally:conn.close();sock.close()
 
 def regular_bytes(path, limit):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -71,7 +116,7 @@ def current_release(base=UI_BASE):
     return release, regular_bytes(release / 'manifest.json', 1024**2)
 
 
-def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_request):
+def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_request, control=control_request):
     manifest = json.loads(manifest_bytes)
     assets = {'/ui/lumenos-ui/' + e['path'][len('www/'):]: e for e in manifest['files']
               if e['path'].startswith('www/')}
@@ -90,6 +135,19 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                     self.send_header('Content-Length', '0')
                     self.end_headers(); return
                 path = '/ui/lumenos-ui/index.html'
+            if path == '/api/display':
+                if self.headers.get('Host') != urlsplit(ORIGIN).netloc:
+                    self.send_error(403); return
+                if request.query not in ('', 'schema=2'):
+                    self.send_error(400); return
+                params=(['layout=regions-v2'] if self.headers.get('X-LumenOS-Layout')=='regions-v2' else [])+(['schema=2'] if request.query else [])
+                self.control_reply('GET','/display'+('?'+'&'.join(params) if params else '')); return
+            if path == '/api/face':
+                if self.headers.get('Host') != urlsplit(ORIGIN).netloc:
+                    self.send_error(403); return
+                if request.query not in ('', 'schema=2'):
+                    self.send_error(400); return
+                self.control_reply('GET','/face'+('?schema=2' if request.query else ''),limit=FACE_LIMIT,check=face_reply); return
             if path == '/api/media/status':
                 self.media_reply({'op': 'status'}); return
             try:
@@ -123,6 +181,15 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
             self.end_headers(); self.wfile.write(body)
 
+        def control_reply(self,method,path,payload=None,limit=1048576,check=lambda value:value):
+            try:
+                body=json.dumps(check(control(method,path,payload)),separators=(',',':')).encode()
+                if len(body)>limit:raise ValueError('control reply too large')
+            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):self.send_error(503);return
+            self.send_response(200);self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
+
         def media_reply(self, request):
             try:
                 body = json.dumps(media(request), sort_keys=True).encode()
@@ -137,7 +204,7 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            if path not in ('/api/media/start', '/api/media/stop'):
+            if path not in ('/api/media/start', '/api/media/stop', '/api/display/dismiss'):
                 self.send_error(404); return
             if (self.headers.get('Origin') != ORIGIN or self.headers.get('X-LumenOS-Request') != '1'
                     or (self.headers.get('Content-Type') or '').split(';')[0].strip() != 'application/json'):
@@ -154,6 +221,10 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 self.send_error(400); return
             if not isinstance(body, dict):
                 self.send_error(400); return
+            if path == '/api/display/dismiss':
+                if (set(body)!={'publisher','id','revision'} or not all(isinstance(body[k],str) and ID_RE.fullmatch(body[k]) for k in ('publisher','id')) or type(body['revision']) is not int or body['revision']<1):
+                    self.send_error(400);return
+                self.control_reply('POST','/dismiss',body);return
             if path == '/api/media/stop':
                 self.media_reply({'op': 'stop'}); return
             rid, asset = body.get('request_id'), body.get('asset_id')
