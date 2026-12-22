@@ -57,7 +57,7 @@ def check_lock(lock, platform=None):
         raise ValueError('UI lock version/tag invalid')
     if not isinstance(release.get('source_commit'), str) or not re.fullmatch(r'[0-9a-f]{40}', release['source_commit']):
         raise ValueError('UI lock needs the 40-hex source commit')
-    if release.get('platform_api') not in platform.get('ui_api', []):
+    if type(release.get('platform_api')) is not int or release.get('platform_api') not in platform.get('ui_api', []):
         raise ValueError('UI release platform_api %r is not supported by this image %r'
                          % (release.get('platform_api'), platform.get('ui_api')))
     for key in ('manifest', 'archive'):
@@ -100,7 +100,8 @@ def require_platform(root, api):
     """API 1 needs only the web kiosk. API 2 needs the validated control component
     (owner/agent API, /display feed). API 3 additionally needs face delivery: a control
     component that serves GET /face + face_tag and a web component whose lumenos-web
-    proxies /api/face. Both are checked before the image is touched."""
+    proxies /api/face. API4 additionally requires both negotiated face schemas and the
+    full validated web payload. All checks precede UI image mutation."""
     if api < 2:
         return
     control = load_policy('prepare-control').validate(root, owner=os.getuid())
@@ -118,6 +119,10 @@ def require_platform(root, api):
         served = root / 'usr/local/sbin/lumenos-web'
         if served.is_symlink() or not served.is_file() or sha(served.read_bytes()) != receipt['files']['usr/local/sbin/lumenos-web']['sha256']:
             raise ValueError('installed lumenos-web differs from the web component receipt')
+        if api>=4:
+            if control.get('face_schemas')!=[1,2]or receipt.get('face_schemas')!=[1,2]:
+                raise ValueError('UI platform_api 4 needs negotiated face schemas [1, 2]')
+            web.validate(root,receipt,owner=os.getuid())
 
 
 def prepare(lock_bytes, root, cache=None, updater=None):

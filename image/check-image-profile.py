@@ -199,9 +199,17 @@ def control_activation(root,owner=0,policy=None):
         spec=importlib.util.spec_from_file_location('image_control_policy',Path(__file__).with_name('prepare-control.py'))
         policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
     result=policy.validate(root,owner=owner)
-    # An image may only advertise a UI API (2: control API, 3: face delivery) its control component serves.
+    # API2: control; API3: face; API4: negotiated pages/rules. Declarations need both components.
     missing=[api for api in declared if api not in result['serves_ui_api']]
     if missing:raise ValueError('image declares UI platform_api %r its control component does not serve'%missing)
+    if any(api>=4 for api in declared):
+        spec=importlib.util.spec_from_file_location('image_api4_web_policy',Path(__file__).with_name('prepare-web-kiosk.py'))
+        web=importlib.util.module_from_spec(spec);spec.loader.exec_module(web)
+        try:receipt=json.loads(image_path(root,web.RECEIPT).read_text())
+        except (OSError,ValueError)as error:raise ValueError('API4 needs a web component receipt')from error
+        web.validate(root,receipt,owner=owner)
+        if result.get('face_schemas')!=[1,2]or any(api not in receipt.get('serves_ui_api',[])for api in declared):
+            raise ValueError('API4 control/web capabilities differ')
     return result
 
 

@@ -103,15 +103,15 @@ class UiApi3Admission(unittest.TestCase):
 
     def test_face_capable_image_admits_api3_release(self):
         self.web(); control = self.control()
-        self.assertEqual((control['platform_api'], control['serves_ui_api']), (3, [2, 3]))
+        self.assertEqual((control['platform_api'], control['serves_ui_api']), (4, [2, 3, 4]))
         self.assertIn('usr/local/lib/lumenos-control/face.py', control['files'])
-        self.assertEqual(json.loads((self.root / 'usr/share/lumenos/update/platform.json').read_text())['ui_api'], [1, 2, 3])
+        self.assertEqual(json.loads((self.root / 'usr/share/lumenos/update/platform.json').read_text())['ui_api'], [1, 2, 3, 4])
         receipt = PREP.prepare(self.lock, self.root, self.cache)
         self.assertEqual(receipt['platform_api'], 3)
         self.assertTrue((self.root / 'opt/lumenos/ui/current/www/index.html').is_file())
-        self.assertEqual(PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)['serves_ui_api'], [2, 3])
-        self.rewrite('usr/share/lumenos/update/platform.json', ui_api=[1, 2, 3, 4])
-        with self.assertRaisesRegex(ValueError, r'declares UI platform_api \[4\]'):
+        self.assertEqual(PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)['serves_ui_api'], [2, 3, 4])
+        self.rewrite('usr/share/lumenos/update/platform.json', ui_api=[1, 2, 3, 4, 5])
+        with self.assertRaisesRegex(ValueError, r'declares UI platform_api \[5\]'):
             PROFILE.control_activation(self.root, owner=os.getuid(), policy=CONTROL)
 
     def test_image_declaring_only_api_1_2_refuses_api3(self):
@@ -134,7 +134,7 @@ class UiApi3Admission(unittest.TestCase):
         self.web(); self.control()
         self.rewrite(WEB.RECEIPT, serves_ui_api=[1, 2])
         self.refused('UI API declaration differs')
-        self.rewrite(WEB.RECEIPT, serves_ui_api=[1, 2, 3])
+        self.rewrite(WEB.RECEIPT, serves_ui_api=[1, 2, 3, 4])
         web = self.root / 'usr/local/sbin/lumenos-web'; web.write_bytes(web.read_bytes() + b'# older proxy\n')
         self.refused('installed lumenos-web differs')
 
@@ -197,6 +197,15 @@ class UiApi4Admission(unittest.TestCase):
                 lock=FIXTURE.build(self.cache,platform_api=api)
                 self.assertEqual(PREP.prepare(lock,self.root,self.cache)['platform_api'],api)
 
+    def test_old_sources_cannot_construct_api4_receipts(self):
+        old=Path(self.tmp.name)/'old-tree'
+        face=old/'services/lumenos-control/server/face.py';face.parent.mkdir(parents=True);face.write_text('FACE_SCHEMAS = [1]\n')
+        proxy=old/'services/lumenos-kiosk/lumenos-web';proxy.parent.mkdir(parents=True);proxy.write_text('FACE_SCHEMAS = [1]\n')
+        with mock.patch.object(CONTROL,'REPO',old),self.assertRaisesRegex(ValueError,'face schemas'):
+            self.control()
+        with self.assertRaisesRegex(ValueError,'face schemas'):WEB.install(self.root,repo=old)
+        self.assertEqual(list(self.root.iterdir()),[])
+
     def test_capability_source_markers_are_required_before_image_mutation(self):
         old=Path(self.tmp.name)/'old-face.py';old.write_text('FACE_SCHEMAS = [1]\n')
         with self.assertRaisesRegex(ValueError,'face schemas'):
@@ -208,6 +217,41 @@ class UiApi4Admission(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'face schemas'):
             WEB.face_schemas(old.with_name('missing.py'))
         self.assertFalse((self.root/'opt/lumenos/ui').exists())
+
+
+class UiApi4DeliveryReplay(unittest.IsolatedAsyncioTestCase):
+    """Replay the staged core over real Unix sockets, with the current test uid only.
+    No PAM, systemd, sensor, network peer or device operation is involved.
+    """
+    setUp=UiApi4Admission.setUp
+    tearDown=UiApi4Admission.tearDown
+    web=UiApi3Admission.web
+    control=UiApi3Admission.control
+
+    async def test_staged_core_negotiates_default_api3_and_explicit_api4(self):
+        import aiohttp
+        from aiohttp import web
+        self.web();self.control()
+        runtime=load('staged_api4_delivery',self.root/'usr/local/lib/lumenos-control/runtime.py')
+        core=runtime.Control(Path(self.tmp.name)/'runtime-state',auth=object(),utc=lambda:2000000000.)
+        runner=web.AppRunner(runtime.create_kiosk_app(core,uid=os.getuid()),access_log=None)
+        try:
+            await runner.setup()
+            # A short ephemeral socket path avoids the AF_UNIX length cap when checks set a long TMPDIR.
+            with tempfile.TemporaryDirectory(prefix='ls-api4-',dir='/tmp')as sockets:
+                path=str(Path(sockets)/'kiosk.sock');await web.UnixSite(runner,path).start()
+                async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=path))as client:
+                    for query,schema in (('',1),('?schema=1',1),('?schema=2',2)):
+                        poll=await client.get('http://localhost/display'+query);self.assertEqual(poll.status,200,await poll.text());feed=await poll.json()
+                        reply=await client.get('http://localhost/face'+query);self.assertEqual(reply.status,200,await reply.text());value=await reply.json()
+                        self.assertEqual(set(value),{'tag','face','expires_in_ms'});self.assertEqual(value['face']['schema'],schema)
+                        self.assertEqual(value['tag'],feed['face_tag']);self.assertIsNone(value['expires_in_ms'])
+                        self.assertIn('containers'if schema==1 else 'pages',value['face'])
+                    for route in ('/display','/face'):
+                        for query in ('?schema=3','?schema=2&schema=1'):
+                            reply=await client.get('http://localhost'+route+query);self.assertEqual(reply.status,400,await reply.text())
+        finally:
+            await runner.cleanup();core.close()
 
 class UiRelease(unittest.TestCase):
     """The image installs the pinned web UI release with the updater's verifier."""
@@ -257,7 +301,7 @@ class UiRelease(unittest.TestCase):
         self.assertFalse((self.root/'opt/lumenos/ui').exists())
 
     def test_unsupported_platform_api_and_malformed_locks_refused(self):
-        lock = json.loads(FIXTURE.build(self.cache, platform_api=4))
+        lock = json.loads(FIXTURE.build(self.cache, platform_api=5))
         with self.assertRaisesRegex(ValueError, 'platform_api'):
             PREP.check_lock(lock)
         api3 = json.loads(FIXTURE.build(self.cache, platform_api=3))
