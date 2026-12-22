@@ -236,6 +236,41 @@ class ImageProfile(unittest.TestCase):
                 self.inspect()
             p.unlink()
 
+    def test_owner_controlled_services_not_boot_enabled(self):
+        self.complete()
+        for unit in PROFILE.DEFAULT_OFF_UNITS:
+            for wants in ("multi-user.target.wants", "default.target.wants"):
+                p = self.root / "etc/systemd/system" / wants / unit
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.symlink_to("/etc/systemd/system/" + unit)
+                with self.subTest(unit=unit, wants=wants), self.assertRaisesRegex(ValueError, "enabled at boot"):
+                    self.inspect()
+                p.unlink()
+        self.inspect()
+
+    def test_retired_motion_sensor_refused(self):
+        self.complete()
+        for name in PROFILE.RETIRED_FILES:
+            p = self.put(name)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "retired component"):
+                self.inspect()
+            p.unlink()
+        self.inspect()
+
+    def test_build_script_does_not_enable_owner_controlled_services(self):
+        text = (REPO / "image/build-image.sh").read_text()
+        enables = []
+        for block in text.split("systemctl enable")[1:]:
+            lines = []
+            for line in block.splitlines():
+                lines.append(line)
+                if not line.rstrip().endswith("\\"):
+                    break
+            enables += " ".join(lines).replace("\\", " ").split()
+        self.assertIn("lumenos-web.service", enables)
+        for unit in PROFILE.DEFAULT_OFF_UNITS:
+            self.assertNotIn(unit, enables)
+
     def test_missing_gpu_component_and_invalid_dtb_refuse(self):
         self.complete()
         self.put("dtb", b"bad")

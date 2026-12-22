@@ -1,6 +1,8 @@
 [Unit]
 Description=LumenOS presence motion source (PROVISIONAL camera feeder for lumenos-dim)
 After=camhub.service
+# camhub is not boot-enabled; this feeder pulls it in when the owner starts it.
+Wants=camhub.service
 ConditionPathExists=/etc/lumenos/sensors/enable-presence-cam-prototype
 
 [Service]

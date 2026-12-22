@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/theme/tint", "value": {"color": "#ffffff", "alphaPct": 8}}, {"op": "remove", "path": "/pages/2/containers/3"}],
+  "expect": {"error": "face_page_slot_missing", "at": "pages[2].containers"}
+}

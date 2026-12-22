@@ -1,0 +1,25 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/pages/1/containers",
+      "value": [
+        {
+          "id": "main",
+          "x": 60,
+          "y": 440,
+          "w": 960,
+          "h": 1000,
+          "z": 0,
+          "mode": "stack",
+          "align": "start",
+          "cycle": null,
+          "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+          "apps": [{"app": "agent-main", "opts": {}}]
+        }
+      ]
+    }
+  ],
+  "expect": {"error": "face_fields", "at": "pages[1].containers"}
+}

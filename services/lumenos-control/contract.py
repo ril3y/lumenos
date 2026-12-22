@@ -306,6 +306,34 @@ FACE=_schema_module('face.py','lumenos_face')
 def validate_face(value):
     try:return FACE.validate(value)
     except FACE.Refused as exc:raise Refused(exc.status,exc.code,exc.at) from None
+def normalize_face(value):
+    """Validate a schema-1 or schema-2 face and return its schema-2 form."""
+    try:return FACE.normalize(value)
+    except FACE.Refused as exc:raise Refused(exc.status,exc.code,exc.at) from None
+
+# Face bodies get their own bound: a 48 KiB schema-2 document (canonical bytes, FACE.MAX_BYTES2) plus the
+# request wrapper. The generic agent/auth parse() limit above stays 16 KiB.
+FACE_BODY_LIMIT=49152+4096
+def face_body(raw):
+    need(isinstance(raw,bytes) and len(raw)<=FACE_BODY_LIMIT,413,'face_too_large')
+    return display_parse(raw)
+
+ZONE_NAME=re.compile(r'[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,3}')
+def zone_ok(name):
+    if not isinstance(name,str) or ZONE_NAME.fullmatch(name) is None:return False
+    import zoneinfo
+    try:zoneinfo.ZoneInfo(name);return True
+    except (ValueError,OSError,zoneinfo.ZoneInfoNotFoundError):return False
+def system_zone(localtime=Path('/etc/localtime'),timezone=Path('/etc/timezone')):
+    """The Mirror's configured IANA zone (set by lemonshatter): /etc/localtime's zoneinfo link, else
+    /etc/timezone, else UTC. Read on every evaluation so a zone change applies at once."""
+    try:
+        target=os.readlink(localtime);name=target.split('zoneinfo/',1)[1]if 'zoneinfo/'in target else None
+    except OSError:name=None
+    if zone_ok(name):return name
+    try:name=Path(timezone).read_text(encoding='ascii').strip()[:128]
+    except (OSError,UnicodeError):name=None
+    return name if zone_ok(name)else 'UTC'
 def validate_display(value):
     try:return _DISPLAY_SCHEMA.display(value)
     except _DISPLAY_SCHEMA.Refused as exc:raise Refused(exc.status,exc.code) from None
@@ -370,8 +398,8 @@ def policy_entry(method):
     return invoke
 
 class DisplayCore:
-    def __init__(self,path,*,clock=time.monotonic,utc=time.time):
-        self.tokens=GrantStore(path);self.clock=clock;self._utc=utc
+    def __init__(self,path,*,clock=time.monotonic,utc=time.time,zone=system_zone):
+        self.tokens=GrantStore(path);self.clock=clock;self._utc=utc;self._zone=zone
         old=self.tokens.db.execute('SELECT utc FROM metadata WHERE id=1').fetchone()
         self.utc_high=old[0]if old else 0.;self.persisted_utc=self.utc_high
         self.messages={};self.idempotency={};self.buckets={};self.revisions={};self.refusal_times={};self.peer_buckets={}
@@ -379,6 +407,9 @@ class DisplayCore:
         # Preview tags start from a per-process random base so a restarted daemon never reissues a p-tag
         # a renderer may still cache (p%d stays within ^[rp][0-9]{1,12}$: base < 2**31, +1 per preview).
         self.face_preview=None;self.face_preview_seq=secrets.randbelow(2**31);self.face_preview_audit=None
+        # API3 renderers get a schema-1 projection of the server-resolved page; its r-tag is an opaque sequence that moves
+        # whenever (revision, page, asleep) does, from a per-process random base (the daemon generation is the restart boundary).
+        self.face_projection_seq=secrets.randbelow(2**31);self.face_projection_key=None;self.face_cache=None
     def clock_ready(self):
         now=self._utc()
         return math.isfinite(now) and now>=1767225600 and now+5>=self.utc_high
@@ -561,8 +592,13 @@ class DisplayCore:
         return {'revision':revision+1}
     @policy_entry
     def save_face(self,principal,value,revision):
-        need(principal is self.owner_principal,403,'owner_required')
-        return self._write_face(revision,canonical(validate_face(value)),'face.saved')
+        """Every save stores schema 2. A schema-1 save that would replace pages, a renamed Home or rules is refused
+        (an old editor must not silently delete them); history revert is the explicit way back."""
+        need(principal is self.owner_principal,403,'owner_required');face=normalize_face(value)
+        if FACE.schema1(value):
+            stored=self.read_face(principal)[1]
+            if stored is not None and FACE.rich(FACE.resolve(stored)):raise Refused(409,'face_upgrade_required')
+        return self._write_face(revision,canonical(face),'face.saved')
     @policy_entry
     def reset_face(self,principal,revision):
         need(principal is self.owner_principal,403,'owner_required')
@@ -573,15 +609,19 @@ class DisplayCore:
         row=self.tokens.db.execute('SELECT value FROM face_history WHERE revision=?',(to,)).fetchone()
         need(row is not None,400,'face_history_unknown')
         # Revalidate: a catalog change since that save must not resurrect a now-invalid face.
-        return self._write_face(revision,None if row[0]is None else canonical(validate_face(json.loads(row[0]))),'face.reverted')
+        # A schema-1 revision comes back as a new schema-2 revision.
+        return self._write_face(revision,None if row[0]is None else canonical(normalize_face(json.loads(row[0]))),'face.reverted')
     @policy_entry
-    def preview_face(self,principal,value):
-        """One volatile 120 s slot; newest replaces it, restart clears it. Never persisted."""
-        need(principal is self.owner_principal,403,'owner_required');value=validate_face(value);now=self.clock()
+    def preview_face(self,principal,value,page=None):
+        """One volatile 120 s slot for one page (default Home) with rules disabled; newest replaces it, restart clears it.
+        The full document stays only here, never in history."""
+        need(principal is self.owner_principal,403,'owner_required');value=normalize_face(value);now=self.clock()
+        ids=[p['id']for p in value['pages']];page=ids[0]if page is None else page
+        if not(isinstance(page,str)and page in ids):raise Refused(400,'face_page_invalid','page')
         if self.face_preview_audit is None or now-self.face_preview_audit>=10:
             with self.tokens.db:self.tokens.audit(self.utc(),'face.previewed',str(self.face_preview_seq+1))
             self.face_preview_audit=now
-        self.face_preview_seq+=1;self.face_preview={'seq':self.face_preview_seq,'value':value,'expires':now+120}
+        self.face_preview_seq+=1;self.face_preview={'seq':self.face_preview_seq,'value':value,'page':page,'expires':now+120}
         return {'expiresInS':120}
     @policy_entry
     def clear_preview(self,principal):
@@ -590,19 +630,55 @@ class DisplayCore:
     def preview_state(self):
         if self.face_preview and self.face_preview['expires']<=self.clock():self.face_preview=None
         return {'active':True,'expiresInS':max(1,math.ceil(self.face_preview['expires']-self.clock()))}if self.face_preview else {'active':False,'expiresInS':0}
-    def face_tag(self):
+    def stored_face(self):
+        """(revision, schema-2 document) of the stored row, normalized in memory (never written back on a read)."""
+        revision=self.tokens.db.execute('SELECT revision FROM face WHERE id=1').fetchone()[0]
+        if self.face_cache is None or self.face_cache[0]!=revision:
+            value=self.tokens.db.execute('SELECT value FROM face WHERE id=1').fetchone()[0]
+            self.face_cache=(revision,FACE.resolve(None if value is None else json.loads(value)))
+        return self.face_cache[0],copy.deepcopy(self.face_cache[1])
+    def mirror_time(self):
+        """The Mirror's wall clock for schedules: UTC epoch, IANA zone, and whether the clock is credible yet."""
+        now=self._utc();valid=self.clock_ready();zone=self._zone()
+        return {'epochS':math.floor(now)if isinstance(now,(int,float))and math.isfinite(now)else 0,'tz':zone if zone_ok(zone)else 'UTC','clockValid':valid}
+    def scheduled(self,face):
+        """The server's page selection: schedules only. The server has no trusted presence input, so motion never applies."""
+        t=self.mirror_time();local=dict(FACE.local_time(t['epochS'],t['tz']),clockValid=t['clockValid'])
+        return FACE.active_page(face,local,{'state':'unknown','monoS':self.clock(),'generation':self.generation},None)
+    def now_showing(self,face):
+        r=self.scheduled(face)
+        return {'source':'schedule-prediction','page':r['page'],'asleep':r['asleep'],'why':r['why'],'nextBoundary':r['nextBoundary'],'motion':'not-applied'}
+    def projection(self):
+        """API3 delivery: (r-tag, schema-1 face of the resolved page; only its system slots while asleep)."""
+        revision,face=self.stored_face();r=self.scheduled(face);key=(revision,r['page'],r['asleep'])
+        if key!=self.face_projection_key:self.face_projection_seq+=1;self.face_projection_key=key
+        return 'r%d'%self.face_projection_seq,FACE.project(face,r['page'],r['asleep'])
+    def face_tag(self,schema=1):
         if self.preview_state()['active']:return 'p%d'%self.face_preview['seq']
-        return 'r%d'%self.tokens.db.execute('SELECT revision FROM face WHERE id=1').fetchone()[0]
+        if schema==2:return 'r%d'%self.tokens.db.execute('SELECT revision FROM face WHERE id=1').fetchone()[0]
+        return self.projection()[0]
     @policy_entry
-    def face_document(self,principal):
-        """Kiosk delivery: (tag, document, expires_in_ms). The preview wins while active and carries its
-        remaining monotonic lifetime in ms (>=1, <=120000) so the renderer can drop it on its own deadline
-        even if the daemon is gone; stored faces (r-tags) never expire (None). NULL resolves to DEFAULT."""
-        revision,value=self.read_face(principal);now=self.clock();preview=self.face_preview
+    def face_document(self,principal,schema=1):
+        """Kiosk delivery: (tag, document, expires_in_ms). schema 2 (API4): the stored document, tagged by revision;
+        rules run in the renderer. schema 1 (API3, the default): the projection of the server-resolved page.
+        The preview wins while active: a one-page projection with rules disabled, carrying its remaining monotonic
+        lifetime in ms (>=1, <=120000) so the renderer can drop it on its own deadline even if the daemon is gone;
+        stored faces (r-tags) never expire (None). NULL resolves to DEFAULT."""
+        self.read_face(principal);now=self.clock();preview=self.face_preview
         if preview and preview['expires']>now:
-            return 'p%d'%preview['seq'],copy.deepcopy(preview['value']),max(1,min(120000,math.floor((preview['expires']-now)*1000)))
+            face=FACE.single_page(preview['value'],preview['page'])if schema==2 else FACE.project(preview['value'],preview['page'])
+            return 'p%d'%preview['seq'],face,max(1,min(120000,math.floor((preview['expires']-now)*1000)))
         self.face_preview=None
-        return 'r%d'%revision,FACE.resolve(value),None
+        if schema==2:revision,face=self.stored_face();return 'r%d'%revision,face,None
+        tag,face=self.projection();return tag,face,None
+    @policy_entry
+    def owner_face(self,principal):
+        """GET /owner/face: the schema-2 face (schema-1 rows normalized in memory), DEFAULT, catalog, history, preview,
+        warnings, the Mirror's clock and a schedule prediction of what it shows (not renderer evidence)."""
+        need(principal is self.owner_principal,403,'owner_required');revision,face=self.stored_face();value=self.read_face(principal)[1]
+        return {'revision':revision,'isDefault':value is None,'face':face,'default':FACE.resolve(None),'catalog':FACE.CATALOG,
+                'history':self.face_history(principal),'preview':self.preview_state(),'warnings':FACE.warnings(face),
+                'mirrorTime':self.mirror_time(),'nowShowing':self.now_showing(face)}
 
     @policy_entry
     def create_key(self,principal,name,scopes,expiry):

@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/pages/2/id", "value": "Bad id"}, {"op": "replace", "path": "/rules/motion/holdS", "value": 1}],
+  "expect": {"error": "face_fields", "at": "rules.motion.holdS"}
+}

@@ -176,7 +176,6 @@ chmod 644 "$ROOT/etc/xdg/weston/weston.ini" \
     "$ROOT/etc/lumenos/graphics-profile" \
     "$ROOT/etc/systemd/system/lumenos-compositor.service" \
     "$ROOT/etc/systemd/system/lumenos-lightsensor.service" \
-    "$ROOT/etc/systemd/system/lumenos-motion.service" \
     "$ROOT/etc/systemd/system/lumenos-ui.service" \
     "$ROOT/etc/tmpfiles.d/lumenos-sensors.conf" \
     "$ROOT/etc/modprobe.d/lumenos-caam.conf" \
@@ -202,9 +201,10 @@ in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # screen-off.service is MASKED (not enabled) so it cannot blank the backlight at boot.
 # No DTB/kernel change; no dependency on firstboot/NM/ssh. Boot-arg side (console=tty0,
 # fbcon=rotate:3, consoleblank=0) is added at flash-time boot.scr personalization.
+# Camera/presence services (camhub, lightsensor, motion, dim, presence-cam) and wakeword
+# are NOT enabled: they start only when the owner chooses Manual/Automatic in Services
+# (registry default "off"); camhub is pulled in on demand by its consumers' Wants=.
 in_root systemctl enable mirror-firstboot.service mirror-firstboot-optional.service \
-    camhub.service lumenos-lightsensor.service lumenos-motion.service \
-    lumenos-dim.service lumenos-presence-cam.service \
     getty@tty1.service lumenos-compositor.service \
     lumenos-web.service lumenos-kiosk.service lumenos-ui-state.service \
     lumenos-conditions.service lumenos-brief.service \

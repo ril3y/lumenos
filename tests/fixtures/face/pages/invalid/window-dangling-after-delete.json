@@ -1,0 +1,1 @@
+{"base": "three-pages", "patch": [{"op": "remove", "path": "/pages/1"}], "expect": {"error": "face_rule_invalid", "at": "rules.windows[0].page"}}

@@ -6,7 +6,8 @@ renderer fed the document the server stored. Local synthetic HTTPS only: never c
 1. Editor -> server: signs in to a real runtime.create_app (synthetic password helper, self-signed TLS, as control-site-browser.py),
    opens Face, moves the clock box, adds a cycling 5 s box with two apps and 1.5 s motion fades, moves the toast area and saves.
    The stored row in control.sqlite, GET /owner/face, and the kiosk path (real create_kiosk_app on a Unix socket, proxied by the
-   real lumenos-web /api/display and /api/face) must all carry exactly that document, revision 1 and face_tag r1.
+   real lumenos-web /api/display and /api/face) must all carry exactly that document: schema 2 with ?schema=2 (API4: revision 1, face_tag
+   r1), and without a query (API3) the schema-1 projection of the page the server's schedule resolves, under an opaque r-tag.
    Then a real 409 (another window saved) and a real containers_overlap {error, at} refusal, both rendered by the editor.
 2. Server -> renderer (needs the UI tree; default: the sibling lumenos-ui-face-editor-claude worktree): serves the UI, routes
    /api/display and /api/face to the replies the real kiosk path gave, and checks the saved rects (at u=1 and u=0.5), cycling
@@ -47,12 +48,14 @@ def box(page,id):return page.locator(f'.fe-board .fe-box[data-id="{id}"]')
 def rect(page,id):return box(page,id).evaluate("b=>Object.fromEntries(['x','y','w','h'].map(k=>[k,Number(b.style.getPropertyValue('--'+k))]))")
 def scale(page):return float(page.locator('.fe-frame').evaluate("f=>getComputedStyle(f).getPropertyValue('--preview-scale')"))
 def tab(page,name):page.get_by_role('tab',name=name,exact=True).click()
-def C(doc,id):return next(c for c in doc['containers'] if c['id']==id)
+def C(doc,id):return next(c for c in (doc['pages'][0]['containers'] if doc.get('schema')==2 else doc['containers']) if c['id']==id)
+import re
 
 def editor(origin,base,sock,web_port):
     kiosk=lambda path:json.loads(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{web_port}{path}',headers={'Host':'127.0.0.1:8080'}),timeout=5).read())
     stored=lambda:sqlite3.connect(f'file:{base}/control.sqlite?mode=ro',uri=True).execute('SELECT revision,value FROM face WHERE id=1').fetchone()
-    assert stored()==(0,None) and kiosk('/api/display')['face_tag']=='r0' and kiosk('/api/face')['tag']=='r0'
+    assert stored()==(0,None) and kiosk('/api/display?schema=2')['face_tag']=='r0' and kiosk('/api/face?schema=2')['tag']=='r0'
+    legacy=kiosk('/api/face');assert re.fullmatch(r'r[0-9]{1,12}',legacy['tag']) and legacy['tag']==kiosk('/api/display')['face_tag'] and legacy['face']['schema']==1
     with sync_playwright()as p:
         browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
         page=browser.new_page(viewport={'width':1120,'height':860},ignore_https_errors=True);errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT)
@@ -67,7 +70,7 @@ def editor(origin,base,sock,web_port):
         assert rect(page,'now')=={'x':60,'y':224,'w':470,'h':380},rect(page,'now')
         # A new box with two apps: free forecast and tides (delete footer), drop forecast on the glass, tides onto it.
         box(page,'footer').focus();page.keyboard.press('Delete');expect(box(page,'footer')).to_have_count(0)
-        tab(page,'Apps');s=scale(page);page.locator('.fe-pal[data-app="forecast"]').drag_to(page.locator('.fe-board'),target_position={'x':540*s,'y':1660*s})
+        tab(page,'Widgets');s=scale(page);page.locator('.fe-pal[data-app="forecast"]').drag_to(page.locator('.fe-board'),target_position={'x':540*s,'y':1660*s})
         expect(box(page,'c-1')).to_have_count(1);page.locator('.fe-pal[data-app="tides"]').drag_to(box(page,'c-1'))
         expect(box(page,'c-1').locator('.fe-app')).to_have_count(2);tab(page,'Box')
         page.locator('#fe-mode').select_option('cycle');page.locator('#fe-dwell').fill('5');page.locator('#fe-dwell').press('Enter')
@@ -82,7 +85,7 @@ def editor(origin,base,sock,web_port):
         page.screenshot(path=str(A.out/'editor-draft-1120x860.png'),full_page=True)
         page.get_by_role('button',name='Save',exact=True).click();expect(page.locator('.fe-state')).to_contain_text('Saved · revision 1')
         sent=json.loads(puts[-1].post_data);assert set(sent)=={'revision','face'} and sent['revision']==0,sent.keys()
-        doc=sent['face'];assert replies[-1]==(200,{'revision':1,'warnings':[{'warning':'keep_clear_crossed','at':'containers[2]'}]}),replies[-1]
+        doc=sent['face'];assert doc['schema']==2 and replies[-1]==(200,{'revision':1,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}),replies[-1]
         assert C(doc,'now')=={**C(doc,'now'),'x':60,'y':224,'w':470,'h':380} and C(doc,'toasts')['y']==1196
         c1=C(doc,'c-1');assert c1['mode']=='cycle' and c1['cycle']['dwellS']==5 and [a['app']for a in c1['apps']]==['forecast','tides'],c1
         assert c1['visibility']=={'when':'presence','holdS':30,'fadeInMs':1500,'fadeOutMs':1500,'onUnknown':'show'},c1
@@ -90,7 +93,8 @@ def editor(origin,base,sock,web_port):
         revision,value=stored();assert revision==1 and json.loads(value)==doc and value==FACE.canonical(doc),(revision,value)
         view=page.request.get(origin+'/owner/face',headers={'Origin':origin}).json();assert view['revision']==1 and view['face']==doc and not view['isDefault'],view['revision']
         assert [h['revision']for h in view['history']]==[1],view['history']
-        disp=kiosk('/api/display');served=kiosk('/api/face');assert disp['face_tag']=='r1' and served=={'tag':'r1','face':doc,'expires_in_ms':None},(disp.get('face_tag'),served.get('tag'))
+        disp=kiosk('/api/display?schema=2');served=kiosk('/api/face?schema=2');assert disp['face_tag']=='r1' and served=={'tag':'r1','face':doc,'expires_in_ms':None},(disp.get('face_tag'),served.get('tag'))
+        old=kiosk('/api/face');assert old['face']==FACE.project(doc,'home') and old['tag']!=legacy['tag'] and old['tag']==kiosk('/api/display')['face_tag'],old['tag'] # API3: the Home projection, new tag
         (A.out/'saved-face.json').write_text(json.dumps({'display':disp,'face':served},indent=1,sort_keys=True))
         # 409 from the real server: another window saves (same session, real CSRF and Origin), then this draft's Save conflicts.
         csrf=page.request.get(origin+'/owner/state',headers={'Origin':origin}).json()['csrf'];other=json.loads(json.dumps(doc));other['theme']['preset']='amber'
@@ -101,14 +105,14 @@ def editor(origin,base,sock,web_port):
         assert replies[-1]==(409,{'error':'face_revision_changed'}),replies[-1];assert stored()[0]==2 and json.loads(stored()[1])['theme']['preset']=='amber'
         page.screenshot(path=str(A.out/'editor-409-1120x860.png'),full_page=True)
         page.get_by_role('button',name='Overwrite with mine').click();expect(page.locator('.fe-state')).to_contain_text('Saved · revision 3')
-        assert json.loads(puts[-1].post_data)['revision']==2 and json.loads(stored()[1])['theme']['preset']=='scene' and kiosk('/api/display')['face_tag']=='r3'
+        assert json.loads(puts[-1].post_data)['revision']==2 and json.loads(stored()[1])['theme']['preset']=='scene' and kiosk('/api/display?schema=2')['face_tag']=='r3'
         # Overlap refusal from the real server. The editor's own validator never lets an overlap reach Save, so the wire body
         # is altered in flight (weather slid onto the now box); the refusal and its `at` are the server's, rendered by the editor.
         def overlap(route,request):
             body=json.loads(request.post_data);C(body['face'],'weather')['x']=500;route.continue_(post_data=json.dumps(body))
         page.route(origin+'/owner/face',lambda route,request:overlap(route,request)if request.method=='PUT'else route.continue_())
         box(page,'wordmark').focus();page.keyboard.press('ArrowUp');page.get_by_role('button',name='Save',exact=True).click()
-        expect(page.locator('#status')).to_contain_text('weather: Boxes can’t overlap');assert replies[-1]==(400,{'error':'containers_overlap','at':'containers[3]'}),replies[-1]
+        expect(page.locator('#status')).to_contain_text('weather: Boxes can’t overlap');assert replies[-1]==(400,{'error':'containers_overlap','at':'pages[0].containers[3]'}),replies[-1]
         expect(box(page,'weather')).to_have_attribute('aria-pressed','true');tab(page,'Box');expect(page.locator('#fe-x')).to_have_attribute('aria-invalid','true')
         assert stored()[0]==3,'refused: nothing stored';page.unroute(origin+'/owner/face')
         page.screenshot(path=str(A.out/'editor-overlap-1120x860.png'),full_page=True)
@@ -126,7 +130,7 @@ def renderer(disp,served):
             browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
             k=P.Kiosk(browser,server.server_port,1,[],face=(tag,doc),state={'presenceStatus':'fresh','presenceAge':2,'source':'camera'});pg=k.page;k.settle()
             assert pg.evaluate("document.documentElement.getAttribute('data-face')")==tag and k.face_requests==1
-            placed=[c for c in doc['containers'] if c['apps'][0]['app'] not in ('agent-main','toasts','keep-clear')]
+            placed=[c for c in doc['pages'][0]['containers'] if c['apps'][0]['app'] not in ('agent-main','toasts','keep-clear')]
             def at(u,ox=0,oy=0):
                 for c in placed:
                     b=pg.locator(f'[data-box="{c["id"]}"]').bounding_box();want=(ox+c['x']*u,oy+c['y']*u,c['w']*u,c['h']*u)

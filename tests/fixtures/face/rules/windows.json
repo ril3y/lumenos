@@ -1,0 +1,120 @@
+{
+  "description": "Page windows: [start,end), first matching window in list order wins, overnight windows belong to their start day, no edges means nextBoundary null.",
+  "face": "pages/valid/three-pages.json",
+  "rules": {
+    "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+    "windows": [
+      {"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]},
+      {"page": "hello", "start": "09:30", "end": "11:00", "days": [1, 2, 3, 4, 5]},
+      {"page": "hello", "start": "21:00", "end": "02:00", "days": [5]}
+    ],
+    "motion": {"page": null, "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+  },
+  "cases": [
+    {
+      "name": "before the first window",
+      "localTime": {"epochS": 1797861540, "tz": "America/New_York", "day": 1, "minute": 539, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "window start minute",
+      "localTime": {"epochS": 1797861600, "tz": "America/New_York", "day": 1, "minute": 540, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "overlap: first in list wins",
+      "localTime": {"epochS": 1797864300, "tz": "America/New_York", "day": 1, "minute": 585, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 15}
+    },
+    {
+      "name": "overlap reversed: first in list wins",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [
+          {"page": "hello", "start": "09:30", "end": "11:00", "days": [1, 2, 3, 4, 5]},
+          {"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]},
+          {"page": "hello", "start": "21:00", "end": "02:00", "days": [5]}
+        ],
+        "motion": {"page": null, "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797864300, "tz": "America/New_York", "day": 1, "minute": 585, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 15}
+    },
+    {
+      "name": "first window ended, second still open",
+      "localTime": {"epochS": 1797865200, "tz": "America/New_York", "day": 1, "minute": 600, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 60}
+    },
+    {
+      "name": "all windows closed",
+      "localTime": {"epochS": 1797868800, "tz": "America/New_York", "day": 1, "minute": 660, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1320}
+    },
+    {
+      "name": "overnight friday window, saturday early",
+      "localTime": {"epochS": 1798268340, "tz": "America/New_York", "day": 6, "minute": 119, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "overnight window end minute",
+      "localTime": {"epochS": 1798268400, "tz": "America/New_York", "day": 6, "minute": 120, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 3300}
+    },
+    {
+      "name": "overnight window start",
+      "localTime": {"epochS": 1798250400, "tz": "America/New_York", "day": 5, "minute": 1260, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 300}
+    },
+    {
+      "name": "minute before overnight start",
+      "localTime": {"epochS": 1798250340, "tz": "America/New_York", "day": 5, "minute": 1259, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "thursday early is not friday",
+      "localTime": {"epochS": 1798092000, "tz": "America/New_York", "day": 4, "minute": 60, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 480}
+    },
+    {
+      "name": "weekend has no weekday window",
+      "localTime": {"epochS": 1797777000, "tz": "America/New_York", "day": 0, "minute": 570, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1410}
+    },
+    {
+      "name": "no sleep, no windows: no boundary",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [],
+        "motion": {"page": null, "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1798045200, "tz": "America/New_York", "day": 3, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": null}
+    }
+  ]
+}

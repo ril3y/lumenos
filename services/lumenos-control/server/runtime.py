@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import hmac
 import ipaddress
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -99,6 +100,12 @@ class Control(CORE.DisplayCore):
             raise Refused(401,'login_failed')
         self.login_failures=0
         return (epoch,ticket)if receipt else epoch
+    def local_owner(self,request,mutation=True):
+        """Dropping authority only: live cookie + Origin/CSRF, no PAM dependency."""
+        self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
+        need(row is not None,401,'owner_login_required')
+        if mutation:need(request.headers.get('Origin')==request.app[ORIGIN] and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(self.csrf_for(token))),403,'csrf_required')
+        row['seen']=self.clock();return row
     async def owner(self,request,mutation=False):
         self.expire();token=request.cookies.get(COOKIE,'');row=self.sessions.get(hashed(token))if len(token)==43 else None
         need(row is not None,401,'owner_login_required')
@@ -114,9 +121,9 @@ class Control(CORE.DisplayCore):
         token=request.headers.get('Authorization','');need(token.startswith('Bearer '),401,'key_required')
         return self.authenticate_key(token[7:])
 
-async def body(request):
+async def body(request,parser=None):
     need(request.content_type=='application/json' and not request.headers.get('Content-Encoding'),415,'json_required')
-    async with asyncio.timeout(5):return parse(await request.read())
+    async with asyncio.timeout(5):return (parser or parse)(await request.read())
 
 def config_policy():
     import importlib.util
@@ -126,9 +133,10 @@ def validate_networks(values):
     try:return CONFIG.networks(values)
     except ValueError as error:raise Refused(400,str(error))from None
 
-STATIC={'/':'index.html','/owner.js':'owner.js','/owner.css':'owner.css','/qrcode.js':'qrcode.js','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt',
-        '/face.js':'face.js','/face-model.js':'face-model.js','/face.css':'face.css'} # face editor files are Track E's (spec I4)
-def create_app(control,*,origin,networks):
+# The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
+# agent.html; face-model.js stays served because it is the shared face model (spec I4).
+STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/face-model.js':'face-model.js'}
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
     @web.middleware
@@ -177,7 +185,7 @@ def create_app(control,*,origin,networks):
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
-                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
+                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':True,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
     async def logout(request):
         # Dropping authority needs only the live cookie + exact Origin + CSRF; it must not depend on PAM being available.
         control.expire();token=request.cookies.get(COOKIE,'');row=control.sessions.get(hashed(token))if len(token)==43 else None
@@ -205,20 +213,20 @@ def create_app(control,*,origin,networks):
     FACE=CORE.FACE
     async def face_read(request):
         same_origin(request);await control.owner(request)
-        revision,value=control.read_face(control.owner_principal);face=FACE.resolve(value)
-        return web.json_response({'revision':revision,'isDefault':value is None,'face':face,'default':FACE.resolve(None),'catalog':FACE.CATALOG,
-                                  'history':control.face_history(control.owner_principal),'preview':control.preview_state(),'warnings':FACE.warnings(face)})
+        return web.json_response(control.owner_face(control.owner_principal))
     async def face_change(request):
         # Session + exact Origin + CSRF; no password re-entry (history and reset make every change reversible).
-        await control.owner(request,True);value=await body(request);op=request.path[len('/owner/face'):]
+        # Face bodies have their own bound (CORE.face_body: a 48 KiB document plus the wrapper), not the generic one.
+        await control.owner(request,True);value=await body(request,CORE.face_body);op=request.path[len('/owner/face'):]
         shape={'':{'revision','face'},'/reset':{'revision'},'/revert':{'revision','to'},'/preview':{'face'},'/preview/clear':set()}[op]
-        need(set(value)==shape and all(type(value[k])is int for k in shape&{'revision','to'})and('face'not in shape or isinstance(value['face'],dict)),400,'face_fields')
+        if op=='/preview'and 'page'in value:shape={'face','page'}
+        need(set(value)==shape and all(type(value[k])is int for k in shape&{'revision','to'})and('face'not in shape or isinstance(value['face'],dict))and('page'not in shape or isinstance(value['page'],str)),400,'face_fields')
         if op=='':result=control.save_face(control.owner_principal,value['face'],value['revision'])
         elif op=='/reset':result=control.reset_face(control.owner_principal,value['revision'])
         elif op=='/revert':result=control.revert_face(control.owner_principal,value['revision'],value['to'])
-        elif op=='/preview':result=control.preview_face(control.owner_principal,value['face'])
+        elif op=='/preview':result=control.preview_face(control.owner_principal,value['face'],value.get('page'))
         else:return web.json_response(control.clear_preview(control.owner_principal))
-        return web.json_response({**result,'warnings':FACE.warnings(value['face'])}if 'face'in value else result)
+        return web.json_response({**result,'warnings':FACE.warnings(FACE.upgrade(value['face']))}if 'face'in value else result)
     async def show(request):
         client=control.agent(request);value=await body(request)
         result=control.action(client,request.headers.get('Idempotency-Key'),request.path.rsplit('/',1)[-1],value)
@@ -253,7 +261,7 @@ def create_app(control,*,origin,networks):
     async def static(request):
         name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','owner.js':'text/javascript','owner.css':'text/css','qrcode.js':'text/javascript','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face.js':'text/javascript','face-model.js':'text/javascript','face.css':'text/css'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','app.js':'text/javascript','app.css':'text/css','owner.css':'text/css','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','face-model.js':'text/javascript'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)
@@ -262,6 +270,15 @@ def create_app(control,*,origin,networks):
     app.router.add_post('/owner/keys',create_key);app.router.add_delete('/owner/keys/{id}',revoke_key);app.router.add_put('/owner/settings',settings)
     app.router.add_get('/owner/face',face_read);app.router.add_put('/owner/face',face_change)
     for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
+    spec=importlib.util.spec_from_file_location('live_service_routes',Path(__file__).with_name('service_routes.py'))
+    routes=importlib.util.module_from_spec(spec);spec.loader.exec_module(routes)
+    routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed)
+    spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
+    updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
+    updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client)
+    spec=importlib.util.spec_from_file_location('live_privacy_routes',Path(__file__).with_name('privacy_routes.py'))
+    privacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(privacy)
+    privacy.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=privacy_client,cookie=COOKIE,hashed=hashed)
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
@@ -277,14 +294,22 @@ def create_kiosk_app(control,*,uid):
             return await handler(request)
         except Refused as exc:return web.json_response({'error':exc.code},status=exc.status)
     app=web.Application(middlewares=[peer],client_max_size=4096)
+    def schema(request,allowed):
+        # No query = schema 1 (API3). API4 negotiates schema=2 on both the poll and the fetch; anything else is refused.
+        keys=list(request.query.keys())
+        need(all(k in allowed for k in keys)and len(keys)==len(set(keys))and request.query.get('schema',None)in (None,'2'),400,'schema_invalid')
+        return 2 if request.query.get('schema')=='2'else 1
+    compact=lambda value:json.dumps(value,separators=(',',':'))
     async def feed(request):
+        version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag()},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version)},headers={'Cache-Control':'no-store'})
     async def face(request):
-        # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag.
-        tag,value,expires_in_ms=control.face_document(control.kiosk_principal)
-        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'})
+        # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag. Compact JSON: a 48 KiB
+        # document plus the envelope stays inside the web proxy's 64 KiB reply bound.
+        tag,value,expires_in_ms=control.face_document(control.kiosk_principal,schema(request,{'schema'}))
+        return web.json_response({'tag':tag,'face':value,'expires_in_ms':expires_in_ms},headers={'Cache-Control':'no-store'},dumps=compact)
     async def dismiss(request):
         value=await body(request)
         need(set(value)=={'publisher','id','revision'}and identifier(value['publisher'])and identifier(value['id'])and type(value['revision'])is int,400,'dismiss_invalid')

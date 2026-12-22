@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "remove", "path": "/pages/0/containers/5"}, {"op": "replace", "path": "/pages/2/id", "value": "morning"}],
+  "expect": {"error": "face_page_duplicate", "at": "pages[2].id"}
+}

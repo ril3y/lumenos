@@ -1,0 +1,94 @@
+{
+  "description": "Local time is the Mirror's IANA zone: day/minute must equal epochS in tz (implementations check this too). DST skipped minutes are skipped, repeated minutes match twice; nextBoundary counts wall-clock minutes. A zone change moves the schedule.",
+  "face": "pages/valid/three-pages.json",
+  "rules": {
+    "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+    "windows": [{"page": "morning", "start": "02:00", "end": "03:00", "days": [0]}, {"page": "hello", "start": "01:00", "end": "02:00", "days": [0]}],
+    "motion": {"page": null, "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+  },
+  "cases": [
+    {
+      "name": "spring forward: 01:59 EST",
+      "localTime": {"epochS": 1772953140, "tz": "America/New_York", "day": 0, "minute": 119, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 1}
+    },
+    {
+      "name": "spring forward: next minute is 03:00 EDT, the 02:00 window is skipped",
+      "localTime": {"epochS": 1772953200, "tz": "America/New_York", "day": 0, "minute": 180, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 9960}
+    },
+    {
+      "name": "fall back: first 01:30 (EDT)",
+      "localTime": {"epochS": 1793511000, "tz": "America/New_York", "day": 0, "minute": 90, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "fall back: repeated 01:30 (EST) matches again",
+      "localTime": {"epochS": 1793514600, "tz": "America/New_York", "day": 0, "minute": 90, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "hello", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "fall back: 02:00 EST",
+      "localTime": {"epochS": 1793516400, "tz": "America/New_York", "day": 0, "minute": 120, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 60}
+    },
+    {
+      "name": "zone New York: Monday 09:30",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "morning", "asleep": false, "why": "window", "nextLatch": null, "nextBoundary": 30}
+    },
+    {
+      "name": "zone London: Monday 14:30",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797863400, "tz": "Europe/London", "day": 1, "minute": 870, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 480}
+    },
+    {
+      "name": "zone Tokyo: Monday 23:30",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797863400, "tz": "Asia/Tokyo", "day": 1, "minute": 1410, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 420}
+    },
+    {
+      "name": "zone UTC: Monday 14:30",
+      "rules": {
+        "sleep": {"enabled": true, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797863400, "tz": "UTC", "day": 1, "minute": 870, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 480}
+    }
+  ]
+}

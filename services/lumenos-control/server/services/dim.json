@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "dim",
+  "name": "Backlight dimmer",
+  "unit": "lumenos-dim.service",
+  "description": "Dims the backlight using the existing presence signal; restores brightness when stopped.",
+  "uses": [],
+  "modes": [
+    "automatic",
+    "manual",
+    "off"
+  ],
+  "default": "off",
+  "requires": [
+    "dim-marker"
+  ],
+  "conflicts": [],
+  "logs": false
+}

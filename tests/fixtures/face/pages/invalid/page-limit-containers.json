@@ -1,0 +1,159 @@
+{
+  "base": "three-pages",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-0",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-1",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-2",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-3",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-4",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-5",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-6",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-7",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/pages/2/containers/-",
+      "value": {
+        "id": "kc-8",
+        "x": 900,
+        "y": 1804,
+        "w": 120,
+        "h": 56,
+        "z": 0,
+        "mode": "stack",
+        "align": "start",
+        "cycle": null,
+        "visibility": {"when": "always", "holdS": 30, "fadeInMs": 0, "fadeOutMs": 0, "onUnknown": "show"},
+        "apps": [{"app": "keep-clear", "opts": {}}]
+      }
+    }
+  ],
+  "expect": {"error": "face_limit", "at": "pages[2].containers"}
+}

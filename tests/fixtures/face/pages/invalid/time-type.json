@@ -1,0 +1,5 @@
+{
+  "base": "three-pages",
+  "patch": [{"op": "replace", "path": "/rules/windows/0/start", "value": 900}],
+  "expect": {"error": "face_fields", "at": "rules.windows[0].start"}
+}

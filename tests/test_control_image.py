@@ -29,7 +29,7 @@ class Image(unittest.TestCase):
             self.assertEqual(replay.returncode,0,replay.stderr)
             platform=root/'usr/share/lumenos/update/platform.json';platform.parent.mkdir(parents=True);platform.write_text('{"schema":1,"ui_api":[1,2,3]}')
             spec=importlib.util.spec_from_file_location('control_profile',ROOT/'image/check-image-profile.py');profile=importlib.util.module_from_spec(spec);spec.loader.exec_module(profile)
-            self.assertEqual(profile.control_activation(root,owner=os.getuid())['platform_api'],3)
+            self.assertEqual(profile.control_activation(root,owner=os.getuid())['platform_api'],P.PLATFORM_API)
             self.assertTrue((root/'etc/systemd/system/timers.target.wants/lumenos-control.timer').is_symlink())
             self.assertFalse((root/'etc/lumenos/control.json').exists());self.assertFalse((root/'var/lib/lumenos-control/control.sqlite').exists())
             with self.assertRaises(ValueError):P.install(root,Path(os.environ['LS_CONTROL_DIST']))

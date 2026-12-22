@@ -1,0 +1,47 @@
+{
+  "description": "Clock validity: until the Mirror clock is credible, sleep and windows are inactive (Home, why \"clock\", nextBoundary null); the motion latch runs on the monotonic clock and still applies.",
+  "face": "pages/valid/three-pages.json",
+  "cases": [
+    {
+      "name": "1970 clock in a sleep range",
+      "localTime": {"epochS": 0, "tz": "America/New_York", "day": 3, "minute": 1140, "clockValid": false},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "clock", "nextLatch": null, "nextBoundary": null}
+    },
+    {
+      "name": "1970 clock in a window",
+      "localTime": {"epochS": 397800, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": false},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "clock", "nextLatch": null, "nextBoundary": null}
+    },
+    {
+      "name": "credible-looking time but not yet valid",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": false},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "clock", "nextLatch": null, "nextBoundary": null}
+    },
+    {
+      "name": "motion still applies",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": false},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": null
+      }
+    },
+    {
+      "name": "valid again",
+      "localTime": {"epochS": 1797998400, "tz": "America/New_York", "day": 2, "minute": 1380, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": true, "why": "sleep", "nextLatch": null, "nextBoundary": 450}
+    }
+  ]
+}

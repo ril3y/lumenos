@@ -1,0 +1,278 @@
+{
+  "description": "Motion: one hold from the event time (deadline = event + holdS, exclusive), repeated polls never extend it (an event within 1 s of the latched event is the same event), unknown never creates or refreshes a latch but keeps an unexpired one, a generation change drops the latch, the latch is computed even when no rule uses it.",
+  "face": "pages/valid/three-pages.json",
+  "rules": {
+    "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+    "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+    "motion": {"page": "hello", "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+  },
+  "cases": [
+    {
+      "name": "unknown, no latch",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "present, fresh event by age",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "same event polled again keeps the deadline",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1030, "generation": "g1", "lastMotionAgeS": 35},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "last second of the hold",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1054, "generation": "g1", "eventMonoS": 995},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "deadline is exclusive",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1055, "generation": "g1", "lastMotionAgeS": 60},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "event jitter within 1 s never extends",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1040, "generation": "g1", "lastMotionAgeS": 44.5},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "event exactly 1 s later is the same event",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1030, "generation": "g1", "eventMonoS": 996},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "event more than 1 s later is a new event",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1030, "generation": "g1", "eventMonoS": 996.5},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 996.5, "deadlineMonoS": 1056.5},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "new motion starts a new hold",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1040, "generation": "g1", "lastMotionAgeS": 2},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 1038, "deadlineMonoS": 1098},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "unknown keeps an unexpired latch",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1040, "generation": "g1"},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "unknown ignores event fields",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1040, "generation": "g1", "lastMotionAgeS": 1},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "unknown after the deadline",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1056, "generation": "g1"},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "generation change drops the latch, fresh age relatches",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1040, "generation": "g2", "lastMotionAgeS": 44},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g2", "eventMonoS": 996, "deadlineMonoS": 1056},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "generation change with unknown",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "unknown", "monoS": 1040, "generation": "g2"},
+      "latch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "absent with an old event",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "absent", "monoS": 2000, "generation": "g1", "lastMotionAgeS": 500},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "absent with no event",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "absent", "monoS": 2000, "generation": "g1", "lastMotionAgeS": null},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "present without an event time",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 2000, "generation": "g1"},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "future event is ignored",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "eventMonoS": 1005},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "negative age is a future event",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": -1},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    },
+    {
+      "name": "event time form",
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "eventMonoS": 990},
+      "latch": null,
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 990, "deadlineMonoS": 1050},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "no motion page: latch kept, page unaffected",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": null, "holdS": 60, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {
+        "page": "home",
+        "asleep": false,
+        "why": "home",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "motion beats a window",
+      "localTime": {"epochS": 1797863400, "tz": "America/New_York", "day": 1, "minute": 570, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 995, "deadlineMonoS": 1055},
+        "nextBoundary": 30
+      }
+    },
+    {
+      "name": "hold length comes from the rules",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 5, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 2},
+      "latch": null,
+      "expect": {
+        "page": "hello",
+        "asleep": false,
+        "why": "motion",
+        "nextLatch": {"generation": "g1", "eventMonoS": 998, "deadlineMonoS": 1003},
+        "nextBoundary": 1260
+      }
+    },
+    {
+      "name": "an event older than the hold never latches",
+      "rules": {
+        "sleep": {"enabled": false, "start": "22:30", "end": "06:30", "days": [0, 1, 2, 3, 4, 5, 6], "wakeOnMotion": false},
+        "windows": [{"page": "morning", "start": "09:00", "end": "10:00", "days": [1, 2, 3, 4, 5]}],
+        "motion": {"page": "hello", "holdS": 5, "fadeInMs": 600, "fadeOutMs": 1500}
+      },
+      "localTime": {"epochS": 1797786000, "tz": "America/New_York", "day": 0, "minute": 720, "clockValid": true},
+      "presence": {"state": "present", "monoS": 1000, "generation": "g1", "lastMotionAgeS": 5},
+      "latch": null,
+      "expect": {"page": "home", "asleep": false, "why": "home", "nextLatch": null, "nextBoundary": 1260}
+    }
+  ]
+}

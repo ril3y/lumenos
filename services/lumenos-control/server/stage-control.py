@@ -11,8 +11,12 @@ from pathlib import Path
 import shutil
 
 BASE=Path(__file__).resolve().parent
-FILES=['contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/owner.js','site/owner.css','site/qrcode.js','site/manrope.woff2','site/manrope-OFL.txt','site/face.js','site/face-model.js','site/face.css','site/agent.html','site/skill.md','site/openapi.json']
-UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service']
+REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','presence-cam','wakeword')]
+# lumenos-motion.service is retired (not registered) but stays here so camera Block still stops it on upgraded Mirrors.
+PRIVACY_UNITS={'camera':('camhub.service','camhttp@.service','lumenos-motion.service','lumenos-presence-cam.service','lumenos-lightsensor.service'),'microphone':('lumenos-wakeword.service',)}
+PRIVACY_DROPINS={'etc/systemd/system/'+unit+'.d/50-lumenos-privacy.conf':sensor for sensor,units in PRIVACY_UNITS.items()for unit in units}
+FILES=['privacy_policy.py','privacy_routes.py','privacy-helper.py','updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','service_policy.py','service-helper.py','service_routes.py','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/app.js','site/app.css','site/owner.css','site/manrope.woff2','site/manrope-OFL.txt','site/face-model.js','site/agent.html','site/skill.md','site/openapi.json']
+UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service','lumenos-control-updates.socket','lumenos-control-updates@.service','lumenos-control-ui-check.service','lumenos-control-ui-install.service','lumenos-control-privacy.socket','lumenos-control-privacy@.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
     if not(data[:6]==b'\x7fELF\x02\x01'and int.from_bytes(data[18:20],'little')==183):raise ValueError('ARM64 ELF helper required')
@@ -31,10 +35,21 @@ def stage(output,helper):
             finally:os.close(fd)
         spec=importlib.util.spec_from_file_location('stage_openapi',BASE/'openapi_spec.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
         for f in FILES:
+            if f=='updates-backend.json':
+                updater=(BASE.parents[1]/'lumenos-update/lumenos-update').read_bytes()
+                write('usr/local/lib/lumenos-control/'+f,(json.dumps({'schema':1,'bytes':len(updater),'sha256':hashlib.sha256(updater).hexdigest()},sort_keys=True)+'\n').encode());continue
             if f=='site/openapi.json':
                 write('usr/local/lib/lumenos-control/'+f,(json.dumps(api.build(BASE/'display-v1.json'),sort_keys=True,indent=2)+'\n').encode());continue
             source=BASE.parent/f if f=='contract.py'else BASE.parents[2]/'agents/skills/lumenos-mirror/SKILL.md'if f=='site/skill.md'else BASE/f
             write('usr/local/lib/lumenos-control/'+f,source.read_bytes())
+        for name,sensor in PRIVACY_DROPINS.items():
+            condition='[Unit]\nConditionPathExists=/etc/lumenos/privacy/'+sensor+'-allowed\n'
+            if '/camhttp@.service.d/'in name:
+                # This build has no owner-approved camera preview. Merely allowing
+                # a motion sensor must never enable legacy unauthenticated MJPEG.
+                condition+='ConditionPathExists=!/\n' # / always exists: legacy unauthenticated preview is unsupported
+            write(name,condition.encode())
+        for f in REGISTRY:write('usr/share/lumenos/services/'+Path(f).name,(BASE/f).read_bytes())
         for f in UNITS:write('etc/systemd/system/'+f,((BASE.parent/f)if f=='contract.py'else (BASE/f)).read_bytes())
         write('usr/local/libexec/lumenos-control-pam',data,0o755)
         write('etc/pam.d/lumenos-control',(BASE/'lumenos-control.pam').read_bytes())

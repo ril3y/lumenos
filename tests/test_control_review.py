@@ -54,7 +54,8 @@ class Review(unittest.IsolatedAsyncioTestCase):
             finally:core.close()
     async def test_peer_rotation_cannot_consume_or_reset_a_grant_budget(self):
         with tempfile.TemporaryDirectory()as folder:
-            core=R.Control(Path(folder),auth=Auth(),utc=lambda:2000000000.)
+            # Disk/fsync latency must not refill tokens in this budget-isolation test.
+            core=R.Control(Path(folder),auth=Auth(),clock=lambda:1000.,utc=lambda:2000000000.)
             try:
                 key=core.create_key(core.owner_principal,'sample',['state:read'],None)
                 for _ in range(30):core.state(key['id'])

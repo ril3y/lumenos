@@ -78,3 +78,50 @@ test("Riley's footer (960 x 264, forecast 5 + tides with curve) keeps the tide c
   assert.equal(M.fit(c,catalog,1).level,7);assert.equal(M.fit(c,catalog,0.85).level,4);
   assert.deepEqual(M.ladderView(catalog,7),{level:7,days:3,icons:false,lows:false,station:false,oneLine:true,curve:56});
   assert.deepEqual(M.fit(c,catalog,1.5).dropped.map(d=>d.app+':'+d.why),['tides:space']);});
+
+/* Schema 2: pages, schedules and motion (face-pages spec section 8). The same vectors as the server and the renderer. */
+const pages={three:json('pages/valid/three-pages.json'),limits:json('pages/valid/limits.json')};
+const pageBase=name=>({'three-pages':pages.three,limits:pages.limits})[name];
+test('schema 2: every valid document validates, limits is over 16 KiB',()=>{for(const f of readdirSync(path.join(dir,'pages/valid')))assert.equal(M.validate(json('pages/valid/'+f),catalog),null,f);
+  assert.ok(M.canonical(pages.limits).length>16384);assert.equal(M.LIMITS2.bytes,49152);});
+test('schema 2: every invalid vector gives exactly its expect',()=>{const files=readdirSync(path.join(dir,'pages/invalid')).filter(f=>f.endsWith('.json'));assert.equal(files.length,71);
+  for(const f of files){const v=json('pages/invalid/'+f);assert.deepEqual(M.validate(patch(pageBase(v.base),v.patch),catalog),v.expect,f);}});
+test('schema 1 normalizes to exactly the migrated fixture; schema-1 refusals keep schema-1 pointers',()=>{
+  for(const f of readdirSync(path.join(dir,'valid'))){const one=json('valid/'+f),two=json('pages/migrated/'+f);assert.deepEqual(M.normalize(one),two,f);assert.equal(M.validate(two,catalog),null,f);}
+  assert.deepEqual(M.DEFAULT_RULES,json('pages/migrated/default.json').rules);assert.deepEqual(M.normalize(pages.three),pages.three);});
+test('schema 2 warnings: keep-clear per page and overlapping windows',()=>{assert.deepEqual(M.warnings(pages.three,catalog),[{warning:'keep_clear_crossed',at:'pages[0].containers[2]'}]);
+  const d=structuredClone(pages.three);d.rules.windows.push({page:'hello',start:'09:30',end:'11:00',days:[5,6]},{page:'hello',start:'11:00',end:'12:00',days:[0,1,2,3,4,5,6]});
+  assert.deepEqual(M.warnings(d,catalog),[{warning:'keep_clear_crossed',at:'pages[0].containers[2]'},{warning:'window_overlap',at:'rules.windows[1]'}]);});
+test('rules vectors: local time from epoch + zone, then activePage',()=>{let n=0;
+  for(const f of readdirSync(path.join(dir,'rules')).filter(f=>f.endsWith('.json'))){const v=json('rules/'+f),face=json(v.face);
+    for(const c of v.cases){n++;const rules=c.rules||v.rules||face.rules,lt=c.localTime;
+      assert.deepEqual(M.localTime(lt.epochS,lt.tz),{day:lt.day,minute:lt.minute},f+': '+c.name);
+      assert.deepEqual(M.activePage(face,lt,c.presence,c.latch,rules),c.expect,f+': '+c.name);}}
+  assert.equal(n,88);assert.deepEqual(M.localTime(1797863400,'Nowhere/Atlantis'),M.localTime(1797863400,'UTC'));});
+test('pages: add blank copies Home slot rects, duplicate allocates a new id, rename, move keeps Home first',()=>{let d=structuredClone(pages.three);
+  const blank=M.addPage(d,catalog,'Evening');assert.equal(blank.id,'evening');assert.deepEqual(d.pages.at(-1).containers.map(c=>c.id),['main','toasts']);
+  const home=d.pages[0].containers;assert.deepEqual(d.pages.at(-1).containers.map(c=>[c.x,c.y,c.w,c.h]),[home[0],home[5]].map(c=>[c.x,c.y,c.w,c.h]));assert.equal(M.validate(d,catalog),null);
+  const dup=M.duplicatePage(d,1);assert.equal(dup.id,'morning-2');assert.equal(dup.name,'Morning copy');assert.deepEqual(dup.containers,d.pages[1].containers);assert.equal(M.validate(d,catalog),null);
+  assert.equal(M.pageId(d,'Évening!!'),'evening-2');assert.equal(M.pageId(d,'42'),'page');assert.equal(M.pageId(d,'x'.repeat(40)).length,24);
+  assert.equal(M.movePage(d,1,-1),false);assert.equal(M.movePage(d,0,1),false);assert.equal(M.movePage(d,1,1),true);assert.deepEqual(d.pages.map(p=>p.id),['home','hello','morning','evening','morning-2']);
+  assert.equal(M.validate(d,catalog),null);assert.equal(M.addPage(d,catalog,'Six').id,'six');assert.equal(M.addPage(d,catalog,'Seven'),null);});
+test('pages: deleting a page removes its windows and clears the motion page in the same document; Home cannot be deleted',()=>{const d=structuredClone(pages.three);
+  d.rules.windows.push({page:'hello',start:'12:00',end:'13:00',days:[0]});assert.equal(M.removePage(d,0),false);
+  assert.equal(M.removePage(d,2),true);assert.deepEqual(d.pages.map(p=>p.id),['home','morning']);assert.equal(d.rules.motion.page,null);assert.deepEqual(d.rules.windows.map(w=>w.page),['morning']);
+  const h=json('pages/valid/motion-home.json');assert.equal(M.validate(h,catalog),null);assert.equal(M.removePage(h,2),true);assert.equal(h.rules.motion.page,'home'); // only a motion page that pointed at the deleted page is cleared
+  assert.equal(M.validate(d,catalog),null);assert.equal(M.removePage(d,1),true);assert.deepEqual(d.rules.windows,[]);assert.equal(M.validate(d,catalog),null);});
+test('apps: move between boxes, onto new glass, and reorder inside a box',()=>{const d=structuredClone(base.default),cs=d.containers;
+  assert.equal(M.moveApp(d,catalog,2,3,3,0),true);assert.deepEqual(cs[2].apps.map(a=>a.app),['clock','greeting','date']);assert.deepEqual(cs[3].apps.map(a=>a.app),['brief','weather-now']);
+  assert.equal(M.validate(d,catalog),null);assert.equal(M.moveApp(d,catalog,0,0,2,0),false);assert.equal(M.moveApp(d,catalog,2,0,5,0),false); // slots never take part
+  assert.equal(M.moveApp(d,catalog,2,0,2,1),false); // same box: reorder instead
+  const one=structuredClone(base.default);assert.equal(M.moveApp(one,catalog,1,0,2,4),true); // the wordmark joins now; its emptied box goes
+  assert.deepEqual(one.containers.map(c=>c.id),['main','now','weather','footer','toasts','keep-clear']);assert.deepEqual(one.containers[1].apps.map(a=>a.app),['clock','greeting','date','brief','wordmark']);
+  assert.equal(M.validate(one,catalog),null);assert.equal(M.moveApp(one,catalog,3,0,1,0),true);assert.equal(M.moveApp(one,catalog,3,0,1,0),false); // a box holds at most six apps
+  const free=structuredClone(base.default);free.containers.splice(4,1);const n=M.moveToNew(free,catalog,2,3,{x:540,y:1700});assert.ok(n);assert.deepEqual(n.apps.map(a=>a.app),['brief']);
+  assert.deepEqual(free.containers[2].apps.map(a=>a.app),['clock','greeting','date']);assert.equal(M.validate(free,catalog),null);
+  assert.equal(M.reorderApp(cs[2],0,1),true);assert.deepEqual(cs[2].apps.map(a=>a.app),['greeting','clock','date']);assert.equal(M.reorderApp(cs[2],0,-1),false);});
+test('schedule text and the 24 h strip per weekday',()=>{const r=pages.three.rules;
+  assert.equal(M.rangeText(r.windows[0]),'9:00–10:00 weekdays');assert.equal(M.rangeText(r.sleep),'22:30–6:30 every day');assert.equal(M.rangeText({start:'21:00',end:'02:00',days:[5,6]}),'21:00–2:00 Fri, Sat');
+  assert.equal(M.rangeText({start:'08:00',end:'09:00',days:[0,6]}),'8:00–9:00 weekends');
+  const strip=M.dayStrip(pages.three,1);assert.deepEqual(strip,[{from:0,to:390,kind:'sleep'},{from:390,to:540,kind:'home'},{from:540,to:600,kind:'window',page:'morning'},{from:600,to:1350,kind:'home'},{from:1350,to:1440,kind:'sleep'}]);
+  assert.deepEqual(M.dayStrip(pages.three,0).map(s=>s.kind),['sleep','home','sleep']);});
