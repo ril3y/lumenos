@@ -1,72 +1,132 @@
-/* Owner-only service controls. All server strings become text nodes; no markup or shell. */
+/* Owner-only service controls. All server strings become text nodes; no markup or shell.
+   One compact row per service, grouped by purpose. The Mirror password is asked for only
+   when a change turns on a camera or microphone service, in one shared confirm dialog. */
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
-const ERRORS={service_privacy_blocked:'Camera or microphone access is blocked. Allow it in Camera & microphone before starting this service.',service_not_configured:'Complete this service’s local setup before turning it on.',service_registry_changed:'The service registration changed while you were confirming. Refresh, review it and try again.',service_conflict:'Another presence feeder is running or set to Automatic. Stop it and set it to Off before starting this one.',service_is_off:'Choose Manual or Automatic before starting this service.',service_password_required:'Confirm your Mirror password before enabling a camera or microphone service.',service_registry_unavailable:'The service registry is unavailable. Nothing was changed. Ask the owner to check the installation.',service_unavailable:'Service control is unavailable. Refresh to check its actual state before retrying.',service_command_failed:'The service did not confirm the change. Refresh to check what is running before retrying.',service_start_unconfirmed:'The service did not start. Refresh to check its status.',service_rate_limited:'Too many changes. Wait one minute before trying again.',service_mode_unconfirmed:'The start mode was not confirmed. Refresh before retrying.'};
-let mounted,api,status,signin,busy=false;
-const modes={automatic:'Automatic',manual:'Manual',off:'Off'};
+const ERRORS={service_privacy_blocked:'Camera or microphone access is blocked. Allow it in Camera & microphone before starting this service.',service_not_configured:'Complete this service’s local setup before turning it on.',service_registry_changed:'The service registration changed while you were confirming. Refresh, review it and try again.',service_conflict:'Another motion detector is running or set to Automatic. Turn it Off before using this one.',service_is_off:'Choose Manual or Automatic before starting this service.',service_password_required:'Confirm your Mirror password before enabling a camera or microphone service.',service_registry_unavailable:'The service registry is unavailable. Nothing was changed. Ask the owner to check the installation.',service_unavailable:'Service control is unavailable. Refresh to check its actual state before retrying.',service_command_failed:'The service did not confirm the change. Refresh to check what is running before retrying.',service_start_unconfirmed:'The service did not start. Refresh to check its status.',service_rate_limited:'Too many changes. Wait one minute before trying again.',service_mode_unconfirmed:'The start mode was not confirmed. Refresh before retrying.'};
+const GROUPS=[['Presence',['motion','presence-cam'],'Pick one motion detector. Pages and the dimmer follow whichever is on.'],['Display',['dim','lightsensor']],['Voice',['wakeword']]];
+const MODES=[['off','Off'],['manual','Manual'],['automatic','Automatic']];
+const SVG='http://www.w3.org/2000/svg';
+let mounted,api,status,signin,busy=false,dialog;
 function button(label,fn,cls='secondary'){const b=node('button',label,cls);b.type='button';b.onclick=fn;return b;}
+function icon(id){const s=document.createElementNS(SVG,'svg');s.setAttribute('class','icon');s.setAttribute('aria-hidden','true');const u=document.createElementNS(SVG,'use');u.setAttribute('href','#'+id);s.append(u);return s;}
 function errorMessage(error){return ERRORS[error.code]||(error.code?.startsWith('service_')?'Service control did not confirm the request. Refresh to check the actual state before retrying.':error.message)||'The change was not confirmed. Refresh before retrying.';}
-async function read(){
-  if(busy)return false;busy=true;mounted.setAttribute('aria-busy','true');
-  mounted.querySelectorAll('button,select,input').forEach(x=>x.disabled=true);
-  const result=mounted.querySelector('.svc-result');result.textContent='Checking services…';result.dataset.tone='info';
-  try{const value=await api('/owner/services');if(!Array.isArray(value.services))throw Error('The service list was not received. Refresh to try again.');render(value.services);result.textContent='Checked '+new Date().toLocaleTimeString()+'.';return true;}
-  catch(error){mounted.querySelectorAll('.svc-state').forEach(chip=>{chip.textContent='Not checked';chip.dataset.state='unknown';});if(error.status===401)signin(error.message);else{result.textContent=errorMessage(error)+' Controls stay unavailable until the status is checked.';result.dataset.tone='error';}return false;}
-  finally{busy=false;mounted.removeAttribute('aria-busy');mounted.querySelector('header button').disabled=false;}
+const sensorOf=row=>row.uses.includes('camera')?'camera':row.uses.includes('microphone')?'microphone':null;
+const turnsOn=body=>body.action==='start'||body.action==='restart'||body.mode==='manual'||body.mode==='automatic';
+function lock(){busy=true;mounted.setAttribute('aria-busy','true');mounted.querySelectorAll('button,input').forEach(x=>x.disabled=true);}
+function unlock(){busy=false;mounted.removeAttribute('aria-busy');}
+function setResult(text,tone){const r=mounted.querySelector('.svc-result');r.textContent=text;r.dataset.tone=tone;}
+
+/* One shared password dialog. Resolves to the typed password, or null when cancelled. */
+function askPassword(row,verb,problem){
+  if(!dialog){
+    dialog=node('dialog',undefined,'svc-confirm');dialog.setAttribute('aria-labelledby','svc-confirm-title');
+    const form=node('form');form.method='dialog';
+    const title=node('h2','Confirm with your Mirror password');title.id='svc-confirm-title';
+    const label=node('label','Mirror password');label.className='field';const input=node('input');input.type='password';input.autocomplete='current-password';input.maxLength=256;input.required=true;label.append(input);
+    const actions=node('div',undefined,'actions');const cancel=button('Cancel',()=>dialog.close('cancel'));const ok=node('button','Turn on','primary');ok.type='submit';ok.value='ok';actions.append(ok,cancel);
+    form.append(title,node('p','','svc-confirm-why'),node('p','','svc-confirm-problem'),label,actions);dialog.append(form);document.body.append(dialog);
+    dialog.addEventListener('cancel',()=>dialog.returnValue='cancel');
+  }
+  const input=dialog.querySelector('input'),sensor=sensorOf(row);
+  dialog.querySelector('.svc-confirm-why').textContent=row.name+' will use the '+sensor+'. Enter your Mirror password to confirm.';
+  dialog.querySelector('.svc-confirm-problem').textContent=problem||'';
+  dialog.querySelector('button[type=submit]').textContent=verb;
+  input.value='';dialog.returnValue='';dialog.showModal();input.focus();
+  return new Promise(resolve=>dialog.addEventListener('close',()=>{const value=dialog.returnValue==='ok'&&input.value?input.value:null;input.value='';resolve(value);},{once:true}));
 }
-async function change(row,body,password,panel){
+
+async function read(){
+  if(busy)return false;lock();setResult('Checking services…','info');
+  try{const value=await api('/owner/services');if(!Array.isArray(value.services))throw Error('The service list was not received. Refresh to try again.');render(value.services);setResult('Checked '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'.','info');return true;}
+  catch(error){mounted.querySelectorAll('.svc-state').forEach(chip=>{chip.textContent='Not checked';chip.dataset.state='unknown';});if(error.status===401)signin(error.message);else setResult(errorMessage(error)+' Controls stay unavailable until the status is checked.','error');return false;}
+  finally{unlock();mounted.querySelector('.svc-refresh').disabled=false;}
+}
+async function change(row,body,verb){
   if(busy)return;
-  const protectedOn=row.uses.some(x=>x==='camera'||x==='microphone')&&(body.action==='start'||body.action==='restart'||body.mode==='manual'||body.mode==='automatic');
-  if(protectedOn){if(!password.value){password.focus();panel.textContent='Confirm your Mirror password before turning this service on.';return;}body.password=password.value;}
-  password.value='';busy=true;mounted.setAttribute('aria-busy','true');mounted.querySelectorAll('button,select,input').forEach(x=>x.disabled=true);panel.textContent='Applying change…';
-  let message,failed=false;
-  try{await api('/owner/services/'+row.id,'POST',body);message='Change confirmed.';}
-  catch(error){failed=true;message=errorMessage(error);if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
-  finally{busy=false;mounted.removeAttribute('aria-busy');}
-  const checked=await read();if(!checked){failed=true;message+=' Status could not be refreshed. Refresh before another change.';}const result=mounted.querySelector('.svc-result');result.textContent=message;result.dataset.tone=failed?'error':'info';status(message,failed?'error':'info');
+  const panel=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');
+  const needsPassword=!!sensorOf(row)&&turnsOn(body);let problem='',message,failed=false;
+  for(;;){
+    if(needsPassword){const password=await askPassword(row,verb,problem);if(password===null){if(panel)panel.textContent='';return;}body.password=password;}
+    lock();if(panel)panel.textContent='Applying…';
+    try{await api('/owner/services/'+row.id,'POST',body);message=row.name+': change confirmed.';failed=false;}
+    catch(error){failed=true;message=errorMessage(error);
+      if(needsPassword&&(error.code==='login_failed'||error.code==='service_password_required')){unlock();if(panel)panel.textContent='';problem='Password not confirmed. Try again.';setResult('Password not confirmed.','error');continue;}
+      if(error.status===401&&error.code!=='service_password_required'&&error.code!=='login_failed')signin(error.message);}
+    finally{delete body.password;unlock();}
+    break;
+  }
+  const checked=await read();if(!checked){failed=true;message+=' Status could not be refreshed. Refresh before another change.';}
+  setResult(message,failed?'error':'info');status(message,failed?'error':'info');
+  const again=mounted.querySelector('.svc-row[data-id="'+CSS.escape(row.id)+'"] .svc-feedback');if(again&&failed)again.textContent=message;
+}
+function attention(row,rows){
+  const blocked=row.privacy_blocked?.length?row.privacy_blocked.join(' and '):'';
+  if(!row.available)return{text:'Not installed on this Mirror.'};
+  if(row.inconsistent){
+    const bootOff=row.enabled==='enabled'&&!row.requires_ok&&['inactive','failed'].includes(row.active);
+    if(bootOff)return{text:'Set to start at boot but switched off here.'+(blocked?' Allow '+blocked+' access first to use it.':''),fix:['Turn off at boot',{mode:'off'}]};
+    if(!row.requires_ok&&['active','activating','deactivating'].includes(row.active))return{text:'Still running although it is switched off.',fix:['Stop it',{action:'stop'}]};
+    return{text:'Its settings and running state do not match.',fix:['Turn off',{mode:'off'}]};
+  }
+  if(blocked)return{text:blocked[0].toUpperCase()+blocked.slice(1)+' access is off.',link:['Allow in Camera & microphone','#privacy']};
+  if(row.configured===false)return{text:'Needs local setup before it can turn on.'};
+  const rival=rows.find(x=>row.conflicts.includes(x.id)&&(x.active==='active'||x.mode==='automatic'));
+  if(rival&&row.mode==='off')return{text:rival.name+' is the motion detector in use.',quiet:true};
+  return null;
+}
+function rowFor(row,rows){
+  const active=row.active==='active',blocked=!!row.privacy_blocked?.length,usable=row.available&&!blocked&&row.configured!==false;
+  const card=node('article',undefined,'svc-row');card.dataset.id=row.id;
+  const main=node('div',undefined,'svc-main');const heading=node('header');heading.append(node('h2',row.name));
+  const state=row.available?(active?'Running':row.active==='failed'?'Failed (exit '+row.exit_code+')':row.active==='inactive'?'Stopped':row.active):'Unavailable';
+  const chip=node('span',state,'chip svc-state');chip.dataset.state=!row.available?'unknown':active?'running':row.active==='failed'?'failed':'stopped';heading.append(chip);
+  const sensor=sensorOf(row);if(sensor){const tag=node('span',undefined,'svc-sensor');tag.append(icon(sensor==='camera'?'i-camera':'i-mic'),document.createTextNode(sensor==='camera'?'Camera':'Microphone'));heading.append(tag);}
+  main.append(heading,node('p',row.description,'svc-desc'));
+  const note=attention(row,rows);
+  if(note){const p=node('p',note.text+' ',note.quiet?'svc-note':'svc-warning');if(note.fix)p.append(button(note.fix[0],()=>change(row,{...note.fix[1]},note.fix[0]),'svc-link'));if(note.link){const a=node('a',note.link[0]);a.href=note.link[1];p.append(a);}main.append(p);}
+  const controls=node('div',undefined,'svc-controls');
+  const seg=node('div',undefined,'svc-modes');seg.setAttribute('role','group');seg.setAttribute('aria-label','Start mode for '+row.name);
+  for(const [value,name] of MODES){const b=button(name,()=>{if(row.mode!==value)change(row,{mode:value},value==='off'?'Turn off':'Turn on');},'svc-mode');b.setAttribute('aria-pressed',String(row.mode===value));b.disabled=!row.available||(value!=='off'&&!usable);seg.append(b);}
+  controls.append(seg);
+  const power=active||['activating','deactivating'].includes(row.active)?button('Stop',()=>change(row,{action:'stop'},'Stop')):button('Start',()=>change(row,{action:'start'},'Start'));
+  power.classList.add('svc-power');power.disabled=!row.available||(power.textContent==='Start'&&(!usable||row.mode==='off'));
+  if(row.mode==='off'&&power.textContent==='Start'){power.hidden=true;}
+  controls.append(power);
+  const more=node('details',undefined,'svc-more');const summary=node('summary','Details');more.append(summary);
+  const boot={enabled:'Yes','enabled-runtime':'This boot only',disabled:'No',static:'Managed by another service',masked:'Blocked',indirect:'Not directly',generated:'System-managed'}[row.enabled]||'Not confirmed';
+  const dl=node('dl');const pair=(k,v)=>{dl.append(node('dt',k),node('dd',v));};
+  pair('Starts at boot',boot);pair('Switched on here',!row.available?'Not confirmed':row.requires_ok?'Yes':'No');
+  if(row.since&&active)pair('Running since',row.since);
+  if(row.uses.length)pair('Uses',row.uses.join(', '));
+  if(row.conflicts.length)pair('Can’t run with',rows.filter(x=>row.conflicts.includes(x.id)).map(x=>x.name).join(', ')||row.conflicts.join(', '));
+  more.append(dl);
+  if(sensor)more.append(node('p','Turning it on asks for your Mirror password. Stopping it does not stop other users of the '+sensor+'.','hint'));
+  const restart=button('Restart',()=>change(row,{action:'restart'},'Restart'));restart.disabled=!usable||row.mode==='off'||!active;if(active)more.append(restart);
+  const panel=node('p','','svc-feedback');panel.setAttribute('aria-live','polite');
+  card.append(main,controls,more,panel);return card;
 }
 function render(rows){
   const target=mounted.querySelector('.svc-list');target.replaceChildren();
-  const order=['motion','dim','lightsensor','presence-cam'];rows=[...rows].sort((a,b)=>(order.indexOf(a.id)<0?99:order.indexOf(a.id))-(order.indexOf(b.id)<0?99:order.indexOf(b.id)));
   if(!rows.length){target.append(node('p','No background services are registered on this build.','hint'));return;}
-  for(const row of rows){
-    const card=node('article',undefined,'svc-row');const heading=node('header');heading.append(node('h2',row.name));
-    const blocked=!!row.privacy_blocked?.length;const active=row.active==='active';const state=row.available?(active?'Running':row.active==='failed'?'Failed (exit '+row.exit_code+')':row.active==='inactive'?'Stopped':row.active):'Unavailable';
-    const chip=node('span',state,'chip svc-state');chip.dataset.state=active?'running':row.active==='failed'?'failed':'stopped';heading.append(chip);card.append(heading,node('p',row.description));
-    const badges=node('div',undefined,'chips');for(const use of row.uses)badges.append(node('span',use,'chip'));card.append(badges);
-    if(row.uses.includes('camera')||row.uses.includes('microphone'))card.append(node('p','Uses '+(row.uses.includes('camera')?'the camera':'the microphone')+'. Turning it on requires your Mirror password. Stopping this service does not stop other users of that sensor.','svc-privacy'));
-    if(row.conflicts.length)card.append(node('p','Other motion detector: '+rows.filter(x=>row.conflicts.includes(x.id)).map(x=>x.name).join(', ')+'. Only one motion detector can be enabled.','hint'));
-    if(row.since&&active)card.append(node('p','Running since '+row.since,'hint'));
-    const boot={enabled:'Yes','enabled-runtime':'This boot only',disabled:'No',static:'Managed by another service',masked:'Blocked',indirect:'Not directly',generated:'System-managed'}[row.enabled]||'Not confirmed';
-    card.append(node('p','Start at boot: '+boot+' · Switched on here: '+(!row.available?'Not confirmed':row.requires_ok?'Yes':'No'),'hint'));
-    if(row.inconsistent){
-      const bootOff=row.enabled==='enabled'&&!row.requires_ok&&['inactive','failed'].includes(row.active);
-      const text=bootOff?'Set to start at boot but switched off here. '+(blocked?'Choose Off to tidy this up. To use it, first allow '+row.privacy_blocked.join(' and ')+' access in Camera & microphone.':'Choose Off to tidy this up, or Automatic to use it.')
-        :!row.requires_ok&&['active','activating','deactivating'].includes(row.active)?'Still running even though it is switched off here. Choose Stop or Off, then refresh.'
-        :'The settings and running state do not match. Refresh, then choose Off to stop it or Automatic to use it.';
-      card.append(node('p',text,'svc-warning'));
-    }
-    if(blocked){const p=node('p','Blocked by '+row.privacy_blocked.join(' and ')+' off. ','svc-warning');const a=node('a','Open Camera & microphone');a.href='#privacy';p.append(a);card.append(p);}
-    if(row.configured===false)card.append(node('p','Setup is not complete. This service cannot be turned on until the owner provides its local configuration.','svc-warning'));
-    const controls=node('div',undefined,'svc-controls');const label=node('label','Start mode');label.className='field';const select=node('select');select.setAttribute('aria-label','Start mode for '+row.name);
-    for(const [value,name]of Object.entries(modes)){const opt=node('option',name);opt.value=value;select.append(opt);}if(modes[row.mode])select.value=row.mode;else{const unknown=node('option','Not available');unknown.value='unknown';select.append(unknown);select.value='unknown';}label.append(select);
-    const password=node('input');password.type='password';password.autocomplete='current-password';password.maxLength=256;password.placeholder='Mirror password';password.disabled=!row.available;password.setAttribute('aria-label','Confirm Mirror password for '+row.name);
-    const panel=node('p','', 'svc-feedback');panel.setAttribute('aria-live','polite');
-    controls.append(label,button('Apply mode',()=>change(row,{mode:select.value},password,panel),'primary'));
-    const actions=node('div',undefined,'actions');const start=button('Start',()=>change(row,{action:'start'},password,panel));const stop=button('Stop',()=>change(row,{action:'stop'},password,panel));const restart=button('Restart',()=>change(row,{action:'restart'},password,panel));
-    start.disabled=!row.available||blocked||row.configured===false||row.mode==='off'||active;restart.disabled=!row.available||blocked||row.configured===false||row.mode==='off'||!active;stop.disabled=!row.available||(!active&&row.active!=='activating'&&row.active!=='deactivating');
-    select.disabled=!row.available;const apply=controls.querySelector('button');const ready=()=>apply.disabled=!row.available||((row.configured===false||blocked)&&select.value!=='off');select.onchange=ready;ready();
-    if(!blocked&&row.available&&row.uses.some(x=>x==='camera'||x==='microphone')){const l=node('label','Confirm password for changes that turn this service on');l.className='field svc-password';l.append(password);card.append(l);}
-    actions.append(start,stop,restart);card.append(controls,actions);
-    if(row.mode==='off')card.append(node('p','Start stays disabled while this service is Off. Choose Manual or Automatic first.','hint'));
-    card.append(panel);target.append(card);
+  const placed=new Set();
+  const groups=GROUPS.map(([title,ids,note])=>[title,ids.map(id=>rows.find(r=>r.id===id)).filter(Boolean),note]);
+  groups.forEach(g=>g[1].forEach(r=>placed.add(r.id)));
+  const rest=rows.filter(r=>!placed.has(r.id));if(rest.length)groups.push(['Other',rest]);
+  for(const [title,list,note] of groups){
+    if(!list.length)continue;
+    const section=node('section',undefined,'svc-group');section.append(node('h3',title));if(note)section.append(node('p',note,'hint svc-group-note'));
+    const box=node('div',undefined,'svc-box');for(const row of list)box.append(rowFor(row,rows));section.append(box);target.append(section);
   }
 }
 export async function mount(options){
   ({api,status,signin}=options);mounted=document.getElementById('view-services');
   if(!mounted.dataset.mounted){
     const css=node('link');css.rel='stylesheet';css.href='/services.css';document.head.append(css);
-    const head=node('header',undefined,'view-head');head.append(node('h1','Services'),node('p','Control registered background services on your Mirror. Camera and microphone services start only when you enable them.','lede'),button('Refresh services',read));
-    const result=node('p','','svc-result');result.setAttribute('role','status');head.append(node('p','Automatic starts now and at boot. Manual lets you start or stop it without starting it at boot. Off stops it until you choose another mode.','hint'));mounted.append(head,result,node('div',undefined,'svc-list'));mounted.dataset.mounted='true';
+    const head=node('header',undefined,'view-head');
+    head.append(node('h1','Services'),node('p','Background services on your Mirror. Off stops a service. Manual lets you start it yourself. Automatic also starts it at boot.','lede'));
+    const bar=node('div',undefined,'svc-bar');const result=node('p','','svc-result');result.setAttribute('role','status');
+    const refresh=button('Refresh',read,'secondary svc-refresh');refresh.setAttribute('aria-label','Refresh services');bar.append(result,refresh);
+    mounted.append(head,bar,node('div',undefined,'svc-list'));mounted.dataset.mounted='true';
   }
   await read();
 }
