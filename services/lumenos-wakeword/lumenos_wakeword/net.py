@@ -1,11 +1,11 @@
-"""Outbound HTTP only: the voice bridge and the Mirror's own Display API (toasts).
+"""Outbound HTTP only: the voice bridge, and (transitional) Display API toasts.
 
 Nothing here listens on a socket. Each POST has a connect timeout and a total deadline,
 never follows redirects, ignores proxy environment variables, and is never retried:
 a failed bridge POST opens a backoff window (doubling, capped) during which requests are
 dropped with a toast instead of piling up.
 """
-import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 log = logging.getLogger('lumenos-wakeword')
 MAX_REPLY = 16384
+MAX_HEAD = 8192
 
 
 class NetError(Exception):
@@ -46,35 +47,119 @@ def tls_context(ca_file):
     return ctx
 
 
-def post(url, body, headers, *, connect_timeout, timeout, ca_file=None, clock=time.monotonic):
-    """One POST, no retry, no redirect. Returns (status, reply bytes <= MAX_REPLY)."""
-    parts = urlsplit(url)
-    deadline = clock() + timeout
-    path = parts.path or '/'
-    if parts.scheme == 'https':
-        conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=connect_timeout,
-                                           context=tls_context(ca_file))
-    else:
-        conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=connect_timeout)
+def _resolve(host, port, deadline, clock):
+    """getaddrinfo cannot be given a timeout: run it on a helper thread bounded by the deadline."""
     try:
-        conn.connect()
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise NetError('timeout')
-        conn.sock.settimeout(remaining)
-        conn.request('POST', path, body=bytes(body), headers=dict(headers, **{'Content-Length': str(len(body))}))
-        conn.sock.settimeout(max(0.05, deadline - clock()))
-        reply = conn.getresponse()
-        data = reply.read(MAX_REPLY + 1)
-        if clock() > deadline:
-            raise NetError('timeout')
-        return reply.status, data[:MAX_REPLY]
+        return [(socket.AF_INET6 if ':' in host else socket.AF_INET, ipaddress.ip_address(host).compressed)]
+    except ValueError:
+        pass
+    result = []
+
+    def work():
+        try:
+            result.extend((i[0], i[4][0]) for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except OSError:
+            pass
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(max(0.0, deadline - clock()))
+    if thread.is_alive():
+        raise NetError('timeout')
+    if not result:
+        raise NetError('dns')
+    return result
+
+
+def _remaining(deadline, clock):
+    left = deadline - clock()
+    if left <= 0:
+        raise NetError('timeout')
+    return left
+
+
+def _parse_head(head):
+    lines = head.split(b'\r\n')
+    parts = lines[0].split(b' ', 2)
+    if len(parts) < 2 or not parts[0].startswith(b'HTTP/1.') or not parts[1].isdigit() or len(parts[1]) != 3:
+        raise NetError('bad_response')
+    length = None
+    for line in lines[1:]:
+        name, _, value = line.partition(b':')
+        if name.strip().lower() == b'content-length':
+            value = value.strip()
+            if not value.isdigit():
+                raise NetError('bad_response')
+            length = int(value)
+    return int(parts[1]), length
+
+
+def post(url, body, headers, *, connect_timeout, timeout, ca_file=None, clock=time.monotonic):
+    """One POST, no retry, no redirect, HTTP/1.1 with Connection: close.
+
+    `timeout` is a TOTAL deadline over DNS, connect, TLS handshake, sending, the response
+    head and the body: every blocking step gets only what is left of it, so a peer that
+    drips bytes cannot stretch the call. Returns (status, body <= MAX_REPLY)."""
+    deadline = clock() + timeout
+    parts = urlsplit(url)
+    host, tls = parts.hostname, parts.scheme == 'https'
+    port = parts.port or (443 if tls else 80)
+    sock = None
+    try:
+        for family, address in _resolve(host, port, deadline, clock):
+            try:
+                sock = socket.socket(family, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+                sock.settimeout(min(connect_timeout, _remaining(deadline, clock)))
+                sock.connect((address, port))
+                break
+            except OSError:
+                sock.close()
+                sock = None
+        if sock is None:
+            raise NetError('connect')
+        if tls:
+            sock.settimeout(_remaining(deadline, clock))
+            sock = tls_context(ca_file).wrap_socket(sock, server_hostname=host)
+        target = parts.path or '/'
+        hostport = host if parts.port is None else '%s:%d' % (host, parts.port)
+        if ':' in host and not host.startswith('['):
+            hostport = '[%s]' % host if parts.port is None else '[%s]:%d' % (host, parts.port)
+        head = ['POST %s HTTP/1.1' % target, 'Host: ' + hostport, 'Connection: close',
+                'Content-Length: %d' % len(body)]
+        head += ['%s: %s' % (k, v) for k, v in headers.items() if k.lower() not in ('host', 'connection', 'content-length')]
+        payload = memoryview(('\r\n'.join(head) + '\r\n\r\n').encode('latin-1') + bytes(body))
+        while payload:
+            sock.settimeout(_remaining(deadline, clock))
+            payload = payload[sock.send(payload[:65536]):]
+        data = bytearray()
+        status = length = None
+        while True:
+            sock.settimeout(_remaining(deadline, clock))
+            chunk = sock.recv(16384)
+            if not chunk:
+                break
+            data += chunk
+            if status is None:
+                end = data.find(b'\r\n\r\n')
+                if end < 0:
+                    if len(data) > MAX_HEAD:
+                        raise NetError('bad_response')
+                    continue
+                status, length = _parse_head(bytes(data[:end]))
+                data = data[end + 4:]
+            if length is not None and len(data) >= length or len(data) > MAX_REPLY:
+                break
+        if status is None:
+            raise NetError('bad_response')
+        if length is not None and len(data) < length:
+            raise NetError('short_body')
+        return status, bytes(data[:MAX_REPLY])
     except (socket.timeout, TimeoutError):
         raise NetError('timeout') from None
-    except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
+    except (OSError, ssl.SSLError, UnicodeError) as exc:
         raise NetError(type(exc).__name__) from None
     finally:
-        conn.close()
+        if sock is not None:
+            sock.close()
 
 
 class Backoff:
@@ -141,17 +226,30 @@ class LogNotifier:
         log.info('toast[%s]: %s', slot, text)
         self.sent.append((slot, text, ttl_s, level))
 
-    def clear_all(self):
-        self.sent.append(('clear', None, 0, None))
+
+class LocalNotifier:
+    """Ordinary toasts through control's UID-scoped local adapter (INDICATOR-PROTOCOL.md).
+    Fire-and-forget on a worker thread; a missing adapter only costs the toast."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def toast(self, text, *, ttl_s=5, level='info', slot='status'):
+        def send():
+            try:
+                self.client.toast(text, ttl_s=ttl_s, level=level, slot=slot)
+            except Exception as exc:          # noqa: BLE001 - feedback only, never fatal
+                log.info('toast[%s] not shown (%s): %s', slot, exc, text)
+        threading.Thread(target=send, daemon=True).start()
 
 
-class ControlNotifier:
-    """Toasts through the Mirror's own Display API (POST /v1/notify, cards:write key).
+class HttpsNotifier:
+    """TRANSITIONAL: toasts via POST /v1/notify with a cards:write key, for attended bring-up.
 
-    The key is a systemd credential, never in the config. The URL is the control origin,
-    i.e. the Mirror's own address: the kernel delivers that over loopback, so it never
-    leaves the device, and this service adds no listener of its own. Sent from a worker
-    thread so a slow control server cannot stall audio capture.
+    notify.url is not verified to be this Mirror: config can point it anywhere, so this is
+    NOT a guaranteed-local path, and a toast is never the protected microphone indicator
+    (toasts can expire, be evicted by the 3-toast limit, or be invisible while the screen
+    sleeps). The key is a systemd credential, never in the config.
     """
 
     def __init__(self, cfg, *, poster=post, key=None, clock=time.monotonic):
@@ -160,7 +258,7 @@ class ControlNotifier:
         self.last = {}
         self.lock = threading.Lock()
         if not self.key:
-            log.warning('notify backend "control" has no lumenos-wakeword.control-key credential; toasts go to the log')
+            log.warning('notify backend "https-transitional" has no lumenos-wakeword.control-key credential; toasts go to the log')
 
     def toast(self, text, *, ttl_s=5, level='info', slot='status'):
         now = self.clock()
@@ -178,15 +276,9 @@ class ControlNotifier:
                    'Idempotency-Key': 'ww-' + secrets.token_hex(12)}
         threading.Thread(target=self._send, args=(body, headers), daemon=True).start()
 
-    def clear_all(self):
-        """Remove this key's toasts now (e.g. the collect-mode indicator on shutdown)."""
-        if self.key:
-            self._send(b'{}', {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.key,
-                               'Idempotency-Key': 'ww-' + secrets.token_hex(12)}, path='/v1/clear')
-
-    def _send(self, body, headers, path='/v1/notify'):
+    def _send(self, body, headers):
         try:
-            status, _ = self.poster(self.cfg['url'].rstrip('/') + path, body, headers,
+            status, _ = self.poster(self.cfg['url'].rstrip('/') + '/v1/notify', body, headers,
                                     connect_timeout=2, timeout=4, ca_file=self.cfg['ca_file'])
             if status >= 300:
                 log.warning('toast refused: HTTP %d', status)
@@ -194,5 +286,13 @@ class ControlNotifier:
             log.warning('toast failed: %s', exc)
 
 
-def make_notifier(cfg):
-    return ControlNotifier(cfg) if cfg['backend'] == 'control' else LogNotifier()
+def make_notifier(cfg, indicator_cfg=None):
+    if cfg['backend'] == 'https-transitional':
+        return HttpsNotifier(cfg)
+    if cfg['backend'] == 'local':
+        from .indicator import IndicatorClient, IndicatorUnavailable
+        try:
+            return LocalNotifier(IndicatorClient.from_config(indicator_cfg))
+        except IndicatorUnavailable as exc:
+            log.warning('local toast adapter unavailable (%s); toasts go to the log', exc)
+    return LogNotifier()
