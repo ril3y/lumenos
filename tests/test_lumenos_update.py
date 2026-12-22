@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -137,6 +138,16 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(folder.stat().st_mode&0o777,0o755,str(folder))
         for file in [p for p in release.rglob('*')if p.is_file()]:self.assertEqual(file.stat().st_mode&0o777,0o644,str(file))
         self.assertEqual(self.tmp.stat().st_mode&0o777,0o700,'private fixture ancestor stays private')
+
+    def test_public_opt_parent_is_not_chmodded_through_a_readonly_unit_mount(self):
+        self.publish('1.0.0')
+        self.m.OPT.mkdir(mode=0o755)
+        real_chmod=os.chmod
+        def readonly_parent(path,mode,*args,**kwargs):
+            if Path(path)==self.m.OPT:raise OSError(30,'read-only unit parent mount')
+            return real_chmod(path,mode,*args,**kwargs)
+        with mock.patch.object(self.m.os,'chmod',side_effect=readonly_parent):
+            self.assertEqual(self.apply(),'installed')
 
     def test_failed_health_check_rolls_back_and_marks_bad(self):
         self.publish('1.0.0')
