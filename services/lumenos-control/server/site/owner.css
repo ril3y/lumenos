@@ -103,6 +103,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 20px; height: 20px; m
 .face-state i { width: 9px; height: 9px; border-radius: 50%; background: #55534e; }
 .face-state[data-live="true"] i { background: var(--accent); box-shadow: 0 0 0 4px var(--accent-dim); }
 .face-state[data-live="false"] i { background: var(--warn); }
+.home-check { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; color: var(--muted); font-size: 14px; }
+.home-check button { min-height: 36px; padding: 0 14px; }
+#home-checked[data-stale="true"] { color: var(--warn); }
+#status button { margin-left: 10px; min-height: 32px; padding: 0 12px; }
 .showing { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .showing li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 20px; padding: 16px 2px; border-bottom: 1px solid var(--line); }
 .showing b { font-weight: 600; font-size: 18px; overflow-wrap: anywhere; }

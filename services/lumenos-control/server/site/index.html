@@ -44,10 +44,11 @@
 
   <main class="content">
     <section id="view-home" class="view" aria-labelledby="h-home">
-      <header class="view-head"><h1 id="h-home">Your Mirror</h1><p class="face-state" id="face-state"><i></i><span>Checking the display…</span></p></header>
-      <h2>On the Mirror now</h2>
+      <header class="view-head"><h1 id="h-home">Your Mirror</h1><p class="face-state" id="face-state"><i></i><span>Checking the display…</span></p>
+        <p class="home-check"><span id="home-checked" aria-live="polite"></span> <button id="home-refresh" type="button" class="secondary">Refresh</button></p></header>
+      <h2>Active agent messages</h2>
       <ul id="showing" class="showing"></ul>
-      <p id="showing-empty" class="empty" hidden>Nothing from your agents right now. The Mirror is showing the clock, weather, forecast and tides.</p>
+      <p id="showing-empty" class="empty" hidden>No active agent messages.</p>
       <h2>At a glance</h2>
       <dl class="facts">
         <div><dt>Text size</dt><dd id="fact-scale">—</dd></div>
@@ -97,7 +98,7 @@
         </div>
         <fieldset class="checks"><legend>Permissions</legend>
           <label class="check"><input type="checkbox" name="display" checked><span><b>Show cards and notifications</b><small>Draws typed cards on the Mirror. It cannot run code or change settings.</small></span></label>
-          <label class="check"><input type="checkbox" name="state" checked><span><b>Read display capabilities</b><small>What the Mirror can show and whether the display is on. No camera or microphone.</small></span></label>
+          <label class="check"><input type="checkbox" name="state" checked><span><b>Read display capabilities</b><small>What the Mirror can show and whether its display software is reporting. No camera or microphone.</small></span></label>
         </fieldset>
         <label class="field">Confirm Mirror password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
         <div class="actions"><button class="primary">Create key</button></div>

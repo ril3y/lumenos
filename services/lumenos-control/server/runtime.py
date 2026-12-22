@@ -179,7 +179,11 @@ def create_app(control,*,origin,networks):
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
                                   'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':False,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
     async def logout(request):
-        await control.owner(request,True);control.sessions.pop(hashed(request.cookies[COOKIE]),None)
+        # Dropping authority needs only the live cookie + exact Origin + CSRF; it must not depend on PAM being available.
+        control.expire();token=request.cookies.get(COOKIE,'');row=control.sessions.get(hashed(token))if len(token)==43 else None
+        need(row is not None,401,'owner_login_required')
+        need(request.headers.get('Origin')==origin and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(control.csrf_for(token))),403,'csrf_required')
+        control.sessions.pop(hashed(token),None)
         response=web.json_response({'status':'logged_out'});response.del_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='Strict');return response
     async def create_key(request):
         owner=await control.owner(request,True);control.rate('reauth',10,300);value=await body(request)

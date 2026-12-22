@@ -1,7 +1,9 @@
 import qrcode from '/qrcode.js';
 const $=id=>document.getElementById(id);let csrf='',revision=0;
 let statusTimer;
-const status=(text,tone='info')=>{const el=$('status');clearTimeout(statusTimer);el.textContent=text;el.dataset.tone=tone;if(text&&tone!=='error')statusTimer=setTimeout(()=>{el.textContent='';},4500);};
+const status=(text,tone='info',retry)=>{const el=$('status');clearTimeout(statusTimer);el.textContent=text;el.dataset.tone=tone;
+  if(retry){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=retry.label;b.onclick=retry.onclick;el.append(' ',b);}
+  if(text&&tone!=='error')statusTimer=setTimeout(()=>{el.textContent='';},4500);};
 async function api(path,method='GET',body){
   const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:body===undefined?undefined:JSON.stringify(body)});
   const value=await response.json();if(!response.ok){const error=Error(({clock_not_synchronized:'Waiting for the Mirror clock to synchronize. Try again when it is online.',authentication_unavailable:'Sign-in service is busy or unavailable. Wait a moment and try again.',authentication_backoff:'Sign-in is cooling down after failed attempts. Try again in a minute.',login_failed:'Password not confirmed. Use the password set in lemonshatter after first boot finishes.',csrf_required:'Sign in again before making this change.',owner_login_required:'Please sign in.',owner_session_expired:'Your session ended. Reload to sign in.',rate_limited:'Too many attempts. Wait a few minutes and try again.',settings_revision_changed:'Settings changed in another window. Reload and try again.'})[value.error]||value.error||'Request failed');error.status=response.status;error.code=value.error;error.at=value.at;throw error;}return value;
@@ -30,19 +32,39 @@ function renderKeys(keys){
     input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();button.click();}};
     form.append(input,button);li.append(info,form);return li;}));
 }
-function renderHome(s){
-  const face=s.face||{};const state=$('face-state');state.dataset.live=String(!!face.connected);
-  state.querySelector('span').textContent=face.connected?'Display connected'+(face.layout?' · one card at a time':''):'Display not responding. The Mirror may be asleep or restarting.';
+/* `connected` is the renderer's software heartbeat, not proof the glass is awake or that anyone sees it. */
+const hms=()=>new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+function renderFace(face){
+  face=face||{};const state=$('face-state');state.dataset.live=String(!!face.connected);
+  state.querySelector('span').textContent=face.connected?'Mirror display connected':'Mirror display not reporting';
   const showing=face.showing||[];$('showing-empty').hidden=showing.length>0;
   const kinds={toast:'Notification',card:'Card',stage:'Full screen'};
   $('showing').replaceChildren(...showing.map(m=>{const li=el('li');li.append(el('b','',m.title||'Untitled '+m.type),el('small','',(kinds[m.placement]||m.placement)+' from '+m.publisher),el('time','',m.remaining_s>=60?Math.round(m.remaining_s/60)+' min left':m.remaining_s+' s left'));return li;}));
+  $('home-checked').textContent='Checked '+hms();$('home-checked').dataset.stale='false';
+}
+function renderHome(s){
+  renderFace(s.face);
   $('fact-scale').textContent=SIZES[String(s.settings.textScale??1)]||s.settings.textScale;$('fact-units').textContent=s.settings.units==='C'?'Celsius':'Fahrenheit';
   $('fact-keys').textContent=String(s.keys.length);$('fact-origin').textContent=location.host;preview();
 }
+let homeBusy=false;
+async function refreshHome(){if($('owner').hidden||homeBusy)return;homeBusy=true;$('home-refresh').disabled=true;
+  try{const s=await api('/owner/state');renderFace(s.face);$('fact-keys').textContent=String(s.keys.length);}
+  catch(error){if(error.status===401){signin(error.message);return;}const c=$('home-checked');c.dataset.stale='true';c.textContent=(c.textContent.startsWith('Checked ')?'Could not check the Mirror. Last c'+c.textContent.slice(1):'Could not check the Mirror')+'.';}
+  finally{homeBusy=false;$('home-refresh').disabled=false;}}
+$('home-refresh').onclick=refreshHome;
+/* No timer polling: each read counts as owner activity, so only an explicit show, return-to-tab or Refresh re-reads. */
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('view-home').hidden)refreshHome();});
 $('login').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{const result=await api('/owner/login','POST',{password:f.elements.password.value});f.reset();csrf=result.csrf;await refresh();$('login').hidden=true;$('owner').hidden=false;dispatchEvent(new Event('lumenos:signed-in'));if(location.hash==='#face')face();});};
 $('settings').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{await api('/owner/settings','PUT',{revision,settings:{units:f.elements.units.value,idleSleepSec:Number(f.elements.sleep.value),textScale:Number(f.elements.scale.value)}});await refresh();});};
 $('create').onsubmit=e=>{e.preventDefault();const f=e.currentTarget;action(f,async()=>{hide();const scopes=[];if(f.elements.display.checked)scopes.push('cards:write');if(f.elements.state.checked)scopes.push('state:read');const value=await api('/owner/keys','POST',{name:f.elements.name.value,scopes,expires_at:f.elements.days.value?Date.now()/1000+Number(f.elements.days.value)*86400:null,password:f.elements.password.value});f.elements.password.value='';$('key').textContent=value.key;$('qr').append(qr(value.key));$('secret').hidden=false;hideTimer=setTimeout(hide,60000);await refresh();});};
-$('hide').onclick=hide;$('logout').onclick=async()=>{try{await api('/owner/logout','POST',{});}finally{hide();csrf='';$('owner').hidden=true;$('login').hidden=false;status('Signed out.');}};
+$('hide').onclick=hide;/* Sign-out is only reported once the server confirms it (2xx) or says the session is already gone (401). */
+async function logout(token){
+  try{await api('/owner/logout','POST',{});status('Signed out.');}
+  catch(error){if(error.status===401)status('Signed out.');else{const retry=async()=>{csrf=token;try{await logout(token);}finally{csrf='';}};status('Sign-out not confirmed.','error',{label:'Retry',onclick:retry});}}
+}
+$('logout').onclick=async()=>{const token=csrf;hide();
+  try{await logout(token);}finally{csrf='';$('owner').hidden=true;$('login').hidden=false;}};
 window.addEventListener('pagehide',hide);
 
 $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigator.clipboard.writeText(field.value);status('Agent setup copied. Save the key separately.');}catch{field.focus();field.select();status('Select and copy the setup text. Save the key separately.');}};
@@ -50,13 +72,13 @@ $('copy-setup').onclick=async()=>{const field=$('agent-setup');try{await navigat
 async function restoreSession(){
   $('login').hidden=true;status('Checking your existing session…');
   try{await refresh();$('owner').hidden=false;status('');if(location.hash==='#face')face();}
-  catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;status(error.status===401?'Sign in with your Mirror password.':error.message);}
+  catch(error){csrf='';$('owner').hidden=true;$('login').hidden=false;if(error.status===401)status('Sign in with your Mirror password.');else status(error.message,'error');}
 }
 restoreSession();
 
 /* Sections: hash-routed views inside one page. */
 const VIEWS=['home','display','face','agents','connect'];
-function show(view){if(!VIEWS.includes(view))view='home';for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(view==='face')face();
+function show(view){if(!VIEWS.includes(view))view='home';const wasHidden=$('view-'+view).hidden;for(const v of VIEWS)$('view-'+v).hidden=v!==view;if(view==='face')face();if(view==='home'&&wasHidden)refreshHome();
   document.querySelectorAll('[data-view]').forEach(a=>{if(a.dataset.view===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});scrollTo(0,0);}
 document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'','#'+a.dataset.view);show(a.dataset.view);}));
 window.addEventListener('hashchange',()=>show(location.hash.slice(1)));
