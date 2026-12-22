@@ -233,7 +233,8 @@ class UiApi4DeliveryReplay(unittest.IsolatedAsyncioTestCase):
         from aiohttp import web
         self.web();self.control()
         runtime=load('staged_api4_delivery',self.root/'usr/local/lib/lumenos-control/runtime.py')
-        core=runtime.Control(Path(self.tmp.name)/'runtime-state',auth=object(),utc=lambda:2000000000.)
+        state=Path(self.tmp.name)/'runtime-state';state.mkdir(mode=0o700)
+        core=runtime.Control(state,auth=object(),utc=lambda:2000000000.)
         runner=web.AppRunner(runtime.create_kiosk_app(core,uid=os.getuid()),access_log=None)
         try:
             await runner.setup()
@@ -241,14 +242,14 @@ class UiApi4DeliveryReplay(unittest.IsolatedAsyncioTestCase):
             with tempfile.TemporaryDirectory(prefix='ls-api4-',dir='/tmp')as sockets:
                 path=str(Path(sockets)/'kiosk.sock');await web.UnixSite(runner,path).start()
                 async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=path))as client:
-                    for query,schema in (('',1),('?schema=1',1),('?schema=2',2)):
+                    for query,schema in (('',1),('?schema=2',2)):
                         poll=await client.get('http://localhost/display'+query);self.assertEqual(poll.status,200,await poll.text());feed=await poll.json()
                         reply=await client.get('http://localhost/face'+query);self.assertEqual(reply.status,200,await reply.text());value=await reply.json()
                         self.assertEqual(set(value),{'tag','face','expires_in_ms'});self.assertEqual(value['face']['schema'],schema)
                         self.assertEqual(value['tag'],feed['face_tag']);self.assertIsNone(value['expires_in_ms'])
                         self.assertIn('containers'if schema==1 else 'pages',value['face'])
                     for route in ('/display','/face'):
-                        for query in ('?schema=3','?schema=2&schema=1'):
+                        for query in ('?schema=1','?schema=3','?schema=2&schema=1'):
                             reply=await client.get('http://localhost'+route+query);self.assertEqual(reply.status,400,await reply.text())
         finally:
             await runner.cleanup();core.close()
