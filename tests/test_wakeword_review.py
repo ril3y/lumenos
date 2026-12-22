@@ -148,7 +148,10 @@ class CollectFailsClosedTests(unittest.TestCase):
             try:
                 cfg = self.cfg(d)
                 spool, lease = WakeWordService.start_collect(cfg, peer_uid=os.getuid())
-                lease.ttl_s, lease.renew_every = 1, 0.1
+                self.assertEqual(adapter.requests[0]['kind'], 'mic-recording')
+                lease.release()                     # swap in a short lease so loss is quick to see
+                lease = I.Lease(I.IndicatorClient(adapter.path, peer_uid=os.getuid()), 'mic-recording',
+                                ttl_s=1, renew_every_s=0.1).acquire()
 
                 class Engine:
                     n = 0

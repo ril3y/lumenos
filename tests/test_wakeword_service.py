@@ -93,8 +93,10 @@ class ConfigTests(unittest.TestCase):
             {'bridge': {'url': 'http://192.168.1.10/u'}},                       # plaintext not allowed
             {'bridge': {'url': 'http://8.8.8.8/u', 'allow_plaintext': True}},  # public plaintext
             {'bridge': {'url': 'ftp://x/u'}}, {'bridge': {'url': 'https://u:p@x/u'}},
-            {'notify': {'backend': 'control'}},                                 # needs url
-            {'notify': {'backend': 'control', 'url': 'http://192.168.1.5:8443'}},
+            {'notify': {'backend': 'https-transitional'}},                      # needs url
+            {'notify': {'backend': 'https-transitional', 'url': 'http://192.168.1.5:8443'}},
+            {'notify': {'backend': 'control'}},                                 # renamed: transitional is explicit
+            {'indicator': {'peer_user': 'Bad User'}}, {'indicator': {'required_for_listening': 1}},
             {'collect': {'enabled': 'yes'}}, {'collect': {'spool': 'relative'}},
         ]
         for value in bad:
@@ -116,7 +118,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_network_dropin_lists_only_configured_hosts(self):
         cfg = C.validate({'bridge': {'url': 'http://192.168.1.10:8790/utterance', 'allow_plaintext': True},
-                          'notify': {'backend': 'control', 'url': 'https://192.168.1.196:8443'}})
+                          'notify': {'backend': 'https-transitional', 'url': 'https://192.168.1.196:8443'}})
         self.assertIn('IPAddressAllow=192.168.1.10 192.168.1.196\n', network_dropin(cfg))
         self.assertIn('# no bridge/notify host', network_dropin(C.validate({})))
 
@@ -319,7 +321,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_control_toast_payload(self):
         sent = []
-        notifier = N.ControlNotifier({'url': 'https://192.168.1.196:8443/', 'ca_file': None}, key='K',
+        notifier = N.HttpsNotifier({'url': 'https://192.168.1.196:8443/', 'ca_file': None}, key='K',
                                      poster=lambda url, body, headers, **k: sent.append((url, json.loads(bytes(body)), headers)) or (201, b''))
         notifier.toast('Listening…', ttl_s=5)
         notifier.toast('Listening…', ttl_s=5)             # duplicate within 2 s is dropped
@@ -446,20 +448,32 @@ class ServiceTests(unittest.TestCase):
         self.assertLessEqual(len(calls), 2)
         self.assertIn(('bridge', 'busy'), service.events)
 
-    def test_collect_mode_saves_clip_and_shows_indicator(self):
+    def test_collect_mode_saves_clip_while_lease_valid(self):
+        class Lease:
+            def valid(self):
+                return True
+            def release(self):
+                self.released = True
         with tempfile.TemporaryDirectory() as d:
             spool = Spool(Path(d) / 'spool', 10, 10 << 20)
             spool.ensure()
-            service, notifier = self.make({'collect': {'enabled': True, 'spool': str(Path(d) / 'spool')}}, spool=spool)
+            cfg = C.validate({'request': {'vad': 'energy'}, 'collect': {'enabled': True, 'spool': str(Path(d) / 'spool')}})
+            lease = Lease()
+            service = WakeWordService(cfg, FakeEngine((26,)), N.LogNotifier(), N.BridgeClient(cfg['bridge']),
+                                      spool=spool, lease=lease, threaded=False)
             service.run(ArrayCapture(utterance()))
             clips = list((Path(d) / 'spool/unreviewed').glob('*.wav'))
             self.assertEqual(len(clips), 1)
             self.assertEqual(stat.S_IMODE(clips[0].stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE((Path(d) / 'spool').stat().st_mode), 0o700)
             self.assertAlmostEqual(len(read_wav(clips[0])) / SAMPLE_RATE, 2.0, places=1)
-            self.assertEqual(notifier.sent[0][0], 'collect')
-            self.assertEqual(notifier.sent[0][2], 3600)
-            self.assertEqual(notifier.sent[-1][0], 'clear')
+            self.assertTrue(lease.released)
+
+    def test_collect_without_lease_is_refused(self):
+        from lumenos_wakeword.daemon import CollectRefused
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(CollectRefused):
+                self.make({'collect': {'enabled': True, 'spool': str(Path(d) / 's')}}, spool=Spool(Path(d) / 's', 10, 1 << 20))
 
     def test_collect_flag_off_ignores_spool(self):
         with tempfile.TemporaryDirectory() as d:

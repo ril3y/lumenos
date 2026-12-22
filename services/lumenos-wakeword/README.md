@@ -6,7 +6,7 @@ triggers per hour on synthetic clips). Use this to bring up the pipeline, not as
 
 What it does: listens to the mic, runs openWakeWord (melspectrogram → embedding → `hey_lumen`,
 16 kHz, 80 ms frames, CPU only), and on a trigger:
-1. shows a **"Listening…"** toast (Display API `notify`, `ttl_s` 5);
+1. shows a **"Listening…"** toast (feedback only, see "Toasts and the protected indicator");
 2. records the request until you stop talking (VAD; 8 s hard cap; 0.5 s pre-roll);
 3. POSTs the WAV to the configured **voice bridge** on zeus (`bridge.url`). If the URL is
    unset, it logs the drop and toasts "Voice bridge not configured". The answer comes back as
@@ -39,16 +39,26 @@ against `models.lock.json`.
 | `tflite-runtime` 2.14 | no | Its last wheels stop at Python 3.11. Trixie ships 3.13, so it isn't an option. |
 | `openwakeword` package | no | Not needed. `engine.py` reimplements its streaming feature pipeline. Tests show the scores match openwakeword 0.6.0 to within 1e-4 (they are actually identical) for both runtimes. |
 
-`"runtime": "tflite"` switches to LiteRT without code changes, if `ai_edge_litert` or
-`tflite_runtime` is importable. Pick it if the CPU check shows onnxruntime is too heavy
-on the A53. On zeus, ONNX and LiteRT give identical scores on the validation clips.
+**Decision:** the target is the Debian trixie closure `python3-onnxruntime` 1.21 +
+NumPy 2 (`python3-numpy` 1:2.2.4), resolved and hash-pinned through the image's locked
+snapshot (`image/required-wakeword-packages.txt`). **The tests on zeus ran onnxruntime 1.23.2
+with NumPy 1.26.4** (the logic suites also ran on NumPy 2.3.5). That does not prove the target
+combination, so replaying the locked models in that exact package closure on the Mirror is
+mandatory before qualification.
+
+LiteRT (`"runtime": "tflite"`) stays a separate option that must be selected explicitly and
+qualified on its own (hash-pinned, ABI-checked image component; never an ad-hoc pip install
+on the device). The code never switches runtime or threshold by itself: a missing runtime is
+an error at start. On zeus, ONNX and LiteRT give identical scores on the validation clips.
 
 `webrtcvad` is not in Debian either. The default `"vad": "auto"` uses it if present and
 otherwise falls back to the built-in energy VAD, which needs nothing extra. The noise floor
 comes from the 2 s of audio before the trigger.
 
-New image packages needed (not added to `image/packages.txt` yet; that list is locked and
-belongs to the image owner): `python3-numpy`, `python3-onnxruntime`.
+New image packages needed: `image/required-wakeword-packages.txt` lists `python3-numpy` and
+`python3-onnxruntime`. `prepare-wakeword.py` records in its receipt whether a staged root's dpkg
+status has them. Wiring them into the locked `image/packages.txt` and the image build belongs
+to the image owner.
 
 ## Audio capture
 
@@ -61,18 +71,27 @@ ALSA plug's linear resampler aliases. dsnoop lets other readers share the mic.
 PipeWire socket, which the system user cannot do today. **Verify on hardware** whether
 PipeWire/WirePlumber holds `hw:0,1` open, which would make dsnoop fail with EBUSY.
 
-## Toasts: the local, authorized path
+## Toasts and the protected indicator
 
-The control server's only Unix socket (`kiosk.sock`) accepts only the `mirror` UID and has no
-notify route. The service therefore uses the Display API it already has. Set
-`notify.backend` to `"control"`, set `notify.url` to the Mirror's own control origin
-(`https://<mirror-ip>:8443`), and give it a dedicated **`cards:write`** key (created on the
-owner site, named e.g. "wake word"). Traffic to the Mirror's own address goes over loopback
-in the kernel and never leaves the device. No new listener or endpoint is added. TLS is
-verified against `/var/lib/lumenos-control-tls/cert.pem`. The key is a systemd credential,
-never in the config. Toasts use one id per purpose (`wakeword-status`, `wakeword-collect`)
-with `replace: true`, a fresh `Idempotency-Key` each time, and no more than one identical
-toast per 2 s.
+These are two different things:
+- **Protected microphone indicator: a lease.** It comes from control's UID-scoped local
+  adapter (protocol: `INDICATOR-PROTOCOL.md`; control side to be built by code-lulu). Collection
+  mode and the `record`/`background` tools **fail closed**. They refuse to start, and never open
+  the mic, unless a `mic-recording` lease is held. They stop saving or recording the moment it
+  lapses. Normal listening takes a `mic-listening` lease when the adapter exists. Until then it
+  logs a warning and runs anyway (transitional). `indicator.required_for_listening: true` makes
+  listening fail closed too. The adapter isn't built yet, so **today collection and sample
+  recording always refuse**.
+- **Ordinary feedback toasts** ("Listening…", "Thinking…", bridge errors). These are best effort
+  and never block audio:
+  - `notify.backend: "local"` uses the adapter's `toast` op.
+  - `"log"` (the default) writes to the journal only.
+  - `"https-transitional"` uses `POST /v1/notify` with a dedicated `cards:write` key (systemd
+    credential `lumenos-wakeword.control-key`, TLS checked against the control cert). It is for
+    attended bring-up only. **`notify.url` is not checked to be this Mirror; config can point it
+    anywhere, so this is not a guaranteed-local path.** The generated IP allow-list doesn't prove
+    an address is this Mirror either. A toast is never the microphone indicator: it can be
+    evicted (three-toast lane), expire, or go unseen while the screen sleeps.
 
 ## Network policy
 
@@ -100,10 +119,11 @@ written down ahead of time. Do not run them without that OK.
 3. Copy the stage to the Mirror: `tar -C /tmp/ww-stage -cf - . | ssh root@<mirror> 'tar --no-overwrite-dir -C / -xf -'`.
    Then `systemd-sysusers` and `systemctl daemon-reload`.
 4. Config: `cp /usr/share/lumenos/wakeword/wakeword.example.json /etc/lumenos/wakeword.json`
-   and edit it: set `bridge.url`, and set `notify` to `{"backend":"control","url":"https://<mirror-ip>:8443"}`.
+   and edit it: set `bridge.url`. Set `notify` to `{"backend":"local"}` once the adapter exists,
+   or for attended bring-up only to `{"backend":"https-transitional","url":"https://<mirror-ip>:8443"}`.
    Then run `chmod 0644 /etc/lumenos/wakeword.json`.
-5. Secrets: `install -d -m 0700 /etc/credstore`, then `install -m 0600 /dev/stdin /etc/credstore/lumenos-wakeword.control-key`
-   (paste the cards:write key). Add `lumenos-wakeword.bridge-token` the same way if the bridge wants one.
+5. Secrets (only if used): `install -d -m 0700 /etc/credstore`, then `install -m 0600 /dev/stdin /etc/credstore/lumenos-wakeword.bridge-token`.
+   Add `lumenos-wakeword.control-key` (a cards:write key) only for the https-transitional toasts.
 6. Network drop-in (above). Then run `sudo -u lumenos-wakeword /usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check`
    and confirm it prints `"ok": true` with the model hashes verified.
 7. **Run the CPU check (below) before enabling.**
@@ -113,11 +133,12 @@ written down ahead of time. Do not run them without that OK.
 9. Rollback: `systemctl disable --now lumenos-wakeword`, remove the marker and `/etc/lumenos/wakeword.json`.
    Optionally remove `/opt/lumenos/wakeword`, the unit, the drop-in and the credentials.
 
-Services registry integration: `services/lumenos-control/server/service_policy.py` (on the
-control branch) has fixed `BUILTINS`/`MARKERS` tables. This entry needs
-`'wakeword-marker': 'enable-wakeword'` in `MARKERS` and
-`'wakeword': ('lumenos-wakeword.service', 'wakeword-marker', ['microphone', 'network'])` in `BUILTINS`.
-It is a two-line change for the control owner. This branch doesn't touch control.
+Services registry integration: code-lulu's control commit 2d0e998 (`feat/owner-updates-code-lulu`)
+maps `wakeword` → `lumenos-wakeword.service`, `wakeword-marker` → `/etc/lumenos/sensors/enable-wakeword`,
+and uses `[microphone, network]`. This branch's registry entry and unit Condition use exactly
+those names (tested). With that commit, control refuses Start/Manual/Automatic while
+`/etc/lumenos/wakeword.json` is missing or untrusted, and still allows Stop/Off. The unit's
+`--check` preflight remains the semantic validator. This branch doesn't touch control.
 
 ## CPU check (on the Mirror, before enabling)
 
@@ -139,17 +160,23 @@ vblanks. Measure the following, all read-only:
 ## Data collection (OFF by default)
 
 The handoff asks for real "hey lumen" clips, background room audio and false-trigger clips.
-- **Trigger clips:** set `"collect": {"enabled": true}` and restart. While it is on, the glass
-  shows a warning toast ("Wake-word data collection is ON …"), refreshed every 50 min and
-  cleared when the service stops. Each trigger saves 2 s (1.5 s before, 0.5 s after) to
-  `spool/unreviewed/`. Review them by ear and run
+All of the following need control's indicator adapter (above) and refuse without it.
+- **Trigger clips:** set `"collect": {"enabled": true}` and restart. The service starts only
+  if it gets a `mic-recording` lease; it never creates the spool before that. Each trigger
+  saves 2 s (1.5 s before, 0.5 s after) to `spool/unreviewed/`, and only while the lease is
+  valid. Review them by ear and run
   `lumenos-wakeword-data label <clip> positive|false_triggers|delete`.
-- **Positive samples:** `lumenos-wakeword-data record --count 30 --speaker <name>`. It prompts
-  on the glass with "Say "hey lumen" now (n/30)" if you pass `--control-key-file`. Vary the
-  distance and the tone.
+- **Positive samples:** `lumenos-wakeword-data record --count 30 --speaker <name>`. It checks
+  the arguments, then root, then the lease, all before opening the mic. Prompts ("Say "hey
+  lumen" now (n/30)") go through the adapter's toast op. Vary the distance and the tone.
 - **Background:** `lumenos-wakeword-data background --minutes 30 --i-have-household-consent`.
-  This records 10 s chunks. It refuses to run without the flag, because room audio can contain
-  speech. Flag any clip that has people talking.
+  This records 10 s chunks. Without the flag it refuses **before anything opens the mic**,
+  because room audio can contain speech. Flag any clip that has people talking.
+- **Spool safety:** the spool sits in the service-writable StateDirectory, and root tools act
+  on it. Every operation walks it with held directory descriptors and `O_NOFOLLOW`. A
+  symlinked spool, category or clip, a FIFO or any other special file is refused before
+  anything is written, renamed, chowned or deleted, and `purge` deletes nothing if a category
+  holds a non-clip entry.
 - **To zeus:** run `tools/wakeword-pull-samples.py --host root@<mirror> --label <mirror-name>`
   on zeus, by hand. It copies only the reviewed `positive/`, `background/` and
   `false_triggers/` folders into `/fast-pool/projects/lumenos-wakeword/data/real/…`, checks each
@@ -160,21 +187,27 @@ The handoff asks for real "hey lumen" clips, background room audio and false-tri
 
 - The mic is open only while the service runs. It is off by default, and turning it on needs
   the owner password.
-- **Normal mode writes no audio to disk.** Frames stay in memory: a 2 s ring plus the current
-  request. The request WAV is zeroed after the POST, whether it succeeded or not. The unit can
-  write only its state directory, and normal mode doesn't use it. A test blocks every file
-  write during a full trigger → record → POST cycle.
+- **Normal mode makes no intentional audio-file writes.** Frames stay in memory: a 2 s ring
+  plus the current request. A test blocks every file write during a full trigger → record →
+  POST cycle. The request WAV is zeroed after the POST, whether it succeeded or not, and a
+  queued request older than 5 s is dropped, never sent late. Zeroing is best effort: copies
+  made by Python, the socket layer or the OS (swap, page cache) are not guaranteed erased.
+  `LimitCORE=0` keeps buffers out of core dumps. The unit can write only its state directory,
+  and normal mode doesn't use it.
 - Audio leaves the Mirror only as the request POST to the configured bridge, which is your
   zeus. It is never sent anywhere else and never sent before a trigger.
 - Logs hold scores, durations and request ids only. They never hold audio or transcripts.
-- Collect mode stores clips on the Mirror (root/service-only, 0600) while a visible on-glass
-  warning is up. Copying them off is a manual step.
+- Collect mode stores clips on the Mirror (root/service-only, 0600) only while a protected
+  `mic-recording` indicator lease is held. Copying them off is a manual step.
+- Bridge POSTs have one total deadline across DNS, connect, TLS, send, response head and body,
+  so a slow peer cannot stretch them. There are no retries.
 
 ## Tests (zeus)
 
 ```
 python3 -I -m unittest discover -s tests -p 'test_wakeword_service.py'     # numpy only
 python3 -I -m unittest discover -s tests -p 'test_wakeword_packaging.py'   # stdlib
+python3 -I -m unittest discover -s tests -p 'test_wakeword_review.py'      # review regressions
 /fast-pool/projects/lumenos-wakeword/venv/bin/python -I -m unittest discover -s tests -p 'test_wakeword_engine.py'
 ```
 
@@ -191,6 +224,10 @@ when those are missing. The bridge stub for manual end-to-end runs is
 4. The mic gain (softvol "Mic Capture Volume") gives speech levels the model likes. Check the
    bench `peak_score` while saying the phrase.
 5. Self-triggering from the Mirror's own speakers. There is no echo cancellation yet.
-6. That `MemoryDenyWriteExecute=yes` works with onnxruntime on aarch64. It is commented out
-   until then.
-7. Toast delivery to the control origin over the generated network drop-in.
+6. `MemoryDenyWriteExecute=yes` with the exact arm64 Debian onnxruntime. It is a qualification
+   item, with no claim either way until then. Enable it if it works, otherwise document a narrow
+   exception.
+7. The locked models replayed in the exact Debian package closure (onnxruntime 1.21, NumPy 2),
+   plus RSS under `MemoryMax=192M`.
+8. Once control's adapter exists: lease, renew and loss behaviour, and the screen-off decision
+   (`INDICATOR-PROTOCOL.md`).
