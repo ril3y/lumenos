@@ -10,6 +10,7 @@ mismatch aborts. Ships OFF: no /etc/lumenos/wakeword.json and no enable marker a
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ FILES = {
     APP + '/lumenos-wakeword-data': ('lumenos-wakeword-data', 0o755),
     APP + '/lumenos-wakeword-bench': ('lumenos-wakeword-bench', 0o755),
     APP + '/README.md': ('README.md', 0o644),
+    APP + '/INDICATOR-PROTOCOL.md': ('INDICATOR-PROTOCOL.md', 0o644),
     APP + '/models/models.lock.json': ('models.lock.json', 0o644),
     'usr/share/lumenos/wakeword/wakeword.example.json': ('wakeword.example.json', 0o644),
     'usr/share/lumenos/services/wakeword.json': ('registry/wakeword.json', 0o644),
@@ -29,6 +31,8 @@ FILES = {
 for module in sorted((SRC / 'lumenos_wakeword').glob('*.py')):
     FILES[APP + '/lumenos_wakeword/' + module.name] = ('lumenos_wakeword/' + module.name, 0o644)
 EXT = {'onnx': '.onnx', 'tflite': '.tflite'}
+REQUIRED = REPO / 'image/required-wakeword-packages.txt'
+FORBIDDEN = ('etc/lumenos/wakeword.json', 'etc/lumenos/sensors/enable-wakeword')
 
 
 class PrepareError(Exception):
@@ -45,42 +49,88 @@ def model_plan(lock, runtimes):
     return plan
 
 
-def write(root, name, data, mode):
+def _check_parents(root, name):
     target = root / name
     for parent in reversed(target.parent.relative_to(root).parents):
         if (root / parent).is_symlink():
             raise PrepareError('destination has a symlink parent: %s' % parent)
-    if target.parent.is_symlink() or target.is_symlink():
-        raise PrepareError('destination symlink: %s' % name)
+    if target.parent.is_symlink():
+        raise PrepareError('destination parent symlink: %s' % name)
+
+
+def _write_new(root, name, data, mode):
+    """Exclusive create, never through a symlink; never overwrites."""
+    _check_parents(root, name)
+    target = root / name
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    target.write_bytes(data)
-    target.chmod(mode)
+    _check_parents(root, name)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
     return {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'mode': mode}
 
 
+def installed_packages(root):
+    """Versions of the required runtime packages in a staged root's dpkg status, if any."""
+    status = root / 'var/lib/dpkg/status'
+    wanted = [l.split()[0] for l in REQUIRED.read_text().splitlines() if l.strip() and not l.startswith('#')]
+    if not status.is_file():
+        return {'checked': False, 'required': wanted}
+    found, pkg, ok = {}, None, False
+    for line in status.read_text(errors='replace').splitlines() + ['']:
+        if line.startswith('Package: '):
+            pkg, ok = line[9:].strip(), False
+        elif line.startswith('Status: '):
+            ok = line.strip().endswith('install ok installed')
+        elif line.startswith('Version: ') and pkg in wanted and ok:
+            found[pkg] = line[9:].strip()
+    return {'checked': True, 'required': wanted, 'installed': found, 'missing': [p for p in wanted if p not in found]}
+
+
 def install(root, models_source=None, runtimes=('onnx', 'tflite')):
+    """Preflight everything (sources, model bytes, forbidden/existing paths) before the first
+    write; then create every file exclusively; on any failure remove what was written."""
     root = Path(root).resolve(strict=True)
     if root == Path('/'):
         raise PrepareError('staged root required, not /')
     lock = json.loads((SRC / 'models.lock.json').read_text())
     source = Path(models_source or lock['source_root'])
-    records = {}
+    planned = {}
     for name, (rel, mode) in FILES.items():
-        records[name] = dict(write(root, name, (SRC / rel).read_bytes(), mode), source='services/lumenos-wakeword/' + rel)
+        planned[name] = ((SRC / rel).read_bytes(), mode, 'services/lumenos-wakeword/' + rel)
     for filename, entry in model_plan(lock, runtimes).items():
         data = (source / entry['source']).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if len(data) != entry['bytes'] or digest != entry['sha256']:
             raise PrepareError('model %s does not match models.lock.json (%d bytes, %s)' % (entry['source'], len(data), digest))
-        records[APP + '/models/' + filename] = dict(write(root, APP + '/models/' + filename, data, 0o644),
-                                                    source='models:' + entry['source'])
-    for forbidden in ('etc/lumenos/wakeword.json', 'etc/lumenos/sensors/enable-wakeword'):
-        if (root / forbidden).exists():
+        planned[APP + '/models/' + filename] = (data, 0o644, 'models:' + entry['source'])
+    for forbidden in FORBIDDEN:
+        if os.path.lexists(root / forbidden):
             raise PrepareError('%s must not be staged: the service ships off' % forbidden)
+    for name in planned:
+        _check_parents(root, name)
+        if os.path.lexists(root / name):
+            raise PrepareError('%s already exists in the stage; refusing to overwrite' % name)
+    written, records = [], {}
+    try:
+        for name, (data, mode, origin) in planned.items():
+            records[name] = dict(_write_new(root, name, data, mode), source=origin)
+            written.append(root / name)
+    except BaseException:
+        for path in written:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
     return {'schema': 1, 'component': 'lumenos-wakeword', 'state': 'installed-off', 'files': records,
             'hardware_qualified': False, 'default_activation': 'off (needs /etc/lumenos/wakeword.json and the wakeword marker)',
-            'runtime_packages': {'onnx': ['python3-numpy', 'python3-onnxruntime'],
-                                 'tflite': ['python3-numpy', 'ai-edge-litert (PyPI, not in Debian)']},
+            'runtime_packages': installed_packages(root), 'runtime_packages_list': 'image/required-wakeword-packages.txt',
             'scope': 'packaged only; no microphone, service or network operations'}
 
 
