@@ -108,5 +108,51 @@ class DefaultOffLinks(unittest.TestCase):
         self.wants.rmdir()
         self.assertEqual(DERIVE.prune_default_off_links(self.root), [])
 
+
+
+class DimRestage(unittest.TestCase):
+    """An old parent's dim units, receipt and boot links become the canonical staged component."""
+    def test_old_parent_unit_and_receipt_become_canonical(self):
+        import hashlib, json, os, tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'root'; out = Path(folder) / 'out'; out.mkdir()
+            unit = root / 'etc/systemd/system/lumenos-presence-cam.service'
+            unit.parent.mkdir(parents=True)
+            unit.write_text('[Unit]\nAfter=camhub.service\nConditionPathExists=/etc/lumenos/sensors/enable-presence-cam-prototype\n'
+                            '[Service]\nRestart=no\n[Install]\nWantedBy=multi-user.target\n')
+            (out / 'dim-component.json').write_text(json.dumps({'schema': 1, 'unit_boot_links': True, 'files': {}}))
+            wants = root / 'etc/systemd/system/multi-user.target.wants'; wants.mkdir()
+            for name in ('lumenos-dim.service', 'lumenos-presence-cam.service', 'camhub.service'):
+                (wants / name).symlink_to('/etc/systemd/system/' + name)
+            DERIVE.prune_default_off_links(root)
+            DERIVE.restage_dim(root, out)
+            receipt = json.loads((out / 'dim-component.json').read_text())
+            self.assertIs(receipt['unit_boot_links'], False)
+            self.assertEqual(receipt['state'], 'installed-prototype-gated')
+            self.assertEqual(receipt['default_activation'], 'skipped-unless-prototype-marker')
+            self.assertEqual(set(receipt['files']), set(DERIVE_PREP.FILES))
+            for name, record in receipt['files'].items():
+                data = (root / name).read_bytes()
+                self.assertEqual(record['sha256'], hashlib.sha256(data).hexdigest(), name)
+                self.assertEqual(record['bytes'], len(data), name)
+                self.assertEqual(stat.S_IMODE((root / name).stat().st_mode), record['mode'], name)
+                self.assertEqual(data, (REPO / record['source']).read_bytes(), name)
+            text = unit.read_text()
+            self.assertIn('Wants=camhub.service', text)
+            self.assertIn('ConditionPathExists=/etc/lumenos/sensors/enable-presence-cam-prototype', text)
+            self.assertIn('Restart=no', text)
+            self.assertEqual(list(wants.iterdir()), [])
+            for name in DERIVE.DEFAULT_OFF_UNITS:
+                self.assertFalse(os.path.lexists(wants / name))
+
+    def test_dim_component_is_regenerated_not_reused(self):
+        self.assertNotIn('dim-component.json', DERIVE.REUSED)
+        self.assertTrue('opt/lumenos/dim/lumenos-presence-cam.py'.startswith(DERIVE.ALLOWED))
+
+
+_prep_loader = importlib.machinery.SourceFileLoader('derive_prep_dim', str(REPO / 'image/prepare-dim.py'))
+DERIVE_PREP = importlib.util.module_from_spec(importlib.util.spec_from_loader('derive_prep_dim', _prep_loader)); _prep_loader.exec_module(DERIVE_PREP)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -30,7 +30,7 @@ def install(root):
         records[name]={'source':'services/lumenos-dim/'+source,'bytes':len(data),
                        'sha256':hashlib.sha256(data).hexdigest(),'mode':mode}
     return {'schema':1,'state':'installed-prototype-gated','files':records,
-            'hardware_qualified':False,'unit_boot_links':True,
+            'hardware_qualified':False,'unit_boot_links':False,
             'default_activation':'skipped-unless-prototype-marker',
             'scope':'packaged only; no camera/backlight/service operations'}
 
