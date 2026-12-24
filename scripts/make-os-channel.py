@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Write the UNSIGNED OS (image) channel file for one built A/B slot.
 
-    make-os-channel.py --slot DIR --version 1.2.0 --base-url https://.../download/v1.2.0/ \\
+    make-os-channel.py (--candidate CANDIDATE [--ab-slot-descriptor-sha256 H] | --slot DIR) \\
+        --version 1.2.0 --base-url https://.../download/v1.2.0/ \\
         [--notes notes.json | --changelog CHANGELOG.md] [--component ui=1.4.0 ...] \\
         [--channel stable] --out OUT
 
-DIR is image/ab/build-slot.py output: Image, imx8mm-mirror.dtb, initrd, root.img, slot.json.
+CANDIDATE is image/make-candidate.py's OUT: its ab-slot-descriptor.json pins slot.json and
+the four slot files by sha256 (and must itself match --ab-slot-descriptor-sha256 when
+given), and its ab-slot/ directory is the slot. The candidate's rootfs and kernel are
+what the channel offers. --slot DIR takes a bare image/ab/build-slot.py output instead
+(Image, imx8mm-mirror.dtb, initrd, root.img, slot.json).
 Every file is re-hashed and must equal slot.json. OUT (new) receives:
 
     image-<channel>.json   the channel file to sign, pinning slot.json by sha256
@@ -96,6 +101,28 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     return channel, slot_bytes
 
 
+def candidate_slot(candidate, pinned_sha256=None):
+    """The slot directory of a make-candidate output, after checking ab-slot-descriptor.json."""
+    candidate = Path(candidate)
+    raw = (candidate / 'ab-slot-descriptor.json').read_bytes()
+    if pinned_sha256 is not None and hashlib.sha256(raw).hexdigest() != pinned_sha256:
+        raise U.UpdateError('ab-slot-descriptor.json is not the pinned one')
+    ab = U.strict_json(raw, 'ab-slot-descriptor.json')
+    if ab.get('schema') != 1 or ab.get('kind') != 'lumenos-ab-slot-candidate' or ab.get('layout') != LAYOUT:
+        raise U.UpdateError('ab-slot-descriptor.json is not a schema-1 %s slot candidate' % LAYOUT)
+    slot = ab.get('slot') or {}
+    slot_dir = candidate / 'ab-slot'
+    pinned = slot.get('slot_json') or {}
+    slot_bytes = (slot_dir / 'slot.json').read_bytes()
+    if pinned != {'bytes': len(slot_bytes), 'sha256': hashlib.sha256(slot_bytes).hexdigest()}:
+        raise U.UpdateError('slot.json is not the one ab-slot-descriptor.json pins')
+    listed = U.strict_json(slot_bytes, 'slot.json')
+    if listed.get('files') != slot.get('files') or listed.get('tag') != slot.get('tag') \
+            or listed.get('tag') != (ab.get('candidate') or {}).get('tag'):
+        raise U.UpdateError('slot.json files/tag differ from ab-slot-descriptor.json')
+    return slot_dir
+
+
 def parse_component(text):
     name, sep, version = text.partition('=')
     if not sep:
@@ -105,7 +132,10 @@ def parse_component(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--slot', required=True, type=Path)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument('--candidate', type=Path, help='image/make-candidate.py output directory')
+    source.add_argument('--slot', type=Path, help='a bare image/ab/build-slot.py output directory')
+    ap.add_argument('--ab-slot-descriptor-sha256', help='reviewed pin for CANDIDATE/ab-slot-descriptor.json')
     ap.add_argument('--version', required=True)
     ap.add_argument('--base-url', required=True)
     group = ap.add_mutually_exclusive_group()
@@ -121,7 +151,10 @@ def main(argv=None):
         components = dict(a.component)
         if len(components) != len(a.component):
             raise U.UpdateError('a component is given twice')
-        channel, slot_bytes = build(a.slot, a.version, a.base_url, notes, components, a.channel)
+        if a.ab_slot_descriptor_sha256 and not a.candidate:
+            raise U.UpdateError('--ab-slot-descriptor-sha256 applies to --candidate')
+        slot_dir = candidate_slot(a.candidate, a.ab_slot_descriptor_sha256) if a.candidate else a.slot
+        channel, slot_bytes = build(slot_dir, a.version, a.base_url, notes, components, a.channel)
         a.out.mkdir()
         try:
             name = 'image-%s.json' % a.channel

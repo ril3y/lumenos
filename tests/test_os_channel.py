@@ -125,6 +125,47 @@ class MakeOsChannel(device.OsUpdate):
         self.assertEqual((doc['available'], doc['notes'], doc['components'][2]),
                          ('1.1.0', channel['notes'], {'name': 'ui', 'from': None, 'to': '1.4.0'}))
 
+    def make_candidate(self):
+        """A real image/make-candidate.py output (real package-system and package-download)."""
+        import test_make_candidate as candidate
+        work = candidate.build_work(self.tmp / 'work')
+        out = self.tmp / 'candidate'
+        result = candidate.MC.make(work, out, None, 'ril3y/lumenos', candidate.COMMIT)
+        return out, result
+
+    def test_channel_from_a_candidate_slot_set_is_staged_by_the_device(self):
+        candidate, result = self.make_candidate()
+        out = self.tmp / 'out'
+        code, err = self.run_make('--candidate', str(candidate), '--ab-slot-descriptor-sha256',
+                                  result['ab_slot_descriptor_sha256'], '--version', '1.1.0', '--base-url', BASE,
+                                  '--out', str(out))
+        self.assertEqual((code, err), (0, ''))
+        body = (out / 'image-stable.json').read_bytes()
+        channel = json.loads(body)
+        ab = json.loads((candidate / 'ab-slot-descriptor.json').read_text())
+        self.assertEqual(channel['slot']['sha256'], ab['slot']['slot_json']['sha256'])
+        self.assertEqual((channel['tag'], channel['components']['kernel']), (ab['slot']['tag'], ab['slot']['kernel_release']))
+        self.blobs.update({device.CHANNEL: body, device.CHANNEL + '.sig': self.sign(body),
+                           BASE + 'slot.json': (out / 'slot.json').read_bytes()})
+        self.blobs.update({BASE + name: (candidate / 'ab-slot' / name).read_bytes() for name in self.m.SLOT_FILES})
+        self.assertEqual(self.apply(reboot=False), 'staged')
+
+    def test_candidate_slot_refusals(self):
+        candidate, result = self.make_candidate()
+        args = ['--version', '1.1.0', '--base-url', BASE, '--out', str(self.tmp / 'out')]
+        code, err = self.run_make('--candidate', str(candidate), '--ab-slot-descriptor-sha256', '0' * 64, *args)
+        self.assertEqual(code, 1)
+        self.assertIn('not the pinned one', err)
+        slot = candidate / 'ab-slot/slot.json'
+        slot.write_bytes(slot.read_bytes().replace(b'"tag"', b'"tag" ', 1))
+        code, err = self.run_make('--candidate', str(candidate), *args)
+        self.assertEqual(code, 1)
+        self.assertIn('not the one ab-slot-descriptor.json pins', err)
+        code, err = self.run_make('--slot', str(candidate / 'ab-slot'), '--ab-slot-descriptor-sha256',
+                                  result['ab_slot_descriptor_sha256'], *args)
+        self.assertEqual(code, 1)
+        self.assertFalse((self.tmp / 'out').exists())
+
     def test_refuses_a_slot_that_does_not_match_its_manifest(self):
         slot_dir, _ = self.make_slot()
         (slot_dir / 'initrd').write_bytes(b'changed')
