@@ -182,7 +182,11 @@ class PullSamplesTests(unittest.TestCase):
 class RepoTests(unittest.TestCase):
     def test_no_model_or_audio_binaries_tracked(self):
         files = subprocess.run(['git', 'ls-files'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
-        bad = [f for f in files if re.search(r'\.(onnx|tflite|wav|npy)$', f) and ('wakeword' in f or 'lumen' in f)]
+        # The generated CC0 media assets (chime, demo video) are pinned by their own manifest.
+        media = 'services/lumenos-media/assets/'
+        shipped = {media + n for n in json.loads((REPO / media / 'manifest.json').read_text())['files']}
+        bad = [f for f in files if re.search(r'\.(onnx|tflite|wav|npy)$', f) and ('wakeword' in f or 'lumen' in f)
+               and f not in shipped]
         self.assertEqual(bad, [])
 
     def test_lock_hashes_are_well_formed(self):
