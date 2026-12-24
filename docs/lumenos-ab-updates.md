@@ -269,6 +269,12 @@ lumenos-os-update is running" during an apply; read `status --json` instead).
 
 #### Making the OS channel
 
+A release build now makes the slot itself: `build-system.sh --mode image` ends with the
+ab1 kernel and `image/ab/build-release-slot.py` on the image's own rootfs, and
+`image/make-candidate.py` copies it into the candidate with a pinned sibling
+`ab-slot-descriptor.json` (see lumenos-build.md, "Release candidate from a fresh build").
+From a candidate: `make-os-channel.py --candidate OUT --ab-slot-descriptor-sha256 H ...`.
+
 `scripts/make-os-channel.py` takes a `build-slot.py` slot directory, re-hashes every file
 against its `slot.json`, and writes a new directory with the unsigned `image-<channel>.json`
 and a byte-identical `slot.json`:
@@ -458,7 +464,8 @@ because userdata is made full size at install.
 4. A slot image builder (`root.img`, slot.json). Done; see "Slot images" below.
 5. `lumenos-os-update` and `lumenos-boot-ok`. Done; QEMU end-to-end. Signed notes, components
    and the status document are done, and `scripts/make-os-channel.py` writes the channel. Still
-   to do: power-cut tests at each step, and a release workflow that runs build-slot.py and
-   make-os-channel.py, signs and publishes `image-stable.json`.
+   to do: power-cut tests at each step, and a release workflow that signs and publishes
+   `image-stable.json` (build-system.sh now builds the slot; make-os-channel.py --candidate
+   takes it from make-candidate's output).
 6. lemonshatter: `ab-1` install layout (code-lulu).
 7. Hardware: the checks above, then the first A/B install and a forced-failure trial boot.
