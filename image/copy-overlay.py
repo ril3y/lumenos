@@ -4,9 +4,10 @@ Never reads checkout directory modes or untracked files. No target execution.
 """
 import argparse
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 import subprocess
+import unicodedata
 
 PREFIX='rootfs/overlay/'
 
@@ -25,10 +26,30 @@ def payloads(repo):
     if not result:raise ValueError('empty committed overlay')
     return result
 
-def copy_overlay(repo,root,*,owner=0,group=0):
+def exclude_path(text):
+    """One overlay-relative (rootfs/overlay/...) committed file path, exactly as git names it.
+    No globs, directory prefixes, normalization or platform separators: a typo refuses."""
+    if not isinstance(text,str)or not text:raise ValueError('empty overlay exclude')
+    if any(unicodedata.category(c)[0]=='C' for c in text)or '\\' in text:raise ValueError('overlay exclude has a control character or backslash: %r'%text)
+    if any(c in text for c in '*?[]'):raise ValueError('overlay exclude is a literal file path, not a glob: %r'%text)
+    if text.startswith('/')or text.endswith('/'):raise ValueError('overlay exclude must be a relative file path: %r'%text)
+    parts=text.split('/')
+    if any(part in('','.','..')for part in parts)or PurePosixPath(text).as_posix()!=text:raise ValueError('overlay exclude must be a normalized path: %r'%text)
+    return text
+
+def select(rows,excludes=()):
+    """Drop exact committed-file matches; refuse duplicate or unknown excludes."""
+    wanted=[exclude_path(e)for e in excludes]
+    if len(set(wanted))!=len(wanted):raise ValueError('duplicate overlay exclude')
+    present={rel.as_posix()for rel,_,_ in rows}
+    unknown=sorted(set(wanted)-present)
+    if unknown:raise ValueError('overlay exclude names no committed overlay file: %s'%', '.join(unknown))
+    return [row for row in rows if row[0].as_posix()not in set(wanted)]
+
+def copy_overlay(repo,root,*,owner=0,group=0,excludes=()):
     root=Path(root)
     if root.is_symlink()or root.resolve()==Path('/')or not root.is_dir():raise ValueError('private image stage required')
-    rows=payloads(repo)
+    rows=select(payloads(repo),excludes)
     # Preflight every destination before changing any payload or metadata.
     for rel,_,_ in rows:
         current=root
@@ -56,5 +77,7 @@ def copy_overlay(repo,root,*,owner=0,group=0):
     return len(rows)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,required=True);a=p.parse_args()
-    print('Committed overlay files:',copy_overlay(Path(__file__).resolve().parents[1],a.root))
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,required=True)
+    p.add_argument('--exclude',action='append',default=[],metavar='PATH',help='committed file path relative to rootfs/overlay to omit (repeatable, exact match)')
+    a=p.parse_args()
+    print('Committed overlay files:',copy_overlay(Path(__file__).resolve().parents[1],a.root,excludes=a.exclude))

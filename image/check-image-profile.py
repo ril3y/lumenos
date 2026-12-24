@@ -141,6 +141,11 @@ def file_record(root, name, elf=False):
 
 
 
+# DEBUG-only overlay files (image/build-image.sh DEBUG_ONLY_OVERLAY_FILES, passed to copy-overlay.py --exclude): never in a release root.
+DEBUG_ONLY_FILES = ("etc/lumenos/debug-screenshots", "etc/ssh/sshd_config.d/10-lumenos-debug.conf",
+                    "etc/systemd/journald.conf.d/50-lumenos-debug.conf",
+                    "etc/systemd/system/lumenos-debug-status.service",
+                    "etc/systemd/system/lumenos-debug-status.timer", "usr/local/sbin/lumenos-debug-status")
 # Retired components (2026-12-22: lumenos-motion was replaced by lumenos-presence-cam, "Motion & presence").
 RETIRED_FILES = ("etc/systemd/system/lumenos-motion.service", "usr/local/sbin/lumenos-motion",
                  "usr/share/lumenos/services/motion.json")
@@ -231,8 +236,16 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
                  gc520_component=None, gc520_dependencies=None, gc520_packages=None,
-                 hardware_packages=None):
+                 hardware_packages=None, flavor="release"):
     root = Path(root).resolve(strict=True)
+    if flavor not in ("release", "debug"):
+        raise ValueError("image flavor must be release or debug")
+    if flavor == "release":
+        for name in DEBUG_ONLY_FILES:
+            if os.path.lexists(root / name):
+                raise ValueError(f"debug-only file in release image: {name}")
+        for wants in root.glob("etc/systemd/system/*.wants/lumenos-debug-status.*"):
+            raise ValueError(f"debug-only unit enabled in release image: {wants.name}")
     control=control_activation(root,owner)
     # Refuse known per-unit data in generic output. Test lexically too: dangling
     # links at these paths are not acceptable substitutes for absent firmware.
@@ -469,7 +482,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
         policy.P.validate_packages(gc520_runtime_packages)
         files.extend(file_record(root, policy.P.PREFIX+'/'+n, elf=n in policy.P.ELFS) for n in policy.P.FILES)
     return {"schema_version": 1, "scope": "offline staged files; runtime GPU/audio untested",
-            "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
+            "image_flavor": flavor, "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "media_activation": media_activation(root, owner),
@@ -496,6 +509,7 @@ def main(argv=None):
     root.add_argument("--web-component", required=True)
     root.add_argument("--web-packages", required=True)
     root.add_argument("--hardware-packages", required=True)
+    root.add_argument("--flavor", choices=("release", "debug"), default="release")
     artifacts = modes.add_parser("artifacts")
     artifacts.add_argument("--directory", required=True)
     args = parser.parse_args(argv)
@@ -507,7 +521,7 @@ def main(argv=None):
                                 mesa_dependencies=args.mesa_dependencies,
                                 web_component=args.web_component, web_packages=args.web_packages,
                                 gc520_component=args.gc520_component, gc520_dependencies=args.gc520_dependencies, gc520_packages=args.gc520_packages,
-                                hardware_packages=args.hardware_packages)
+                                hardware_packages=args.hardware_packages, flavor=args.flavor)
             Path(args.manifest).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
             directory = Path(args.directory)

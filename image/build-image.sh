@@ -30,6 +30,17 @@ WORK="$(realpath -m "$WORK_ARG")"
 ROOT="$WORK/rootfs"
 OUT="$WORK/dist"
 ROOT_MIB=3500
+IMAGE_FLAVOR=${LUMENOS_IMAGE_FLAVOR:-release}
+[[ "$IMAGE_FLAVOR" == release || "$IMAGE_FLAVOR" == debug ]] || { echo "LUMENOS_IMAGE_FLAVOR must be release or debug" >&2; exit 2; }
+# Repository-relative (rootfs/overlay/...) files a release image never carries.
+DEBUG_ONLY_OVERLAY_FILES=(
+    etc/lumenos/debug-screenshots
+    etc/ssh/sshd_config.d/10-lumenos-debug.conf
+    etc/systemd/journald.conf.d/50-lumenos-debug.conf
+    etc/systemd/system/lumenos-debug-status.service
+    etc/systemd/system/lumenos-debug-status.timer
+    usr/local/sbin/lumenos-debug-status
+)
 BOOT_MIB=64
 [[ "$WORK" != / && "$WORK" != "$REPO" && "$REPO" != "$WORK"/* ]] || { echo "unsafe work directory" >&2; exit 2; }
 MESA_INPUT=()
@@ -150,7 +161,13 @@ in_root depmod -a "$KVER"
 echo "== 4/7 LemonadeMirror files and services"
 # System files must not inherit the checkout user's UID (mirror is normally
 # UID1000 in the image). In particular the compositor has privileged VT hooks.
-python3 "$REPO/image/copy-overlay.py" --root "$ROOT"
+# Committed git blobs only; a release image omits the DEBUG-only files (the same set
+# check-image-profile.py DEBUG_ONLY_FILES refuses in a release root).
+OVERLAY_EXCLUDES=()
+if [[ "$IMAGE_FLAVOR" == release ]]; then
+    for debug_file in "${DEBUG_ONLY_OVERLAY_FILES[@]}"; do OVERLAY_EXCLUDES+=(--exclude "$debug_file"); done
+fi
+python3 -I "$REPO/image/copy-overlay.py" --root "$ROOT" "${OVERLAY_EXCLUDES[@]}"
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --root "$ROOT" --receipt "$OUT/mesa-component.json"
 python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --directory "$WORK/gc520-product"
 python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-product" --receipt "$OUT/gc520-component.json"
@@ -277,7 +294,7 @@ python3 "$REPO/image/check-image-profile.py" root --root "$ROOT" \
     --mesa-dependencies "$OUT/mesa-static-dependencies.json" \
     --dim-component "$OUT/dim-component.json" \
     --web-component "$OUT/web-component.json" --web-packages "$OUT/image-web-packages.json" \
-    --manifest "$OUT/build-components.json"
+    --flavor "$IMAGE_FLAVOR" --manifest "$OUT/build-components.json"
 truncate -s ${ROOT_MIB}M "$OUT/mirror-rootfs.img"
 find "$ROOT" -xdev -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mkfs.ext4 -q -F -L MIRRORROOT -b 4096 \
