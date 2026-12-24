@@ -68,6 +68,9 @@ def source_map(repo=REPO):
     files['usr/local/sbin/lumenos-media'] = ('services/lumenos-media/lumenos-media', 0o755)
     files['etc/systemd/system/lumenos-media.service'] = ('services/lumenos-media/lumenos-media.service', 0o644)
     files['etc/lumenos/media/assets.json'] = ('services/lumenos-media/assets.json', 0o644)
+    # LumenOS's own CC0 demo media (scripts/media/make-demo-assets.py), named by assets.json.
+    for name in ('demo-video.h264', 'demo-video.mp4', 'chime.wav', 'manifest.json'):
+        files['usr/share/lumenos/media/' + name] = ('services/lumenos-media/assets/' + name, 0o644)
     files['opt/lumenos/diagnostics/diagnose-presence.py'] = (
         'scripts/camera/diagnose-presence.py', 0o755)
     # Include existing source-of-truth display/camera/runtime contracts in receipt.

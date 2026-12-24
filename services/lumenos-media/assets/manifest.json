@@ -1,0 +1,19 @@
+{
+ "files": {
+  "chime.wav": {
+   "bytes": 307244,
+   "sha256": "a5b6d6b85fe70bc34c70a51ea080a47717d63fd622beef7731dcf2d74d95f213"
+  },
+  "demo-video.h264": {
+   "bytes": 952451,
+   "sha256": "2ffc29703ab0e970147e14a94b43974d2c88cc10bbd4be9718c9eb5596f6313a"
+  },
+  "demo-video.mp4": {
+   "bytes": 954780,
+   "sha256": "1fd2ca58f3ce97664548e747a0b9653203600abadb0984834cd64a7dfbf0849d"
+  }
+ },
+ "generator": "scripts/media/make-demo-assets.py",
+ "license": "CC0-1.0",
+ "schema": 1
+}
