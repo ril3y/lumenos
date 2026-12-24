@@ -1,7 +1,7 @@
 # Wake word ↔ control: local indicator/notify adapter protocol (draft for code-lulu)
 
-Status: DRAFT 2026-12-22. The client is `lumenos_wakeword/indicator.py`. The control side is
-**not built yet** (code-lulu owns it). Until it exists:
+Status: 2026-12-24. The client is `lumenos_wakeword/indicator.py`; the control side is built (see "Control side" at the end). Without the adapter
+(control not running, or an image without it):
 - collection mode and the `record`/`background` sample tools **refuse to start** (exit 3, with
   a clear error). The microphone is never opened for them.
 - normal listening refuses too (`indicator.required_for_listening` defaults to true; `false`
@@ -92,3 +92,48 @@ Ordinary feedback ("Listening…", "Thinking…", bridge errors) goes through `o
 `https-transitional` backend (Display API `POST /v1/notify` with a `cards:write` key) stays
 only for attended bring-up. Its `notify.url` is not verified to be this Mirror, so it is
 **not** a guaranteed-local path, and it is never used as the microphone indicator.
+
+## Control side (implemented 2026-12-24, `services/lumenos-control/server/indicator.py`)
+
+- Listener: `/run/lumenos-indicator/wakeword.sock`, bound by lumenos-control inside the tmpfiles
+  directory `d /run/lumenos-indicator 2750 lumenos-control lumenos-wakeword` (setgid, so the
+  socket is `0660 lumenos-control:lumenos-wakeword` with no group membership). Peer uid must be
+  `lumenos-wakeword`; any other peer is closed with no reply. If the user or directory is
+  missing, control runs without the adapter and the daemon refuses to listen (exit 3).
+- Strict lines: exactly one `\n`, ≤4096 B, UTF-8, no duplicate keys, no NaN/Infinity,
+  `schema` the integer 1, exact field set per op. Malformed → `{"ok":false,"error":"invalid"}`.
+  All ops share a 40-burst/20-per-s budget (`rate_limited`); toasts 6-burst/1 per 2 s.
+- `lease`/`renew`: granted `ttl_s` = requested (5..120). `ok` only when the renderer ACK is
+  ≤2 s old, `visible:true` and acknowledges the **current** indicator seq; control waits up to
+  1.5 s for that ACK (the seq changes whenever the shown kind changes). Otherwise
+  `indicator_not_visible` and the lease is dropped (a failed renew ends it). Expiry is a dead
+  man: the glyph goes at `ttl_s` without a renew. `renew` of an expired lease →
+  `lease_expired`, unknown → `lease_unknown`. At most 4 leases (`indicator_unavailable`).
+  Both kinds held → the feed shows `mic-recording`.
+- Screen asleep (decision): control has no display-wake path (lumenos-dim has no input for it;
+  the presence file and manual-wake file are root-only), so it reads `/run/lumenos/ui/state.json`
+  (owner root or mirror, fresh ≤10 s; anything else counts as awake, like lumenos-dim's
+  fail-awake rule). While it says `awake:false`: `mic-recording` lease/renew → 
+  `indicator_not_visible`; `mic-listening` is kept (the glyph stays drawn); `voice` states are
+  published but answer `visible:false`.
+- `toast`: published as a `notify` toast, publisher `wakeword`, ids `wakeword-status` /
+  `wakeword-prompt` (replace in place, normal three-toast lane).
+
+### `voice` op
+
+```
+{"schema":1,"op":"voice","state":"wake"|"listening"|"thinking"|"answered"|"error"|"idle",
+ "request_id":"16 lowercase hex","ttl_s":1..90,
+ "level":0..1 (only with state listening, optional),"text":"≤200 printable, one line, optional"}
+-> {"ok":true,"visible":true|false}      or {"ok":false,"error":"invalid"|"rate_limited"}
+```
+- A change of (state, request_id, text) is a new voice seq; control waits ≤1.5 s for a fresh
+  `visible:true` ACK of that voice seq (and the current indicator seq) and answers
+  `visible:true`, else `visible:false`. The state stays published either way. Play the wake
+  sound only after `visible:true`.
+- The same (state, request_id, text) again is a keep-alive/level update: no new seq, no wait,
+  `visible` reports the current ACK. Levels are coalesced into the feed at most every 100 ms.
+- `idle` with the current request_id clears the modal (new seq; waits like a change).
+- `ttl_s` is a dead man: without an update the voice state returns to idle at expiry.
+- Owner status keeps only the last wake time and the last result (`answered`, `error`, or
+  `expired` for a dead-man clear); never the text.

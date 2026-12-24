@@ -148,6 +148,15 @@ if the new system is unhealthy. Agent keys cannot read update status or start an
 update. If asked, point the user to the Updates page; never suggest a terminal
 workaround.
 
+Voice ("Hey Lumen") is owner-only too. The owner turns it on in the settings
+page's Voice view (Mirror password; the microphone must be allowed in Camera &
+microphone) and enters the agent's voice bridge address and token there. After the
+wake word the Mirror shows its own listening and thinking card; that card is drawn
+by the platform, not by agents, and you cannot show, hide or imitate it. When a
+spoken request reaches you through the bridge, answer it with an ordinary card via
+`show`: that is how the answer appears in the agents area. Agent keys cannot read
+voice settings, transcripts or microphone state.
+
 Non-MCP clients use the same core: POST /v1/show, /v1/notify and /v1/clear with an
 Idempotency-Key header; DELETE /v1/show/{id}; GET /v1/state. Error bodies contain
 `{"error":"code"}`. The configured origin and certificate are host configuration,
