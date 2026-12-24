@@ -82,7 +82,17 @@ def main():
                     camera.get_by_role('button',name='Block camera',exact=True).click();expect(page.locator('.privacy-result')).to_contain_text('Status could not be refreshed');expect(refresh).to_be_enabled();expect(camera.get_by_role('button',name='Block camera',exact=True)).to_be_disabled()
                     page.unroute('**/owner/privacy/camera');page.unroute('**/owner/privacy');refresh.click();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed')
                     camera.get_by_role('button',name='Block camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
-                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Allow microphone',exact=True).click();expect(dialog).to_be_hidden();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
+                    # Live regression: after several prior dialog uses, microphone Allow must
+                    # either send the exact request or show a persistent failure; never silently return.
+                    clock[0]+=301
+                    page.route('**/owner/privacy/microphone',lambda route:route.fulfill(status=503,json={'error':'privacy_unavailable'}))
+                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_label('Mirror password',exact=True).press('Enter')
+                    expect(dialog).to_be_hidden();expect(page.locator('.privacy-result')).to_contain_text('Privacy controls are unavailable');expect(mic.locator('.privacy-state')).to_contain_text('Access blocked')
+                    page.unroute('**/owner/privacy/microphone')
+                    before=len([v for v in backend.calls if v.get('op')=='set'and v.get('sensor')=='microphone'and v.get('allowed')is True])
+                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_label('Mirror password',exact=True).press('Enter');expect(dialog).to_be_hidden();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
+                    assert len([v for v in backend.calls if v.get('op')=='set'and v.get('sensor')=='microphone'and v.get('allowed')is True])==before+1
+                    expect(page.locator('.privacy-result')).to_have_text('Change confirmed.')
                     expect(mic.get_by_role('button',name='Test microphone for 5 seconds')).to_be_disabled()
                     expect(mic).to_contain_text('protected on-screen recording indicator is not ready')
                     mic.get_by_label('Microphone input gain').fill('42');mic.get_by_role('button',name='Save gain',exact=True).click();expect(mic.locator('output')).to_have_text('42%');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
