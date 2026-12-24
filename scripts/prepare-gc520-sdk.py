@@ -11,7 +11,7 @@ def records(lock):
  if not 1<=len(rows)<=128:raise ValueError('SDK record bound')
  for x in rows:
   key=(x['arch'],x['package']);url=urllib.parse.urlsplit(x['url']);name=Path(urllib.parse.unquote(url.path)).name
-  if key in seen or x['arch'] not in ('arm64','amd64') or not name.endswith('.deb') or '/' in name or url.scheme!='https' or url.hostname not in ('deb.debian.org','security.debian.org') or url.query or url.fragment:raise ValueError('SDK path/architecture')
+  if key in seen or x['arch'] not in ('arm64','amd64') or not name.endswith('.deb') or '/' in name or url.scheme!='https' or url.hostname not in ('deb.debian.org','security.debian.org','snapshot.debian.org') or url.query or url.fragment:raise ValueError('SDK path/architecture')
   if type(x['bytes']) is not int or not 0<x['bytes']<=128*1024**2 or len(x['sha256'])!=64 or any(c not in '0123456789abcdef' for c in x['sha256']):raise ValueError('SDK digest/size')
   seen.add(key)
  return rows
