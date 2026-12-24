@@ -10,12 +10,16 @@ and a health check; any failure switches back to the previous version.
 Never touches the OS image, the bootloader, per-unit firmware or user data.
 Whole-image (kernel/driver) updates are a separate A/B mechanism.
 
-Commands: status | check | apply [--now] | rollback
+Commands: status [--json] | check | apply [--now] | rollback
+
+Progress for an owner page: /var/lib/lumenos-update/status-<component>.json (0644),
+also printed by `status --json`. See docs/lumenos-updates.md, "Status document".
 """
 import argparse
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -26,6 +30,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -95,15 +100,33 @@ def read_conf(path=CONF):
     return conf
 
 
-def fetch(url, limit):
+def fetch(url, limit, progress=None):
+    """GET an https URL, at most `limit` bytes; `progress(bytes_so_far)` after each chunk."""
     if not url.startswith('https://'):
         raise UpdateError('only https URLs are allowed: ' + url)
     request = urllib.request.Request(url, headers={'User-Agent': 'lumenos-update/1'})
+    chunks, got = [], 0
     with urllib.request.urlopen(request, timeout=30) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
+        while got <= limit:
+            chunk = response.read(min(1 << 18, limit + 1 - got))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+            if progress is not None:
+                progress(got)
+    if got > limit:
         raise UpdateError('download exceeds size limit: ' + url)
-    return data
+    return b''.join(chunks)
+
+
+def fetch_with_progress(fetcher, url, limit, progress):
+    """Use a fetcher's progress callback when it has one (test fetchers may not)."""
+    try:
+        accepts = 'progress' in inspect.signature(fetcher).parameters
+    except (TypeError, ValueError):
+        accepts = False
+    return fetcher(url, limit, progress=progress) if accepts else fetcher(url, limit)
 
 
 def verify_signature(data, signature, signers=SIGNERS):
@@ -132,6 +155,147 @@ def strict_json(data, what):
         return json.loads(data.decode('utf-8'), object_pairs_hook=no_duplicates)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise UpdateError('invalid JSON in %s: %s' % (what, exc))
+
+
+# --- Release notes and components (optional, inside the SIGNED channel) ------------------
+NOTES_TITLE_MAX = 80
+NOTES_ITEM_MAX = 160
+NOTES_ITEMS_MAX = 20
+NOTES_BYTES_MAX = 8192          # the whole notes object, as ASCII-escaped JSON
+COMPONENT_NAMES = ('kernel', 'rootfs', 'ui', 'gpu')   # display order
+COMPONENT_VERSION = re.compile(r'^[0-9A-Za-z][0-9A-Za-z.+~:_-]{0,63}$')
+
+
+def plain_text(value, limit, what):
+    """One line of plain text: no control/format/separator characters, trimmed, bounded."""
+    if not isinstance(value, str) or not value or len(value) > limit or value != value.strip():
+        raise UpdateError('%s must be 1-%d characters of trimmed text' % (what, limit))
+    for ch in value:
+        if unicodedata.category(ch)[0] == 'C' or unicodedata.category(ch) in ('Zl', 'Zp'):
+            raise UpdateError('%s contains a control or format character' % what)
+    return value
+
+
+def release_notes(value):
+    """Validate channel `notes`; None when absent. Returns a normalized copy."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or 'title' not in value or set(value) - {'title', 'items'}:
+        raise UpdateError('notes must be {"title": str, "items": [str]} with no other keys')
+    items = value.get('items', [])
+    if not isinstance(items, list) or len(items) > NOTES_ITEMS_MAX:
+        raise UpdateError('notes.items must be a list of at most %d entries' % NOTES_ITEMS_MAX)
+    notes = {'title': plain_text(value['title'], NOTES_TITLE_MAX, 'notes.title'),
+             'items': [plain_text(item, NOTES_ITEM_MAX, 'notes.items[%d]' % i) for i, item in enumerate(items)]}
+    if len(json.dumps(notes, sort_keys=True)) > NOTES_BYTES_MAX:
+        raise UpdateError('notes exceed %d bytes' % NOTES_BYTES_MAX)
+    return notes
+
+
+def release_components(value):
+    """Validate channel `components` ({name: target version}); None when absent."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value or set(value) - set(COMPONENT_NAMES):
+        raise UpdateError('components must map some of %s to a version' % ', '.join(COMPONENT_NAMES))
+    for name, version in value.items():
+        if not isinstance(version, str) or not COMPONENT_VERSION.match(version):
+            raise UpdateError('components.%s version is malformed' % name)
+    return {name: value[name] for name in COMPONENT_NAMES if name in value}
+
+
+def component_changes(target, installed=None):
+    """[{name, from, to}] in display order; `from` is null when the installed side is unknown."""
+    installed = installed or {}
+    return [{'name': name, 'from': installed.get(name), 'to': version}
+            for name, version in (target or {}).items()]
+
+
+_URL_SECRET = re.compile(r'(https?://)[^/\s@]*@')
+_URL_QUERY = re.compile(r'(https?://[^\s?#]*)[?#]\S*')
+_ABS_PATH = re.compile(r"(?<![\w/:.])/(?:[^\s/'\"]+/)+([^\s/'\"]+)")
+
+
+def public_error(exc):
+    """A short, single-line error for a world-readable status file: no URL credentials or
+    queries, no directory names (a path keeps only its last part), at most 200 characters."""
+    text = '%s' % (exc,) if isinstance(exc, (UpdateError, str)) else '%s: %s' % (type(exc).__name__, exc)
+    text = _URL_QUERY.sub(r'\1', _URL_SECRET.sub(r'\1', text))
+    text = _ABS_PATH.sub(r'\1', text)
+    text = ''.join(ch if ch.isprintable() else ' ' for ch in text).strip()
+    return (text[:197] + '...') if len(text) > 200 else (text or type(exc).__name__)
+
+
+STATUS_PHASES = ('idle', 'checking', 'available', 'up_to_date', 'downloading', 'verifying', 'staged',
+                 'rebooting', 'trial', 'committed', 'failed', 'rolled_back')
+STATUS_FIELDS = ('schema', 'component', 'phase', 'result', 'current', 'available', 'known_bad', 'notes',
+                 'installed_notes', 'components', 'file', 'bytes_done', 'bytes_total', 'last_error',
+                 'last_check', 'phase_started_at', 'updated_at')
+TRANSFER_PHASES = ('downloading', 'verifying')
+
+
+def blank_status(component):
+    doc = dict.fromkeys(STATUS_FIELDS)
+    doc.update(schema=1, component=component, phase='idle', known_bad=False, components=[])
+    return doc
+
+
+class StatusFile:
+    """Public, machine-readable progress (0644, no secrets). The state file stays the truth;
+    this is what an owner page reads. Writing it never fails an update."""
+
+    def __init__(self, path, component, clock=time.time, monotonic=time.monotonic):
+        self.path, self.clock, self.monotonic = Path(path), clock, monotonic
+        self.doc = blank_status(component)
+        self._last_progress = None
+        try:
+            old = strict_json(self.path.read_bytes(), 'status')
+            if isinstance(old, dict) and old.get('schema') == 1 and old.get('component') == component:
+                self.doc.update({k: old[k] for k in STATUS_FIELDS if k in old})
+        except (OSError, UpdateError):
+            pass
+
+    def set(self, **fields):
+        unknown = set(fields) - set(STATUS_FIELDS)
+        if unknown:
+            raise ValueError('unknown status fields: %s' % sorted(unknown))
+        phase = fields.get('phase', self.doc['phase'])
+        if phase not in STATUS_PHASES:
+            raise ValueError('unknown phase %r' % phase)
+        now = int(self.clock())
+        if phase != self.doc['phase'] or self.doc['phase_started_at'] is None:
+            self.doc['phase_started_at'] = now
+        if phase not in TRANSFER_PHASES:
+            self.doc.update(file=None, bytes_done=None, bytes_total=None)
+        self.doc.update(fields, updated_at=now)
+        self.write()
+
+    def progress(self, done, total=None, file=None, every=1.0):
+        """Download progress; written at most once per `every` seconds, and at the end."""
+        self.doc['bytes_done'] = done
+        if total is not None:
+            self.doc['bytes_total'] = total
+        if file is not None:
+            self.doc['file'] = file
+        tick = self.monotonic()
+        if (self._last_progress is None or tick - self._last_progress >= every
+                or done == self.doc['bytes_total']):
+            self._last_progress = tick
+            self.doc['updated_at'] = int(self.clock())
+            self.write()
+
+    def write(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            durable_write(self.path, (json.dumps(self.doc, indent=1, sort_keys=True) + '\n').encode(), 0o644)
+        except OSError as exc:
+            print(json.dumps({'event': 'status-write-failed', 'error': public_error(exc)}),
+                  file=sys.stderr, flush=True)
+
+
+def read_status(path, component):
+    """The status document as `status --json` prints it (blank when none was written yet)."""
+    return StatusFile(path, component).doc
 
 
 def component_dir(component):
@@ -204,6 +368,8 @@ def check_channel(component, conf, platform, fetcher=fetch, signers=SIGNERS):
         ref = channel.get(key) or {}
         if not HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
             raise UpdateError('channel %s reference is malformed' % key)
+    # Optional signed release notes: validated here, so nothing unverified reaches a status page.
+    channel['notes'] = release_notes(channel.get('notes'))
     return channel
 
 
@@ -214,8 +380,13 @@ def safe_member_path(name, roots):
     return path
 
 
-def stage_release(component, channel, fetcher=fetch):
+def stage_release(component, channel, fetcher=fetch, status=None):
     spec = COMPONENTS[component]
+    total = channel['archive'].get('bytes')
+    total = total if type(total) is int and 0 < total <= MAX_ARCHIVE else None
+    archive_name = PurePosixPath(channel['archive']['url']).name
+    if status is not None:
+        status.set(phase='downloading', file=archive_name, bytes_done=0, bytes_total=total)
     manifest_bytes = fetcher(channel['manifest']['url'], MAX_MANIFEST)
     if hashlib.sha256(manifest_bytes).hexdigest() != channel['manifest']['sha256']:
         raise UpdateError('manifest hash does not match the signed channel')
@@ -232,7 +403,11 @@ def stage_release(component, channel, fetcher=fetch):
         expected[entry['path']] = entry
     if not expected or len(expected) > MAX_FILES:
         raise UpdateError('manifest file count out of range')
-    archive = fetcher(channel['archive']['url'], MAX_ARCHIVE)
+    archive = fetch_with_progress(fetcher, channel['archive']['url'], MAX_ARCHIVE,
+                                  status.progress if status is not None else None)
+    if status is not None:
+        status.set(phase='verifying', file=archive_name, bytes_done=len(archive),
+                   bytes_total=total or len(archive))
     if hashlib.sha256(archive).hexdigest() != channel['archive']['sha256']:
         raise UpdateError('archive hash does not match the signed channel')
 
@@ -364,21 +539,73 @@ def in_window(conf, now=None):
     return start <= hour < end if start <= end else (hour >= start or hour < end)
 
 
+def status_path(component):
+    return STATE_DIR / ('status-%s.json' % component)
+
+
+def open_status(component):
+    return StatusFile(status_path(component), component)
+
+
+def release_record(version, notes):
+    return {'version': version, 'notes': notes}
+
+
+def notes_for(record, version):
+    """Saved signed notes of `version`, if this updater has seen its channel."""
+    for key in ('installed_release', 'previous_release', 'available_release'):
+        rel = record.get(key) or {}
+        if version is not None and rel.get('version') == version:
+            return rel.get('notes')
+    return None
+
+
+def describe_available(status, record, component, channel):
+    """Persist the verified available release (state) and show it (status)."""
+    current, available = installed_version(component), channel['version']
+    record['available'] = available
+    record['available_release'] = release_record(available, channel['notes'])
+    newer = current is None or parse_version(available) > parse_version(current)
+    status.doc.update(current=current, available=available, notes=channel['notes'],
+                      installed_notes=notes_for(record, current), last_check=record['last_check'],
+                      known_bad=available in record.get('bad_versions', []),
+                      components=component_changes({component: available}, {component: current}) if newer else [])
+    return current, available, newer
+
+
 def check(component, conf, platform, fetcher=fetch, signers=SIGNERS):
     """Persist a signed-channel check only. Caller holds exclusive(); no activation."""
+    status = open_status(component)
+    status.set(phase='checking', result=None, last_error=None)
     state=load_state();record=state['components'].setdefault(component,{})
     record['last_check']=int(time.time())
     try:channel=check_channel(component,conf,platform,fetcher,signers)
     except Exception as exc:
-        record['last_error']=str(exc);save_state(state);raise
-    record['available']=channel['version'];record.pop('last_error',None);save_state(state)
+        record['last_error']=str(exc);save_state(state)
+        status.set(phase='failed',result='error',last_error=public_error(exc),last_check=record['last_check']);raise
+    record.pop('last_error',None)
+    _, available, newer = describe_available(status, record, component, channel)
+    save_state(state)
+    status.set(phase='available' if newer else 'up_to_date', result='checked')
     return {'installed':installed_version(component),'available':channel['version']}
 
 
 def apply(component, conf, platform, now=False, fetcher=fetch, signers=SIGNERS, probe=None):
-    recovered = recover_pending(component, probe)
+    status = open_status(component)
+    status.set(phase='checking', result=None, last_error=None)
+    try:
+        return _apply(component, conf, platform, now, fetcher, signers, probe, status)
+    except BaseException as exc:
+        status.set(phase='failed', result='error', last_error=public_error(exc))
+        raise
+
+
+def _apply(component, conf, platform, now, fetcher, signers, probe, status):
+    recovered = recover_pending(component, probe, status)
     if recovered == 'rollback-failed':
         return recovered
+    if recovered == 'rolled-back':
+        status.set(phase='checking')
     state = load_state()
     record = state['components'].setdefault(component, {})
     record['last_check'] = int(time.time())
@@ -388,37 +615,45 @@ def apply(component, conf, platform, now=False, fetcher=fetch, signers=SIGNERS, 
         record['last_error'] = str(exc)
         save_state(state)
         raise
-    current = installed_version(component)
-    available = channel['version']
-    record['available'] = available
-    if current and parse_version(available) <= parse_version(current):
+    current, available, newer = describe_available(status, record, component, channel)
+    if not newer:
         record.pop('last_error', None)
         save_state(state)
+        status.set(phase='up_to_date', result='up-to-date')
         log('up-to-date', component=component, version=current)
         return 'up-to-date'
     if available in record.get('bad_versions', []):
         save_state(state)
+        status.set(phase='available', result='known-bad')
         log('skip-known-bad', component=component, version=available)
         return 'known-bad'
     if not now and not in_window(conf):
         save_state(state)
+        status.set(phase='available', result='deferred')
         log('deferred', component=component, version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
-    stage_release(component, channel, fetcher)
+    save_state(state)
+    stage_release(component, channel, fetcher, status)
+    status.set(phase='staged')
     # Durable intent BEFORE the switch: if this process dies before the health
     # verdict, the next run restores `previous` (recover_pending).
     record['pending'] = {'version': available, 'previous': current}
     save_state(state)
+    status.set(phase='trial')
     ok, reason = activate(component, available, probe)
     if ok:
         record.pop('pending', None)
         record.update({'version': available, 'previous': current, 'last_error': None,
                        'installed_at': int(time.time())})
+        record['previous_release'] = release_record(current, notes_for(record, current)) if current else None
+        record['installed_release'] = release_record(available, channel['notes'])
         prune(component, {available, current} - {None})
         save_state(state)
+        status.set(phase='committed', result='installed', current=available,
+                   installed_notes=channel['notes'], known_bad=False)
         log('installed', component=component, version=available, previous=current)
         return 'installed'
-    return restore(component, state, record, available, current, reason, probe)
+    return restore(component, state, record, available, current, reason, probe, status)
 
 
 def activate(component, version, probe=None):
@@ -430,7 +665,7 @@ def activate(component, version, probe=None):
         return False, '%s: %s' % (type(exc).__name__, exc)
 
 
-def restore(component, state, record, failed, previous, reason, probe=None):
+def restore(component, state, record, failed, previous, reason, probe=None, status=None):
     """Mark `failed` bad and put `previous` back; report whether that worked."""
     if failed not in record.setdefault('bad_versions', []):
         record['bad_versions'].append(failed)
@@ -443,17 +678,25 @@ def restore(component, state, record, failed, previous, reason, probe=None):
         if link.is_symlink() and os.readlink(link) == failed:
             link.unlink()
     record.pop('pending', None)
+    if status is not None:
+        restored = previous if ok else installed_version(component)
+        status.doc.update(current=restored, installed_notes=notes_for(record, restored),
+                          known_bad=status.doc.get('available') == failed or status.doc['known_bad'])
     if ok:
         save_state(state)
+        if status is not None:
+            status.set(phase='rolled_back', result='rolled-back', last_error=public_error(record['last_error']))
         log('rolled-back', component=component, version=failed, reason=reason, restored=previous)
         return 'rolled-back'
     record['last_error'] += '; restoring %s also failed: %s' % (previous, why)
     save_state(state)
+    if status is not None:
+        status.set(phase='failed', result='rollback-failed', last_error=public_error(record['last_error']))
     log('rollback-failed', component=component, version=failed, reason=reason, restored=previous, error=why)
     return 'rollback-failed'
 
 
-def recover_pending(component, probe=None):
+def recover_pending(component, probe=None, status=None):
     """An earlier activation never reached a verdict (crash/power loss): undo it."""
     state = load_state()
     record = state['components'].get(component, {})
@@ -461,7 +704,7 @@ def recover_pending(component, probe=None):
     if not pending:
         return None
     return restore(component, state, record, pending['version'], pending.get('previous'),
-                   'interrupted before its health check', probe)
+                   'interrupted before its health check', probe, status)
 
 
 def rollback(component, probe=None):
@@ -478,7 +721,14 @@ def rollback(component, probe=None):
         raise UpdateError('rollback to %s failed: %s%s' % (previous, why, '' if back else
                           '; and %s could not be restored' % current))
     record.update({'version': previous, 'previous': current})
+    record['installed_release'], record['previous_release'] = (
+        release_record(previous, notes_for(record, previous)),
+        release_record(current, notes_for(record, current)) if current else None)
     save_state(state)
+    status = open_status(component)
+    status.set(phase='rolled_back', result='rolled-back', current=previous, last_error=None,
+               installed_notes=notes_for(record, previous), components=component_changes(
+                   {component: previous}, {component: current}))
     log('rolled-back', component=component, version=previous, by='operator')
     return previous
 
@@ -504,7 +754,18 @@ def main(argv=None):
     parser.add_argument('command', choices=('status', 'check', 'apply', 'rollback'))
     parser.add_argument('--component', default='ui', choices=sorted(COMPONENTS))
     parser.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
+    parser.add_argument('--json', action='store_true',
+                        help='status: print the public status document (phase, progress, notes)')
     args = parser.parse_args(argv)
+    if args.json and args.command != 'status':
+        parser.error('--json is only for status')
+    if args.command == 'status' and args.json:
+        # Needs no config: reads only the public status document (and `current` if none yet).
+        doc = read_status(status_path(args.component), args.component)
+        if doc['updated_at'] is None:
+            doc['current'] = installed_version(args.component)
+        print(json.dumps(doc, indent=1, sort_keys=True))
+        return 0
     try:
         conf = read_conf()
         platform = json.loads(PLATFORM.read_text()) if PLATFORM.exists() else {}
