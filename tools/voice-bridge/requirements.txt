@@ -1,0 +1,7 @@
+# LumenOS voice bridge runtime (house server). Install into a venv OUTSIDE the repo, e.g.
+#   python3 -m venv /fast-pool/projects/lumenos-voice-bridge/venv
+#   /fast-pool/projects/lumenos-voice-bridge/venv/bin/pip install -r tools/voice-bridge/requirements.txt
+# Versions verified on zeus 2026-12-24 (CUDA 12.4 driver 550, RTX 3060 Ti).
+faster-whisper==1.2.1
+ctranslate2==4.9.4
+numpy==2.5.5

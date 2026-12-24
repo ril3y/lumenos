@@ -1,0 +1,145 @@
+#!/usr/bin/python3 -I
+"""Wake-word data collection helper (run by hand, as root, on the Mirror).
+
+  lumenos-wakeword-data list
+  lumenos-wakeword-data label <clip.wav> positive|false_triggers|delete
+  lumenos-wakeword-data record --count 30 --speaker riley [--seconds 2]
+  lumenos-wakeword-data background --minutes 30 --i-have-household-consent
+  lumenos-wakeword-data purge <category>
+
+Everything stays in the spool on the Mirror. Copying to zeus is a separate, manual step
+(tools/wakeword-pull-samples.py on zeus).
+
+Order for record/background, all before the microphone is opened: validate the arguments
+and (background) the household-consent flag; check root; acquire the protected
+'mic-recording' indicator lease from control's local adapter. No lease -> exit 3, the mic is
+never opened. If the lease is lost while recording, recording stops at once.
+"""
+import argparse
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from lumenos_wakeword import config as config_mod  # noqa: E402
+from lumenos_wakeword.audio import CaptureStopped, ProcessCapture  # noqa: E402
+from lumenos_wakeword.engine import FRAME, SAMPLE_RATE  # noqa: E402
+from lumenos_wakeword.indicator import IndicatorClient, IndicatorUnavailable, Lease  # noqa: E402
+from lumenos_wakeword.net import LocalNotifier  # noqa: E402
+from lumenos_wakeword.spool import Spool  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+
+class LeaseLost(Exception):
+    pass
+
+
+def take(frames, seconds, lease):
+    need = int(seconds * SAMPLE_RATE / FRAME)
+    out = []
+    for _ in range(need):
+        if not lease.valid():
+            raise LeaseLost('protected microphone indicator lost; recording stopped')
+        out.append(next(frames))
+    return np.concatenate(out)
+
+
+def invalid(args):
+    """Argument/consent problems, checked before anything touches the microphone."""
+    if args.cmd == 'record':
+        if not (1 <= args.count <= 200 and 1.0 <= args.seconds <= 4.0
+                and re.fullmatch(r'[a-z0-9_-]{1,24}', args.speaker)):
+            return 'count 1..200, seconds 1..4, speaker [a-z0-9_-]{1,24}'
+    if args.cmd == 'background':
+        if not args.i_have_household_consent:
+            return ('background audio can contain speech: everyone in the room must agree first. '
+                    'Re-run with --i-have-household-consent.')
+        if not 0 < args.minutes <= 240:
+            return 'minutes 0..240'
+    return None
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='lumenos-wakeword-data', description=__doc__.splitlines()[0])
+    p.add_argument('--config', default='/etc/lumenos/wakeword.json')
+    sub = p.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('list')
+    lab = sub.add_parser('label')
+    lab.add_argument('name')
+    lab.add_argument('category', choices=('positive', 'false_triggers', 'delete'))
+    rec = sub.add_parser('record')
+    rec.add_argument('--count', type=int, required=True)
+    rec.add_argument('--speaker', required=True, help='short label, e.g. a first name or "guest1"')
+    rec.add_argument('--seconds', type=float, default=2.0)
+    bg = sub.add_parser('background')
+    bg.add_argument('--minutes', type=float, required=True)
+    bg.add_argument('--i-have-household-consent', action='store_true')
+    pur = sub.add_parser('purge')
+    pur.add_argument('category')
+    args = p.parse_args(argv)
+
+    problem = invalid(args)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    cfg = config_mod.load(args.config)
+    c = cfg['collect']
+    spool = Spool(c['spool'], c['max_files'], c['max_bytes'])
+    if args.cmd == 'list':
+        for cat, names in spool.listing().items():
+            print('%s (%d)' % (cat, len(names)))
+            for name in names:
+                print('  ' + name)
+        return 0
+    if args.cmd == 'label':
+        spool.label(args.name, args.category)
+        return 0
+    if args.cmd == 'purge':
+        print('removed %d clips' % spool.purge(args.category))
+        return 0
+    if os.geteuid() != 0:
+        print('recording writes the root-only spool: run as root', file=sys.stderr)
+        return 2
+    try:
+        client = IndicatorClient.from_config(cfg['indicator'])
+        lease = Lease(client, 'mic-recording', ttl_s=cfg['indicator']['lease_ttl_s']).acquire()
+    except IndicatorUnavailable as exc:
+        print('refused: no protected microphone indicator (%s). Recording needs control\'s local '
+              'indicator adapter; a toast is not enough.' % exc, file=sys.stderr)
+        return 3
+    capture = None
+    try:
+        note = LocalNotifier(client)
+        spool.ensure()
+        capture = ProcessCapture(cfg['capture'])
+        # lease loss stops the capture child from the lease thread too, not only between frames
+        lease.add_on_lost(lambda: capture.close('protected indicator lost'))
+        frames = capture.frames(cancel=lambda: None if lease.valid() else 'protected indicator lost')
+        if args.cmd == 'record':
+            for i in range(args.count):
+                note.toast('Say "hey lumen" now (%d/%d)' % (i + 1, args.count), ttl_s=5, slot='prompt')
+                print('[%d/%d] say "hey lumen"' % (i + 1, args.count), flush=True)
+                take(frames, 0.3, lease)                     # let the prompt land
+                path = spool.save('positive', take(frames, args.seconds, lease), 'pos-' + args.speaker)
+                print('  saved', path.name)
+                take(frames, 0.7, lease)
+            note.toast('Sample recording finished', ttl_s=5, slot='prompt')
+        else:
+            end = time.monotonic() + args.minutes * 60
+            while time.monotonic() < end:
+                path = spool.save('background', take(frames, 10.0, lease), 'bg')
+                print('saved', path.name, flush=True)
+    except (LeaseLost, CaptureStopped) as exc:
+        print('protected microphone indicator lost; recording stopped (%s)' % exc, file=sys.stderr)
+        return 3
+    finally:
+        if capture is not None:
+            capture.close()
+        lease.release()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

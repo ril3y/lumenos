@@ -1,0 +1,116 @@
+#!/usr/bin/python3 -I
+"""CPU/latency bench for the wake-word pipeline. Run it on the Mirror twice: once idle and
+once while the 60 fps video test plays, and compare (README "CPU check").
+
+  lumenos-wakeword-bench --seconds 60                      # paced synthetic audio, model only
+  lumenos-wakeword-bench --seconds 60 --live               # real mic capture + decimation + model
+  lumenos-wakeword-bench --wav clip.wav --runtime tflite   # a 16 kHz mono clip, looped
+
+Paced mode feeds one 80 ms frame every 80 ms, so CPU% is the real duty cycle. Prints one
+JSON object: per-frame inference ms (p50/p95/p99/max), process CPU% of one core, whole
+system CPU% (all cores) over the same window, and frames late against the 80 ms budget.
+Read-only: it loads the models and (with --live) reads the mic; it writes nothing.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from lumenos_wakeword import config as config_mod  # noqa: E402
+from lumenos_wakeword.audio import ArrayCapture, ProcessCapture, read_wav  # noqa: E402
+from lumenos_wakeword.engine import FRAME, SAMPLE_RATE, WakeWordEngine  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+FRAME_S = FRAME / SAMPLE_RATE
+
+
+def system_jiffies():
+    with open('/proc/stat') as handle:
+        fields = [int(v) for v in handle.readline().split()[1:]]
+    idle = fields[3] + fields[4]
+    return sum(fields), idle
+
+
+def pct(values, q):
+    return round(float(np.percentile(values, q)), 3) if values else None
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='lumenos-wakeword-bench', description=__doc__.splitlines()[0])
+    p.add_argument('--config', default='/etc/lumenos/wakeword.json')
+    p.add_argument('--models-dir', help='override models_dir (e.g. before the config exists)')
+    p.add_argument('--runtime', choices=('onnx', 'tflite'))
+    p.add_argument('--model')
+    p.add_argument('--seconds', type=float, default=60.0)
+    src = p.add_mutually_exclusive_group()
+    src.add_argument('--live', action='store_true', help='capture from the configured mic')
+    src.add_argument('--wav', help='16 kHz mono WAV, looped')
+    p.add_argument('--unpaced', action='store_true', help='run frames back to back (throughput)')
+    p.add_argument('--label', default='', help='free text stored in the result, e.g. "video playing"')
+    args = p.parse_args(argv)
+
+    if os.path.exists(args.config):
+        cfg = config_mod.load(args.config)
+    else:
+        cfg = config_mod.validate({})
+    for key in ('models_dir', 'runtime', 'model'):
+        if getattr(args, key):
+            cfg[key] = getattr(args, key)
+    t0 = time.perf_counter()
+    engine = WakeWordEngine.from_config(cfg)
+    load_s = time.perf_counter() - t0
+
+    if args.live:
+        capture = ProcessCapture(cfg['capture'])
+    elif args.wav:
+        capture = ArrayCapture(read_wav(args.wav), loop=True)
+    else:
+        rng = np.random.default_rng(1)
+        capture = ArrayCapture((rng.standard_normal(SAMPLE_RATE * 10) * 300).astype(np.int16), loop=True)
+    paced = not args.unpaced and not args.live      # live capture paces itself
+
+    total = int(args.seconds / FRAME_S)
+    times, late, peak = [], 0, 0.0
+    cpu0, sys0, wall0 = os.times(), system_jiffies(), time.monotonic()
+    next_at = wall0
+    frames = capture.frames()
+    try:
+        for _ in range(total):
+            frame = next(frames)
+            start = time.perf_counter()
+            peak = max(peak, engine.process(frame))
+            spent = time.perf_counter() - start
+            times.append(spent * 1000)
+            if spent > FRAME_S:
+                late += 1
+            if paced:
+                next_at += FRAME_S
+                delay = next_at - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+    finally:
+        capture.close()
+    cpu1, sys1, wall1 = os.times(), system_jiffies(), time.monotonic()
+    wall = wall1 - wall0
+    cpu = (cpu1.user - cpu0.user) + (cpu1.system - cpu0.system)
+    busy = (sys1[0] - sys0[0]) - (sys1[1] - sys0[1])
+    result = {
+        'label': args.label, 'runtime': cfg['runtime'], 'model': cfg['model'],
+        'source': 'live' if args.live else ('wav' if args.wav else 'synthetic'), 'paced': paced,
+        'frames': len(times), 'wall_s': round(wall, 2), 'model_load_s': round(load_s, 2),
+        'inference_ms': {'p50': pct(times, 50), 'p95': pct(times, 95), 'p99': pct(times, 99),
+                         'max': round(max(times), 3) if times else None},
+        'frames_over_80ms': late,
+        'process_cpu_pct_of_one_core': round(100 * cpu / wall, 1) if wall else None,
+        'system_cpu_pct_all_cores': round(100 * busy / max(1, sys1[0] - sys0[0]), 1),
+        'cores': os.cpu_count(), 'peak_score': round(peak, 3),
+    }
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
