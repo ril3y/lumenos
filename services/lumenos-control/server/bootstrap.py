@@ -27,6 +27,7 @@ import config_policy as C
 import service_policy as S
 
 MAX=65536
+MAX_ATTEMPTS=5
 
 def require(ok,message):
     if not ok:raise ValueError(message)
@@ -118,9 +119,12 @@ def select_address(routes,addresses):
             except (ValueError,KeyError,TypeError):continue
     require(len(set(found))==1,'one private primary IPv4 address required');return found[0]
 
-def make_tls(output,hostname,ip):
+def tls_tool():
     spec=importlib.util.spec_from_file_location('control_tls',Path(__file__).with_name('provision-tls.py'))
-    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m.provision(output,hostname,ip)
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+def make_tls(output,hostname,ip):
+    return tls_tool().provision(output,hostname,ip)
 
 def verify_tls(cfg,service_uid):
     fds=[]
@@ -178,7 +182,7 @@ def bootstrap(config,state,*,hostname,address,ready,synchronized,owner=0,service
             ip,net=address;C.networks([net]);require(ipaddress.ip_address(ip)in ipaddress.ip_network(net),'LAN address differs')
             # The endpoint is pinned by IP. An unsuitable firstboot hostname must
             # not prevent provisioning; omit it in favour of a fixed safe DNS SAN.
-            if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?',hostname)or '..'in hostname:hostname='lumenos-mirror'
+            hostname=tls_tool().hostname_for_tls(hostname)
             tls=state/'tls'
             cfg={'bind':ip,'port':8443,'origin':'https://'+ip+':8443','networks':[net],'state':'/var/lib/lumenos-control','cert':str(tls/'cert.pem'),'key':str(tls/'key.pem'),'auth_socket':'/run/lumenos-control-auth.sock','kiosk_socket':'/run/lumenos-control/kiosk.sock'}
             C.validate(cfg)
@@ -235,7 +239,7 @@ def write_status(path,value,owner,check):
         os.replace(name,path.name,src_dir_fd=parent,dst_dir_fd=parent)
     finally:os.close(parent)
 
-def run_once(*,config,state,status,done,hostname,ready,synchronized,service_uid,service_gid,owner=0,check_ancestors=True,address_reader,assigned_reader=None,
+def run_once(*,config,state,status,done,hostname,ready,synchronized,service_uid,service_gid,owner=0,check_ancestors=True,address_reader,assigned_reader=None,before_provision=lambda:None,
              start=lambda:systemctl('--no-block','start','lumenos-control.service'),
              stop_retry=lambda:systemctl('--no-block','stop','lumenos-control-bootstrap.timer')):
     # This is a per-boot latch, never a durable declaration that the IP stays valid.
@@ -269,20 +273,55 @@ def run_once(*,config,state,status,done,hostname,ready,synchronized,service_uid,
             if address is None:reason='Connect to one private IPv4 LAN. Check Wi-Fi and the DHCP reservation.'
         if reason:
             write_status(status,{**result,'state':'waiting','reason':reason},owner,check_ancestors);return 0
+        before_provision()
         info=bootstrap(config,state,hostname=hostname,address=address,ready=True,synchronized=True,owner=owner,service_uid=service_uid,service_gid=service_gid,
                        check_ancestors=check_ancestors,make_tls=make_tls,verify_tls=verify_tls)
         result.update(state='ready',base_url=info['base_url'])
     write_status(status,result,owner,check_ancestors)
-    # At most once per boot. A successful provisioning never undoes a later stop.
-    start()
+    # Existing configuration belongs to its independent boot timer, including
+    # an operator Stop/Disable issued before this discovery attempt runs.
+    if result['state']=='ready':start()
     write_status(done,{'schema':1,'state':'complete'},owner,check_ancestors)
     stop_retry()
     return 0
 
+def attempt_once(**options):
+    """Normal waits cost no attempts. Failed or interrupted provisioning is capped
+    per boot; status is current even when OpenSSL fails. No exception text is public."""
+    status,done=options['status'],options['done']
+    owner=options.get('owner',0);check=options.get('check_ancestors',True)
+    if os.path.lexists(done):return run_once(**options)
+    counter=status.parent/'attempts.json';used=0
+    if os.path.lexists(counter):
+        record=json.loads(ordinary(counter,{owner}),object_pairs_hook=pairs)
+        require(set(record)=={'schema','attempts'}and record['schema']==1 and type(record['attempts'])is int and 0<=record['attempts']<=MAX_ATTEMPTS,'bootstrap attempt counter untrusted')
+        used=record['attempts']
+    debited=False
+    def debit():
+        nonlocal used,debited
+        if not debited:
+            used+=1;write_status(counter,{'schema':1,'attempts':used},owner,check);debited=True
+    def failed(category):
+        retrying=used<MAX_ATTEMPTS
+        write_status(status,{'schema':1,'state':'failed','category':category,'updated_at':int(time.time()),'attempts':used,
+            'retrying':retrying,'retry_after_s':60 if retrying else None,
+            'reason':'Settings website setup failed. It will retry shortly.'if retrying else 'Settings website setup stopped after repeated failures. Ask the administrator to inspect the bootstrap status before retrying.'},owner,check)
+        if not retrying:
+            write_status(done,{'schema':1,'state':'failed'},owner,check)
+            options.get('stop_retry',lambda:systemctl('--no-block','stop','lumenos-control-bootstrap.timer'))()
+        return 0
+    if used>=MAX_ATTEMPTS:return failed('attempt_limit')
+    try:
+        return run_once(**options,before_provision=debit)
+    except (ValueError,OSError,S.ServiceError,subprocess.SubprocessError)as error:
+        debit()
+        print('Owner site bootstrap attempt failed: '+type(error).__name__,file=sys.stderr)
+        return failed(type(error).__name__)
+
 def main():
     require(os.geteuid()==0,'bootstrap must run as root')
     account=pwd.getpwnam('lumenos-control');runtime=Path('/run/lumenos-control-bootstrap')
-    return run_once(config=Path('/etc/lumenos/control.json'),state=Path('/var/lib/lumenos-control-bootstrap'),status=runtime/'status.json',done=runtime/'done',
+    return attempt_once(config=Path('/etc/lumenos/control.json'),state=Path('/var/lib/lumenos-control-bootstrap'),status=runtime/'status.json',done=runtime/'done',
         hostname=Path('/etc/hostname').read_text().strip(),ready=Path('/var/lib/mirror-firstboot/critical.done').is_file(),
         synchronized=Path('/run/systemd/timesync/synchronized').is_file(),service_uid=account.pw_uid,service_gid=account.pw_gid,
         address_reader=lambda:select_address(network_json(['route','show','default']),network_json(['address','show','up'])),
