@@ -30,6 +30,16 @@ class ImageProfile(unittest.TestCase):
             parent = parent.parent
         return p
 
+    def test_generic_image_refuses_per_unit_owner_bootstrap_identity(self):
+        self.complete()
+        for name in ('etc/lumenos/control.json','etc/lumenos/control-info.json','var/lib/lumenos-control-bootstrap','var/lib/lumenos-control-tls'):
+            for linked in (False,True):
+                path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                if linked:path.symlink_to('/missing-owner-identity')
+                else:path.write_text('per-unit')
+                with self.subTest(name=name,linked=linked),self.assertRaisesRegex(ValueError,'owner identity'):self.inspect()
+                path.unlink()
+
     def test_absolute_symlink_uses_image_root(self):
         self.put("usr/lib/real", ELF)
         (self.root / "alias").symlink_to("/usr/lib/real")

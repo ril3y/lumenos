@@ -236,9 +236,13 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                 raise ValueError(f"per-unit firmware in generic image: {name}")
         except FileNotFoundError:
             pass
+    for name in ("etc/lumenos/control.json", "etc/lumenos/control-info.json",
+                 "var/lib/lumenos-control-bootstrap", "var/lib/lumenos-control-tls"):
+        if os.path.lexists(Path(root) / name):
+            raise ValueError(f"per-unit owner identity in generic image: {name}")
     for pattern in ("etc/ssh/ssh_host_*", "etc/NetworkManager/system-connections/*",
                     "var/lib/mirror-firstboot/critical.done", "var/lib/mirror-firstboot/reboot.requested",
-                    "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session"):
+                    "etc/lumenos/sensors/enable-*-prototype", "run/lumenos/gc520/session", "var/lib/lumenos-control/*"):
         if list(root.glob(pattern)):
             raise ValueError(f"credentials/provisioned state in generic image: {pattern}")
     for name in RETIRED_FILES:
