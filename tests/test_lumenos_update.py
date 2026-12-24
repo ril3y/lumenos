@@ -32,7 +32,7 @@ def load(tmp):
     return module
 
 
-def make_release(version, files, platform_api=1, extra_members=()):
+def make_release(version, files, platform_api=1, extra_members=(), channel_extra=None):
     raw = io.BytesIO()
     entries = []
     with tarfile.open(fileobj=raw, mode='w') as tar:
@@ -57,7 +57,8 @@ def make_release(version, files, platform_api=1, extra_members=()):
                           'manifest': {'url': base + 'm.json', 'bytes': len(manifest),
                                        'sha256': hashlib.sha256(manifest).hexdigest()},
                           'archive': {'url': base + name, 'bytes': len(archive),
-                                      'sha256': hashlib.sha256(archive).hexdigest()}}).encode()
+                                      'sha256': hashlib.sha256(archive).hexdigest()},
+                          **(channel_extra or {})}).encode()
     return channel, {base + 'm.json': manifest, base + name: archive}
 
 
@@ -94,8 +95,10 @@ class UpdaterTests(unittest.TestCase):
                         '-n', 'lumenos-update', str(path)], check=True)
         return sig.read_bytes()
 
-    def publish(self, version, files=None, **kw):
+    def publish(self, version, files=None, notes=None, **kw):
         files = files or {'www/index.html': f'<p>{version}</p>'.encode(), 'lib/feed.py': b'#'}
+        if notes is not None:
+            kw['channel_extra'] = {'notes': notes}
         channel, blobs = make_release(version, files, **kw)
         self.blobs.update(blobs)
         self.blobs[self.CHANNEL] = channel
@@ -361,6 +364,184 @@ class UpdaterTests(unittest.TestCase):
         self.assertLess(v('1.0.0-beta.1'), v('1.0.0'))
         self.assertLess(v('1.9.9'), v('1.10.0'))
 
+
+    # -- signed release notes and the public status document ---------------------------
+    NOTES = {'title': 'Calmer clock', 'items': ['Clock face uses less power', 'Weather card retries']}
+
+    def record_status(self):
+        """Every status document written, in order (copies)."""
+        docs, real = [], self.m.StatusFile.write
+        def write(status):
+            docs.append(json.loads(json.dumps(status.doc)))
+            return real(status)
+        self.m.StatusFile.write = write
+        self.addCleanup(setattr, self.m.StatusFile, 'write', real)
+        return docs
+
+    def phases(self, docs):
+        out = []
+        for doc in docs:
+            if not out or out[-1] != doc['phase']:
+                out.append(doc['phase'])
+        return out
+
+    def status_doc(self):
+        return json.loads((self.tmp / 'state/status-ui.json').read_text())
+
+    def test_notes_are_verified_kept_before_and_after_apply(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0', notes=self.NOTES)
+        self.m.check('ui', self.conf, self.platform, self.fetch, signers=self.tmp / 'allowed_signers')
+        record = self.m.load_state()['components']['ui']
+        self.assertEqual(record['available_release'], {'version': '1.1.0', 'notes': self.NOTES})
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['current'], doc['available'], doc['notes']),
+                         ('available', '1.0.0', '1.1.0', self.NOTES), 'shown before applying')
+        self.assertEqual(doc['components'], [{'name': 'ui', 'from': '1.0.0', 'to': '1.1.0'}])
+        self.assertEqual(self.apply(), 'installed')
+        record = self.m.load_state()['components']['ui']
+        self.assertEqual(record['installed_release'], {'version': '1.1.0', 'notes': self.NOTES})
+        self.assertEqual(record['previous_release'], {'version': '1.0.0', 'notes': None})
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['current'], doc['installed_notes']), ('committed', '1.1.0', self.NOTES))
+        self.assertEqual(self.m.rollback('ui', probe=self.probe), '1.0.0')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['current'], doc['installed_notes']), ('rolled_back', '1.0.0', None))
+        self.assertEqual(self.m.load_state()['components']['ui']['previous_release']['notes'], self.NOTES)
+
+    def test_old_channel_without_notes_still_installs(self):
+        self.publish('1.0.0')
+        self.assertNotIn(b'notes', self.blobs[self.CHANNEL])
+        self.assertEqual(self.apply(), 'installed')
+        self.assertIsNone(self.status_doc()['notes'])
+        self.assertEqual(self.m.load_state()['components']['ui']['installed_release'],
+                         {'version': '1.0.0', 'notes': None})
+
+    def test_notes_bounds_and_shape(self):
+        ok = [{'title': 't' * 80, 'items': ['i' * 160] * 20}, {'title': 'Only a title'},
+              {'title': 'Ünïcode — fine', 'items': []}]
+        for notes in ok:
+            with self.subTest(ok=notes):
+                self.assertEqual(self.m.release_notes(notes)['title'], notes['title'])
+        bad = [{'title': 't' * 81}, {'title': 'x', 'items': ['i' * 161]}, {'title': 'x', 'items': ['i'] * 21},
+               {'title': ''}, {'title': ' padded'}, {'title': 'two\nlines'}, {'title': 'esc\x1b[2J'},
+               {'title': 'bidi\u202eevil'}, {'title': 'x', 'items': ['tab\there']}, {'title': 'x', 'items': [3]},
+               {'title': 5}, {'items': ['no title']}, {'title': 'x', 'html': '<b>'}, ['not', 'an', 'object'],
+               {'title': 'x', 'items': 'not a list'}, {'title': 'x', 'items': ['\U0001F600' * 160] * 20}]
+        for notes in bad:
+            with self.subTest(bad=notes):
+                with self.assertRaises(self.m.UpdateError):
+                    self.m.release_notes(notes)
+        self.assertIsNone(self.m.release_notes(None))
+
+    def test_bad_notes_refuse_the_whole_channel(self):
+        self.publish('1.0.0', notes={'title': 'x', 'extra': 1})
+        with self.assertRaisesRegex(self.m.UpdateError, 'no other keys'):
+            self.apply()
+        self.assertIsNone(self.current())
+        self.assertEqual(self.status_doc()['phase'], 'failed')
+
+    def test_notes_are_covered_by_the_signature(self):
+        self.publish('1.0.0', notes=self.NOTES)
+        self.blobs[self.CHANNEL] = self.blobs[self.CHANNEL].replace(b'Calmer clock', b'Click here!!')
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.assertIsNone(self.current())
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['notes']), ('failed', None), 'unverified notes are never shown')
+
+    def test_status_phases_of_an_apply(self):
+        docs = self.record_status()
+        self.publish('1.0.0', notes=self.NOTES)
+        self.apply()
+        self.assertEqual(self.phases(docs), ['checking', 'downloading', 'verifying', 'staged', 'trial', 'committed'])
+        self.assertEqual(docs[-1]['result'], 'installed')
+        docs.clear()
+        self.apply()
+        self.assertEqual(self.phases(docs), ['checking', 'up_to_date'])
+        self.assertEqual(docs[-1]['components'], [])
+
+    def test_status_phases_of_failures(self):
+        self.publish('1.0.0')
+        self.apply()
+        docs = self.record_status()
+        self.publish('1.1.0')
+        url = [u for u in self.blobs if u.endswith('1.1.0.tar.gz')][0]
+        self.blobs[url] += b'x'
+        with self.assertRaises(self.m.UpdateError):
+            self.apply()
+        self.assertEqual(self.phases(docs), ['checking', 'downloading', 'verifying', 'failed'])
+        self.assertEqual(docs[-1]['last_error'], 'archive hash does not match the signed channel')
+        self.assertIsNone(docs[-1]['bytes_done'], 'transfer fields clear outside a transfer')
+        docs.clear()
+        self.publish('1.1.0')
+        self.probe = lambda c, v: (v != '1.1.0', 'probe')
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertEqual(self.phases(docs), ['checking', 'downloading', 'verifying', 'staged', 'trial', 'rolled_back'])
+        self.assertEqual((docs[-1]['current'], docs[-1]['known_bad']), ('1.0.0', True))
+        self.assertIn('activation of 1.1.0 failed', docs[-1]['last_error'])
+        docs.clear()
+        self.assertEqual(self.apply(), 'known-bad')
+        self.assertEqual((docs[-1]['phase'], docs[-1]['result'], docs[-1]['known_bad']), ('available', 'known-bad', True))
+        self.publish('1.2.0')
+        self.healthy = False
+        self.probe = lambda c, v: (False, 'probe')
+        docs.clear()
+        self.assertEqual(self.apply(), 'rollback-failed')
+        self.assertEqual((docs[-1]['phase'], docs[-1]['result']), ('failed', 'rollback-failed'))
+
+    def test_download_progress_bytes(self):
+        self.publish('1.0.0')
+        archive_url = [u for u in self.blobs if u.endswith('.tar.gz')][0]
+        size = len(self.blobs[archive_url])
+        docs = self.record_status()
+        def fetch(url, limit, progress=None):
+            data = self.blobs[url]
+            if progress is not None:
+                for end in range(1, len(data) + 1, max(1, len(data) // 4)):
+                    progress(end)
+                progress(len(data))
+            return data
+        ticks = iter(range(0, 1000, 2))
+        with mock.patch.object(self.m.time, 'monotonic', lambda: next(ticks)):
+            self.m.apply('ui', self.conf, self.platform, now=True, fetcher=fetch,
+                         signers=self.tmp / 'allowed_signers', probe=self.probe)
+        moving = [(d['bytes_done'], d['bytes_total'], d['file']) for d in docs if d['phase'] == 'downloading']
+        self.assertGreaterEqual(len(moving), 4)
+        self.assertEqual(moving[0], (0, size, 'lumenos-ui-1.0.0.tar.gz'))
+        self.assertEqual(moving[-1][:2], (size, size))
+        self.assertEqual([m[0] for m in moving], sorted(m[0] for m in moving), 'monotonic progress')
+
+    def test_status_file_is_public_and_status_json_prints_it(self):
+        self.publish('1.0.0', notes=self.NOTES)
+        self.apply()
+        path = self.tmp / 'state/status-ui.json'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(set(self.status_doc()), set(self.m.STATUS_FIELDS))
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.assertEqual(self.m.main(['status', '--json']), 0)
+        self.assertEqual(json.loads(out.getvalue()), self.status_doc())
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.m.main(['status'])
+        self.assertEqual(set(json.loads(out.getvalue())), {'installed', 'state'}, 'plain status is unchanged')
+        path.unlink()
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.m.main(['status', '--json'])
+        doc = json.loads(out.getvalue())
+        self.assertEqual((doc['phase'], doc['current'], doc['schema']), ('idle', '1.0.0', 1))
+
+    def test_public_error_has_no_paths_or_url_secrets(self):
+        e = self.m.public_error
+        self.assertEqual(e(FileNotFoundError(2, 'No such file', '/var/lib/lumenos-update/x/state.json')),
+                         "FileNotFoundError: [Errno 2] No such file: 'state.json'")
+        self.assertEqual(e(self.m.UpdateError('download exceeds size limit: https://u:p@h.test/a.json?token=1')),
+                         'download exceeds size limit: https://h.test/a.json')
+        self.assertEqual(e(self.m.UpdateError('line\nbreak')), 'line break')
+        self.assertLessEqual(len(e(self.m.UpdateError('x' * 999))), 200)
 
 if __name__ == '__main__':
     unittest.main()

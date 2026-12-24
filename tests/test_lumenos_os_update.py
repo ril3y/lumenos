@@ -3,6 +3,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+from unittest import mock
 import json
 import os
 import shutil
@@ -104,7 +105,7 @@ class OsUpdate(unittest.TestCase):
                         str(path)], check=True)
         return Path(str(path) + '.sig').read_bytes()
 
-    def publish(self, version, layout='ab-1', corrupt=None, grow=None):
+    def publish(self, version, layout='ab-1', corrupt=None, grow=None, **extra):
         tag = 'lumenos-' + version
         files = {name: ('%s %s\n' % (name, version)).encode() * 100 for name in self.m.SLOT_FILES}
         slot = {'schema': 1, 'layout': layout, 'tag': tag,
@@ -112,8 +113,8 @@ class OsUpdate(unittest.TestCase):
         slot_bytes = json.dumps(slot).encode()
         channel = json.dumps({'schema': 1, 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
                               'base_url': BASE,
-                              'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(slot_bytes).hexdigest()}}
-                             ).encode()
+                              'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(slot_bytes).hexdigest()},
+                              **extra}).encode()
         self.blobs.update({CHANNEL: channel, CHANNEL + '.sig': self.sign(channel), BASE + 'slot.json': slot_bytes})
         for name, data in files.items():
             if name == corrupt:
@@ -278,6 +279,163 @@ class OsUpdate(unittest.TestCase):
         self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
         self.assertNotIn(('reboot',), self.calls)
 
+
+    # -- signed release notes, components and the public status document ---------------
+    NOTES = {'title': 'Kernel 6.18.3', 'items': ['Wi-Fi reconnects after sleep', 'Camera starts faster']}
+    PARTS = {'kernel': '6.18.3-lumenos-ab1', 'rootfs': '1.1.0', 'ui': '1.4.0'}
+
+    def record_status(self):
+        docs, real = [], self.m.U.StatusFile.write
+        def write(status):
+            docs.append(json.loads(json.dumps(status.doc)))
+            return real(status)
+        self.m.U.StatusFile.write = write
+        self.addCleanup(setattr, self.m.U.StatusFile, 'write', real)
+        return docs
+
+    def phases(self, docs):
+        out = []
+        for doc in docs:
+            if not out or out[-1] != doc['phase']:
+                out.append(doc['phase'])
+        return out
+
+    def status_doc(self):
+        return json.loads((self.tmp / 'userdata/os-update/status.json').read_text())
+
+    def install_base(self, version='1.0.0', **extra):
+        """Slot a already runs `version`, staged and committed by this updater."""
+        self.publish(version, **extra)
+        self.apply()
+        self.uboot()
+        self.assertEqual(self.boot_ok(), 'committed')
+        self.set_control(self.A.pack(b'b', b'\0', 0, 1))   # keep later trials going into slot a
+        self.boot_into('b')
+
+    def test_notes_and_components_flow_from_check_to_commit(self):
+        self.install_base('1.0.0', components={'kernel': '6.18.2-lumenos-ab1', 'rootfs': '1.0.0'})
+        docs = self.record_status()
+        self.publish('1.1.0', notes=self.NOTES, components=self.PARTS)
+        result = self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers')
+        self.assertEqual(result, {'installed': '1.0.0', 'available': '1.1.0'})
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual(state['available_release'], {'version': '1.1.0', 'notes': self.NOTES,
+                                                      'components': self.PARTS})
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['current'], doc['available'], doc['notes']),
+                         ('available', '1.0.0', '1.1.0', self.NOTES))
+        self.assertEqual(doc['components'], [{'name': 'kernel', 'from': '6.18.2-lumenos-ab1', 'to': '6.18.3-lumenos-ab1'},
+                                             {'name': 'rootfs', 'from': '1.0.0', 'to': '1.1.0'},
+                                             {'name': 'ui', 'from': None, 'to': '1.4.0'}])
+        docs.clear()
+        self.assertEqual(self.apply(), 'staged')
+        self.assertEqual(self.phases(docs), ['checking', 'downloading', 'verifying', 'staged', 'rebooting'])
+        self.assertEqual(self.uboot(), 'a')
+        docs.clear()
+        self.assertEqual(self.boot_ok(), 'committed')
+        self.assertEqual(self.phases(docs), ['trial', 'committed'])
+        doc = self.status_doc()
+        self.assertEqual((doc['current'], doc['installed_notes'], doc['last_error']), ('1.1.0', self.NOTES, None))
+        self.assertEqual(doc['components'][0], {'name': 'kernel', 'from': '6.18.2-lumenos-ab1', 'to': '6.18.3-lumenos-ab1'})
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual(state['installed_release'], {'version': '1.1.0', 'notes': self.NOTES, 'components': self.PARTS})
+
+    def test_old_channel_without_notes_or_components_still_installs(self):
+        self.publish('1.1.0')
+        self.assertEqual(self.apply(), 'staged')
+        doc = self.status_doc()
+        self.assertEqual((doc['notes'], doc['components'], doc['phase']), (None, [], 'rebooting'))
+
+    def test_bad_notes_or_components_refuse_the_channel(self):
+        bad = [{'notes': {'title': 'x', 'body': '<script>'}}, {'notes': {'title': 'a' * 81}},
+               {'notes': {'title': 'x', 'items': ['line\nbreak']}}, {'components': {'bootloader': '1'}},
+               {'components': {'kernel': 'has space'}}, {'components': {'kernel': 6}}, {'components': {}},
+               {'components': ['kernel']}]
+        for extra in bad:
+            with self.subTest(extra=extra):
+                self.publish('1.1.0', **extra)
+                with self.assertRaises(self.m.UpdateError):
+                    self.apply()
+                self.assertIsNone(self.control()['trial'])
+                self.assertEqual(self.status_doc()['phase'], 'failed')
+
+    def test_notes_and_components_are_covered_by_the_signature(self):
+        for old, new in ((b'Camera starts faster', b'Visit evil.example'), (b'1.4.0', b'9.9.9')):
+            with self.subTest(field=old):
+                self.publish('1.1.0', notes=self.NOTES, components=self.PARTS)
+                self.blobs[CHANNEL] = self.blobs[CHANNEL].replace(old, new)
+                with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+                    self.apply()
+                self.assertIsNone(self.status_doc()['notes'])
+
+    def test_download_progress_spans_every_slot_file(self):
+        files = self.publish('1.1.0')
+        total = sum(len(d) for d in files.values())
+        docs = self.record_status()
+        ticks = iter(range(0, 10000, 2))
+        with mock.patch.object(self.m.U.time, 'monotonic', lambda: next(ticks)):
+            self.apply(reboot=False)
+        moving = [(d['bytes_done'], d['bytes_total'], d['file']) for d in docs if d['phase'] == 'downloading']
+        self.assertEqual(moving[0], (0, total, 'Image'))
+        self.assertEqual(moving[-1][:2], (total, total))
+        self.assertEqual([m[0] for m in moving], sorted(m[0] for m in moving))
+        self.assertEqual({m[2] for m in moving[1:]}, set(self.m.SLOT_FILES), 'names the file in flight')
+        self.assertEqual(docs[-1]['phase'], 'staged')
+        self.assertIsNone(docs[-1]['bytes_done'])
+
+    def test_failure_phases_and_short_last_error(self):
+        docs = self.record_status()
+        self.publish('1.1.0', corrupt='root.img')
+        with self.assertRaises(self.m.UpdateError):
+            self.apply()
+        self.assertEqual(self.phases(docs), ['checking', 'downloading', 'failed'])
+        self.assertEqual(docs[-1]['last_error'], 'root.img does not match slot.json (size or sha256)')
+        self.assertNotIn(str(self.tmp), json.dumps(self.status_doc()))
+        docs.clear()
+        self.publish('1.1.0', notes=self.NOTES)
+        self.apply()
+        self.down = {'lumenos-web.service'}
+        for _ in range(3):
+            self.uboot()
+            self.assertEqual(self.boot_ok(), 'unhealthy')
+            doc = self.status_doc()
+            self.assertEqual((doc['phase'], doc['result']), ('rebooting', 'unhealthy'))
+            self.assertIn('lumenos-web.service', doc['last_error'])
+        self.uboot()
+        self.assertEqual(self.boot_ok(), 'trial-failed')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['known_bad'], doc['current']), ('rolled_back', True, None))
+        self.assertIn('1.1.0 failed its health check', doc['last_error'])
+        self.assertEqual(self.apply(), 'known-bad')
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result']), ('available', 'known-bad'))
+
+    def test_an_interrupted_step_is_reported_on_the_next_boot(self):
+        self.publish('1.1.0')
+        status = self.m.open_status()
+        status.set(phase='downloading', bytes_done=5, bytes_total=10)    # then power was lost
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result'], doc['bytes_done']), ('failed', 'interrupted', None))
+        self.apply(reboot=False)
+        self.assertEqual(self.status_doc()['phase'], 'staged')
+        self.assertEqual(self.apply(), 'trial-pending')
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result']), ('staged', 'trial-pending'))
+
+    def test_status_json_prints_the_document_and_is_public(self):
+        self.publish('1.1.0', notes=self.NOTES, components=self.PARTS)
+        self.apply(reboot=False)
+        path = self.tmp / 'userdata/os-update/status.json'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(set(self.status_doc()), set(self.m.U.STATUS_FIELDS))
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.assertEqual(self.m.main(['status', '--json']), 0)
+        self.assertEqual(json.loads(out.getvalue()), self.status_doc())
+        path.unlink()
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            self.m.main(['status', '--json'])
+        self.assertEqual(json.loads(out.getvalue())['phase'], 'idle')
 
 if __name__ == '__main__':
     unittest.main()

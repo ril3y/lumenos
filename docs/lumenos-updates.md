@@ -45,6 +45,140 @@ unit-specific is a release bug.
   move a device to a version older than the one it runs. A version that
   failed its health check is remembered as bad and is not retried.
 
+## Release notes (signed, optional)
+
+A channel file (UI `ui-<channel>.json` or OS `image-<channel>.json`) may carry a `notes`
+object. It is inside the signed bytes, so it is exactly as trusted as the version and hashes;
+the device validates it only after the signature check, and a channel with invalid notes is
+refused as a whole (nothing is installed and nothing unverified is shown).
+
+```json
+"notes": {
+  "title": "Calmer clock",
+  "items": ["Clock face uses less power", "Weather card retries when offline"]
+}
+```
+
+| Rule | Limit |
+|---|---|
+| keys | `title` (required) and `items` (optional, default `[]`); any other key refuses the channel |
+| `title` | string, 1–80 characters |
+| `items` | list of at most 20 strings, each 1–160 characters |
+| text | one trimmed line: no leading/trailing spaces, no control, format (bidi overrides, zero-width) or line/paragraph separator characters (Unicode categories `C*`, `Zl`, `Zp`) |
+| size | the whole object at most 8192 bytes as ASCII-escaped JSON |
+
+Notes are plain text. A page must render them as text (`textContent`, never `innerHTML`);
+the device never interprets markup, so `<b>` arrives as the four characters `<b>`.
+Channel files without `notes` are still accepted (old releases); readers see `null`.
+
+The OS channel can also carry `components` (see
+[lumenos-ab-updates.md](lumenos-ab-updates.md#status-and-release-notes)). The UI channel's only
+component is the UI itself, so it has none; its top-level keys are not otherwise restricted
+(the release workflow already adds `channel` and `min_interval_hours`).
+
+Producing notes, before signing:
+- `scripts/release-notes.py from-changelog CHANGELOG.md --version 1.4.0 --out notes.json` takes
+  the `## 1.4.0` section (`## v1.4.0`, `## [1.4.0] - 2026-12-24` and `## 1.4.0 - Title` also
+  work; text after the version is the title, else `--title`, else `LumenOS 1.4.0`). Every `-`
+  or `*` bullet in the section, sub-headings included, is one item.
+- `scripts/release-notes.py add dist/ui-stable.json --notes notes.json` puts them into an
+  unsigned UI channel (it refuses one that already has a `.sig`). In the lumenos-ui release
+  workflow this goes between `release/channel.py` and `release/sign.sh`.
+- `scripts/make-os-channel.py ... --notes notes.json` (or `--changelog CHANGELOG.md`) for the OS.
+
+Both tools validate with the updater's own `release_notes()`, so a file they accept is a file
+a Mirror accepts.
+
+## Status document (for the owner page)
+
+Each updater writes a small public JSON document at every step, and prints it with
+`status --json` (no other arguments are needed besides the UI's optional `--component`):
+
+| Updater | File | Command |
+|---|---|---|
+| UI | `/var/lib/lumenos-update/status-ui.json` | `lumenos-update status --json` |
+| OS | `/lumenos/userdata/os-update/status.json` | `lumenos-os-update status --json` |
+
+The file is root-owned, mode 0644, written with the same fsync-rename-fsync as the state file,
+and holds no secrets: `last_error` is one line of at most 200 characters with URL credentials
+and query strings removed and every absolute path cut to its last part. `status --json` reads
+only this file (no config, lock or control block), so it answers while an apply is running.
+If no step has run yet it prints a blank document with `phase: "idle"` and `current` filled
+in. Plain `status` (no `--json`) is unchanged: it still prints `{installed, state}` for the
+control component.
+
+```json
+{
+ "schema": 1,
+ "component": "ui",
+ "phase": "downloading",
+ "result": null,
+ "current": "1.3.2",
+ "available": "1.4.0",
+ "known_bad": false,
+ "notes": {"title": "Calmer clock", "items": ["Clock face uses less power"]},
+ "installed_notes": null,
+ "components": [{"name": "ui", "from": "1.3.2", "to": "1.4.0"}],
+ "file": "lumenos-ui-1.4.0.tar.gz",
+ "bytes_done": 1048576,
+ "bytes_total": 2621440,
+ "last_error": null,
+ "last_check": 1798136929,
+ "phase_started_at": 1798136930,
+ "updated_at": 1798136932
+}
+```
+
+Fields (all always present; times are Unix seconds):
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1`. A reader refuses any other value. |
+| `component` | `"ui"` or `"os"` |
+| `phase` | where the updater is now (table below) |
+| `result` | outcome word of the last run, or `null` while a run is in progress: `checked`, `up-to-date`, `known-bad`, `deferred` (outside `INSTALL_HOURS`), `installed` (UI), `staged`/`committed`/`trial-pending`/`unhealthy`/`trial-failed`/`interrupted` (OS), `rolled-back`, `rollback-failed`, `error` |
+| `current` | version running now, or `null` if unknown |
+| `available` | newest signed version seen, or `null` before the first check |
+| `known_bad` | `true` when `available` failed before and will not be retried; do not offer it |
+| `notes` | verified notes of `available` (shown **before** applying), or `null` |
+| `installed_notes` | verified notes of `current`, or `null` |
+| `components` | `[{name, from, to}]` for the update on offer or just done; `[]` when up to date. `from` is `null` when the installed side is unknown |
+| `file`, `bytes_done`, `bytes_total` | download progress, only during `downloading`/`verifying`, else `null`. Written at most once a second and at the end. OS totals cover all four slot files |
+| `last_error` | short sanitized error of the last failure, else `null` |
+| `last_check` | when the channel was last fetched |
+| `phase_started_at`, `updated_at` | when this phase began, when the file was last written |
+
+Phases:
+
+| Phase | UI | OS |
+|---|---|---|
+| `idle` | nothing has run yet | same |
+| `checking` | fetching and verifying the channel | same |
+| `available` | a newer signed version exists (also when `deferred` or `known_bad`) | same |
+| `up_to_date` | `available` is not newer than `current` | same |
+| `downloading` | archive download | slot files, one after another (`file` names each) |
+| `verifying` | archive hash and per-file checks | fsync and rename of the staged slot |
+| `staged` | release unpacked, not active yet | slot written, trial armed (with `--no-reboot` it stays here) |
+| `rebooting` | — | rebooting into the trial, or after an unhealthy trial boot (`result: unhealthy`) |
+| `trial` | new version active, health check running | trial boot, waiting for the health units |
+| `committed` | new version kept | trial slot made active |
+| `failed` | `last_error` says why; nothing changed, or (with `rollback-failed`) the restore failed too | same; `result: interrupted` when a boot finds a step that never finished |
+| `rolled_back` | health check failed, previous version restored | trial failed, back on the old slot |
+
+An operator `lumenos-update rollback` also ends in `rolled_back` (`result: rolled-back`,
+`last_error: null`).
+
+The verified notes are also kept in the 0600 state file, which stays the source of truth:
+the UI record gains `available_release`, `installed_release` and `previous_release`, each
+`{"version": ..., "notes": {...} | null}` (so a rollback shows the right notes); the OS state
+gains `available_release` and `installed_release`, each `{"version", "notes", "components"}`.
+
+A page polls `status --json` (once a second during `downloading`..`trial` is plenty) and shows:
+`current` → `available`, the `components` list, `notes` as a title and bullet list, a progress
+bar from `bytes_done`/`bytes_total`, and `last_error` on `failed`/`rolled_back`. The OS
+reboots itself after `rebooting`, so the page should expect the connection to drop and resume
+polling; the next document it gets is `trial`, then `committed` or `rebooting` again.
+
 ## Platform contract
 
 A layer-1 or layer-2 release declares the `platform_api` it needs. Each image
