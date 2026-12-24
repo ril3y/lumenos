@@ -5,24 +5,69 @@
   "openwakeword": "0.6.0",
   "feature_models": {
     "melspectrogram": {
-      "onnx": {"source": "data/oww-feature-models/melspectrogram.onnx", "bytes": 1087958, "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"},
-      "tflite": {"source": "data/oww-feature-models/melspectrogram.tflite", "bytes": 1092516, "sha256": "96fa0adccb6e8cf95cb14465409a1a2898ee4a96a85bb9ed3c7eb0e68bf163e8"}
+      "onnx": {
+        "source": "data/oww-feature-models/melspectrogram.onnx",
+        "bytes": 1087958,
+        "sha256": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"
+      },
+      "tflite": {
+        "source": "data/oww-feature-models/melspectrogram.tflite",
+        "bytes": 1092516,
+        "sha256": "96fa0adccb6e8cf95cb14465409a1a2898ee4a96a85bb9ed3c7eb0e68bf163e8"
+      }
     },
     "embedding_model": {
-      "onnx": {"source": "data/oww-feature-models/embedding_model.onnx", "bytes": 1326578, "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"},
-      "tflite": {"source": "data/oww-feature-models/embedding_model.tflite", "bytes": 1330312, "sha256": "c0aea21eb84a4ce90a08c870da41b7a7173b45269e6a3207c71d67c40f3a59d8"}
+      "onnx": {
+        "source": "data/oww-feature-models/embedding_model.onnx",
+        "bytes": 1326578,
+        "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
+      },
+      "tflite": {
+        "source": "data/oww-feature-models/embedding_model.tflite",
+        "bytes": 1330312,
+        "sha256": "c0aea21eb84a4ce90a08c870da41b7a7173b45269e6a3207c71d67c40f3a59d8"
+      }
     }
   },
   "wakeword_models": {
     "hey_lumen": {
       "status": "test build: 23.7% recall, 0.35 false triggers/h on synthetic validation; start here",
-      "onnx": {"source": "work/hey_lumen.onnx", "bytes": 205430, "sha256": "5945ad35b73610df497793cdfd5d2376160abe3db2ffb8da485329c9f12fbcac"},
-      "tflite": {"source": "work/hey_lumen.tflite", "bytes": 206764, "sha256": "7d540da64759e27b9087e95f7f619929d6ccfcaf4ccf99d1eebc1beee7ffcece"}
+      "onnx": {
+        "source": "work/hey_lumen.onnx",
+        "bytes": 205430,
+        "sha256": "5945ad35b73610df497793cdfd5d2376160abe3db2ffb8da485329c9f12fbcac"
+      },
+      "tflite": {
+        "source": "work/hey_lumen.tflite",
+        "bytes": 206764,
+        "sha256": "7d540da64759e27b9087e95f7f619929d6ccfcaf4ccf99d1eebc1beee7ffcece"
+      }
     },
     "hey_lumen2": {
       "status": "test build: 31.3% recall, 2.8 false triggers/h on synthetic validation",
-      "onnx": {"source": "work/hey_lumen2.onnx", "bytes": 205430, "sha256": "c8190deaf3d96e9f72dc1e8a6fee79cf0bb6b2ce83b1ddb12b54b70b7b891f1b"},
-      "tflite": {"source": "work/hey_lumen2.tflite", "bytes": 206764, "sha256": "6b2e1be977fd30a1d44d5ad31a489f310c99180794743f6dd546c52476f65cba"}
+      "onnx": {
+        "source": "work/hey_lumen2.onnx",
+        "bytes": 205430,
+        "sha256": "c8190deaf3d96e9f72dc1e8a6fee79cf0bb6b2ce83b1ddb12b54b70b7b891f1b"
+      },
+      "tflite": {
+        "source": "work/hey_lumen2.tflite",
+        "bytes": 206764,
+        "sha256": "6b2e1be977fd30a1d44d5ad31a489f310c99180794743f6dd546c52476f65cba"
+      }
+    },
+    "hey_lumen_real": {
+      "status": "alpha (default): trained on real Mirror recordings 2026-12-24; held-out 67% recall at thr 0.3 with 0 FA in 10 min; live supervised test caught every attempt incl. across the room, weaker under TV/YouTube. To be replaced over the air.",
+      "onnx": {
+        "source": "work/hey_lumen_real.onnx",
+        "bytes": 205430,
+        "sha256": "2d6ca9af7fb66fe4726a8c94a916239bd6586991b7bf31ccd908a218f847ef4c"
+      },
+      "tflite": {
+        "source": "work/hey_lumen_real.tflite",
+        "bytes": 206764,
+        "sha256": "5133dde2eef10ad6610bb490b0c0e692cb990cf888c177b1425885411be955d7"
+      }
     }
   }
 }
