@@ -314,6 +314,20 @@ class Media(unittest.TestCase):
                          ('idle', 'stopped', 'available'))
         self.assertFalse(self.active.exists())
 
+    def test_gc520_error_message_is_reported_but_never_changes_classification(self):
+        self.m.start('r1', 'only-gc520')
+        self.finish(1, {**self.CLEAN, 'presented': 0, 'error': -95,
+                        'error_message': 'caps refused: \\"range\\" missing'})
+        self.assertEqual(self.m.last['result'], 'failed')          # no fallback registered
+        self.assertEqual(self.m.last['report']['error_message'], 'caps refused: \\"range\\" missing')
+        self.m.start('r2', 'loop')
+        self.finish(1, {**self.CLEAN, 'presented': 5, 'error_message': 'x' * 200})
+        self.assertEqual((self.m.last['result'], len(self.spawned)), ('failed', 2))
+        self.m.start('r3', 'loop')
+        self.finish(1, {'uncertain': True, 'cleanup_error': 0, 'software_restored': True,
+                        'presented': 0, 'error_message': ''})
+        self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
+
     def test_audio_command_line(self):
         import unittest.mock as mock
         with mock.patch.object(M.subprocess, 'Popen') as popen:
