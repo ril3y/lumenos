@@ -5,12 +5,12 @@
    "sha256": "a5b6d6b85fe70bc34c70a51ea080a47717d63fd622beef7731dcf2d74d95f213"
   },
   "demo-video.h264": {
-   "bytes": 952451,
-   "sha256": "2ffc29703ab0e970147e14a94b43974d2c88cc10bbd4be9718c9eb5596f6313a"
+   "bytes": 3246510,
+   "sha256": "bd73cdb4fa0af8b35d52367eae51f43a73df9048aade6dfb9c1ebce15e5d4b57"
   },
   "demo-video.mp4": {
-   "bytes": 954780,
-   "sha256": "1fd2ca58f3ce97664548e747a0b9653203600abadb0984834cd64a7dfbf0849d"
+   "bytes": 3250349,
+   "sha256": "3db9ed8d30e7d0e8dd779539260c6cc77ead16c1c5f12de8bd18f6b74c037804"
   }
  },
  "generator": "scripts/media/make-demo-assets.py",

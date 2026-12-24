@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Generate LumenOS's own demo media (CC0, no third-party bytes).
 
-demo-video.h264  Annex-B H.264 High 4.2, 1080x1920, 30 fps, 12 s (GC520 player input)
+demo-video.h264  Annex-B H.264 High 4.2, 1080x1920, 60 fps, 12 s (GC520 player input)
 demo-video.mp4   the same stream in MP4 (Hantro/GStreamer fallback input)
 chime.wav        48 kHz S16LE stereo two-note chime, 1.6 s (pure Python, deterministic)
 
+The GC520 player only takes 60/1 fps with explicit BT.601 limited-range colorimetry.
+GStreamer's h264parse sets the range only when primaries, transfer AND matrix are all in
+the SPS, and ffmpeg's -color_* options do not reach libx264, so the four fields go through
+-x264-params (docs/lumenos-gc520-bringup-log.md, "VPU-decoded import r2").
 Video needs ffmpeg with libx264 and drawtext. Run:
   python3 scripts/media/make-demo-assets.py services/lumenos-media/assets
 The output directory gets a manifest.json with sizes and SHA-256 of every file.
@@ -44,7 +48,7 @@ def chime(path):
 
 def video(h264, mp4):
     # A slow hue sweep with a clock-like counter: easy to judge smoothness by eye.
-    source = ("color=c=black:s=1080x1920:r=30:d=12,format=yuv420p,"
+    source = ("color=c=black:s=1080x1920:r=60:d=12,format=yuv420p,"
               "geq=lum='16+40*(1+sin(2*PI*(Y/1920+T/6)))':"
               "cb='128+60*sin(2*PI*(X/1080+T/4))':cr='128+60*cos(2*PI*(Y/1920-T/5))',"
               "drawbox=x='540+380*sin(2*PI*t/4)-60':y='960+700*sin(2*PI*t/6)-60':w=120:h=120:color=white@0.9:t=fill,"
@@ -52,10 +56,11 @@ def video(h264, mp4):
               "drawtext=text='video test %{eif\\:n\\:d\\:4}':fontsize=64:fontcolor=white:x=(w-tw)/2:y=1560")
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', source,
                     '-c:v', 'libx264', '-preset', 'slow', '-crf', '30', '-profile:v', 'high', '-level:v', '4.2',
-                    '-pix_fmt', 'yuv420p', '-g', '30', '-keyint_min', '30', '-sc_threshold', '0',
+                    '-pix_fmt', 'yuv420p', '-g', '60', '-keyint_min', '60', '-sc_threshold', '0',
+                    '-x264-params', 'colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:range=tv',
                     '-flags', '+bitexact', '-fflags', '+bitexact', '-threads', '1',
                     '-bsf:v', 'h264_mp4toannexb', '-f', 'h264', str(h264)], check=True)
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-r', '30', '-i', str(h264), '-c', 'copy',
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-r', '60', '-i', str(h264), '-c', 'copy',
                     '-flags', '+bitexact', '-fflags', '+bitexact', '-movflags', '+faststart',
                     str(mp4)], check=True)
 
