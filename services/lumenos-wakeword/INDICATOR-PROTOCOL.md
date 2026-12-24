@@ -76,6 +76,13 @@ Failure: `{"ok":false,"error":"<code>"}`. Codes: `indicator_unavailable`,
   immediately and **stops capture** in every mode (listening, collect, sample tools): the
   capture child is terminated and reaped (SIGTERM, 1 s, SIGKILL, 2 s) from the lease thread,
   and the reader, which polls every 100 ms, also stops. The process exits 3.
+- Loss is terminal. An independent expiry watchdog fires loss even while a renew request is
+  blocked, and a renew reply that arrives after the previous deadline (or after loss/release)
+  is discarded and loses the lease: it never revives it. A new lease is a fresh `lease`
+  request, and capture restarts only through the normal start path. A grant already expired
+  when its reply arrives is refused and released.
+- Each loss callback runs exactly once: one registered after loss runs immediately, and
+  `release` stops capture before telling the adapter to drop the indicator.
 - `release` on shutdown, best effort.
 
 ## Toasts

@@ -2,15 +2,20 @@
 """Stage lumenos-wakeword into an image root (or an install tree), without running anything.
 
 Models are not in git: they are copied from --models-source (default: models.lock.json's
-source_root on zeus) and every byte is checked against the lock's size and sha256; any
-mismatch aborts. Ships OFF: no /etc/lumenos/wakeword.json and no enable marker are created.
+source_root on zeus; image/build-image.sh never uses that default and requires an explicit
+LUMENOS_WAKEWORD_MODELS / --wakeword-models) and every byte is checked against the lock's
+size and sha256; any mismatch or missing file aborts. Ships OFF: no /etc/lumenos/wakeword.json,
+no enable marker, no microphone allow gate and no boot link are created.
 
   python3 image/prepare-wakeword.py --root build/stage --receipt build/stage-wakeword.json
+  python3 image/prepare-wakeword.py --verify-models --models-source DIR --runtime onnx
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
+import stat
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -35,6 +40,14 @@ REQUIRED = REPO / 'image/required-wakeword-packages.txt'
 # component must not write or claim it in its receipt.
 FORBIDDEN = ('etc/lumenos/wakeword.json', 'etc/lumenos/sensors/enable-wakeword')
 CONTROL_OWNED = ('usr/share/lumenos/services/wakeword.json',)
+# Default-deny microphone gate (control's PrivacyPolicy; the unit's privacy drop-in requires it).
+MIC_GATE = 'etc/lumenos/privacy/microphone-allowed'
+UNIT_NAME = 'lumenos-wakeword.service'
+UNIT_PATH = 'etc/systemd/system/' + UNIT_NAME
+UNIT_GATES = ('ConditionPathExists=/etc/lumenos/wakeword.json',
+              'ConditionPathExists=/etc/lumenos/sensors/enable-wakeword')
+PRIVACY_DROPIN = 'etc/systemd/system/' + UNIT_NAME + '.d/50-lumenos-privacy.conf'
+STATE = 'installed-off'
 
 
 class PrepareError(Exception):
@@ -51,6 +64,42 @@ def model_plan(lock, runtimes):
     return plan
 
 
+def lock_bytes():
+    return (SRC / 'models.lock.json').read_bytes()
+
+
+def verify_models(source, runtimes, lock=None):
+    """Read and hash-check every model the plan needs from source. Returns {filename: (bytes, entry)}.
+    A missing file or any size/sha256 mismatch raises PrepareError: no partial model set."""
+    lock = lock if lock is not None else json.loads(lock_bytes())
+    source = Path(source)
+    out = {}
+    for filename, entry in model_plan(lock, runtimes).items():
+        try:
+            data = (source / entry['source']).read_bytes()
+        except OSError as exc:
+            raise PrepareError('model %s missing under %s (%s)' % (entry['source'], source, type(exc).__name__)) from None
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) != entry['bytes'] or digest != entry['sha256']:
+            raise PrepareError('model %s does not match models.lock.json (%d bytes, %s)' % (entry['source'], len(data), digest))
+        out[filename] = (data, entry)
+    return out
+
+
+def listening_policy():
+    """The shipped code default and the shipped example must both require the protected
+    indicator for listening (required_for_listening=true): enabling without a working
+    adapter then fails closed (the daemon exits 3 before opening the microphone)."""
+    spec = importlib.util.spec_from_file_location('wakeword_config_policy', SRC / 'lumenos_wakeword/config.py')
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    default = config.validate({})['indicator']['required_for_listening']
+    example = config.loads((SRC / 'wakeword.example.json').read_bytes())['indicator']['required_for_listening']
+    if default is not True or example is not True:
+        raise PrepareError('required_for_listening must be true in the code default and the example')
+    return True
+
+
 def _check_parents(root, name):
     target = root / name
     for parent in reversed(target.parent.relative_to(root).parents):
@@ -64,7 +113,10 @@ def _write_new(root, name, data, mode):
     """Exclusive create, never through a symlink; never overwrites."""
     _check_parents(root, name)
     target = root / name
-    target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    missing = [p for p in [target.parent, *target.parent.parents] if p.is_relative_to(root) and not os.path.lexists(p)]
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o755)
+        os.chmod(folder, 0o755)                  # independent of the builder's umask
     _check_parents(root, name)
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -100,18 +152,16 @@ def install(root, models_source=None, runtimes=('onnx', 'tflite')):
     root = Path(root).resolve(strict=True)
     if root == Path('/'):
         raise PrepareError('staged root required, not /')
-    lock = json.loads((SRC / 'models.lock.json').read_text())
+    raw_lock = lock_bytes()
+    lock = json.loads(raw_lock)
     source = Path(models_source or lock['source_root'])
+    requires_indicator = listening_policy()
     planned = {}
     for name, (rel, mode) in FILES.items():
         planned[name] = ((SRC / rel).read_bytes(), mode, 'services/lumenos-wakeword/' + rel)
-    for filename, entry in model_plan(lock, runtimes).items():
-        data = (source / entry['source']).read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        if len(data) != entry['bytes'] or digest != entry['sha256']:
-            raise PrepareError('model %s does not match models.lock.json (%d bytes, %s)' % (entry['source'], len(data), digest))
+    for filename, (data, entry) in verify_models(source, runtimes, lock).items():
         planned[APP + '/models/' + filename] = (data, 0o644, 'models:' + entry['source'])
-    for forbidden in FORBIDDEN:
+    for forbidden in FORBIDDEN + (MIC_GATE,):
         if os.path.lexists(root / forbidden):
             raise PrepareError('%s must not be staged: the service ships off' % forbidden)
     for name in planned:
@@ -130,18 +180,111 @@ def install(root, models_source=None, runtimes=('onnx', 'tflite')):
             except OSError:
                 pass
         raise
-    return {'schema': 1, 'component': 'lumenos-wakeword', 'state': 'installed-off', 'files': records,
+    return {'schema': 1, 'component': 'lumenos-wakeword', 'state': STATE, 'files': records,
             'hardware_qualified': False, 'default_activation': 'off (needs /etc/lumenos/wakeword.json and the wakeword marker)',
+            'models_present': True, 'models_lock_sha256': hashlib.sha256(raw_lock).hexdigest(),
+            'runtimes': list(runtimes),
+            'listening_requires_indicator': requires_indicator,
+            'microphone_default': 'deny', 'unit_enabled': False,
             'runtime_packages': installed_packages(root), 'runtime_packages_list': 'image/required-wakeword-packages.txt',
             'scope': 'packaged only; no microphone, service or network operations'}
 
 
+def _wants_links(root):
+    found = []
+    for base in ('etc/systemd/system', 'usr/lib/systemd/system', 'lib/systemd/system'):
+        folder = root / base
+        if folder.is_dir() and not folder.is_symlink():
+            found.extend(str(p.relative_to(root)) for p in folder.glob('*.wants/' + UNIT_NAME))
+            found.extend(str(p.relative_to(root)) for p in folder.glob('*.requires/' + UNIT_NAME))
+    return found
+
+
+def validate(root, receipt, owner=0, require_privacy_dropin=True):
+    """Offline check of a staged root against this component's receipt: installed but OFF.
+    Every receipt file present as a regular, owner-owned, not group/other-writable file with
+    the recorded bytes, sha256 and mode (also under non-writable directories); models present
+    for every recorded runtime and the lock unchanged; unit gated and not enabled; no config,
+    marker or microphone allow gate; listening requires the protected indicator."""
+    root = Path(root).resolve(strict=True)
+    if receipt.get('component') != 'lumenos-wakeword' or receipt.get('state') != STATE:
+        raise ValueError('wakeword component must be installed-off')
+    if receipt.get('models_present') is not True:
+        raise ValueError('wakeword component staged without its models')
+    if receipt.get('listening_requires_indicator') is not True or receipt.get('microphone_default') != 'deny' \
+            or receipt.get('unit_enabled') is not False:
+        raise ValueError('wakeword receipt does not record the default-deny, indicator-required policy')
+    if receipt.get('models_lock_sha256') != hashlib.sha256(lock_bytes()).hexdigest():
+        raise ValueError('wakeword models.lock.json differs from the receipt')
+    lock = json.loads(lock_bytes())
+    runtimes = receipt.get('runtimes') or []
+    if not runtimes or any(r not in EXT for r in runtimes):
+        raise ValueError('wakeword receipt runtimes invalid')
+    expected = set(FILES) | {APP + '/models/' + f for f in model_plan(lock, runtimes)}
+    if set(receipt.get('files', {})) != expected:
+        raise ValueError('wakeword receipt file set differs from the component')
+    for name, record in receipt['files'].items():
+        path = root / name
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1:
+            raise ValueError('wakeword file not a regular owner file: ' + name)
+        if stat.S_IMODE(info.st_mode) != record['mode'] or info.st_mode & 0o022:
+            raise ValueError('wakeword file mode differs: ' + name)
+        data = path.read_bytes()
+        if len(data) != record['bytes'] or hashlib.sha256(data).hexdigest() != record['sha256']:
+            raise ValueError('wakeword file differs from receipt: ' + name)
+        origin = record.get('source', '')
+        if origin.startswith('services/lumenos-wakeword/'):
+            if (SRC / origin.removeprefix('services/lumenos-wakeword/')).read_bytes() != data:
+                raise ValueError('wakeword file differs from source: ' + name)
+        parent = path.parent
+        while parent != root:
+            pinfo = os.lstat(parent)
+            if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != owner or pinfo.st_mode & 0o022:
+                raise ValueError('wakeword directory unsafe: ' + str(parent.relative_to(root)))
+            parent = parent.parent
+    for filename, entry in model_plan(lock, runtimes).items():
+        if receipt['files'][APP + '/models/' + filename]['sha256'] != entry['sha256']:
+            raise ValueError('wakeword model differs from models.lock.json: ' + filename)
+    unit = (root / UNIT_PATH).read_text()
+    if any(gate not in unit.splitlines() for gate in UNIT_GATES):
+        raise ValueError('wakeword unit lost its config/marker gates')
+    if require_privacy_dropin:
+        # Staged by control (stage-control.py PRIVACY_DROPINS): the microphone master gate.
+        dropin = root / PRIVACY_DROPIN
+        if not dropin.is_file() or dropin.is_symlink() or \
+                'ConditionPathExists=/' + MIC_GATE not in dropin.read_text().splitlines():
+            raise ValueError('wakeword unit lacks the microphone privacy gate drop-in')
+    links = _wants_links(root)
+    if links:
+        raise ValueError('wakeword unit enabled at boot: %s' % links)
+    for name in FORBIDDEN + (MIC_GATE,):
+        if os.path.lexists(root / name):
+            raise ValueError('%s present: wakeword must ship off with the microphone denied' % name)
+    return {'state': STATE, 'models_present': True, 'runtimes': runtimes, 'unit_enabled': False,
+            'listening_requires_indicator': True, 'microphone_default': 'deny'}
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--root', type=Path, required=True)
-    p.add_argument('--receipt', type=Path, required=True)
+    p.add_argument('--root', type=Path)
+    p.add_argument('--receipt', type=Path)
     p.add_argument('--models-source', type=Path)
     p.add_argument('--runtime', action='append', choices=('onnx', 'tflite'))
+    p.add_argument('--verify-models', action='store_true',
+                   help='only hash-check --models-source against models.lock.json (no root, no writes)')
     args = p.parse_args()
-    receipt = install(args.root, args.models_source, tuple(args.runtime or ('onnx', 'tflite')))
+    runtimes = tuple(args.runtime or ('onnx', 'tflite'))
+    try:
+        if args.verify_models:
+            if args.models_source is None:
+                p.error('--verify-models needs an explicit --models-source')
+            listening_policy()
+            print('wakeword models verified: %d files for %s' % (len(verify_models(args.models_source, runtimes)), ','.join(runtimes)))
+            raise SystemExit(0)
+        if args.root is None or args.receipt is None:
+            p.error('--root and --receipt are required')
+        receipt = install(args.root, args.models_source, runtimes)
+    except (PrepareError, OSError) as exc:
+        raise SystemExit('prepare-wakeword FAILED: %s' % exc)
     args.receipt.write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
