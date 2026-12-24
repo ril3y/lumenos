@@ -15,8 +15,8 @@ REGISTRY=['services/'+name+'.json'for name in ('dim','lightsensor','presence-cam
 # lumenos-motion.service is retired (not registered) but stays here so camera Block still stops it on upgraded Mirrors.
 PRIVACY_UNITS={'camera':('camhub.service','camhttp@.service','lumenos-motion.service','lumenos-presence-cam.service','lumenos-lightsensor.service'),'microphone':('lumenos-wakeword.service',)}
 PRIVACY_DROPINS={'etc/systemd/system/'+unit+'.d/50-lumenos-privacy.conf':sensor for sensor,units in PRIVACY_UNITS.items()for unit in units}
-FILES=['privacy_policy.py','privacy_routes.py','privacy-helper.py','updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','service_policy.py','service-helper.py','service_routes.py','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/app.js','site/app.css','site/owner.css','site/manrope.woff2','site/manrope-OFL.txt','site/face-model.js','site/agent.html','site/skill.md','site/openapi.json']
-UNITS=['lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service','lumenos-control-updates.socket','lumenos-control-updates@.service','lumenos-control-ui-check.service','lumenos-control-ui-install.service','lumenos-control-privacy.socket','lumenos-control-privacy@.service']
+FILES=['bootstrap.py','provision-tls.py','privacy_policy.py','privacy_routes.py','privacy-helper.py','updates_policy.py','updates_routes.py','update-helper.py','update-worker.py','updates-backend.json','service_policy.py','service-helper.py','service_routes.py','contract.py','entry.py','runtime.py','schema.py','face.py','openapi_spec.py','config_policy.py','preinstall-check.py','display-v1.json','site/index.html','site/app.js','site/app.css','site/owner.css','site/manrope.woff2','site/manrope-OFL.txt','site/face-model.js','site/agent.html','site/skill.md','site/openapi.json']
+UNITS=['lumenos-control-bootstrap.service','lumenos-control.timer','lumenos-control.service','lumenos-control-auth.socket','lumenos-control-auth@.service','lumenos-service-control.socket','lumenos-service-control@.service','lumenos-control-updates.socket','lumenos-control-updates@.service','lumenos-control-ui-check.service','lumenos-control-ui-install.service','lumenos-control-privacy.socket','lumenos-control-privacy@.service']
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
     if not(data[:6]==b'\x7fELF\x02\x01'and int.from_bytes(data[18:20],'little')==183):raise ValueError('ARM64 ELF helper required')
@@ -55,7 +55,7 @@ def stage(output,helper):
         write('etc/pam.d/lumenos-control',(BASE/'lumenos-control.pam').read_bytes())
         write('usr/lib/sysusers.d/lumenos-control.conf',b'u lumenos-control - "LumenOS control" /var/lib/lumenos-control /usr/sbin/nologin\nm mirror lumenos-control\n')
         records={str(p.relative_to(output)):{'bytes':p.stat().st_size,'mode':oct(p.stat().st_mode&0o777),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}for p in output.rglob('*')if p.is_file()}
-        write('control-component.json',(json.dumps({'schema':1,'state':'staged-not-enabled','files':records,'dependencies':['python3-aiohttp','libpam0g'],'pam_source_sha256':hashlib.sha256((BASE/'pam-helper.c').read_bytes()).hexdigest(),'hardware_qualified':False},sort_keys=True,indent=2)+'\n').encode())
+        write('control-component.json',(json.dumps({'schema':1,'state':'staged-not-enabled','files':records,'dependencies':['python3-aiohttp','libpam0g','iproute2','openssl'],'pam_source_sha256':hashlib.sha256((BASE/'pam-helper.c').read_bytes()).hexdigest(),'hardware_qualified':False},sort_keys=True,indent=2)+'\n').encode())
         return records
     except BaseException:shutil.rmtree(output);raise
 if __name__=='__main__':

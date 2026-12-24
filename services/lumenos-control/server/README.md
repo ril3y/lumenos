@@ -672,3 +672,28 @@ UI directories0755 and all payload/manifest files0644, independent of caller
 umask. Private updater/job state remains in its0700 state directories. The root
 updater script changed again: rebuild its pin and web receipt with the matched
 control component; the older paired script must not be reused with this update.
+
+
+## Fresh-install owner endpoint bootstrap
+
+The control timer runs `lumenos-control-bootstrap.service` after 15 seconds and
+retries once per minute without holding the boot transaction. It creates the
+endpoint only after `/var/lib/mirror-firstboot/critical.done`, a synchronized
+clock and exactly one private primary IPv4 address are available. No camera,
+microphone or PAM operation is performed by this bootstrap. The configured
+Mirror password remains the PAM/SSH account password set by firstboot.
+
+A new per-unit certificate/key is generated once in the private bootstrap state
+and reused. Config is root-owned `/etc/lumenos/control.json`; it is never replaced
+by an ordinary boot. `/etc/lumenos/control-info.json` contains only the HTTPS URL,
+certificate SHA-256 and fixed-address policy, so the installer can retrieve it
+through its authenticated first-boot SSH channel. The fingerprint must still be
+checked over that channel; finding this public file over the LAN is not trust.
+The bootstrap requests the unprivileged web service only after validation.
+
+This version retains explicit-IP binding and exact Host/Origin checks. Reserve
+the initial address in DHCP. An address change requires explicit administrator
+configuration/certificate-pin migration; the bootstrap does not silently widen
+the bind or rotate the owner identity. IPv6-only or ambiguous multi-address
+networks remain unconfigured and retry; existing operator config is preserved.
+No owner credentials, config or TLS identity are baked into a generic image.

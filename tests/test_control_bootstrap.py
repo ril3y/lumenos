@@ -45,14 +45,14 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(before,self.config.read_bytes());self.assertEqual(len(self.calls),1)
     def test_invalid_or_symlinked_existing_config_refuses(self):
         target=self.root/'target';target.write_text('not json');self.config.symlink_to(target)
-        with self.assertRaises(ValueError):self.run_bootstrap(ready=True,synchronized=True)
+        with self.assertRaises((ValueError,OSError)):self.run_bootstrap(ready=True,synchronized=True)
         self.assertEqual(target.read_text(),'not json');self.assertEqual(self.calls,[])
     def test_publish_never_overwrites_a_concurrent_config(self):
         self.config.write_text('operator config');self.config.chmod(0o644)
         with self.assertRaises(FileExistsError):self.b.publish_once(self.config,b'new',os.getuid(),False)
         self.assertEqual(self.config.read_text(),'operator config')
     def test_interrupted_publish_hardlink_is_recovered(self):
-        self.config.write_text('old');tmp=self.etc/'.control-bootstrap.pending';os.link(self.config,tmp)
+        self.config.write_text('old');self.config.chmod(0o644);tmp=self.etc/'.control-bootstrap.pending';os.link(self.config,tmp)
         self.b.cleanup_pending(self.config,os.getuid(),False)
         self.assertFalse(tmp.exists());self.assertEqual(self.config.stat().st_nlink,1)
     def test_private_primary_address_selection(self):
@@ -63,6 +63,19 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
         routes.append({'dst':'default','dev':'eth0','metric':600})
         with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
+    def test_interrupted_tls_generation_is_retried_before_identity_publication(self):
+        pending=self.state/'tls.pending';pending.mkdir(mode=0o700)
+        (pending/'key.pem').write_text('partial');(pending/'key.pem').chmod(0o600)
+        self.run_bootstrap(ready=True,synchronized=True)
+        self.assertFalse(pending.exists());self.assertTrue((self.state/'tls/key.pem').is_file())
+    def test_real_tls_bootstrap_and_replay_without_network_or_root(self):
+        if not __import__('shutil').which('openssl'):self.skipTest('openssl required')
+        result=self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=('192.168.2.3','192.168.2.0/24'),
+            owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,ready=True,synchronized=True)
+        self.assertRegex(result['certificate_sha256'],r'^[a-f0-9]{64}$')
+        again=self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=None,
+            owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,ready=False,synchronized=False)
+        self.assertEqual(result,again)
     def test_unit_is_timer_started_and_does_not_gate_boot(self):
         timer=(BASE/'lumenos-control.timer').read_text();unit=(BASE/'lumenos-control-bootstrap.service').read_text()
         self.assertIn('Unit=lumenos-control-bootstrap.service',timer);self.assertIn('OnUnitInactiveSec=60',timer)

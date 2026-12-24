@@ -16,3 +16,7 @@ fonts-manrope
 python3-aiohttp
 libpam0g
 libpam-modules
+
+# Firstboot owner endpoint bootstrap (local address and persistent TLS).
+iproute2
+openssl
