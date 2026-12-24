@@ -380,3 +380,29 @@ class ControlBridge(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError)as cm:urllib.request.urlopen(req)
                 self.assertEqual(cm.exception.code,403);self.assertEqual(len(calls),3)
             finally:server.shutdown();server.server_close();thread.join(2)
+
+class IndicatorBridge(unittest.TestCase):
+    def test_indicator_poll_and_renderer_ack_are_fixed_kiosk_operations(self):
+        calls=[]
+        def control(method,path,payload=None):
+            calls.append((method,path,payload));return {'status':'acknowledged'}if path=='/ack'else {'indicator':{'kind':None,'seq':4},'voice':{'state':'idle','request_id':None,'text':None,'level':None,'seq':9}}
+        with tempfile.TemporaryDirectory()as folder:
+            server=ThreadingHTTPServer(('127.0.0.1',0),WEB.handler(Path(folder),b'{"version":"1.0.0","files":[]}',b'{}',control=control))
+            thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+            url=f'http://127.0.0.1:{server.server_port}'
+            def code(request):
+                try:
+                    with urllib.request.urlopen(request)as r:return r.status
+                except urllib.error.HTTPError as error:return error.code
+            try:
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/indicator',headers={'Host':'127.0.0.1:8080'})),200)
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/indicator')),403)
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/indicator?x=1',headers={'Host':'127.0.0.1:8080'})),400)
+                headers={'Origin':WEB.ORIGIN,'X-LumenOS-Request':'1','Content-Type':'application/json'}
+                ack={'indicator_seq':4,'voice_seq':9,'visible':True}
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers=headers)),200)
+                for bad in ({**ack,'visible':1},{**ack,'indicator_seq':-1},{**ack,'voice_seq':True},{'indicator_seq':4,'visible':True},{**ack,'extra':1}):
+                    self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(bad).encode(),headers=headers)),400,bad)
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers={'Content-Type':'application/json'})),403)
+                self.assertEqual(calls,[('GET','/indicator',None),('POST','/ack',ack)])
+            finally:server.shutdown();server.server_close();thread.join(2)

@@ -72,7 +72,7 @@ def media_request(request, control=MEDIA_CONTROL):
 
 # Fixed Unix requests only, never an arbitrary query: API4 renderers negotiate face schema 2 with exactly ?schema=2.
 CONTROL_OPERATIONS=(('GET','/display'),('GET','/display?layout=regions-v2'),('GET','/display?schema=2'),('GET','/display?layout=regions-v2&schema=2'),
-                    ('GET','/face'),('GET','/face?schema=2'),('POST','/dismiss'))
+                    ('GET','/face'),('GET','/face?schema=2'),('POST','/dismiss'),('GET','/indicator'),('POST','/ack'))
 def control_request(method,path,payload=None,*,socket_path='/run/lumenos-control/kiosk.sock'):
     if (method,path) not in CONTROL_OPERATIONS:raise ValueError('control operation refused')
     limit=FACE_LIMIT if path.startswith('/face') else 1048576
@@ -148,6 +148,13 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 if request.query not in ('', 'schema=2'):
                     self.send_error(400); return
                 self.control_reply('GET','/face'+('?schema=2' if request.query else ''),limit=FACE_LIMIT,check=face_reply); return
+            if path == '/api/display/indicator':
+                # Mic glyph + voice modal only: the renderer polls this fast while voice is active.
+                if self.headers.get('Host') != urlsplit(ORIGIN).netloc:
+                    self.send_error(403); return
+                if request.query:
+                    self.send_error(400); return
+                self.control_reply('GET','/indicator'); return
             if path == '/api/media/status':
                 self.media_reply({'op': 'status'}); return
             try:
@@ -204,7 +211,7 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            if path not in ('/api/media/start', '/api/media/stop', '/api/display/dismiss'):
+            if path not in ('/api/media/start', '/api/media/stop', '/api/display/dismiss', '/api/display/ack'):
                 self.send_error(404); return
             if (self.headers.get('Origin') != ORIGIN or self.headers.get('X-LumenOS-Request') != '1'
                     or (self.headers.get('Content-Type') or '').split(';')[0].strip() != 'application/json'):
@@ -225,6 +232,11 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 if (set(body)!={'publisher','id','revision'} or not all(isinstance(body[k],str) and ID_RE.fullmatch(body[k]) for k in ('publisher','id')) or type(body['revision']) is not int or body['revision']<1):
                     self.send_error(400);return
                 self.control_reply('POST','/dismiss',body);return
+            if path == '/api/display/ack':
+                seq=lambda v:type(v) is int and 0<=v<=2**53
+                if set(body)!={'indicator_seq','voice_seq','visible'} or not seq(body['indicator_seq']) or not seq(body['voice_seq']) or type(body['visible']) is not bool:
+                    self.send_error(400);return
+                self.control_reply('POST','/ack',body);return
             if path == '/api/media/stop':
                 self.media_reply({'op': 'stop'}); return
             rid, asset = body.get('request_id'), body.get('asset_id')

@@ -284,8 +284,19 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
 
+def _indicator_module():
+    spec=importlib.util.spec_from_file_location('live_indicator',Path(__file__).with_name('indicator.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+INDICATOR=_indicator_module()
+def indicator_for(control):
+    """The one wake-word indicator state of this daemon (feed, ACK, adapter socket, Voice status)."""
+    if getattr(control,'indicator',None)is None:
+        control.indicator=INDICATOR.Indicator(clock=control.clock,utc=control._utc,toast=INDICATOR.toast_publisher(control,CORE.validate_display))
+    return control.indicator
+
 def create_kiosk_app(control,*,uid):
     """Separate Unix listener. Kernel credentials, never network headers, grant access."""
+    indicator=indicator_for(control)
     @web.middleware
     async def peer(request,handler):
         try:
@@ -305,7 +316,17 @@ def create_kiosk_app(control,*,uid):
         version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version)},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),**indicator.feed()},headers={'Cache-Control':'no-store'})
+    async def indicator_feed(request):
+        # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
+        need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})
+    async def ack(request):
+        # What the renderer actually drew. Only this kiosk principal (peer uid checked above) can confirm.
+        value=await body(request)
+        need(isinstance(value,dict)and set(value)=={'indicator_seq','voice_seq','visible'},400,'ack_invalid')
+        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['visible'])
+        except INDICATOR.IndicatorError:raise Refused(400,'ack_invalid')from None
+        return web.json_response({'status':'acknowledged'})
     async def face(request):
         # Fetched only at boot and when face_tag changes; the poll carries just the ~20-byte tag. Compact JSON: a 48 KiB
         # document plus the envelope stays inside the web proxy's 64 KiB reply bound.
@@ -316,7 +337,20 @@ def create_kiosk_app(control,*,uid):
         need(set(value)=={'publisher','id','revision'}and identifier(value['publisher'])and identifier(value['id'])and type(value['revision'])is int,400,'dismiss_invalid')
         control.dismiss(control.kiosk_principal,value['publisher'],value['id'],value['revision']);return web.json_response({'status':'dismissed'})
     app.router.add_get('/display',feed);app.router.add_get('/face',face);app.router.add_post('/dismiss',dismiss)
+    app.router.add_get('/indicator',indicator_feed);app.router.add_post('/ack',ack)
     return app
+
+INDICATOR_SOCKET=Path('/run/lumenos-indicator/wakeword.sock')
+async def start_indicator(control,mirror,*,path=INDICATOR_SOCKET):
+    """The wake-word adapter listener. Optional: without the wake-word user or the tmpfiles
+    directory the owner site and the display API run as before and the daemon refuses to listen."""
+    indicator=indicator_for(control)
+    try:
+        wakeword=pwd.getpwnam('lumenos-wakeword')
+        indicator.asleep=lambda:INDICATOR.display_asleep(owners={0,mirror.pw_uid})
+        return await INDICATOR.serve(indicator,path,allowed_uid=wakeword.pw_uid,group=wakeword.pw_gid)
+    except (KeyError,OSError,INDICATOR.IndicatorError)as error:
+        print('lumenos-control: wake-word indicator adapter unavailable: '+type(error).__name__,flush=True);return None
 
 class PamClient:
     def __init__(self,path):self.path=path
@@ -354,15 +388,17 @@ def main():
         runner=web.AppRunner(app,access_log=None,max_line_size=2048,max_field_size=4096,max_headers=32,keepalive_timeout=10)
         local=web.AppRunner(create_kiosk_app(control,uid=mirror.pw_uid),access_log=None)
         await runner.setup();await local.setup()
-        path=Path(cfg['kiosk_socket'])
+        path=Path(cfg['kiosk_socket']);indicator_server=None
         need(not path.exists() and not path.is_symlink(),503,'kiosk_socket_already_exists')
         try:
             await web.UnixSite(local,str(path)).start();os.chmod(path,0o660)
+            indicator_server=await start_indicator(control,mirror)
             await web.TCPSite(runner,str(addr),cfg['port'],ssl_context=ctx,shutdown_timeout=5).start()
             stop=asyncio.Event()
             for sig in (signal.SIGTERM,signal.SIGINT):asyncio.get_running_loop().add_signal_handler(sig,stop.set)
             await stop.wait()
         finally:
+            if indicator_server is not None:indicator_server.close()
             await runner.cleanup();await local.cleanup()
             if path.exists() and stat.S_ISSOCK(path.lstat().st_mode):path.unlink()
     try:asyncio.run(run())
