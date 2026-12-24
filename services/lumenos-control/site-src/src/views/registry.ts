@@ -9,6 +9,7 @@ import { MotionView } from './motion/MotionView';
 import { UpdatesView } from './updates/UpdatesView';
 import { ServicesView } from './services/ServicesView';
 import { PrivacyView } from './privacy/PrivacyView';
+import { VoiceView } from './voice/VoiceView';
 import { ConnectView } from './connect/ConnectView';
 import type { ViewDefinition } from './types';
 
@@ -22,5 +23,6 @@ export const VIEWS: readonly ViewDefinition[] = [
   { id: 'updates', label: 'Updates', icon: 'updates', Component: UpdatesView },
   { id: 'services', label: 'Services', icon: 'services', Component: ServicesView },
   { id: 'privacy', label: 'Camera & microphone', icon: 'camera', Component: PrivacyView },
+  { id: 'voice', label: 'Voice', icon: 'mic', Component: VoiceView },
   { id: 'connect', label: 'Connect', icon: 'link', Component: ConnectView },
 ];
