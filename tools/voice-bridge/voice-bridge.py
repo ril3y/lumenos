@@ -9,12 +9,18 @@ answer as a card. Everything is local; no cloud. Spec: hermes-voice-handoff.md (
   venv/bin/python -I tools/voice-bridge/voice-bridge.py --debug
   venv/bin/python -I tools/voice-bridge/voice-bridge.py --bind 192.168.1.10 --token-file ~/.wakeword-bridge-token
 
-Device -> bridge protocol (identical to tools/voice-bridge-stub.py, so the device daemon is
-unchanged):
-  POST /utterance  Content-Type: audio/wav  (16 kHz mono 16-bit PCM, <= 8 s)
+Device -> bridge protocol (tools/voice-bridge-stub.py, plus the wait mode of the voice-first-class
+contract section 4):
+  POST /utterance  Content-Type: audio/wav  (16 kHz mono 16-bit PCM, <= 20.5 s)
   X-Lumen-Request-Id: 16 hex   X-Lumen-Wake-Score: 0.000-1.000   X-Lumen-Source: mirror
   Authorization: Bearer <token>   (required when --token-file is given)
-  -> 202 {"status":"accepted","request_id":...}  and the answer reaches the glass as a card.
+  X-Lumen-Wait: 1 (or ?wait=1)    reply when done, within WAIT_LIMIT_S (90 s):
+  -> 200 {"status":"answered"|"not_understood"|"busy"|"error","request_id","transcript","reason"}
+     The Mirror's own voice modal shows listening/thinking/errors, so the bridge shows ONLY the
+     answer card (title Hermes, in the agents area).
+  Without wait (legacy):
+  -> 202 {"status":"accepted","request_id":...}; the bridge shows "Asking Hermes..." and then
+     the answer (or the error) as cards.
   -> 429 {"error":"busy"} while another request is being answered (nothing is shown).
 
 Privacy: audio stays in memory and is zeroed after decoding; nothing is written to disk. Logs
@@ -43,6 +49,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CLIENT_DIR = HERE.parents[1] / 'services/lumenos-control/host'   # in-repo Display API client
 MAX_BYTES = 1 << 20
+MAX_DURATION_S = 20.5           # the daemon caps a request at 20 s (request.max_s)
+WAIT_LIMIT_S = 88.0             # wait mode answers within 90 s (the daemon waits 95 s)
 CARD_ID = 'voice-request'
 HALLUCINATIONS = {'you', 'thank you', 'thanks for watching', 'thank you for watching', 'bye', 'okay',
                   'so', 'uh', 'um', 'hmm', 'thanks', 'the end'}
@@ -95,13 +103,22 @@ class Cards:
             self.client = Client.from_config(str(config))   # token read in place, never logged
         self.n = 0
 
+    @staticmethod
+    def message(title, body, ttl=60):
+        """A Display API text card (display-v1): an agent card in the middle field ("card"
+        placement, the agents area), glance size (readable at about 3 m) for short answers and
+        read size for long ones."""
+        return {'schema': 1, 'id': CARD_ID, 'type': 'text', 'title': title[:110], 'source': 'Hermes',
+                'ttl_s': max(5, min(3600, int(ttl))), 'replace': True,
+                'size': 'glance' if len(body) <= 240 else 'read', 'placement': 'card',
+                'content': {'body': body, 'format': 'markdown'}}
+
     def show(self, title, body, ttl=60):
         if not self.client:
             print('   [card] %s | %s' % (title, body.replace('\n', ' / ')), flush=True)
             return True
         self.n += 1
-        msg = {'schema': 1, 'id': CARD_ID, 'type': 'text', 'title': title[:110], 'ttl_s': ttl, 'replace': True,
-               'size': 'glance', 'placement': 'stage', 'content': {'body': body, 'format': 'markdown'}}
+        msg = self.message(title, body, ttl)
         key = 'vb-%d-%d' % (int(time.time() * 1000), self.n)
         for attempt in range(2):
             try:
@@ -224,14 +241,19 @@ def _hermes_once(args, extra, prompt):
 
 # ----------------------------------------------------------------------------- pipeline
 class Bridge:
-    def __init__(self, args, stt, cards):
+    def __init__(self, args, stt, cards, hermes=None):
         self.args, self.stt, self.cards = args, stt, cards
+        self.hermes = hermes or run_hermes
         self.busy = threading.Lock()
 
-    def handle(self, entry, pcm):
-        """Runs in a worker thread with self.busy held; always releases it."""
+    def handle(self, entry, pcm, wait=False, done=None):
+        """Runs in a worker thread with self.busy held; always releases it. Returns the
+        wait-mode reply {"status","request_id","transcript","reason"} and, when given, puts it
+        in `done` (a dict with an 'event'). wait=True: the Mirror's voice modal shows progress
+        and errors, so only the answer card is shown here."""
         a = self.args
         t0 = time.monotonic()
+        result = {'status': 'error', 'request_id': entry.get('request_id'), 'transcript': None, 'reason': None}
         try:
             text, quality = self.stt.transcribe(pcm)
             entry['stt_s'] = round(time.monotonic() - t0, 3)
@@ -241,40 +263,60 @@ class Bridge:
                 print('   [debug] transcript (%s): %r' % (quality, text), flush=True)
             if quality != 'ok':
                 entry['result'] = 'not_understood'
-                self.cards.show("Didn't catch that", 'Say **hey lumen** and try again, a little closer or louder.', ttl=15)
-                return
+                result.update(status='not_understood', reason=quality)
+                if not wait:
+                    self.cards.show("Didn't catch that", 'Say **hey lumen** and try again, a little closer or louder.', ttl=15)
+                return result
             words = plain_words(text)
-            self.cards.show('Asking Hermes…', 'You said: **%s**' % words, ttl=a.hermes_timeout + 15)
+            result['transcript'] = clean_text(words, 300)
+            if not wait:
+                self.cards.show('Asking Hermes…', 'You said: **%s**' % words, ttl=a.hermes_timeout + 15)
             t1 = time.monotonic()
             prompt = (PROMPT_HERMES if a.answer_by == 'hermes' else PROMPT_BRIDGE).format(text=words, now=time.strftime('%A %d %B %Y, %H:%M %Z'))
-            reply, reason, api_calls = run_hermes(a, prompt)
+            reply, reason, api_calls = self.hermes(a, prompt)
             entry['hermes_s'] = round(time.monotonic() - t1, 3)
             entry['api_calls'] = api_calls
             if reply is None:
                 entry['result'] = 'hermes_failed'
                 entry['reason'] = reason[:80]
-                self.cards.show("Hermes didn't answer", '%s\n\n_You said: %s_' % (plain_words(reason), words), ttl=30)
-                return
+                result.update(status='error', reason=clean_text(plain_words(reason), 120))
+                if not wait:
+                    self.cards.show("Hermes didn't answer", '%s\n\n_You said: %s_' % (plain_words(reason), words), ttl=30)
+                return result
             if a.debug:
                 print('   [debug] hermes (%s api calls): %r' % (api_calls, reply), flush=True)
             entry['reply_chars'] = len(reply)
             # In hermes mode a tool call costs a second model call; with one call Hermes only wrote text,
             # so the bridge shows it. In bridge mode the bridge always shows the reply.
             if a.answer_by == 'bridge' or not api_calls or api_calls < 2:
-                ok = self.cards.show('Hermes', '%s\n\n_You said: %s_' % (reply, words), ttl=a.answer_ttl)
+                body = reply if wait else '%s\n\n_You said: %s_' % (reply, words)
+                ok = self.cards.show('Hermes', body, ttl=a.answer_ttl)
                 entry['result'] = 'answered' if ok else 'card_failed'
                 entry['shown_by'] = 'bridge'
+                if ok:
+                    result['status'] = 'answered'
+                else:
+                    result.update(status='error', reason='answer card not shown')
             else:
                 entry['result'] = 'answered'
                 entry['shown_by'] = 'hermes'
+                result.update(status='answered')
+            return result
         except Exception as e:  # noqa: BLE001  (never leave the Mirror saying "Asking Hermes")
             entry['result'] = 'error'
             entry['reason'] = type(e).__name__
-            self.cards.show('Voice request failed', 'Something went wrong on the house server (%s).' % type(e).__name__, ttl=20)
+            result.update(status='error', reason='bridge error (%s)' % type(e).__name__)
+            if not wait:
+                self.cards.show('Voice request failed', 'Something went wrong on the house server (%s).' % type(e).__name__, ttl=20)
+            return result
         finally:
             entry['total_s'] = round(time.monotonic() - entry.pop('_t'), 3)
+            entry['wait'] = wait
             log(entry)
             self.busy.release()
+            if done is not None:
+                done['reply'] = result
+                done['event'].set()
 
 
 def inspect_wav(raw):
@@ -286,7 +328,7 @@ def inspect_wav(raw):
     return meta, frames
 
 
-def make_handler(bridge, path, token):
+def make_handler(bridge, path, token, wait_limit_s=WAIT_LIMIT_S):
     import numpy as np
 
     class Handler(BaseHTTPRequestHandler):
@@ -314,13 +356,15 @@ def make_handler(bridge, path, token):
             return self.reply(404, {'error': 'not_found'})
 
         def do_POST(self):
+            target, _, query = self.path.partition('?')
+            wait = self.headers.get('X-Lumen-Wait') == '1' or query == 'wait=1'
             entry = {'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'peer': self.client_address[0],
                      'request_id': self.headers.get('X-Lumen-Request-Id'), 'score': self.headers.get('X-Lumen-Wake-Score'),
                      'source': self.headers.get('X-Lumen-Source'), '_t': time.monotonic()}
             handed_off = False
             locked = False
             try:
-                if self.path != path:
+                if target != path:
                     entry['result'] = 'not_found'
                     return self.reply(404, {'error': 'not_found'})
                 if token and not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
@@ -342,6 +386,9 @@ def make_handler(bridge, path, token):
                     return self.reply(413, {'error': 'length'})
                 if not bridge.busy.acquire(blocking=False):
                     entry['result'] = 'busy'
+                    if wait:
+                        return self.reply(200, {'status': 'busy', 'request_id': rid, 'transcript': None,
+                                                'reason': 'another request is being answered'})
                     return self.reply(429, {'error': 'busy'})
                 locked = True
                 raw = bytearray(self.rfile.read(length))
@@ -351,15 +398,25 @@ def make_handler(bridge, path, token):
                 finally:
                     raw[:] = bytes(len(raw))       # zero the received audio
                 entry.update(bytes=length, duration_s=meta['duration_s'])
-                if (meta['channels'], meta['sample_width'], meta['rate']) != (1, 2, 16000) or meta['duration_s'] > 8.5:
+                if (meta['channels'], meta['sample_width'], meta['rate']) != (1, 2, 16000) or meta['duration_s'] > MAX_DURATION_S:
                     frames[:] = bytes(len(frames))
                     entry['result'] = 'bad_format'
-                    return self.reply(422, {'error': 'need_16k_mono_s16_le_8s'})
+                    return self.reply(422, {'error': 'need_16k_mono_s16_le_20s'})
                 pcm = np.frombuffer(bytes(frames), np.int16).copy()
                 frames[:] = bytes(len(frames))
-                self.reply(202, {'status': 'accepted', 'request_id': rid})
+                if not wait:
+                    self.reply(202, {'status': 'accepted', 'request_id': rid})
+                    handed_off = True
+                    threading.Thread(target=bridge.handle, args=(entry, pcm), daemon=True).start()
+                    return
+                done = {'event': threading.Event()}
                 handed_off = True
-                threading.Thread(target=bridge.handle, args=(entry, pcm), daemon=True).start()
+                threading.Thread(target=bridge.handle, args=(entry, pcm, True, done), daemon=True).start()
+                if done['event'].wait(wait_limit_s):
+                    return self.reply(200, done['reply'])
+                # Hermes is still working: the answer card still appears when it is done.
+                return self.reply(200, {'status': 'error', 'request_id': rid, 'transcript': None,
+                                        'reason': 'Hermes is still working; the answer will appear on the Mirror'})
             except (wave.Error, EOFError):
                 entry['result'] = 'bad_wav'
                 return self.reply(400, {'error': 'wav_invalid'})
