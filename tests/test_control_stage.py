@@ -32,6 +32,12 @@ class Stage(unittest.TestCase):
                 notice=font.replace('.woff2','-OFL.txt');self.assertIn(notice,rows);self.assertIn(notice,receipt)
             text=(d/'overlay'/lib/'manrope-OFL.txt').read_text()
             for required in ('Copyright 2018 The Manrope Project Authors','SIL OPEN FONT LICENSE Version 1.1','PERMISSION & CONDITIONS'):self.assertIn(required,text)
+            # The root update helper pins the exact UI and A/B updater sources it may execute.
+            import hashlib
+            backend=json.loads((d/'overlay'/'usr/local/lib/lumenos-control/updates-backend.json').read_text())
+            pin=lambda p:{'bytes':len(p.read_bytes()),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+            self.assertEqual(backend,{'schema':1,**pin(ROOT/'services/lumenos-update/lumenos-update'),'os':{'updater':pin(ROOT/'services/lumenos-ab/lumenos-os-update'),'abctl':pin(ROOT/'services/lumenos-ab/lumenos-abctl')}})
+            for unit in ('lumenos-control-os-check.service','lumenos-control-os-install.service'):self.assertIn('etc/systemd/system/'+unit,rows)
             helper.write_bytes(b'not ARM64')
             with self.assertRaises(ValueError):load('stage-control').stage(d/'bad',helper)
             self.assertFalse((d/'bad').exists())
