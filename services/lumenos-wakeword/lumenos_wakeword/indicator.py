@@ -36,7 +36,17 @@ def resolve_uid(user):
 LEASE_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 MAX_TTL_S = 120
 REPLY_KEYS = {'lease': {'ok', 'lease_id', 'ttl_s'}, 'renew': {'ok', 'lease_id', 'ttl_s'},
-              'release': {'ok'}, 'toast': {'ok'}}
+              'release': {'ok'}, 'toast': {'ok'}, 'voice': {'ok', 'visible'}}
+VOICE_STATES = ('wake', 'listening', 'thinking', 'answered', 'error', 'idle')
+REQUEST_ID = re.compile(r'[0-9a-f]{16}')
+VOICE_MAX_TTL_S = 90
+VOICE_TEXT = 200
+
+
+def plain_text(text, limit=VOICE_TEXT):
+    """Single-line printable text for the glass, at most `limit` characters."""
+    text = ' '.join(''.join(c if c.isprintable() else ' ' for c in str(text)).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
 def _no_duplicates(pairs):
@@ -133,6 +143,28 @@ class IndicatorClient:
 
     def toast(self, text, *, ttl_s=5, level='info', slot='status'):
         self.request({'op': 'toast', 'slot': slot, 'text': text, 'level': level, 'ttl_s': int(ttl_s)})
+
+    def voice(self, state, request_id, *, ttl_s, level=None, text=None):
+        """One voice-modal state (contract section 2). Returns True only when control answered
+        visible:true, i.e. the renderer ACKed exactly this state and request id. Any refusal
+        (indicator_not_visible, invalid, rate_limited), a visible:false reply or a transport
+        failure raises IndicatorUnavailable: the caller treats that as NOT visible."""
+        if state not in VOICE_STATES:
+            raise ValueError('unknown voice state')
+        if not isinstance(request_id, str) or REQUEST_ID.fullmatch(request_id) is None:
+            raise ValueError('request id must be 16 lowercase hex')
+        value = {'op': 'voice', 'state': state, 'request_id': request_id,
+                 'ttl_s': max(1, min(VOICE_MAX_TTL_S, int(ttl_s)))}
+        if level is not None:
+            if state != 'listening':
+                raise ValueError('level is for the listening state only')
+            value['level'] = round(min(1.0, max(0.0, float(level))), 3)
+        if text:
+            value['text'] = plain_text(text)
+        reply = self.request(value)
+        if reply['visible'] is not True:
+            raise IndicatorUnavailable('indicator refused: indicator_not_visible')
+        return True
 
 
 class Lease:

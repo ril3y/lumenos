@@ -34,17 +34,25 @@ DEFAULTS = {
     },
     'request': {
         'vad': 'auto',            # auto: webrtcvad if importable, else energy
+        # Capture starts AT detection (not after the wake sound), with this much pre-roll.
         'preroll_ms': 500,        # audio before the trigger kept for the request
-        'max_s': 8.0,
-        'silence_ms': 800,        # this much non-speech after speech ends the request
-        'start_timeout_s': 3.0,   # no speech within this -> give up quietly
+        'max_s': 15.0,            # hard cap on the whole request WAV (cap 20; bridge takes <= 20.5 s)
+        'silence_ms': 1300,       # this much non-speech after speech ends the request (max 3000)
+        'start_timeout_s': 6.0,   # no speech within this (from detection) -> give up quietly (max 10)
+        # Speech can never START inside these windows (the audio is still kept): the tail of
+        # the wake word right after detection, and the wake sound picked up by the mic.
+        'start_guard_ms': 400,
+        'sound_guard_ms': 700,
         'aggressiveness': 2,      # webrtcvad 0..3
         'energy_margin_db': 9.0,  # energy VAD: speech is this far above the noise floor
     },
     'bridge': {
         'url': None,              # unset -> "Voice bridge not configured"
         'connect_timeout_s': 3.0,
-        'timeout_s': 10.0,
+        # wait: send X-Lumen-Wait: 1 so the bridge answers when Hermes is done (<= 90 s) with
+        # {"status","request_id","transcript","reason"}; a bridge without it still answers 202.
+        'wait': True,
+        'timeout_s': 95.0,
         'ca_file': None,          # https: extra trust anchor (e.g. the bridge's self-signed cert)
         'allow_plaintext': False, # http:// only with this set, and only to a LAN address
         'backoff_min_s': 30.0,
@@ -70,6 +78,15 @@ DEFAULTS = {
         # indicator adapter the service refuses to listen (exit 3). false is a DEVELOPMENT-ONLY
         # attended bypass; never ship it.
         'required_for_listening': True,
+    },
+    'voice': {
+        # Voice states (wake/listening/thinking/answered/error) to control's indicator adapter
+        # (op "voice", INDICATOR-PROTOCOL.md) for the Mirror's voice modal. Used only when the
+        # adapter exists; a "not visible" reply on wake drops the request and plays no sound.
+        'enabled': True,
+        # The wake sound plays only after control confirmed the modal is visible.
+        'sound': True,
+        'sound_device': 'speakers',
     },
     'collect': {
         'enabled': False,
@@ -178,9 +195,12 @@ def validate(value):
     req = cfg['request']
     need(req['vad'] in ('auto', 'webrtc', 'energy'), 'request.vad must be auto, webrtc or energy')
     _number(req['preroll_ms'], 0, 1500, 'request.preroll_ms', integer=True)
-    _number(req['max_s'], 1, 8, 'request.max_s')
+    _number(req['max_s'], 1, 20, 'request.max_s')
     _number(req['silence_ms'], 200, 3000, 'request.silence_ms', integer=True)
-    _number(req['start_timeout_s'], 0.5, 8, 'request.start_timeout_s')
+    _number(req['start_timeout_s'], 0.5, 10, 'request.start_timeout_s')
+    _number(req['start_guard_ms'], 0, 1000, 'request.start_guard_ms', integer=True)
+    _number(req['sound_guard_ms'], 0, 2000, 'request.sound_guard_ms', integer=True)
+    need(req['preroll_ms'] / 1000.0 < req['max_s'], 'request.preroll_ms must be shorter than request.max_s')
     _number(req['aggressiveness'], 0, 3, 'request.aggressiveness', integer=True)
     _number(req['energy_margin_db'], 3, 30, 'request.energy_margin_db')
 
@@ -188,7 +208,8 @@ def validate(value):
     need(isinstance(br['allow_plaintext'], bool), 'bridge.allow_plaintext must be a boolean')
     _url(br['url'], 'bridge.url', br['allow_plaintext'])
     _number(br['connect_timeout_s'], 0.5, 10, 'bridge.connect_timeout_s')
-    _number(br['timeout_s'], 1, 30, 'bridge.timeout_s')
+    need(isinstance(br['wait'], bool), 'bridge.wait must be a boolean')
+    _number(br['timeout_s'], 1, 120, 'bridge.timeout_s')
     _path(br['ca_file'], 'bridge.ca_file', optional=True)
     _number(br['backoff_min_s'], 5, 3600, 'bridge.backoff_min_s')
     _number(br['backoff_max_s'], br['backoff_min_s'], 86400, 'bridge.backoff_max_s')
@@ -208,6 +229,12 @@ def validate(value):
          'indicator.peer_user must be a user name')
     _number(ind['lease_ttl_s'], 5, 120, 'indicator.lease_ttl_s', integer=True)
     need(isinstance(ind['required_for_listening'], bool), 'indicator.required_for_listening must be a boolean')
+
+    vo = cfg['voice']
+    need(isinstance(vo['enabled'], bool), 'voice.enabled must be a boolean')
+    need(isinstance(vo['sound'], bool), 'voice.sound must be a boolean')
+    need(isinstance(vo['sound_device'], str) and DEVICE.fullmatch(vo['sound_device'])
+         and not vo['sound_device'].startswith('-'), 'voice.sound_device invalid')
 
     col = cfg['collect']
     need(isinstance(col['enabled'], bool), 'collect.enabled must be a boolean')

@@ -41,6 +41,7 @@ Every request carries `"schema": 1` and `op`.
 | `renew` | `{"schema":1,"op":"renew","lease_id":"…","ttl_s":N}` | `{"ok":true,"lease_id":"…","ttl_s":N}` |
 | `release` | `{"schema":1,"op":"release","lease_id":"…"}` | `{"ok":true}` (idempotent) |
 | `toast` | `{"schema":1,"op":"toast","slot":"status"\|"prompt","text":"≤200 chars","level":"info"\|"warning","ttl_s":5..30}` | `{"ok":true}` |
+| `voice` | `{"schema":1,"op":"voice","state":"wake"\|"listening"\|"thinking"\|"answered"\|"error"\|"idle","request_id":"16 hex","level":0..1 (listening only, optional),"text":"≤200 chars, optional","ttl_s":1..90}` | `{"ok":true,"visible":true}` |
 
 Failure: `{"ok":false,"error":"<code>"}`. Codes: `indicator_unavailable`,
 `indicator_not_visible`, `lease_unknown`, `lease_expired`, `invalid`, `rate_limited`.
@@ -84,6 +85,21 @@ Failure: `{"ok":false,"error":"<code>"}`. Codes: `indicator_unavailable`,
 - Each loss callback runs exactly once: one registered after loss runs immediately, and
   `release` stops capture before telling the adapter to drop the indicator.
 - `release` on shutdown, best effort.
+
+## Voice modal (`voice`, voice-first-class-contract.md section 2)
+
+- `{"ok":true,"visible":true}` only once the renderer has ACKed this exact state and
+  `request_id` (control waits up to 1.5 s for it). Anything else (`indicator_not_visible`,
+  `invalid`, `rate_limited`, `visible:false`, a bad reply, a timeout) the client treats as **not
+  visible**.
+- On `wake` not visible the daemon plays no sound, drops the audio it buffered since detection
+  and sends nothing. The wake sound plays only after `wake` returned visible.
+- `level` updates come at most 10 per second; control may coalesce. `ttl_s` is a dead-man: with
+  no update by then, control clears the modal. The daemon re-sends the current state before a
+  third of `ttl_s` has passed (wake/listening: start wait + max length + 5 s; thinking 30 s;
+  answered 5 s; error 6 s; idle 2 s).
+- `text`: the transcript (`answered`, when the bridge returned one) or a short message
+  (`error`). Plain single-line text, ≤200 characters.
 
 ## Toasts
 
