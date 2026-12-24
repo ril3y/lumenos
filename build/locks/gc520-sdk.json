@@ -8,7 +8,7 @@
       "bytes": 208756,
       "package": "libblkid-dev",
       "sha256": "775bc91f7a265d21cdfc6b710813017b2366e5c5bb665cd2e6979af5dd8a03a8",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libblkid-dev_2.41.5-0+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libblkid-dev_2.41.5-0+deb13u1_amd64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -16,7 +16,7 @@
       "bytes": 171612,
       "package": "libblkid1",
       "sha256": "81535f3c2c0efc732965907c8749103a0a26377c761622c9ce39b4c92dcde52f",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -24,7 +24,7 @@
       "bytes": 28988,
       "package": "libcap2",
       "sha256": "89fc4d34fc7a28ad6f0fcd0c561ab253b9dedf6f77f5a000b47c276c8295bf67",
-      "url": "https://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_amd64.deb",
       "version": "1:2.75-10+deb13u1+b3"
     },
     {
@@ -32,7 +32,7 @@
       "bytes": 296368,
       "package": "libdrm-dev",
       "sha256": "83b84b1207c4dda3d64ebad7725a7ad237c69c870668db3b01eabad1052f0dcb",
-      "url": "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-dev_2.4.124-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libd/libdrm/libdrm-dev_2.4.124-2_amd64.deb",
       "version": "2.4.124-2"
     },
     {
@@ -40,7 +40,7 @@
       "bytes": 39032,
       "package": "libdrm2",
       "sha256": "fe2276901c7cd7b8079de63072d37fe1cbeb4eb001a3bc1f1d662ad89aa0890e",
-      "url": "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.124-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libd/libdrm/libdrm2_2.4.124-2_amd64.deb",
       "version": "2.4.124-2"
     },
     {
@@ -48,7 +48,7 @@
       "bytes": 254872,
       "package": "libdw1t64",
       "sha256": "6b41d3895b40eff429dd8013f0c13b6e26371a26491f414dbf66ba86c4c2c3f1",
-      "url": "https://deb.debian.org/debian/pool/main/e/elfutils/libdw1t64_0.192-4_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/e/elfutils/libdw1t64_0.192-4_amd64.deb",
       "version": "0.192-4"
     },
     {
@@ -56,7 +56,7 @@
       "bytes": 189408,
       "package": "libelf1t64",
       "sha256": "94497b7e17b6f574a0605b380d454e20d3f01a9c63b70c2a2263f679d30053e1",
-      "url": "https://deb.debian.org/debian/pool/main/e/elfutils/libelf1t64_0.192-4_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/e/elfutils/libelf1t64_0.192-4_amd64.deb",
       "version": "0.192-4"
     },
     {
@@ -64,7 +64,7 @@
       "bytes": 61136,
       "package": "libffi-dev",
       "sha256": "76b2b80193a656733e1408ebec5371334be5fd48eb5f50ab99d6baf6081d0f1b",
-      "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi-dev_3.4.8-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libf/libffi/libffi-dev_3.4.8-2_amd64.deb",
       "version": "3.4.8-2"
     },
     {
@@ -72,7 +72,7 @@
       "bytes": 24144,
       "package": "libffi8",
       "sha256": "0ebdc340de33333639c3c63874cd4b15ac2e83dfa1ef3053b7eefaf4919f4f68",
-      "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb",
       "version": "3.4.8-2"
     },
     {
@@ -80,7 +80,7 @@
       "bytes": 1691796,
       "package": "libgio-2.0-dev",
       "sha256": "a9bbd748ddd40a08b336e8d6b1755e698957ac640d081ddc4c330b716c6b89c3",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libgio-2.0-dev_2.84.4-3~deb13u5_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libgio-2.0-dev_2.84.4-3~deb13u5_amd64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -88,7 +88,7 @@
       "bytes": 1521120,
       "package": "libglib2.0-0t64",
       "sha256": "e2baf92c57d1db1753e5781a61450d9a01e7833c7bd2dfe87776a6811c11ecc2",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_amd64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -96,7 +96,7 @@
       "bytes": 57744,
       "package": "libglib2.0-dev",
       "sha256": "ad98b1a769da55a8007ea9953306b0deb6092205d4fac8d915e2bd83d4ecc8a5",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-dev_2.84.4-3~deb13u5_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libglib2.0-dev_2.84.4-3~deb13u5_amd64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -104,7 +104,7 @@
       "bytes": 996672,
       "package": "libgstreamer-plugins-base1.0-0",
       "sha256": "b476f0e622edf46394c8f7eb40032a5db30d60eccae3332d2cd8d03ac65b8a8a",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.26.2-1+deb13u2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.26.2-1+deb13u2_amd64.deb",
       "version": "1.26.2-1+deb13u2"
     },
     {
@@ -112,7 +112,7 @@
       "bytes": 538076,
       "package": "libgstreamer-plugins-base1.0-dev",
       "sha256": "10e14d146192ffef30f1802a26d973053b2288ede6a6a5a3d94b2f8bcf615755",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-dev_1.26.2-1+deb13u2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-dev_1.26.2-1+deb13u2_amd64.deb",
       "version": "1.26.2-1+deb13u2"
     },
     {
@@ -120,7 +120,7 @@
       "bytes": 1421116,
       "package": "libgstreamer1.0-0",
       "sha256": "08b463307fbde5496a346b1bb300b465cd22bd326f6f4634f482bf441af28a9b",
-      "url": "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_amd64.deb",
       "version": "1.26.2-2"
     },
     {
@@ -128,7 +128,7 @@
       "bytes": 582664,
       "package": "libgstreamer1.0-dev",
       "sha256": "40fbcf46c24fa453c96134bb868b1ad664c7815c0cb512cc0ba3c949371f1296",
-      "url": "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.26.2-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.26.2-2_amd64.deb",
       "version": "1.26.2-2"
     },
     {
@@ -136,7 +136,7 @@
       "bytes": 30740,
       "package": "libmount-dev",
       "sha256": "2bef03b918e927648c6552143e17e82aa7ed2a4ce180fabd07a7d1cac7ff8686",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libmount-dev_2.41.5-0+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libmount-dev_2.41.5-0+deb13u1_amd64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -144,7 +144,7 @@
       "bytes": 210408,
       "package": "libmount1",
       "sha256": "6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -152,7 +152,7 @@
       "bytes": 189604,
       "package": "liborc-0.4-0t64",
       "sha256": "5b9afe78be0dd71399c0d4d7e5f26beb6ddf207279997942d8280be1b20bd58c",
-      "url": "https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-0t64_0.4.41-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/o/orc/liborc-0.4-0t64_0.4.41-1_amd64.deb",
       "version": "1:0.4.41-1"
     },
     {
@@ -160,7 +160,7 @@
       "bytes": 30484,
       "package": "liborc-0.4-dev",
       "sha256": "0d7197bebf5e84b4ddfcf85c9c0ea27e16c0a8ed6fa91ee24c008717cf993227",
-      "url": "https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-dev_0.4.41-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/o/orc/liborc-0.4-dev_0.4.41-1_amd64.deb",
       "version": "1:0.4.41-1"
     },
     {
@@ -168,7 +168,7 @@
       "bytes": 299148,
       "package": "libpcre2-8-0",
       "sha256": "e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb",
       "version": "10.46-1~deb13u3"
     },
     {
@@ -176,7 +176,7 @@
       "bytes": 851360,
       "package": "libpcre2-dev",
       "sha256": "6740621a0062e4b4cdeaa12a51f03ed0a3de0a04b949c8fa6a92c5f4c3c6b127",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/p/pcre2/libpcre2-dev_10.46-1~deb13u3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/p/pcre2/libpcre2-dev_10.46-1~deb13u3_amd64.deb",
       "version": "10.46-1~deb13u3"
     },
     {
@@ -184,7 +184,7 @@
       "bytes": 84680,
       "package": "libselinux1",
       "sha256": "68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -192,7 +192,7 @@
       "bytes": 169104,
       "package": "libselinux1-dev",
       "sha256": "0107595c65dd5cfe7ce3643d400e7b2be2c2528bcd110ad5af8605711a858921",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1-dev_3.8.1-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libselinux/libselinux1-dev_3.8.1-1_amd64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -200,7 +200,7 @@
       "bytes": 372908,
       "package": "libsepol-dev",
       "sha256": "c085881d0546f6d539909f5710d7a3243aeb24338f6dc455b0ef6199f45bd753",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libsepol/libsepol-dev_3.8.1-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libsepol/libsepol-dev_3.8.1-1_amd64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -208,7 +208,7 @@
       "bytes": 295588,
       "package": "libsepol2",
       "sha256": "3595d2d3a6d24695e7953f4f00cdfe6974c9242d9a8dfee8998e77fbf7b2ba09",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libsepol/libsepol2_3.8.1-1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libsepol/libsepol2_3.8.1-1_amd64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -216,7 +216,7 @@
       "bytes": 49864,
       "package": "libsysprof-capture-4-dev",
       "sha256": "3cb76e124187700f5977a0acb914b3f82b2bd28105fce6f1cf2a34497b234af2",
-      "url": "https://deb.debian.org/debian/pool/main/s/sysprof/libsysprof-capture-4-dev_48.0-2_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/s/sysprof/libsysprof-capture-4-dev_48.0-2_amd64.deb",
       "version": "48.0-2"
     },
     {
@@ -224,7 +224,7 @@
       "bytes": 21748,
       "package": "libwayland-bin",
       "sha256": "9360776a0e973ae3cfb601aa6baa72b855f69109532ec06d5acb727ccc4e003b",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-bin_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-bin_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -232,7 +232,7 @@
       "bytes": 26816,
       "package": "libwayland-client0",
       "sha256": "d1607e1db1a7c5378a2e5c6ae7b20f64dc6acf134f953d84a7f5204b74339f33",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -240,7 +240,7 @@
       "bytes": 11880,
       "package": "libwayland-cursor0",
       "sha256": "26fccae2b1228744de0cad6c688550b8d13cd4e8d4ccf0cfdae015634ece673f",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -248,7 +248,7 @@
       "bytes": 73892,
       "package": "libwayland-dev",
       "sha256": "66055b7df9a6c4b15fe0b52a42a76680bb4d0f4d1083800e7cd7ba26e59e68ed",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-dev_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-dev_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -256,7 +256,7 @@
       "bytes": 5860,
       "package": "libwayland-egl1",
       "sha256": "7c5c3429028b39b9432792db08cb218c43891df439ebc648b83ebee676a80ec5",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-egl1_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-egl1_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -264,7 +264,7 @@
       "bytes": 34432,
       "package": "libwayland-server0",
       "sha256": "2967212bd582e0dffca443fdc44f4c660e7368d41f7ee3a7f6314e0c3abfe9ea",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-server0_1.23.1-3_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-server0_1.23.1-3_amd64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -272,7 +272,7 @@
       "bytes": 125132,
       "package": "wayland-protocols",
       "sha256": "3bbe8044f92fbf6822039064764d1d4b3a1dbb931083ab40ea189c9fd1d7a04f",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland-protocols/wayland-protocols_1.44-1_all.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland-protocols/wayland-protocols_1.44-1_all.deb",
       "version": "1.44-1"
     },
     {
@@ -280,7 +280,7 @@
       "bytes": 88720,
       "package": "zlib1g",
       "sha256": "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb",
       "version": "1:1.3.dfsg+really1.3.1-1+deb13u1"
     },
     {
@@ -288,7 +288,7 @@
       "bytes": 919568,
       "package": "zlib1g-dev",
       "sha256": "88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb",
       "version": "1:1.3.dfsg+really1.3.1-1+deb13u1"
     },
     {
@@ -296,7 +296,7 @@
       "bytes": 212256,
       "package": "libblkid-dev",
       "sha256": "18fc2da74bbbe194cabb96e8870512627434c5d5b2f25f082cc5ede36f502913",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libblkid-dev_2.41.5-0+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libblkid-dev_2.41.5-0+deb13u1_arm64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -304,7 +304,7 @@
       "bytes": 166472,
       "package": "libblkid1",
       "sha256": "d7d122b4c7a0a8ae6135a1687c9c4ce80a88f9e498c01998f634dd32caab9016",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_arm64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -312,7 +312,7 @@
       "bytes": 28568,
       "package": "libcap2",
       "sha256": "863aa5b9cdf6f80010b48982d4639126b09a89eeef2c0c5c7be226297c811581",
-      "url": "https://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_arm64.deb",
       "version": "1:2.75-10+deb13u1+b3"
     },
     {
@@ -320,7 +320,7 @@
       "bytes": 318204,
       "package": "libdrm-dev",
       "sha256": "7871c74757d8d000c900dbbdb0e81a2665893fcab1704b6019953529bb4c0f4a",
-      "url": "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-dev_2.4.124-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libd/libdrm/libdrm-dev_2.4.124-2_arm64.deb",
       "version": "2.4.124-2"
     },
     {
@@ -328,7 +328,7 @@
       "bytes": 38304,
       "package": "libdrm2",
       "sha256": "b535506630bb6a9a616bc07caf3b29915f980d8c3437852fb96ea64fb1a8a3f8",
-      "url": "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.124-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libd/libdrm/libdrm2_2.4.124-2_arm64.deb",
       "version": "2.4.124-2"
     },
     {
@@ -336,7 +336,7 @@
       "bytes": 236836,
       "package": "libdw1t64",
       "sha256": "67efcbd99255a3468f6612a7719083ea1bed967d0bfae39863b5f0e190e0c5ec",
-      "url": "https://deb.debian.org/debian/pool/main/e/elfutils/libdw1t64_0.192-4_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/e/elfutils/libdw1t64_0.192-4_arm64.deb",
       "version": "0.192-4"
     },
     {
@@ -344,7 +344,7 @@
       "bytes": 189080,
       "package": "libelf1t64",
       "sha256": "815b4265c7d6c89c5bbad456bdeed7af893da6912c9d16cf4c581001927c0e37",
-      "url": "https://deb.debian.org/debian/pool/main/e/elfutils/libelf1t64_0.192-4_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/e/elfutils/libelf1t64_0.192-4_arm64.deb",
       "version": "0.192-4"
     },
     {
@@ -352,7 +352,7 @@
       "bytes": 57192,
       "package": "libffi-dev",
       "sha256": "55f6d389cc954407cdba6e4ba5e7039dd2042d2ca8929d6f5eb49d6b97ba92de",
-      "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi-dev_3.4.8-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libf/libffi/libffi-dev_3.4.8-2_arm64.deb",
       "version": "3.4.8-2"
     },
     {
@@ -360,7 +360,7 @@
       "bytes": 21260,
       "package": "libffi8",
       "sha256": "d84a783b818f2386627604e64b793eb4ac5bb9ea1ba321a194a1c9c82fe09a01",
-      "url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.8-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libf/libffi/libffi8_3.4.8-2_arm64.deb",
       "version": "3.4.8-2"
     },
     {
@@ -368,7 +368,7 @@
       "bytes": 1710404,
       "package": "libgio-2.0-dev",
       "sha256": "1fe9975a28332e4606eab301902e8ab445365ee0ad7c3ddeba56cd0f658fadad",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libgio-2.0-dev_2.84.4-3~deb13u5_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libgio-2.0-dev_2.84.4-3~deb13u5_arm64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -376,7 +376,7 @@
       "bytes": 1428508,
       "package": "libglib2.0-0t64",
       "sha256": "d446f0ea85fb9dc411219ce861e59e5eabe1981c796918771a7d2aa97cc72481",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_arm64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -384,7 +384,7 @@
       "bytes": 57740,
       "package": "libglib2.0-dev",
       "sha256": "0fcf8c9e3aaa007ee36e121908d028eb92206b55a5157847e04308b6d61de954",
-      "url": "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-dev_2.84.4-3~deb13u5_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/glib2.0/libglib2.0-dev_2.84.4-3~deb13u5_arm64.deb",
       "version": "2.84.4-3~deb13u5"
     },
     {
@@ -392,7 +392,7 @@
       "bytes": 897596,
       "package": "libgstreamer-plugins-base1.0-0",
       "sha256": "fa937f08b9a1c7f868a8c6e997b0d7205440bf85429ad1f9a87e62cba99c748e",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.26.2-1+deb13u2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.26.2-1+deb13u2_arm64.deb",
       "version": "1.26.2-1+deb13u2"
     },
     {
@@ -400,7 +400,7 @@
       "bytes": 538084,
       "package": "libgstreamer-plugins-base1.0-dev",
       "sha256": "f833a80427fd21688676a63f5ae0e8628ad85bb4efcea79c1167fe028007c8f3",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-dev_1.26.2-1+deb13u2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-dev_1.26.2-1+deb13u2_arm64.deb",
       "version": "1.26.2-1+deb13u2"
     },
     {
@@ -408,7 +408,7 @@
       "bytes": 1294408,
       "package": "libgstreamer1.0-0",
       "sha256": "77d44e8bc93793f815ea7b8cdb9c1b0b0bf6fd5797e2e69a7ef95bb37f249a86",
-      "url": "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.26.2-2_arm64.deb",
       "version": "1.26.2-2"
     },
     {
@@ -416,7 +416,7 @@
       "bytes": 582872,
       "package": "libgstreamer1.0-dev",
       "sha256": "e890c136ee723461aca05c839d78c4ac3fd0256fe3107102ab1b5c7b3245db0c",
-      "url": "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.26.2-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.26.2-2_arm64.deb",
       "version": "1.26.2-2"
     },
     {
@@ -424,7 +424,7 @@
       "bytes": 30736,
       "package": "libmount-dev",
       "sha256": "3407555e8f12a76904df25829d8d83d7681823370b48cd3bb6f1c40448d4dc31",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libmount-dev_2.41.5-0+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libmount-dev_2.41.5-0+deb13u1_arm64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -432,7 +432,7 @@
       "bytes": 200668,
       "package": "libmount1",
       "sha256": "14e2d555459f3c0b1442bb49dd2d266ea202a003198c86f65508a1dbfaa18732",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/libmount1_2.41.5-0+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/u/util-linux/libmount1_2.41.5-0+deb13u1_arm64.deb",
       "version": "2.41.5-0+deb13u1"
     },
     {
@@ -440,7 +440,7 @@
       "bytes": 170796,
       "package": "liborc-0.4-0t64",
       "sha256": "e69ee68606246657ff19bfe13058a9aef177e686b97638728f9e0e911af07680",
-      "url": "https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-0t64_0.4.41-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/o/orc/liborc-0.4-0t64_0.4.41-1_arm64.deb",
       "version": "1:0.4.41-1"
     },
     {
@@ -448,7 +448,7 @@
       "bytes": 30488,
       "package": "liborc-0.4-dev",
       "sha256": "e4f05510a528c713ee071e3e3e5f75e065054a8d906b2231d3f549487ab062d1",
-      "url": "https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-dev_0.4.41-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/o/orc/liborc-0.4-dev_0.4.41-1_arm64.deb",
       "version": "1:0.4.41-1"
     },
     {
@@ -456,7 +456,7 @@
       "bytes": 262648,
       "package": "libpcre2-8-0",
       "sha256": "1a02b7129990690ea095fd35d7ace6853742923d158019e1fb4ef27efd2c51a7",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_arm64.deb",
       "version": "10.46-1~deb13u3"
     },
     {
@@ -464,7 +464,7 @@
       "bytes": 757148,
       "package": "libpcre2-dev",
       "sha256": "07e436a1131e57357ecd2f5d8e3d70c6335287e801621311d591cac4adfd1899",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/p/pcre2/libpcre2-dev_10.46-1~deb13u3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/p/pcre2/libpcre2-dev_10.46-1~deb13u3_arm64.deb",
       "version": "10.46-1~deb13u3"
     },
     {
@@ -472,7 +472,7 @@
       "bytes": 79352,
       "package": "libselinux1",
       "sha256": "fc13da4c7783b8f4361d92ef1045931f298d1b0ac78ed1a85c2232615f49fc6f",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.8.1-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libselinux/libselinux1_3.8.1-1_arm64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -480,7 +480,7 @@
       "bytes": 171664,
       "package": "libselinux1-dev",
       "sha256": "32b994441e6a445365fd99711e9c2c25aaa492a3ff9729ba3b881fe4e8901ef4",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1-dev_3.8.1-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libselinux/libselinux1-dev_3.8.1-1_arm64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -488,7 +488,7 @@
       "bytes": 355868,
       "package": "libsepol-dev",
       "sha256": "83c6a0333dd9eb04db23a98817a8df09e4c5d2a88c012f900dc809f63c8ad6b8",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libsepol/libsepol-dev_3.8.1-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libsepol/libsepol-dev_3.8.1-1_arm64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -496,7 +496,7 @@
       "bytes": 266256,
       "package": "libsepol2",
       "sha256": "0119cbb4d12a6b5093430a00714019bac87a446f34f21d834453742f1af35b8b",
-      "url": "https://deb.debian.org/debian/pool/main/libs/libsepol/libsepol2_3.8.1-1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/libs/libsepol/libsepol2_3.8.1-1_arm64.deb",
       "version": "3.8.1-1"
     },
     {
@@ -504,7 +504,7 @@
       "bytes": 49588,
       "package": "libsysprof-capture-4-dev",
       "sha256": "73f30f2a5ff7b378f8d47f1a3e1fcfac74043a4612bf0661c3ea4b96e6e27f98",
-      "url": "https://deb.debian.org/debian/pool/main/s/sysprof/libsysprof-capture-4-dev_48.0-2_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/s/sysprof/libsysprof-capture-4-dev_48.0-2_arm64.deb",
       "version": "48.0-2"
     },
     {
@@ -512,7 +512,7 @@
       "bytes": 20804,
       "package": "libwayland-bin",
       "sha256": "fefa3c28220df0ea600456fd2300e248391f046c66934f134d17d3208cb8233d",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-bin_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-bin_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -520,7 +520,7 @@
       "bytes": 26140,
       "package": "libwayland-client0",
       "sha256": "8abdc649e46470548c545f827e16f52e1bc16d05d4a3794e6dedb2d74ce58c9a",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-client0_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -528,7 +528,7 @@
       "bytes": 11732,
       "package": "libwayland-cursor0",
       "sha256": "824c1ca46458530a670bfd003f1c083e66e395e1800c294a22af38641ccdc11a",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -536,7 +536,7 @@
       "bytes": 73896,
       "package": "libwayland-dev",
       "sha256": "0f93e9f114479730d172c244289b983959159d22c1eeb954bead49a4e6072af2",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-dev_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-dev_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -544,7 +544,7 @@
       "bytes": 5952,
       "package": "libwayland-egl1",
       "sha256": "fe01fb2f3c5d5b54784563d9826fa505fab61dc30333d71343352bddd3812b18",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-egl1_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-egl1_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -552,7 +552,7 @@
       "bytes": 33656,
       "package": "libwayland-server0",
       "sha256": "062702d57cf07b42ab7f0fa1aac8bc3f605eb47f2f0b9ecb1614674140d79f1b",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-server0_1.23.1-3_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland/libwayland-server0_1.23.1-3_arm64.deb",
       "version": "1.23.1-3"
     },
     {
@@ -560,7 +560,7 @@
       "bytes": 125132,
       "package": "wayland-protocols",
       "sha256": "3bbe8044f92fbf6822039064764d1d4b3a1dbb931083ab40ea189c9fd1d7a04f",
-      "url": "https://deb.debian.org/debian/pool/main/w/wayland-protocols/wayland-protocols_1.44-1_all.deb",
+      "url": "https://snapshot.debian.org/archive/debian/20261204T000000Z/pool/main/w/wayland-protocols/wayland-protocols_1.44-1_all.deb",
       "version": "1.44-1"
     },
     {
@@ -568,7 +568,7 @@
       "bytes": 85028,
       "package": "zlib1g",
       "sha256": "0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
       "version": "1:1.3.dfsg+really1.3.1-1+deb13u1"
     },
     {
@@ -576,7 +576,7 @@
       "bytes": 916416,
       "package": "zlib1g-dev",
       "sha256": "b8f6740af90accda9a571ae7f3e5b0a40a83c2e9d095f4cab56b92b8ae744757",
-      "url": "https://security.debian.org/debian-security/pool/updates/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
+      "url": "https://snapshot.debian.org/archive/debian-security/20261204T000000Z/pool/updates/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
       "version": "1:1.3.dfsg+really1.3.1-1+deb13u1"
     }
   ],
