@@ -1,0 +1,73 @@
+"""Fresh owner-site bootstrap with mocked network/TLS, no services/PAM/devices."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+BASE=Path(__file__).resolve().parents[1]/'services/lumenos-control/server'
+def load():
+    spec=importlib.util.spec_from_file_location('owner_bootstrap',BASE/'bootstrap.py')
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+class Bootstrap(unittest.TestCase):
+    def setUp(self):
+        self.b=load();self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.etc=self.root/'etc';self.state=self.root/'state'
+        self.etc.mkdir(mode=0o755);self.state.mkdir(mode=0o750)
+        self.config=self.etc/'control.json';self.calls=[]
+    def tls(self,out,host,ip):
+        self.calls.append((host,ip));out.mkdir(mode=0o700)
+        (out/'cert.pem').write_text('synthetic certificate');(out/'cert.pem').chmod(0o644)
+        (out/'key.pem').write_text('synthetic private key');(out/'key.pem').chmod(0o600)
+        return 'a'*64
+    def run_bootstrap(self,**kw):
+        return self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=('192.168.2.3','192.168.2.0/24'),
+            owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,
+            make_tls=self.tls,verify_tls=lambda *a:'a'*64,**kw)
+    def test_fresh_provision_then_replay_keeps_identity(self):
+        result=self.run_bootstrap(ready=True,synchronized=True)
+        cfg=json.loads(self.config.read_text());self.assertEqual(cfg['bind'],'192.168.2.3')
+        self.assertEqual(cfg['origin'],'https://192.168.2.3:8443');self.assertEqual(cfg['networks'],['192.168.2.0/24'])
+        self.assertEqual(result['certificate_sha256'],'a'*64);self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.config.stat().st_mode&0o777,0o644)
+        result2=self.run_bootstrap(ready=True,synchronized=True)
+        self.assertEqual(result,result2);self.assertEqual(len(self.calls),1)
+        self.assertNotIn('password',json.dumps(result));self.assertNotIn('synthetic private key',json.dumps(result))
+    def test_waits_for_firstboot_clock_and_lan_before_writing(self):
+        for ready,sync in ((False,False),(False,True),(True,False)):
+            with self.subTest(ready=ready,sync=sync),self.assertRaises(ValueError):self.run_bootstrap(ready=ready,synchronized=sync)
+            self.assertFalse(self.config.exists());self.assertEqual(self.calls,[])
+    def test_existing_config_is_preserved_even_before_network_or_clock(self):
+        self.run_bootstrap(ready=True,synchronized=True);before=self.config.read_bytes()
+        self.run_bootstrap(ready=False,synchronized=False)
+        self.assertEqual(before,self.config.read_bytes());self.assertEqual(len(self.calls),1)
+    def test_invalid_or_symlinked_existing_config_refuses(self):
+        target=self.root/'target';target.write_text('not json');self.config.symlink_to(target)
+        with self.assertRaises(ValueError):self.run_bootstrap(ready=True,synchronized=True)
+        self.assertEqual(target.read_text(),'not json');self.assertEqual(self.calls,[])
+    def test_publish_never_overwrites_a_concurrent_config(self):
+        self.config.write_text('operator config');self.config.chmod(0o644)
+        with self.assertRaises(FileExistsError):self.b.publish_once(self.config,b'new',os.getuid(),False)
+        self.assertEqual(self.config.read_text(),'operator config')
+    def test_interrupted_publish_hardlink_is_recovered(self):
+        self.config.write_text('old');tmp=self.etc/'.control-bootstrap.pending';os.link(self.config,tmp)
+        self.b.cleanup_pending(self.config,os.getuid(),False)
+        self.assertFalse(tmp.exists());self.assertEqual(self.config.stat().st_nlink,1)
+    def test_private_primary_address_selection(self):
+        routes=[{'dst':'default','dev':'wlan0','metric':600}]
+        addrs=[{'ifname':'wlan0','addr_info':[{'family':'inet','local':'192.168.2.3','prefixlen':24,'scope':'global'}]}]
+        self.assertEqual(self.b.select_address(routes,addrs),('192.168.2.3','192.168.2.0/24'))
+        addrs[0]['addr_info'][0]['local']='8.8.8.8'
+        with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
+        routes.append({'dst':'default','dev':'eth0','metric':600})
+        with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
+    def test_unit_is_timer_started_and_does_not_gate_boot(self):
+        timer=(BASE/'lumenos-control.timer').read_text();unit=(BASE/'lumenos-control-bootstrap.service').read_text()
+        self.assertIn('Unit=lumenos-control-bootstrap.service',timer);self.assertIn('OnUnitInactiveSec=60',timer)
+        self.assertNotIn('WantedBy=multi-user.target',unit);self.assertIn('PrivateDevices=yes',unit)
+        self.assertIn('systemctl --no-block start lumenos-control.service',unit)
+        stage=(BASE/'stage-control.py').read_text();self.assertIn("'bootstrap.py'",stage);self.assertIn("'provision-tls.py'",stage)
+
+if __name__=='__main__':unittest.main()
