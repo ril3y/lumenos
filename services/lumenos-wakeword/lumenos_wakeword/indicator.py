@@ -195,22 +195,28 @@ class Lease:
 
     def acquire(self):
         with self._lock:
+            if self.released:
+                raise RuntimeError('this Lease was released: create a new Lease to acquire again')
             if self._acquired:
                 raise RuntimeError('a Lease is single use: create a new Lease to acquire again')
             self._acquired = True
         start = self.clock()
         lease_id, granted = self.client.lease(self.kind, self.ttl_s)
         expires = start + granted
-        if self.clock() >= expires:
-            # the grant expired while the request was in flight: never hold it
+        with self._lock:
+            # released while the grant was in flight, or the grant expired on arrival: never
+            # hold it (and give it back now rather than leave it to the server's TTL)
+            refused = ('lease released while the grant was in flight' if self.released else
+                       'indicator lease grant already expired on arrival' if self.clock() >= expires else None)
+            if refused is None:
+                self.lease_id, self.granted, self.expires = lease_id, granted, expires
+                self.lost = False
+        if refused is not None:
             try:
                 self.client.release(lease_id)
             except IndicatorUnavailable:
                 pass
-            raise IndicatorUnavailable('indicator lease grant already expired on arrival')
-        with self._lock:
-            self.lease_id, self.granted, self.expires = lease_id, granted, expires
-            self.lost = False
+            raise IndicatorUnavailable(refused)
         self.thread = threading.Thread(target=self._renew_loop, name='indicator-lease', daemon=True)
         self.watchdog = threading.Thread(target=self._watchdog_loop, name='indicator-lease-expiry', daemon=True)
         self.thread.start()

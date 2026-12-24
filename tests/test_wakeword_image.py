@@ -3,6 +3,7 @@ and owner enablement fails closed while the protected indicator adapter does not
 
 Staged temp roots and fakes only: no microphone, no chroot, no Mirror."""
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -161,18 +162,91 @@ class StagedRootTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'privacy'):
             self.validate()
 
+    def restage(self, name, text):
+        """Replace a staged file's bytes and make the receipt agree (the receipt-forging attack)."""
+        path = self.root / name
+        mode = self.receipt['files'][name]['mode']
+        path.unlink()
+        path.write_bytes(text.encode())
+        path.chmod(mode)
+        return dict(self.receipt['files'][name], bytes=len(text.encode()),
+                    sha256=hashlib.sha256(text.encode()).hexdigest())
+
+    def test_edited_config_with_forged_receipt_refused(self):
+        """code-lulu edb9400 HOLD: flip config.py's required_for_listening default to False,
+        update the receipt bytes/sha and relabel its source; validate must refuse, whatever
+        the label says, and never report the indicator-required policy."""
+        name = 'opt/lumenos/wakeword/lumenos_wakeword/config.py'
+        text = (self.root / name).read_text()
+        self.assertIn("'required_for_listening': True", text)
+        forged = self.restage(name, text.replace("'required_for_listening': True",
+                                                 "'required_for_listening': False", 1))
+        for label in ('edited', '', None, 'services/lumenos-wakeword/lumenos_wakeword/config.py'):
+            with self.subTest(source=label):
+                record = dict(forged, source=label)
+                if label is None:
+                    del record['source']
+                self.receipt['files'][name] = record
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    self.validate()
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    PROFILE.wakeword_activation(self.root, self.receipt, owner=self.owner)
+
+    def test_any_edited_source_file_with_forged_receipt_refused(self):
+        for name, record in sorted(self.receipt['files'].items()):
+            if '/models/' in name and name.endswith(('.onnx', '.tflite')):
+                continue
+            with self.subTest(name=name):
+                original = (self.root / name).read_bytes()
+                self.receipt['files'][name] = self.restage(name, original.decode() + '\n# edited\n')
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    self.validate()
+                (self.root / name).unlink()
+                (self.root / name).write_bytes(original)
+                (self.root / name).chmod(record['mode'])
+                self.receipt['files'][name] = record
+        self.assertEqual(self.validate()['state'], 'installed-off')
+
+    def test_relabelled_or_remoded_receipt_records_refused(self):
+        exe = 'opt/lumenos/wakeword/lumenos-wakeword'
+        model = 'opt/lumenos/wakeword/models/hey_lumen.onnx'
+        for name, change in ((exe, {'source': 'models:' + LOCK['wakeword_models']['hey_lumen']['onnx']['source']}),
+                             (model, {'source': 'services/lumenos-wakeword/README.md'}),
+                             (model, {'source': 'edited'}),
+                             (exe, {'mode': 0o644}),
+                             (model, {'mode': 0o755})):
+            with self.subTest(name=name, change=change):
+                record = self.receipt['files'][name]
+                self.receipt['files'][name] = dict(record, **change)
+                with self.assertRaises(ValueError):
+                    self.validate()
+                self.receipt['files'][name] = record
+        self.assertEqual(self.validate()['state'], 'installed-off')
+
     def test_ungated_unit_refused(self):
-        unit = self.root / PREP.UNIT_PATH
-        text = unit.read_text().replace('ConditionPathExists=/etc/lumenos/sensors/enable-wakeword\n', '')
-        unit.chmod(0o644)
-        unit.unlink()
-        unit.write_text(text)
-        unit.chmod(0o644)
-        self.receipt['files'][PREP.UNIT_PATH] = dict(self.receipt['files'][PREP.UNIT_PATH],
-                                                      bytes=len(text.encode()),
-                                                      sha256=__import__('hashlib').sha256(text.encode()).hexdigest(),
-                                                      source='edited')
-        with self.assertRaisesRegex(ValueError, 'gates'):
+        """Test-only canonical source whose unit lost a gate: bytes match source and receipt,
+        so only the gate check can refuse it."""
+        with tempfile.TemporaryDirectory() as d:
+            canonical = Path(d) / 'lumenos-wakeword'
+            shutil.copytree(SERVICE, canonical, ignore=shutil.ignore_patterns('__pycache__'))
+            unit = canonical / 'lumenos-wakeword.service'
+            text = unit.read_text()
+            self.assertIn('ConditionPathExists=/etc/lumenos/sensors/enable-wakeword\n', text)
+            unit.write_text(text.replace('ConditionPathExists=/etc/lumenos/sensors/enable-wakeword\n', ''))
+            with tempfile.TemporaryDirectory() as r, mock.patch.object(PREP, 'SRC', canonical):
+                root = Path(r)
+                receipt = PREP.install(root, WAKEWORD_ROOT, ('onnx',))
+                dropin = root / PREP.PRIVACY_DROPIN
+                dropin.parent.mkdir(parents=True)
+                dropin.write_text('[Unit]\nConditionPathExists=/etc/lumenos/privacy/microphone-allowed\n')
+                with self.assertRaisesRegex(ValueError, 'gates'):
+                    PREP.validate(root, receipt, owner=self.owner)
+
+    def test_ungated_unit_against_real_source_refused(self):
+        name = PREP.UNIT_PATH
+        text = (self.root / name).read_text().replace('ConditionPathExists=/etc/lumenos/sensors/enable-wakeword\n', '')
+        self.receipt['files'][name] = self.restage(name, text)
+        with self.assertRaisesRegex(ValueError, 'source'):
             self.validate()
 
     def test_receipt_without_models_refused(self):
