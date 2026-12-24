@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """LumenOS whole-system updater for the A/B layout (ab-1).
 
-    lumenos-os-update status | check | apply [--now] [--no-reboot] | boot-ok
+    lumenos-os-update status [--json] | check | apply [--now] [--no-reboot] | boot-ok
 
 apply: fetch the SIGNED channel (same keys and rules as lumenos-update), download
 the pinned slot into the inactive slot directory on userdata, verify every byte,
@@ -14,6 +14,10 @@ health units; if healthy, make the trial slot active. If not, reboot, which uses
 up a try; boot.scr falls back to the active slot when the tries run out. On the
 active slot after a failed trial, it clears the trial and records that version as
 bad so it is never retried.
+
+Progress for an owner page: /lumenos/userdata/os-update/status.json (0644; phase, versions,
+download bytes, signed release notes and components), also printed by `status --json`.
+See docs/lumenos-ab-updates.md, "Status and release notes".
 
 Never writes the bootloader, its environment, the GPT or vendor partitions; on
 userdata it writes only /slots/<inactive>, /os-update and the control block.
@@ -95,6 +99,18 @@ def save_state(state):
     U.durable_write(path, (json.dumps(state, indent=1, sort_keys=True) + '\n').encode(), 0o600)
 
 
+def status_path():
+    return USERDATA / 'os-update' / 'status.json'
+
+
+def open_status():
+    try:
+        status_path().parent.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        pass                     # StatusFile reports a failed write; it never stops an update
+    return U.StatusFile(status_path(), 'os')
+
+
 @contextlib.contextmanager
 def exclusive():
     path = USERDATA / 'os-update' / 'lock'
@@ -136,6 +152,23 @@ def slot_version(slot):
     return U.strict_json(path.read_bytes(), 'installed channel').get('version')
 
 
+def slot_release(slot):
+    """{version, notes, components} of /slots/<slot>, from the channel verified when it was
+    staged (re-validated; unreadable notes show as none rather than failing)."""
+    path = slots_dir() / slot.decode() / 'channel.json'
+    try:
+        channel = U.strict_json(path.read_bytes(), 'installed channel')
+    except (OSError, UpdateError):
+        return {'version': None, 'notes': None, 'components': None}
+    out = {'version': channel.get('version')}
+    for key, check in (('notes', U.release_notes), ('components', U.release_components)):
+        try:
+            out[key] = check(channel.get(key))
+        except UpdateError:
+            out[key] = None
+    return out
+
+
 def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     url = conf.get('OS_CHANNEL_URL')
     if not url:
@@ -155,6 +188,9 @@ def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     if (not U.HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://')
             or not base.startswith('https://') or not base.endswith('/')):
         raise UpdateError('channel slot reference is malformed')
+    # Optional signed release notes and component versions, validated before anyone shows them.
+    channel['notes'] = U.release_notes(channel.get('notes'))
+    channel['components'] = U.release_components(channel.get('components'))
     return channel, body, signature
 
 
@@ -175,8 +211,9 @@ def fetch_slot_manifest(channel, fetcher=U.fetch):
     return slot, data
 
 
-def stream(url, path, sha256, size, opener=None):
-    """Download url to a new file, hashing as it goes; exact size and hash or nothing."""
+def stream(url, path, sha256, size, opener=None, progress=None):
+    """Download url to a new file, hashing as it goes; exact size and hash or nothing.
+    `progress(n)` is called with each chunk's length."""
     if not url.startswith('https://'):
         raise UpdateError('only https URLs are allowed: ' + url)
     opener = opener or (lambda u: urllib.request.urlopen(
@@ -192,6 +229,8 @@ def stream(url, path, sha256, size, opener=None):
                 raise UpdateError('%s is larger than slot.json says' % path.name)
             digest.update(chunk)
             out.write(chunk)
+            if progress is not None:
+                progress(len(chunk))
         out.flush()
         os.fsync(out.fileno())
     if got != size or digest.hexdigest() != sha256:
@@ -202,7 +241,56 @@ def in_window(conf):
     return U.in_window(conf)
 
 
+def describe_available(status, state, channel, booted):
+    """Persist the verified available release (state) and show it (status)."""
+    installed = slot_release(booted)
+    current, available = installed['version'], channel['version']
+    state['available'] = available
+    state['available_release'] = {'version': available, 'notes': channel['notes'],
+                                  'components': channel['components']}
+    newer = current is None or U.parse_version(available) > U.parse_version(current)
+    status.doc.update(current=current, available=available, notes=channel['notes'],
+                      installed_notes=installed['notes'], last_check=state['last_check'],
+                      known_bad=available in state['bad_versions'],
+                      components=U.component_changes(channel['components'], installed['components'])
+                      if newer else [])
+    return current, available, newer
+
+
+def check(conf, fetcher=U.fetch, signers=U.SIGNERS):
+    """Fetch and verify the channel, persist what is available; installs nothing."""
+    status = open_status()
+    status.set(phase='checking', result=None, last_error=None)
+    try:
+        state = load_state()
+        state['last_check'] = int(time.time())
+        booted = A.booted_slot(CMDLINE)
+        try:
+            channel, _, _ = check_channel(conf, fetcher, signers)
+        except Exception as exc:
+            state['last_error'] = str(exc)
+            save_state(state)
+            raise
+        state.pop('last_error', None)
+        current, available, newer = describe_available(status, state, channel, booted)
+        save_state(state)
+    except BaseException as exc:
+        status.set(phase='failed', result='error', last_error=U.public_error(exc))
+        raise
+    status.set(phase='available' if newer else 'up_to_date', result='checked')
+    return {'installed': current, 'available': available}
+
+
 def apply(conf, now=False, reboot=True, fetcher=U.fetch, opener=None, signers=U.SIGNERS, systemctl=None):
+    status = open_status()
+    try:
+        return _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status)
+    except BaseException as exc:
+        status.set(phase='failed', result='error', last_error=U.public_error(exc))
+        raise
+
+
+def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
     systemctl = systemctl or U.systemctl
     state = load_state()
     state['last_check'] = int(time.time())
@@ -213,31 +301,37 @@ def apply(conf, now=False, reboot=True, fetcher=U.fetch, opener=None, signers=U.
         raise UpdateError('no valid boot control block')
     if block['trial'] != b'\0':
         save_state(state)
+        # A trial is armed or running: keep showing it (staged/rebooting/trial), only note the run.
+        status.set(result='trial-pending')
         log('trial-pending', trial=block['trial'].decode())
         return 'trial-pending'
     if booted != block['active']:
         raise UpdateError('running slot %s is not the active slot' % booted.decode())
+    status.set(phase='checking', result=None, last_error=None)
     try:
         channel, body, signature = check_channel(conf, fetcher, signers)
     except Exception as exc:
         state['last_error'] = str(exc)
         save_state(state)
         raise
-    current, available = slot_version(booted), channel['version']
-    state['available'] = available
-    if current and U.parse_version(available) <= U.parse_version(current):
+    current, available, newer = describe_available(status, state, channel, booted)
+    if not newer:
         state.pop('last_error', None)
         save_state(state)
+        status.set(phase='up_to_date', result='up-to-date')
         log('up-to-date', version=current)
         return 'up-to-date'
     if available in state['bad_versions']:
         save_state(state)
+        status.set(phase='available', result='known-bad')
         log('skip-known-bad', version=available)
         return 'known-bad'
     if not now and not in_window(conf):
         save_state(state)
+        status.set(phase='available', result='deferred')
         log('deferred', version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
+    save_state(state)
     slot, slot_bytes = fetch_slot_manifest(channel, fetcher)
 
     target = other(booted).decode()
@@ -251,11 +345,20 @@ def apply(conf, now=False, reboot=True, fetcher=U.fetch, opener=None, signers=U.
     fs = os.statvfs(USERDATA)
     if fs.f_bavail * fs.f_frsize < need:
         raise UpdateError('not enough space on userdata: need %d bytes' % need)
+    total = sum(slot['files'][name]['bytes'] for name in SLOT_FILES)
+    done = [0]
+    status.set(phase='downloading', file=SLOT_FILES[0], bytes_done=0, bytes_total=total)
+
+    def advance(n):
+        done[0] += n
+        status.progress(done[0])
     staging.mkdir(mode=0o755)
     try:
         for name in SLOT_FILES:
             row = slot['files'][name]
-            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener)
+            status.doc['file'] = name
+            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance)
+        status.set(phase='verifying', file=None, bytes_done=done[0], bytes_total=total)
         for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature)):
             with open(staging / name, 'xb') as out:
                 out.write(data)
@@ -273,8 +376,10 @@ def apply(conf, now=False, reboot=True, fetcher=U.fetch, opener=None, signers=U.
     state.update(pending={'version': available, 'slot': target, 'previous': current},
                  last_error=None, staged_at=int(time.time()))
     save_state(state)
+    status.set(phase='staged', result='staged')
     log('staged', version=available, slot=target, tries=TRIES)
     if reboot:
+        status.set(phase='rebooting')
         log('rebooting', into=target)
         systemctl('reboot')
     return 'staged'
@@ -292,6 +397,15 @@ def healthy(units, wait, systemctl, clock=time.monotonic, sleep=time.sleep):
 
 
 def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sleep):
+    status = open_status()
+    try:
+        return _boot_ok(conf, systemctl, wait, clock, sleep, status)
+    except BaseException as exc:
+        status.set(phase='failed', result='error', last_error=U.public_error(exc))
+        raise
+
+
+def _boot_ok(conf, systemctl, wait, clock, sleep, status):
     systemctl = systemctl or U.systemctl
     booted = A.booted_slot(CMDLINE)
     state = load_state()
@@ -299,12 +413,17 @@ def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sl
         _, block = A.choose(tx.read())
     if block is None:
         raise UpdateError('no valid boot control block')
+    running = slot_release(booted)
     if block['trial'] == booted:
+        status.set(phase='trial', result=None, current=running['version'], installed_notes=running['notes'])
         units = tuple(conf.get('OS_HEALTH_UNITS', ' '.join(HEALTH_UNITS)).split())
         if wait is None:
             wait = int(conf.get('OS_HEALTH_WAIT', HEALTH_WAIT))
         ok, bad = healthy(units, wait, systemctl, clock, sleep)
         if not ok:
+            status.set(phase='rebooting', result='unhealthy',
+                       last_error='trial of %s is unhealthy: %s not active (%d tries left)'
+                       % (running['version'], ', '.join(bad), block['tries_left']))
             log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
             systemctl('reboot')
             return 'unhealthy'
@@ -326,14 +445,29 @@ def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sl
         if write:
             tx.write(*write, data)
     if outcome == 'trial-failed':
+        status.set(phase='rolled_back', result='trial-failed', current=running['version'],
+                   installed_notes=running['notes'], known_bad=True,
+                   last_error='trial of %s failed its health check; still on %s' % (failed, running['version']))
         log('trial-failed', version=failed, active=booted.decode())
     elif outcome == 'committed' or (outcome == 'unchanged' and pending.get('slot') == booted.decode()):
         # committed now, or committed before a power cut that came before this state save
         state.update(version=slot_version(booted), previous=pending.get('previous'),
                      installed_at=int(time.time()))
+        state['installed_release'] = running
         state.pop('pending', None)
         save_state(state)
+        before = slot_release(other(booted))
+        status.set(phase='committed', result='committed', current=running['version'],
+                   installed_notes=running['notes'], notes=running['notes'], available=running['version'],
+                   known_bad=False, last_error=None,
+                   components=U.component_changes(running['components'], before['components']))
         log('committed', slot=booted.decode(), version=state['version'])
+    elif block['trial'] == b'\0' and status.doc['phase'] in (
+            'checking', 'downloading', 'verifying', 'staged', 'rebooting', 'trial'):
+        # A run that this boot interrupted (power loss, kill) never reached a verdict.
+        status.set(phase='failed', result='interrupted', current=running['version'],
+                   installed_notes=running['notes'],
+                   last_error='the last update step was interrupted (restart or power loss)')
     return outcome
 
 
@@ -342,7 +476,21 @@ def main(argv=None):
     ap.add_argument('command', choices=('status', 'check', 'apply', 'boot-ok'))
     ap.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
     ap.add_argument('--no-reboot', action='store_true', help='stage and arm the trial, but do not reboot')
+    ap.add_argument('--json', action='store_true',
+                    help='status: print the public status document (phase, progress, notes)')
     a = ap.parse_args(argv)
+    if a.json and a.command != 'status':
+        ap.error('--json is only for status')
+    if a.json:
+        # Reads only the public document: no config, no lock, no control-block access.
+        doc = U.read_status(status_path(), 'os')
+        if doc['updated_at'] is None:
+            try:
+                doc['current'] = slot_version(A.booted_slot(CMDLINE))
+            except (UpdateError, A.ControlError, OSError):
+                pass
+        print(json.dumps(doc, indent=1, sort_keys=True))
+        return 0
     try:
         conf = read_conf()
         if a.command == 'status':
@@ -353,9 +501,8 @@ def main(argv=None):
                               'version': slot_version(booted), 'state': load_state()},
                              indent=1, sort_keys=True))
         elif a.command == 'check':
-            channel, _, _ = check_channel(conf)
-            print(json.dumps({'installed': slot_version(A.booted_slot(CMDLINE)),
-                              'available': channel['version']}, sort_keys=True))
+            with exclusive():
+                print(json.dumps(check(conf), sort_keys=True))
         elif a.command == 'apply':
             with exclusive():
                 apply(conf, now=a.now, reboot=not a.no_reboot)
