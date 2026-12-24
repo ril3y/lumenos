@@ -8,22 +8,29 @@ import stat
 import struct
 
 
+def geometry(header):
+    """(block_bytes, image bytes) from the 1024-byte ext4 superblock at offset 1024."""
+    if len(header) != 1024 or header[56:58] != b'\x53\xef':
+        raise ValueError('rootfs is not ext4')
+    shift = struct.unpack_from('<I', header, 24)[0]
+    if shift > 6:
+        raise ValueError('invalid ext4 block size')
+    block = 1024 << shift
+    count = struct.unpack_from('<I', header, 4)[0]
+    if struct.unpack_from('<I', header, 96)[0] & 0x80:
+        count |= struct.unpack_from('<I', header, 336)[0] << 32
+    return block, count * block
+
+
 def inspect(path):
     path = Path(path)
     if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
         raise ValueError('rootfs receipt requires a regular image')
     with path.open('rb') as stream:
-        stream.seek(1024); header = stream.read(1024)
-        if len(header) != 1024 or header[56:58] != b'\x53\xef':
-            raise ValueError('rootfs is not ext4')
-        shift = struct.unpack_from('<I', header, 24)[0]
-        if shift > 6:
-            raise ValueError('invalid ext4 block size')
-        block = 1024 << shift
-        count = struct.unpack_from('<I', header, 4)[0]
-        if struct.unpack_from('<I', header, 96)[0] & 0x80:
-            count |= struct.unpack_from('<I', header, 336)[0] << 32
-        if count * block != path.stat().st_size:
+        stream.seek(1024)
+        block, size = geometry(stream.read(1024))
+        count = size // block
+        if size != path.stat().st_size:
             raise ValueError('ext4 geometry/image length mismatch')
         stream.seek(0); sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     return {'schema': 1, 'filesystem': 'ext4', 'bytes': count * block,

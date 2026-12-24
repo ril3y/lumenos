@@ -3,7 +3,8 @@
 
     lumenos-os-update status [--json] | check | apply [--now] [--no-reboot] | boot-ok
 
-apply: fetch the SIGNED channel (same keys and rules as lumenos-update), download
+apply: fetch the SIGNED channel (same keys as lumenos-update, but its own signature
+namespace, lumenos-os-update), download
 the pinned slot into the inactive slot directory on userdata, verify every byte,
 then start a counted trial of it in the boot control block and reboot (inside
 INSTALL_HOURS, or at once with --now). Refuses while a trial is pending or when not
@@ -176,46 +177,71 @@ def slot_release(slot):
     return out
 
 
+# The OS channel's own ssh-keygen -Y namespace. A UI channel (namespace lumenos-update, signed
+# for lumenos-update) never verifies here, and an OS channel never verifies as a UI channel.
+NAMESPACE = 'lumenos-os-update'
+
+
+def parse_channel(body, system_layout):
+    """The pure checks on a (signature-verified) OS channel body; release tooling runs these too."""
+    channel = U.strict_json(body, 'channel')
+    if not isinstance(channel, dict) or channel.get('schema') != 1 or channel.get('component') != 'os':
+        raise UpdateError('channel is not an OS channel')
+    U.parse_version(channel.get('version'))
+    if system_layout != LAYOUT or channel.get('layout') != LAYOUT:
+        raise UpdateError('channel layout %r does not match this system (%r)' % (channel.get('layout'), system_layout))
+    ref = channel.get('slot')
+    base = channel.get('base_url')
+    if (not isinstance(ref, dict) or not isinstance(ref.get('sha256'), str) or not U.HEX64.fullmatch(ref['sha256'])
+            or not isinstance(ref.get('url'), str) or not ref['url'].startswith('https://')
+            or not isinstance(base, str) or not base.startswith('https://') or not base.endswith('/')
+            or not isinstance(channel.get('tag'), str) or not channel['tag']):
+        raise UpdateError('channel slot reference is malformed')
+    # Optional signed release notes and component versions, validated before anyone shows them.
+    channel['notes'] = U.release_notes(channel.get('notes'))
+    channel['components'] = U.release_components(channel.get('components'))
+    return channel
+
+
 def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     url = conf.get('OS_CHANNEL_URL')
     if not url:
         raise UpdateError('OS_CHANNEL_URL is not configured')
     body = fetcher(url, U.MAX_CHANNEL)
     signature = fetcher(url + '.sig', U.MAX_SIG)
-    U.verify_signature(body, signature, signers)
-    channel = U.strict_json(body, 'channel')
-    if channel.get('schema') != 1 or channel.get('component') != 'os':
-        raise UpdateError('channel is not an OS channel')
-    U.parse_version(channel.get('version'))
+    U.verify_signature(body, signature, signers, NAMESPACE)
     layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
-    if layout != LAYOUT or channel.get('layout') != LAYOUT:
-        raise UpdateError('channel layout %r does not match this system (%r)' % (channel.get('layout'), layout))
-    ref = channel.get('slot') or {}
-    base = str(channel.get('base_url', ''))
-    if (not U.HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://')
-            or not base.startswith('https://') or not base.endswith('/')):
-        raise UpdateError('channel slot reference is malformed')
-    # Optional signed release notes and component versions, validated before anyone shows them.
-    channel['notes'] = U.release_notes(channel.get('notes'))
-    channel['components'] = U.release_components(channel.get('components'))
-    return channel, body, signature
+    return parse_channel(body, layout), body, signature
+
+
+def validate_slot_manifest(data, tag=None):
+    """The pure checks on slot.json bytes: schema-1 ab-1, the tag (the channel's, when given),
+    exactly SLOT_FILES, each {"bytes": 1..MAX_FILE (an int, not a bool), "sha256": 64 hex}.
+    scripts/make-os-channel.py runs this same function before it writes a channel."""
+    if not isinstance(data, bytes) or len(data) > MAX_SLOT_JSON:
+        raise UpdateError('slot.json is larger than %d bytes' % MAX_SLOT_JSON)
+    slot = U.strict_json(data, 'slot.json')
+    if not isinstance(slot, dict) or slot.get('schema') != 1 or slot.get('layout') != LAYOUT:
+        raise UpdateError('slot.json is not a schema-1 %s slot' % LAYOUT)
+    if not isinstance(slot.get('tag'), str) or not slot['tag'] or (tag is not None and slot['tag'] != tag):
+        raise UpdateError('slot.json disagrees with the signed channel')
+    files = slot.get('files')
+    if not isinstance(files, dict) or sorted(files) != sorted(SLOT_FILES):
+        raise UpdateError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
+    for name, row in files.items():
+        size = row.get('bytes') if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or set(row) != {'bytes', 'sha256'}
+                or not isinstance(row['sha256'], str) or not U.HEX64.fullmatch(row['sha256'])
+                or type(size) is not int or not 0 < size <= MAX_FILE):
+            raise UpdateError('slot.json entry for %s is malformed' % name)
+    return slot
 
 
 def fetch_slot_manifest(channel, fetcher=U.fetch):
     data = fetcher(channel['slot']['url'], MAX_SLOT_JSON)
     if hashlib.sha256(data).hexdigest() != channel['slot']['sha256']:
         raise UpdateError('slot.json hash does not match the signed channel')
-    slot = U.strict_json(data, 'slot.json')
-    files = slot.get('files') or {}
-    if slot.get('schema') != 1 or slot.get('layout') != LAYOUT or slot.get('tag') != channel.get('tag'):
-        raise UpdateError('slot.json disagrees with the signed channel')
-    if sorted(files) != sorted(SLOT_FILES):
-        raise UpdateError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
-    for name, row in files.items():
-        if (not U.HEX64.match(str(row.get('sha256', ''))) or not isinstance(row.get('bytes'), int)
-                or not 0 < row['bytes'] <= MAX_FILE):
-            raise UpdateError('slot.json entry for %s is malformed' % name)
-    return slot, data
+    return validate_slot_manifest(data, channel.get('tag')), data
 
 
 def stream(url, path, sha256, size, opener=None, progress=None):

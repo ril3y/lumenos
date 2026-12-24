@@ -231,6 +231,9 @@ keys: recovery must not revive a key that was previously treated as expired.
 A root-assisted example (run only after the checks and explicit owner approval):
 
 ```sh
+for unit in lumenos-control-bootstrap.timer lumenos-control-bootstrap.service; do
+  if systemctl cat "$unit" >/dev/null 2>&1; then sudo systemctl stop "$unit"; fi
+done
 sudo systemctl stop lumenos-control.timer lumenos-control.service
 sudo -u lumenos-control /usr/bin/python3 -I - <<'PY'
 import os, sqlite3, time
@@ -363,6 +366,17 @@ BACKUP=/var/backups/lumenos-control-before-upgrade
 /usr/bin/python3 -I "$CANDIDATE/usr/local/lib/lumenos-control/preinstall-check.py" --config /etc/lumenos/control.json
 # Continue only if the precheck exits zero and reports ready:true.
 mkdir -m 0700 "$BACKUP"
+# Preserve the presence/absence of bootstrap units and their enable link exactly.
+: >"$BACKUP/bootstrap.list"
+for path in etc/systemd/system/lumenos-control-bootstrap.service \
+  etc/systemd/system/lumenos-control-bootstrap.timer \
+  etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer; do
+  if [ -e "/$path" ] || [ -L "/$path" ]; then printf '%s\n' "$path" >>"$BACKUP/bootstrap.list"; fi
+done
+tar -C / -cpf "$BACKUP/bootstrap.tar" -T "$BACKUP/bootstrap.list"
+for unit in lumenos-control-bootstrap.timer lumenos-control-bootstrap.service; do
+  if systemctl cat "$unit" >/dev/null 2>&1; then systemctl stop "$unit"; fi
+done
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
 systemctl stop lumenos-web.service
@@ -382,7 +396,7 @@ tar --no-same-owner --no-overwrite-dir -C / -xpf "$ARCHIVE"
 install -o root -g root -m 0755 "$BRIDGE" /usr/local/sbin/lumenos-web
 systemd-sysusers
 systemctl daemon-reload
-systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+systemctl enable --now lumenos-control-auth.socket lumenos-control.timer lumenos-control-bootstrap.timer
 systemctl start lumenos-web.service lumenos-control.service
 ```
 
@@ -398,14 +412,24 @@ image builds must regenerate the web component through prepare-web-kiosk.py.
 If qualification fails, restore the entire matched payload together:
 
 ```sh
+for unit in lumenos-control-bootstrap.timer lumenos-control-bootstrap.service; do
+  if systemctl cat "$unit" >/dev/null 2>&1; then systemctl stop "$unit"; fi
+done
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
 systemctl stop lumenos-web.service
 rm -rf /usr/local/lib/lumenos-control
+rm -f /etc/systemd/system/lumenos-control-bootstrap.service \
+  /etc/systemd/system/lumenos-control-bootstrap.timer \
+  /etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer
 tar --no-overwrite-dir -C / -xpf "$BACKUP/payload.tar"
+tar --no-overwrite-dir -C / -xpf "$BACKUP/bootstrap.tar"
 cp -a "$BACKUP/control.json" /etc/lumenos/control.json
 systemctl daemon-reload
 systemctl start lumenos-web.service lumenos-control-auth.socket lumenos-control.timer lumenos-control.service
+if [ -L /etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer ]; then
+  systemctl start lumenos-control-bootstrap.timer
+fi
 ```
 
 The helper holds its lane lock across PAM. Anonymous checks therefore serialize;
@@ -751,3 +775,26 @@ At boot, status also records whether the configured IPv4 address is still assign
 A missing address reports the DHCP/pin-migration recovery action without rebinding.
 This is a boot check, not continuous DHCP monitoring.
 No owner credentials, config or TLS identity are baked into a generic image.
+
+
+Bootstrap failure recovery: a provisioning failure replaces the public runtime
+status with `state:failed`, a bounded exception category and the current attempt
+count. Expensive attempts are counted before work starts, so a timeout/crash also
+consumes the per-boot budget. After five attempts it stops retrying for this boot;
+ordinary missing-network/clock/firstboot waits consume none. This is reported in
+the status file rather than leaving a failed unit retrying forever. An existing
+configured service is started only by its own boot timer, never by discovery.
+
+After inspecting/fixing the root cause, a root operator can clear only the runtime
+budget and retry without deleting configuration, TLS or pins:
+
+```sh
+sudo systemctl stop lumenos-control-bootstrap.timer lumenos-control-bootstrap.service
+sudo rm -f /run/lumenos-control-bootstrap/done /run/lumenos-control-bootstrap/attempts.json
+sudo systemctl start lumenos-control-bootstrap.timer
+```
+
+The optional TLS DNS name is checked label by label (1–63 alphanumeric/hyphen
+characters, no leading/trailing hyphen), with a 64-character total CN bound.
+Anything unsuitable falls back to `lumenos-mirror`; the explicit IP origin and
+certificate IP SAN remain unchanged.

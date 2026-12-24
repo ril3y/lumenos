@@ -1,7 +1,10 @@
 The image installs the release public key(s) at
 /usr/share/lumenos/update/allowed_signers, one line per key:
 
-  lumenos-release namespaces="lumenos-update" ssh-ed25519 AAAA... comment
+  lumenos-release namespaces="lumenos-update,lumenos-os-update" ssh-ed25519 AAAA... comment
+
+lumenos-update signs UI channels (lumenos-update); lumenos-os-update signs OS
+channels (lumenos-os-update). Each updater verifies only its own namespace.
 
 The private key never goes on a device. It lives offline and in the UI repo's
 GitHub Actions secret LUMENOS_UPDATE_SIGNING_KEY. Rotate by shipping a new

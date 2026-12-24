@@ -4,30 +4,40 @@
     make-candidate.py --build WORK --out OUT --source-commit SHA [--tag TAG]
                       [--repository ril3y/lumenos] [--without-slot]
 
-WORK is build-system.sh's --work: image/dist, kernel/dist, dist (the installer bundle),
-ab-slot/ and ab-slot-build.json. OUT must not exist. Written to OUT:
+WORK is build-system.sh's --work: image/dist, kernel/dist, ab-slot/, ab-slot-build.json and
+dist (the installer bundle, which build-system.sh makes AFTER the slot, carrying it as
+image/ab-slot/ and image/ab-slot-build.json). OUT must not exist. Written to OUT:
 
-  lumenos-mirror-TAG.tar           the installer archive (scripts/package-download.py)
+  lumenos-mirror-TAG.tar           the installer archive (scripts/package-download.py); it holds
+                                   image/ab-slot/{slot.json,Image,imx8mm-mirror.dtb,initrd,root.img}
+                                   and image/ab-slot-build.json, each pinned in release-manifest.json
   lumenos-mirror-TAG.release.json  package-download's record of it
   candidate-descriptor.json        the agreed fresh-build shape (unchanged, see below)
-  ab-slot-descriptor.json          the A/B slot set, pinned by sha256 (sibling file)
-  ab-slot-build.json               the slot build receipt (byte copy)
-  ab-slot/                         slot.json, Image, imx8mm-mirror.dtb, initrd, root.img
+  ab-slot-descriptor.json          informational slot summary for channel tooling (not a pin)
+  ab-slot/                         flat copies of the five archived slot files, extracted from
+                                   the archive, for make-os-channel.py --candidate and publishing
+
+The installer's authority for the slot set is the archive: candidate-descriptor.json pins the
+archive and its release-manifest.json, whose entries pin every image/ab-slot* member. No
+second pin is needed and ab-slot-descriptor.json carries none of that authority.
 
 candidate-descriptor.json keeps the shape lemonshatter parses strictly (code-lulu,
 2026-12-24): parent_rootfs_sha256 null and exactly the five base receipts
 {build-components, artifact-manifest, rootfs-layout, ui-component, web-component};
-no offline-rootfs-derivation receipt is fabricated and no key is added. The slot set is
-a separate file, ab-slot-descriptor.json, so a strict parser that does not know it
-is unaffected. It must be pinned by its own exact-byte sha256, like the candidate.
+no offline-rootfs-derivation receipt is fabricated and no key is added.
+hardware_qualified stays false in both descriptors: the slot checks below are offline
+layout admission (ab-slot-descriptor.json lists them as layout_admitted), not a boot test.
 
 Binding, all before anything is reported:
-- image/dist: release flavor, receipts present, the compressed rootfs expands to
-  rootfs-layout.json, and build-components.json records --source-commit with a
+- image/dist: release flavor, receipts present, rootfs-layout.json is a schema-1 ext4
+  layout (whole blocks, within 8 GiB), the compressed rootfs expands to exactly its bytes
+  (counted while streaming; refused the moment it runs past), with that ext4 superblock
+  geometry and its sha256, and build-components.json records --source-commit with a
   clean tree (build-image.sh writes this from `git rev-parse HEAD`);
 - the archive actually written is re-opened: every member is hashed from the tar
   stream and must equal its release-manifest entry, and the image/ and kernel/
-  members must equal image/dist and kernel/dist file for file. A bundle in dist/
+  members must equal image/dist (plus the slot set and receipt under image/) and
+  kernel/dist file for file. A bundle in dist/
   from another build (debug, older, mixed) is refused, whatever its own manifest says;
 - the slot: ab-slot-build.json, slot.json and the slot files agree with each other,
   name this image's rootfs sha256, the same commit and an -ab1 kernel.
@@ -36,6 +46,7 @@ image/publish-candidate.sh publishes (owner approval required).
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -49,10 +60,31 @@ RECEIPTS = ('build-components.json', 'artifact-manifest.json', 'rootfs-layout.js
             'ui-component.json', 'web-component.json')
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 LAYOUT = 'ab-1'
+HEX64 = re.compile('[0-9a-f]{64}')
+# rootfs-layout.json (image/rootfs-receipt.py) and its bounds: ext4 block sizes 1 KiB..64 KiB,
+# and at most 8 GiB expanded (build-image.sh makes 3500 MiB; the Mirror's userdata is ~10 GiB).
+LAYOUT_KEYS = frozenset({'schema', 'filesystem', 'bytes', 'block_bytes', 'sha256'})
+EXT4_BLOCKS = tuple(1024 << shift for shift in range(7))
+MAX_ROOT_BYTES = 8 * 1024 ** 3
 COMMIT = re.compile('[0-9a-f]{40}')
 TAG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 SCOPE = 'generic image; no per-unit firmware, settings or keys; not hardware qualified'
-SLOT_SCOPE = 'A/B slot (layout ab-1) built from the candidate rootfs; generic, not hardware qualified'
+# The slot set travels INSIDE the archive under image/, so release-manifest.json (pinned by the
+# candidate descriptor's release_manifest_sha256 and the archive sha256) authenticates it.
+SLOT_MEMBER = 'image/ab-slot/%s'
+RECEIPT_MEMBER = 'image/ab-slot-build.json'
+AB_AUTHORITY = ('informational: the slot set and its receipt are members of the candidate archive '
+                '(image/ab-slot/, image/ab-slot-build.json), authenticated by its release-manifest.json; '
+                'this file is not a pin')
+# What make-candidate checked offline, as distinct from hardware qualification (not done).
+LAYOUT_ADMITTED = (
+    'slot.json is schema 1, layout ab-1, and lists exactly Image, imx8mm-mirror.dtb, initrd, root.img',
+    'every slot file matches slot.json by bytes and sha256',
+    'the slot was built from this candidate\'s release rootfs (sha256, bytes, compressed sha256)',
+    'kernel_release ends in -ab1 and matches the slot build receipt',
+    'the slot build receipt names this source commit, tag and image receipts')
+SLOT_SCOPE = ('A/B slot (layout ab-1) built from the candidate rootfs; admitted by the offline layout checks '
+              'above only; never booted on a Mirror: hardware_qualified false')
 
 
 def sha(path):
@@ -64,12 +96,62 @@ def record(path):
     return {'bytes': Path(path).stat().st_size, 'sha256': sha(path)}
 
 
-def xz_expands_to(path, expected):
-    digest = hashlib.sha256()
-    with subprocess.Popen(['xz', '-dc', str(path)], stdout=subprocess.PIPE) as proc:
-        while chunk := proc.stdout.read(1 << 20):
-            digest.update(chunk)
-    return proc.returncode == 0 and digest.hexdigest() == expected
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, REPO / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ROOTFS = _load('candidate_rootfs_receipt', 'image/rootfs-receipt.py')
+
+
+def check_layout(layout):
+    """rootfs-layout.json as image/rootfs-receipt.py writes it, within the Mirror's bounds."""
+    if not isinstance(layout, dict) or not LAYOUT_KEYS <= set(layout) <= LAYOUT_KEYS | {'scope'}:
+        raise ValueError('rootfs-layout.json must have exactly %s (and scope)' % ', '.join(sorted(LAYOUT_KEYS)))
+    size, block = layout['bytes'], layout['block_bytes']
+    if type(layout['schema']) is not int or layout['schema'] != 1 or layout['filesystem'] != 'ext4':
+        raise ValueError('rootfs-layout.json is not a schema-1 ext4 layout')
+    if type(block) is not int or block not in EXT4_BLOCKS:
+        raise ValueError('rootfs-layout.json block_bytes %r is not an ext4 block size' % (block,))
+    if type(size) is not int or not 0 < size <= MAX_ROOT_BYTES or size % block:
+        raise ValueError('rootfs-layout.json bytes %r is not a whole number of %d-byte blocks within %d'
+                         % (size, block, MAX_ROOT_BYTES))
+    if not isinstance(layout['sha256'], str) or not HEX64.fullmatch(layout['sha256']):
+        raise ValueError('rootfs-layout.json sha256 is malformed')
+    if not isinstance(layout.get('scope', ''), str):
+        raise ValueError('rootfs-layout.json scope is malformed')
+    return layout
+
+
+def xz_expands_to(path, layout):
+    """Stream-expand the rootfs: exactly layout['bytes'] (stopping as soon as it runs past),
+    an ext4 superblock with that geometry, and layout['sha256']."""
+    want, digest, got, head = layout['bytes'], hashlib.sha256(), 0, b''
+    with subprocess.Popen(['xz', '-dc', '--', str(path)], stdout=subprocess.PIPE) as proc:
+        try:
+            while chunk := proc.stdout.read(1 << 20):
+                got += len(chunk)
+                if got > want:
+                    raise ValueError('compressed rootfs expands past the %d bytes rootfs-layout.json declares'
+                                     % want)
+                if len(head) < 2048:
+                    head += chunk[:2048 - len(head)]
+                digest.update(chunk)
+        except BaseException:
+            proc.kill()
+            raise
+    if proc.returncode != 0:
+        raise ValueError('compressed rootfs does not decompress (xz exit %d)' % proc.returncode)
+    if got != want:
+        raise ValueError('compressed rootfs expands to %d bytes; rootfs-layout.json declares %d' % (got, want))
+    block, size = ROOTFS.geometry(head[1024:2048])
+    if (block, size) != (layout['block_bytes'], want):
+        raise ValueError('expanded rootfs ext4 geometry (%d x %d-byte blocks) differs from rootfs-layout.json'
+                         % (size // block, block))
+    if digest.hexdigest() != layout['sha256']:
+        raise ValueError('compressed rootfs does not expand to rootfs-layout.json (sha256)')
 
 
 def tree(directory, subtrees=()):
@@ -102,13 +184,23 @@ def check_image(image, source_commit):
         raise ValueError('image was built from commit %r, not --source-commit %s' % (source.get('commit'), source_commit))
     if source.get('tree_clean') is not True:
         raise ValueError('image was built from a modified checkout')
-    layout = json.loads((image / 'rootfs-layout.json').read_text())
-    if not xz_expands_to(image / 'mirror-rootfs.img.xz', layout['sha256']):
-        raise ValueError('compressed rootfs does not expand to rootfs-layout.json')
+    layout = check_layout(json.loads((image / 'rootfs-layout.json').read_text()))
+    xz_expands_to(image / 'mirror-rootfs.img.xz', layout)
     return components, layout
 
 
-def bind_archive(archive, release, image, kernel, layout, source_commit):
+def image_inventory(image, slot):
+    """{path under image/: sha256} the archive must hold: image/dist's files, plus the A/B slot
+    set and its receipt (ab-slot/*, ab-slot-build.json) when the candidate has one."""
+    want = tree(image)
+    if slot is not None:
+        slot_dir, receipt_path = slot
+        want.update({(SLOT_MEMBER % name)[len('image/'):]: sha(slot_dir / name) for name in ('slot.json', *SLOT_FILES)})
+        want[RECEIPT_MEMBER[len('image/'):]] = sha(receipt_path)
+    return want
+
+
+def bind_archive(archive, release, image, kernel, layout, source_commit, slot=None):
     """Hash what the archive really holds and require it to be this build."""
     with tarfile.open(archive, 'r:') as tar:
         members = tar.getmembers()
@@ -132,12 +224,13 @@ def bind_archive(archive, release, image, kernel, layout, source_commit):
     bad = sorted(n for n in listed if got[n] != listed[n])
     if bad:
         raise ValueError('archive members differ from their release manifest: %s' % bad[:5])
-    for prefix, directory, subtrees in (('image/', image, ()), ('kernel/', kernel, ('LICENSES',))):
+    for prefix, directory, want in (('image/', image, image_inventory(image, slot)),
+                                    ('kernel/', kernel, tree(kernel, ('LICENSES',)))):
         archived = {n[len(prefix):]: h for n, h in got.items() if n.startswith(prefix)}
-        bad = differences(tree(directory, subtrees), archived)
+        bad = differences(want, archived)
         if bad:
-            raise ValueError('archive %s is not this build\'s %s (mixed or stale bundle): %s'
-                             % (prefix, directory, bad[:6]))
+            raise ValueError('archive %s is not this build\'s %s%s (mixed or stale bundle): %s'
+                             % (prefix, directory, ' and A/B slot' if prefix == 'image/' and slot else '', bad[:6]))
     if (archived_layout.get('bytes'), archived_layout.get('sha256')) != (layout['bytes'], layout['sha256']):
         raise ValueError('archived rootfs-layout.json differs')
     if (archived_components.get('image_flavor') != 'release'
@@ -198,8 +291,8 @@ def make(build, out, tag, repository, source_commit, with_slot=True):
         if not slot_dir.is_dir() or not slot_receipt.is_file():
             raise ValueError('build has no A/B slot (WORK/ab-slot, WORK/ab-slot-build.json); '
                              'run build-system.sh --mode slot, or pass --without-slot')
-        slot = (slot_dir, *check_slot(slot_dir, slot_receipt, layout, image, source_commit, tag))
-        tag = tag or slot[3]['tag']
+        slot = (slot_dir, slot_receipt, *check_slot(slot_dir, slot_receipt, layout, image, source_commit, tag))
+        tag = tag or slot[4]['tag']
     if tag is None or not TAG.fullmatch(tag) or tag.lower() == 'latest':
         raise ValueError('a fixed --tag is required')
     out.mkdir(parents=True)
@@ -218,7 +311,8 @@ def write(out, image, kernel, bundle, tag, repository, source_commit, components
     release = json.loads((out / ('lumenos-mirror-%s.release.json' % tag)).read_text())
     if release.get('sha256') != sha(archive) or release.get('bytes') != archive.stat().st_size:
         raise ValueError('archive does not match its release record')
-    manifest = bind_archive(archive, release, image, kernel, layout, source_commit)
+    manifest = bind_archive(archive, release, image, kernel, layout, source_commit,
+                            None if slot is None else (slot[0], slot[1]))
     descriptor = {
         'schema': 1, 'kind': 'lumenos-generic-image-candidate',
         'github': {'repository': release['repository'], 'tag': release['tag'], 'asset': release['asset'],
@@ -240,28 +334,40 @@ def write(out, image, kernel, bundle, tag, repository, source_commit, components
     result = {'candidate_descriptor_sha256': sha(out / 'candidate-descriptor.json'),
               'archive_sha256': release['sha256'], 'rootfs_sha256': layout['sha256'], 'tag': tag}
     if slot is not None:
-        slot_dir, receipt, receipt_raw, slot_json, slot_raw = slot
+        _, _, receipt, receipt_raw, slot_json, slot_raw = slot
+        # Flat copies for OS-channel tooling (make-os-channel.py --candidate, publish-candidate.sh),
+        # taken from the archive just bound, never from the build tree.
         target = out / 'ab-slot'
         target.mkdir()
-        (target / 'slot.json').write_bytes(slot_raw)
-        for name in SLOT_FILES:
-            shutil.copyfile(slot_dir / name, target / name)
-            if record(target / name) != slot_json['files'][name]:
-                raise ValueError('copied slot file %s changed' % name)
-        (out / 'ab-slot-build.json').write_bytes(receipt_raw)
+        members = {}
+        with tarfile.open(archive, 'r:') as tar:
+            for name in ('slot.json', *SLOT_FILES):
+                member = SLOT_MEMBER % name
+                with tar.extractfile(member) as stream, open(target / name, 'xb') as copy:
+                    shutil.copyfileobj(stream, copy)
+                members[member] = record(target / name)
+                if members[member]['sha256'] != manifest['files'][member]:
+                    raise ValueError('extracted slot file %s changed' % name)
+            members[RECEIPT_MEMBER] = {'bytes': len(receipt_raw), 'sha256': manifest['files'][RECEIPT_MEMBER]}
+        if (target / 'slot.json').read_bytes() != slot_raw or any(
+                members[SLOT_MEMBER % n] != slot_json['files'][n] for n in SLOT_FILES):
+            raise ValueError('archived slot set differs from the one checked')
         ab = {
             'schema': 1, 'kind': 'lumenos-ab-slot-candidate', 'layout': LAYOUT,
+            'authority': AB_AUTHORITY,
             'candidate': {'repository': release['repository'], 'tag': tag, 'asset': release['asset'],
                           'archive_sha256': release['sha256'],
                           'release_manifest_sha256': release['release_manifest_sha256'],
                           'rootfs_sha256': layout['sha256'], 'source_commit': source_commit},
+            'archive_members': members,
             'slot': {'tag': slot_json['tag'], 'kernel_release': slot_json['kernel_release'],
                      'kernel_profile': receipt['kernel']['profile'],
                      'source_rootfs_sha256': slot_json['source_rootfs_sha256'],
                      'slot_json': {'bytes': len(slot_raw), 'sha256': hashlib.sha256(slot_raw).hexdigest()},
                      'files': {name: slot_json['files'][name] for name in SLOT_FILES}},
-            'receipt': {'name': 'ab-slot-build.json', 'bytes': len(receipt_raw),
+            'receipt': {'name': RECEIPT_MEMBER, 'bytes': len(receipt_raw),
                         'sha256': hashlib.sha256(receipt_raw).hexdigest()},
+            'layout_admitted': list(LAYOUT_ADMITTED),
             'hardware_qualified': False,
             'scope': SLOT_SCOPE}
         (out / 'ab-slot-descriptor.json').write_text(json.dumps(ab, indent=2, sort_keys=True) + '\n')

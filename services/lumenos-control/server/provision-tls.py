@@ -14,8 +14,17 @@ import shutil
 import ssl
 import subprocess
 
+def hostname_for_tls(value):
+    # OpenSSL's CN limit is 64 characters even when the DNS SAN could be longer.
+    # The HTTPS origin is IP-pinned; a bad optional hostname must not wedge setup.
+    if not isinstance(value,str)or not 1<=len(value)<=64:return 'lumenos-mirror'
+    if any(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',label)is None for label in value.split('.')):return 'lumenos-mirror'
+    try:ipaddress.ip_address(value)
+    except ValueError:return value
+    return 'lumenos-mirror'
+
 def provision(output,hostname,ip):
-    if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?',hostname)or '..'in hostname:raise ValueError('hostname invalid')
+    hostname=hostname_for_tls(hostname)
     ip=ipaddress.ip_address(ip)
     if not ip.is_private or ip.is_unspecified or ip.is_multicast:raise ValueError('explicit LAN address required')
     if datetime.now(timezone.utc).year<2026:raise ValueError('trusted clock required before creating a certificate')

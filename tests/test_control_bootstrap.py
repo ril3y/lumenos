@@ -73,7 +73,7 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse(pending.exists());self.assertTrue((self.state/'tls/key.pem').is_file())
     def test_real_tls_bootstrap_and_replay_without_network_or_root(self):
         if not __import__('shutil').which('openssl'):self.skipTest('openssl required')
-        result=self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=('192.168.2.3','192.168.2.0/24'),
+        result=self.b.bootstrap(self.config,self.state,hostname='x'*65+'.lan',address=('192.168.2.3','192.168.2.0/24'),
             owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,ready=True,synchronized=True)
         self.assertRegex(result['certificate_sha256'],r'^[a-f0-9]{64}$')
         again=self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=None,
@@ -99,12 +99,28 @@ with tempfile.TemporaryDirectory() as folder:
  try:
   b.recover_tls_pending(state,0,1)
   assert not pending.exists()
+  effective=int(next(line.split()[1]for line in open('/proc/self/status')if line.startswith('CapEff:')),16)
+  assert not effective&2, 'DAC_OVERRIDE must be absent'
+  config_dir=state/'etc';config_dir.mkdir(mode=0o755);config=config_dir/'control.json'
+  options=dict(hostname='test-mirror',address=('192.168.2.3','192.168.2.0/24'),ready=True,synchronized=True,
+               owner=0,service_uid=1,service_gid=1,check_ancestors=False)
+  def interrupted(*args):raise RuntimeError('simulated crash after service chown')
+  try:b.bootstrap(config,state,verify_tls=interrupted,**options)
+  except RuntimeError:pass
+  else:raise AssertionError('crash was not injected')
+  assert (state/'tls.pending').stat().st_uid==1
+  result=b.bootstrap(config,state,**options)
+  assert not (state/'tls.pending').exists()
+  assert (state/'tls').stat().st_uid==1
+  assert result==b.bootstrap(config,state,**options)
  finally:
-  if pending.exists():os.chown(pending,0,0)
+  for parent,dirs,files in os.walk(state):
+   for name in dirs:os.chown(Path(parent)/name,0,0)
+
 """
-        result=subprocess.run(prefix+['setpriv','--bounding-set=-all,+chown,+dac_read_search,+fowner',sys.executable,'-c','import sys\n'+script,str(BASE/'bootstrap.py')],capture_output=True,text=True,timeout=15)
+        result=subprocess.run(prefix+['setpriv','--bounding-set=-all,+chown,+dac_read_search,+fowner',sys.executable,'-c','import sys\n'+script,str(BASE/'bootstrap.py')],capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
-    def test_run_waits_successfully_then_stops_retrying_and_preserves_operator_stop(self):
+    def test_fresh_start_request_runs_once_then_latches(self):
         status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755)
         starts=[];stops=[]
         options=dict(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,
@@ -116,7 +132,7 @@ with tempfile.TemporaryDirectory() as folder:
         self.assertEqual(starts,[True]);self.assertEqual(stops,[True]);before=status.stat()
         self.assertEqual(self.b.run_once(ready=True,synchronized=True,**options),0)
         self.assertEqual(starts,[True]);self.assertEqual(before.st_mtime_ns,status.stat().st_mtime_ns)
-    def test_existing_config_start_does_not_depend_on_discovery_san(self):
+    def test_existing_config_discovery_never_starts_an_operator_stopped_site(self):
         self.run_bootstrap(ready=True,synchronized=True)
         # Crash after publish's link but before its staging-name unlink.
         os.link(self.config,self.etc/'.control-bootstrap.pending')
@@ -124,7 +140,7 @@ with tempfile.TemporaryDirectory() as folder:
         with patch.object(self.b,'verify_tls',side_effect=ValueError('SAN mismatch')):
             result=self.b.run_once(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',ready=False,synchronized=False,
                 owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,address_reader=lambda:None,assigned_reader=lambda:{'192.168.2.8'},start=lambda:starts.append(True),stop_retry=lambda:None)
-        self.assertEqual(result,0);self.assertEqual(starts,[True]);self.assertTrue(done.exists())
+        self.assertEqual(result,0);self.assertEqual(starts,[]);self.assertTrue(done.exists())
         self.assertEqual(json.loads(status.read_text())['state'],'configured')
         self.assertIn('discovery_warning',json.loads(status.read_text()))
         self.assertIs(json.loads(status.read_text())['bind_present'],False)
@@ -156,6 +172,32 @@ with tempfile.TemporaryDirectory() as folder:
             del addrs[0]['addr_info'][0][flag]
         addrs[0]['addr_info'].append({'family':'inet','local':'192.168.2.4','prefixlen':24,'scope':'global'})
         with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
+    def test_real_failures_replace_wait_status_and_exhaust_a_per_boot_budget(self):
+        status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755);starts=[];stops=[]
+        options=dict(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,
+                     address_reader=lambda:('192.168.2.3','192.168.2.0/24'),start=lambda:starts.append(True),stop_retry=lambda:stops.append(True))
+        for _ in range(8):self.assertEqual(self.b.attempt_once(ready=False,synchronized=False,**options),0)
+        self.assertFalse((status.parent/'attempts.json').exists())
+        with patch.object(self.b,'make_tls',side_effect=subprocess.CalledProcessError(1,['openssl','secret-should-not-leak'])) as make:
+            for _ in range(self.b.MAX_ATTEMPTS+2):self.assertEqual(self.b.attempt_once(ready=True,synchronized=True,**options),0)
+            self.assertEqual(make.call_count,self.b.MAX_ATTEMPTS)
+        result=json.loads(status.read_text());self.assertEqual(result['state'],'failed')
+        self.assertEqual(result['category'],'CalledProcessError');self.assertEqual(result['attempts'],self.b.MAX_ATTEMPTS)
+        self.assertFalse(result['retrying']);self.assertNotIn('secret-should-not-leak',status.read_text())
+        self.assertTrue(done.exists());self.assertEqual(starts,[]);self.assertEqual(stops,[True])
+    def test_attempt_is_debited_before_a_process_can_die(self):
+        status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755)
+        options=dict(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,
+                     address_reader=lambda:('192.168.2.3','192.168.2.0/24'),start=lambda:None,stop_retry=lambda:None,ready=True,synchronized=True)
+        with patch.object(self.b,'make_tls',side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):self.b.attempt_once(**options)
+        self.assertEqual(json.loads((status.parent/'attempts.json').read_text())['attempts'],1)
+    def test_hostname_fallback_checks_labels_and_openssl_cn_limit(self):
+        tool=self.b.tls_tool()
+        for name in ('a-.b','a.-b','x'*64,'x'*65+'.lan','my_mirror','mirror.','1.2.3.4','-mirror'):
+            self.assertEqual(tool.hostname_for_tls(name),'lumenos-mirror',name)
+        for name in ('mirror','mirror.home','a-b.home'):
+            self.assertEqual(tool.hostname_for_tls(name),name)
     def test_unit_is_timer_started_and_does_not_gate_boot(self):
         timer=(BASE/'lumenos-control.timer').read_text();retry=(BASE/'lumenos-control-bootstrap.timer').read_text();unit=(BASE/'lumenos-control-bootstrap.service').read_text()
         self.assertIn('Unit=lumenos-control.service',timer);self.assertNotIn('OnUnitInactiveSec',timer)

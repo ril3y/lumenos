@@ -129,11 +129,19 @@ cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"; chmod 755 "$ROOT/usr/sbin/policy-rc.d"
 
 echo "== 2/7 packages"
-cat > "$ROOT/etc/apt/sources.list" <<LIST
-deb [check-valid-until=no] $MIRROR trixie main non-free-firmware
-deb [check-valid-until=no] $MIRROR trixie-updates main non-free-firmware
-deb [check-valid-until=no] $SECURITY_MIRROR trixie-security main non-free-firmware
+write_sources() {
+    cat > "$ROOT/etc/apt/sources.list" <<LIST
+deb [check-valid-until=no] $1 trixie main non-free-firmware
+deb [check-valid-until=no] $1 trixie-updates main non-free-firmware
+deb [check-valid-until=no] $2 trixie-security main non-free-firmware
 LIST
+}
+# Inside the emulated chroot, apt's https method wedged twice in a row on
+# 2026-12-24 (100% CPU, no I/O, under qemu-user), while the same fetch works
+# natively. Build-time fetches therefore use the same snapshot over http, as the
+# builder container already does; apt still verifies the signed InRelease files
+# (debian-archive-keyring) and every package hash. The image keeps https.
+write_sources "${MIRROR/#https:/http:}" "${SECURITY_MIRROR/#https:/http:}"
 # Emulated apt can wedge on a stalled TLS connection (seen 2026-12-24: the https
 # method spun for 25 min with no I/O). Bound every network step and retry.
 cat > "$ROOT/etc/apt/apt.conf.d/80lumenos-build-network" <<'CONF'
@@ -311,6 +319,7 @@ rm -rf "$ROOT/opt/locked-wheels"
 
 echo "== 6/7 scrub"
 in_root apt-get clean
+write_sources "$MIRROR" "$SECURITY_MIRROR"
 rm -f "$ROOT/etc/apt/apt.conf.d/80lumenos-build-network"
 rm -rf "$ROOT"/var/lib/apt/lists/* "$ROOT"/var/log/* "$ROOT"/tmp/* "$ROOT"/var/tmp/* \
     "$ROOT"/root/.cache "$ROOT"/root/.bash_history "$ROOT"/usr/sbin/policy-rc.d \

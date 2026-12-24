@@ -12,20 +12,24 @@ ARCHIVE="$WORK/$ASSET"; RELJSON="$WORK/${ASSET%.tar}.release.json"
 [[ "$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)" == "$SHA" && "$(stat -c %s "$ARCHIVE")" == "$BYTES" ]]
 # The source commit must be fetchable from the release repository.
 gh api "repos/$REPO/commits/$COMMIT" --jq .sha | grep -qx "$COMMIT"
-# The A/B slot set (make-candidate.py), as flat assets: an OS channel made by
-# make-os-channel.py --candidate can use this release's download URL as --base-url.
+# The A/B slot set lives inside the archive (image/ab-slot/, image/ab-slot-build.json, pinned by
+# its release-manifest.json). Its five slot files are also published flat, so an OS channel made
+# by make-os-channel.py --candidate can use this release's download URL as --base-url; each flat
+# copy must be the archived member byte for byte.
 SLOT_ASSETS=()
 if [[ -f "$WORK/ab-slot-descriptor.json" ]]; then
-    python3 -I - "$WORK" <<'PY'
-import hashlib,json,sys
+    python3 -I - "$WORK" "$ARCHIVE" <<'PY'
+import hashlib,json,sys,tarfile
 from pathlib import Path
-w=Path(sys.argv[1]); ab=json.loads((w/'ab-slot-descriptor.json').read_text())
-rows={'slot.json':ab['slot']['slot_json'],**ab['slot']['files']}
-for name,row in rows.items():
-    data=(w/'ab-slot'/name).read_bytes()
-    if {'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}!=row: sys.exit('slot asset differs: '+name)
+w=Path(sys.argv[1])
+with tarfile.open(sys.argv[2],'r:') as tar:
+    files=json.loads(tar.extractfile('release-manifest.json').read())['files']
+for name in ('slot.json','Image','imx8mm-mirror.dtb','initrd','root.img'):
+    want=files.get('image/ab-slot/'+name)
+    if want is None or hashlib.sha256((w/'ab-slot'/name).read_bytes()).hexdigest()!=want:
+        sys.exit('flat slot asset is not the archived member: '+name)
 PY
-    SLOT_ASSETS=("$WORK/ab-slot-descriptor.json" "$WORK/ab-slot-build.json" \
+    SLOT_ASSETS=("$WORK/ab-slot-descriptor.json" \
         "$WORK/ab-slot/slot.json" "$WORK/ab-slot/Image" "$WORK/ab-slot/imx8mm-mirror.dtb" \
         "$WORK/ab-slot/initrd" "$WORK/ab-slot/root.img")
 fi

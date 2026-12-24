@@ -156,8 +156,12 @@ First-boot configuration, the per-unit firmware and the UI and GPU layers (layer
 ### 5. Updater: `lumenos-os-update` (implemented)
 
 `services/lumenos-ab/lumenos-os-update` imports the UI updater's trust code: the ed25519 channel
-signature (same keys and namespace), strict JSON, https only, no downgrades, a list of bad versions
-and a lock. Its state lives on userdata in `/os-update/`, outside both slots, so it survives a slot
+signature (same keys, but its own `ssh-keygen -Y` namespace `lumenos-os-update`; the UI channel
+keeps `lumenos-update`, and a signature made for one never verifies as the other), strict JSON,
+https only, no downgrades, a list of bad versions and a lock. The pure checks on a channel body
+and on `slot.json` (`parse_channel`, `validate_slot_manifest`: exact `{bytes, sha256}` rows,
+`bytes` an int 1..4 GiB, never a bool) are the same functions `scripts/make-os-channel.py` runs
+before it writes a channel. Its state lives on userdata in `/os-update/`, outside both slots, so it survives a slot
 change. The steps:
 
 1. Refuse if a trial is pending, or if the running slot isn't the active one.
@@ -287,9 +291,10 @@ pinned updaters and mounted userdata); see services/lumenos-control/server/READM
 
 A release build now makes the slot itself: `build-system.sh --mode image` ends with the
 ab1 kernel and `image/ab/build-release-slot.py` on the image's own rootfs, and
-`image/make-candidate.py` copies it into the candidate with a pinned sibling
-`ab-slot-descriptor.json` (see lumenos-build.md, "Release candidate from a fresh build").
-From a candidate: `make-os-channel.py --candidate OUT --ab-slot-descriptor-sha256 H ...`.
+the installer bundle carries it under `image/ab-slot/` (pinned by the archive's
+`release-manifest.json`); `image/make-candidate.py` binds it and extracts flat copies for
+publishing (see lumenos-build.md, "Release candidate from a fresh build").
+From a candidate: `make-os-channel.py --candidate OUT --archive-sha256 H ...`.
 
 `scripts/make-os-channel.py` takes a `build-slot.py` slot directory, re-hashes every file
 against its `slot.json`, and writes a new directory with the unsigned `image-<channel>.json`
@@ -299,7 +304,7 @@ and a byte-identical `slot.json`:
 python3 scripts/make-os-channel.py --slot build/slot --version 1.1.0 \
   --base-url https://github.com/ril3y/lumenos/releases/download/v1.1.0/ \
   --changelog CHANGELOG.md --component ui=1.4.0 --out build/os-channel
-ssh-keygen -Y sign -f "$KEY" -n lumenos-update build/os-channel/image-stable.json
+ssh-keygen -Y sign -f "$KEY" -n lumenos-os-update build/os-channel/image-stable.json
 ```
 
 `kernel` defaults to `slot.json`'s `kernel_release` and `rootfs` to `--version`; `ui` and `gpu`

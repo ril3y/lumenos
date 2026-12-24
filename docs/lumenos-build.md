@@ -87,11 +87,16 @@ python3 -I image/make-candidate.py --build build/out/system --out build/out/cand
   --source-commit "$(git rev-parse HEAD)"
 ```
 
-`build-system.sh --mode image` builds the `mirror-cma256` kernel, the image, the
-installer bundle (`WORK/dist`), then the slot step (also `--mode slot` on its own):
-the `mirror-cma256-ab1` kernel (`--ab-profile`) into `WORK/ab-kernel` and
-`image/ab/build-release-slot.py`, which runs `image/ab/build-slot.py` on the image's
-own `mirror-rootfs.img.xz` and writes `WORK/ab-slot/` plus `WORK/ab-slot-build.json`.
+`build-system.sh --mode image` builds the `mirror-cma256` kernel, the image, then the
+slot step (also `--mode slot` on its own): the `mirror-cma256-ab1` kernel
+(`--ab-profile`) into `WORK/ab-kernel` and `image/ab/build-release-slot.py`, which runs
+`image/ab/build-slot.py` on the image's own `mirror-rootfs.img.xz` and writes
+`WORK/ab-slot/` plus `WORK/ab-slot-build.json`, and LAST the installer bundle
+(`WORK/dist`, `package-system.py --ab-slot --ab-slot-receipt`), which carries the slot as
+`image/ab-slot/{slot.json,Image,imx8mm-mirror.dtb,initrd,root.img}` and
+`image/ab-slot-build.json`, listed in `release-manifest.json` like every other member.
+`--mode slot` on an existing image build refuses while an older `WORK/dist` (without the
+slot) exists; remove it and the mode re-makes it.
 `--tag` (or `LUMENOS_RELEASE_TAG`) names the slot; default `lumenos-<commit 12 hex>`.
 `LUMENOS_IMAGE_FLAVOR=debug` keeps the six DEBUG-only overlay files and allows a
 modified checkout (recorded as `tree_clean: false`); make-candidate refuses it.
@@ -105,11 +110,24 @@ Candidate output (`make-candidate.py --out OUT`):
 
 | file | what |
 |---|---|
-| `lumenos-mirror-TAG.tar`, `.release.json` | installer archive (package-download) |
+| `lumenos-mirror-TAG.tar`, `.release.json` | installer archive (package-download); holds the A/B slot set under `image/` |
 | `candidate-descriptor.json` | unchanged fresh-build shape (below) |
-| `ab-slot-descriptor.json` | the A/B slot set, sibling file (below) |
-| `ab-slot-build.json` | slot build receipt (byte copy) |
-| `ab-slot/` | `slot.json`, `Image`, `imx8mm-mirror.dtb`, `initrd`, `root.img` |
+| `ab-slot-descriptor.json` | informational slot summary for channel tooling; not a pin |
+| `ab-slot/` | flat copies of the archived `slot.json`, `Image`, `imx8mm-mirror.dtb`, `initrd`, `root.img` |
+
+Inside the archive (each pinned by `release-manifest.json`, itself pinned by the
+descriptor's `release_manifest_sha256` and the archive sha256):
+
+```
+image/ab-slot/slot.json  image/ab-slot/Image  image/ab-slot/imx8mm-mirror.dtb
+image/ab-slot/initrd     image/ab-slot/root.img
+image/ab-slot-build.json
+```
+
+The installer therefore authenticates the slot set and its build receipt with the pins it
+already compiles in for the archive: no second pin, no separate download. A bundle without
+the slot (`--without-slot`) has none of these members; make-candidate refuses a bundle whose
+slot members are missing, extra, or differ by one byte from the slot it checked.
 
 `candidate-descriptor.json` is exactly the agreed shape lemonshatter parses with
 `deny_unknown_fields`: keys `schema, kind ("lumenos-generic-image-candidate"), github
@@ -119,33 +137,44 @@ source_commit, parent_rootfs_sha256 (null), receipts (exactly build-components,
 artifact-manifest, rootfs-layout, ui-component, web-component), hardware_qualified,
 scope`. No key was added. Its archive pin is bound to the archive's real contents:
 make-candidate re-hashes every tar member and requires `image/` and `kernel/` to equal
-the build's `image/dist` and `kernel/dist`, so a mixed or stale `dist/` is refused.
+the build's `image/dist` (plus the slot set) and `kernel/dist`, so a mixed or stale
+`dist/` is refused.
 
-`ab-slot-descriptor.json` (new, optional for consumers; validated by the producer):
+`rootfs` is bound to the bytes: `rootfs-layout.json` must be `image/rootfs-receipt.py`'s
+shape (schema 1, `ext4`, `block_bytes` 1 KiB..64 KiB, `bytes` a whole number of blocks,
+at most 8 GiB, 64-hex `sha256`), and `mirror-rootfs.img.xz` must stream-expand to exactly
+`bytes` (refused the moment it runs past), with an ext4 superblock of that geometry and
+that sha256.
+
+`ab-slot-descriptor.json` (informational; the archive is the authority):
 
 ```json
 {
   "schema": 1, "kind": "lumenos-ab-slot-candidate", "layout": "ab-1",
+  "authority": "informational: ... authenticated by its release-manifest.json; this file is not a pin",
   "candidate": {"repository": "ril3y/lumenos", "tag": "TAG", "asset": "lumenos-mirror-TAG.tar",
                 "archive_sha256": "...", "release_manifest_sha256": "...",
                 "rootfs_sha256": "<= candidate rootfs.sha256>", "source_commit": "<40 hex>"},
+  "archive_members": {"image/ab-slot/slot.json": {"bytes": 0, "sha256": "..."}, "...": {},
+                      "image/ab-slot-build.json": {}},
   "slot": {"tag": "TAG", "kernel_release": "...-ab1", "kernel_profile": "mirror-cma256-ab1",
            "source_rootfs_sha256": "<= candidate rootfs.sha256>",
            "slot_json": {"bytes": 0, "sha256": "..."},
            "files": {"Image": {"bytes": 0, "sha256": "..."}, "imx8mm-mirror.dtb": {},
                      "initrd": {}, "root.img": {}}},
-  "receipt": {"name": "ab-slot-build.json", "bytes": 0, "sha256": "..."},
+  "receipt": {"name": "image/ab-slot-build.json", "bytes": 0, "sha256": "..."},
+  "layout_admitted": ["slot.json is schema 1, layout ab-1, ...", "..."],
   "hardware_qualified": false,
-  "scope": "A/B slot (layout ab-1) built from the candidate rootfs; generic, not hardware qualified"
+  "scope": "A/B slot (layout ab-1) built from the candidate rootfs; admitted by the offline layout checks above only; never booted on a Mirror: hardware_qualified false"
 }
 ```
 
-It refers to the candidate by archive/manifest/rootfs sha256 (immutable), not by the
-candidate descriptor's bytes, which change when `published` flips. A consumer must pin
-its exact-byte sha256 like the candidate descriptor (make-candidate prints both), then
-check `candidate.*` against the candidate descriptor and each slot file against
-`slot.files`. `make-os-channel.py --candidate OUT --ab-slot-descriptor-sha256 H` builds
-the OS update channel from it.
+`layout_admitted` lists what make-candidate checked offline (slot shape, file hashes, root
+from this rootfs, ab1 kernel, receipt identity). None of it is hardware qualification:
+`hardware_qualified` stays `false` in both descriptors until a Mirror boots the slot.
+`make-os-channel.py --candidate OUT --archive-sha256 H` builds the OS update channel,
+authenticating each flat `ab-slot/` file against the archived manifest (the archive pin
+survives `published` flipping in the candidate descriptor).
 
 The generic boot image reserves **8192** bytes for `boot.scr` (was 2048) so the A/B
 script fits; `check-image-profile.py boot` checks it. lemonshatter's release branch

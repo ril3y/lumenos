@@ -45,7 +45,7 @@ U = updater()
 def heading_title(rest):
     """Title text after the version in a heading, without separators or a date."""
     parts = [p.strip() for p in re.split(r'\s+[-–—:]\s+|^[-–—:]\s+', rest) if p.strip()]
-    parts = [re.sub(r'\s*\(\d{4}-\d{2}-\d{2}\)$', '', p) for p in parts if not DATE.match(p)]
+    parts = [re.sub(r'\s*\(\d{4}-\d{2}-\d{2}\)$', '', p) for p in parts if not DATE.fullmatch(p)]
     return ' - '.join(parts) or None
 
 

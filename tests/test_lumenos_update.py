@@ -71,7 +71,7 @@ class UpdaterTests(unittest.TestCase):
         self.key = self.tmp / 'key'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)], check=True)
         (self.tmp / 'allowed_signers').write_text(
-            'lumenos-release namespaces="lumenos-update" ' + (self.tmp / 'key.pub').read_text())
+            'lumenos-release namespaces="lumenos-update,lumenos-os-update" ' + (self.tmp / 'key.pub').read_text())
         self.m = load(self.tmp)
         self.conf = {'UI_CHANNEL_URL': self.CHANNEL}
         self.platform = {'ui_api': [1]}
@@ -85,14 +85,14 @@ class UpdaterTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def sign(self, data, key=None):
+    def sign(self, data, key=None, namespace='lumenos-update'):
         path = self.tmp / 'to-sign'
         path.write_bytes(data)
         sig = Path(str(path) + '.sig')
         if sig.exists():
             sig.unlink()
         subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key or self.key),
-                        '-n', 'lumenos-update', str(path)], check=True)
+                        '-n', namespace, str(path)], check=True)
         return sig.read_bytes()
 
     def publish(self, version, files=None, notes=None, **kw):
@@ -289,6 +289,14 @@ class UpdaterTests(unittest.TestCase):
             self.apply()
         self.publish('1.0.0')
         self.blobs[self.CHANNEL] = self.blobs[self.CHANNEL].replace(b'1.0.0', b'9.0.0')
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.assertIsNone(self.current())
+
+    def test_an_os_channel_signature_is_not_a_ui_signature(self):
+        # Same trusted key, allowed in both namespaces: an OS-namespace signature is refused here.
+        self.publish('1.0.0')
+        self.blobs[self.CHANNEL + '.sig'] = self.sign(self.blobs[self.CHANNEL], namespace='lumenos-os-update')
         with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
             self.apply()
         self.assertIsNone(self.current())
