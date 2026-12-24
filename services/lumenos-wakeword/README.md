@@ -26,8 +26,44 @@ What it does: listens to the mic, runs openWakeWord (melspectrogram → embeddin
 | `/var/lib/lumenos-wakeword/spool/` | only in collect mode (0700, files 0600) |
 
 `image/prepare-wakeword.py --root <stage> --receipt <file>` stages all of this. Models are
-not in git: it copies them from the zeus training tree and aborts on any size/sha256 mismatch
-against `models.lock.json`.
+not in git: it copies them from `--models-source` and aborts on any missing file or size/sha256
+mismatch against `models.lock.json` (before the first write; nothing is left half-staged).
+
+## Models in the image (build input)
+
+`image/build-image.sh` ships this component **installed but disabled** in every image, models
+included. The models are a required, hash-locked build input, like the GC520 SDK and the
+control helper dist:
+
+- Pass `--wakeword-models DIR` (or `LUMENOS_WAKEWORD_MODELS=DIR`) to `scripts/build-system.sh`,
+  `scripts/build-in-container.sh` or `image/build-image.sh`. `DIR` is laid out like the training
+  tree: the `source` paths in `models.lock.json` are relative to it (on zeus that is
+  `/fast-pool/projects/lumenos-wakeword`). The container build bind-mounts it read-only at
+  `/inputs/wakeword-models`: the container has no zeus path and there is no default.
+- Every model is verified against `models.lock.json` **before debootstrap** (`prepare-wakeword.py
+  --verify-models`) and again while staging. A missing, unset or mismatched directory **fails
+  the build loudly** (exit 2). There is no "stage without models" mode: same lock + same bytes =
+  same image, so release builds stay reproducible, and an image can never carry a wake-word
+  component that cannot start.
+- The image stages the `onnx` runtime only (Debian `python3-onnxruntime`, from
+  `image/required-wakeword-packages.txt`, now part of the package plan; manifest
+  `image-wakeword-packages.json`). LiteRT models are not shipped.
+- Receipt: `dist/wakeword-component.json` (`state: installed-off`, `models_present: true`,
+  `models_lock_sha256`, `listening_requires_indicator: true`, `microphone_default: deny`,
+  `unit_enabled: false`, every file with bytes/sha256/mode). It is in `SHA256SUMS.files` and the
+  artifact manifest.
+
+What "disabled" means in the image, checked by `check-image-profile.py root --wakeword-component`
+(`prepare-wakeword.validate`): every file present, root-owned, with the recorded mode and bytes,
+under non-writable directories; the unit keeps both `ConditionPathExists` gates and has no
+`*.wants`/`*.requires` link; no `/etc/lumenos/wakeword.json`, no
+`/etc/lumenos/sensors/enable-wakeword`, no `/etc/lumenos/privacy/microphone-allowed` (the
+microphone master defaults to deny); control's privacy drop-in for this unit is present. The
+build runs `systemd-sysusers` for `lumenos-wakeword` and never enables the unit.
+
+Enabling fails closed until control's protected indicator adapter exists: with
+`required_for_listening` true (the code default and the example), the daemon exits 3 before
+the microphone is opened when no adapter answers (`tests/test_wakeword_image.py`).
 
 ## Inference runtime: onnxruntime (Debian package), LiteRT as the fallback
 
@@ -211,6 +247,8 @@ All of the following need control's indicator adapter (above) and refuse without
 python3 -I -m unittest discover -s tests -p 'test_wakeword_service.py'     # numpy only
 python3 -I -m unittest discover -s tests -p 'test_wakeword_packaging.py'   # stdlib
 python3 -I -m unittest discover -s tests -p 'test_wakeword_review.py'      # review regressions
+python3 -I -m unittest discover -s tests -p 'test_wakeword_lease_races.py' # lease expiry/callback races
+python3 -I -m unittest discover -s tests -p 'test_wakeword_image.py'       # image wiring, ships off
 /fast-pool/projects/lumenos-wakeword/venv/bin/python -I -m unittest discover -s tests -p 'test_wakeword_engine.py'
 ```
 
