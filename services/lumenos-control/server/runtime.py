@@ -276,7 +276,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed)
     spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
     updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
-    updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client)
+    updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client,cookie=COOKIE,hashed=hashed)
     spec=importlib.util.spec_from_file_location('live_privacy_routes',Path(__file__).with_name('privacy_routes.py'))
     privacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(privacy)
     privacy.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=privacy_client,cookie=COOKIE,hashed=hashed)

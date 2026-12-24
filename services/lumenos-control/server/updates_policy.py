@@ -1,4 +1,8 @@
-"""Fixed UI updater operations and durable background-job status. No OS apply route."""
+"""Fixed UI and OS updater operations and durable background-job status.
+
+Root decides everything: which unit runs, which updater (a pinned, held inode), and whether this
+boot may take an OS update at all (the A/B layout facts in os_layout()). Callers send one op word.
+"""
 import contextlib
 import fcntl
 import hashlib
@@ -10,10 +14,15 @@ import re
 import stat
 import subprocess
 import time
+import unicodedata
 from urllib.parse import urlsplit,urlunsplit
 spec=importlib.util.spec_from_file_location('update_service_safety',Path(__file__).with_name('service_policy.py'));S=importlib.util.module_from_spec(spec);spec.loader.exec_module(S)
 UpdateError=S.ServiceError
-UNITS={'check':'lumenos-control-ui-check.service','install':'lumenos-control-ui-install.service'}
+UNITS={'check':'lumenos-control-ui-check.service','install':'lumenos-control-ui-install.service',
+ 'os-check':'lumenos-control-os-check.service','os-install':'lumenos-control-os-install.service'}
+OPS=('status',)+tuple(UNITS)
+UI_OPS=('check','install');OS_OPS=('os-check','os-install')
+LAYOUT='ab-1'
 STATE=Path('/var/lib/lumenos-control-updates')
 VERSION=re.compile(r'([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.]+))?\Z')
 def version_key(v):
@@ -55,109 +64,264 @@ class Store:
     fcntl.flock(file,fcntl.LOCK_EX);yield fd
    finally:os.close(file)
 
+
+# --- Public status documents (`status --json` of either updater), re-validated before display ---
+FIELDS=('schema','component','phase','result','current','available','known_bad','notes','installed_notes','components','file','bytes_done','bytes_total','last_error','last_check','phase_started_at','updated_at')
+PHASES=('idle','checking','available','up_to_date','downloading','verifying','staged','rebooting','trial','committed','failed','rolled_back')
+RESULTS=('checked','up-to-date','known-bad','deferred','installed','staged','committed','trial-pending','unhealthy','trial-failed','interrupted','rolled-back','rollback-failed','error')
+IN_PROGRESS=('checking','downloading','verifying','staged','rebooting','trial')
+COMPONENT_NAMES=('kernel','rootfs','ui','gpu')
+COMPONENT_VERSION=re.compile(r'[0-9A-Za-z][0-9A-Za-z.+~:_-]{0,63}\Z')
+def plain(v,limit):
+ """One trimmed line of plain text; never markup-interpreted, but bounded and control-free."""
+ S.require(isinstance(v,str)and 0<len(v)<=limit and v==v.strip()and not any(unicodedata.category(c)[0]=='C'or unicodedata.category(c)in ('Zl','Zp')for c in v),'update_status_invalid');return v
+def notes(v):
+ if v is None:return None
+ S.require(isinstance(v,dict)and set(v)=={'title','items'}and isinstance(v['items'],list)and len(v['items'])<=20,'update_status_invalid')
+ return {'title':plain(v['title'],80),'items':[plain(i,160)for i in v['items']]}
+def component_version(v,optional):
+ if v is None and optional:return None
+ S.require(isinstance(v,str)and COMPONENT_VERSION.match(v),'update_status_invalid');return v
+def stamp(v):
+ S.require(v is None or type(v)is int and 0<=v<2**53,'update_status_invalid');return v
+def document(value,component):
+ """The validated status document, or UpdateError: nothing unverified reaches the page."""
+ S.require(isinstance(value,dict)and set(value)==set(FIELDS)and value['schema']==1 and value['component']==component and value['phase']in PHASES and (value['result']is None or value['result']in RESULTS)and type(value['known_bad'])is bool,'update_status_invalid')
+ parts=value['components'];S.require(isinstance(parts,list)and len(parts)<=len(COMPONENT_NAMES),'update_status_invalid')
+ for row in parts:S.require(isinstance(row,dict)and set(row)=={'name','from','to'}and row['name']in COMPONENT_NAMES,'update_status_invalid')
+ doc={'schema':1,'component':component,'phase':value['phase'],'result':value['result'],'known_bad':value['known_bad'],
+  'current':component_version(value['current'],True),'available':component_version(value['available'],True),
+  'notes':notes(value['notes']),'installed_notes':notes(value['installed_notes']),
+  'components':[{'name':r['name'],'from':component_version(r['from'],True),'to':component_version(r['to'],False)}for r in parts],
+  'file':None if value['file']is None else plain(value['file'],128),'last_error':None if value['last_error']is None else plain(value['last_error'],200)}
+ for key in ('bytes_done','bytes_total','last_check','phase_started_at','updated_at'):doc[key]=stamp(value[key])
+ S.require(doc['bytes_done']is None or doc['bytes_total']is None or doc['bytes_done']<=doc['bytes_total'],'update_status_invalid')
+ return doc
+def newer(available,installed):
+ try:return bool(available and (installed is None or version_key(available)>version_key(installed)))
+ except UpdateError:return False
+
 class Backend:
- def __init__(self,*,updater='/usr/local/sbin/lumenos-update',metadata=None,owner=0):
-  self.updater=Path(updater);self.metadata=Path(metadata)if metadata else Path(__file__).with_name('updates-backend.json');self.owner=owner
- def cli(self,op):
-  S.require(op in ('status','check','install'),'update_operation_invalid')
-  manifest=self.metadata;metadata_fd=S.directory(manifest.parent,self.owner)
-  try:metadata=S.parse(S.read_at(metadata_fd,manifest.name,self.owner,4096))
-  finally:os.close(metadata_fd)
-  fd=S.directory(self.updater.parent,self.owner)
-  try:file=os.open(self.updater.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+ """Root-side facts and the pinned updaters. Every path here is fixed by the image (tests inject)."""
+ def __init__(self,*,updater='/usr/local/sbin/lumenos-update',os_updater='/usr/local/sbin/lumenos-os-update',abctl='/usr/local/sbin/lumenos-abctl',metadata=None,owner=0,
+  layout='/usr/share/lumenos/layout',receipt='/run/lumenos-os-update/layout.json',userdata='/lumenos/userdata',cmdline='/proc/cmdline',ui_lock='/var/lib/lumenos-update/lock',
+  conf='/etc/lumenos/update.conf',os_defaults='/usr/share/lumenos/update/os-update.conf',locks='/proc/locks',proc_stat='/proc/stat',boot=boot_id,mounted=None):
+  self.updater=Path(updater);self.os_updater=Path(os_updater);self.abctl=Path(abctl);self.metadata=Path(metadata)if metadata else Path(__file__).with_name('updates-backend.json');self.owner=owner
+  self.layout=Path(layout);self.receipt=Path(receipt);self.userdata=Path(userdata);self.cmdline=Path(cmdline);self.ui_lock=Path(ui_lock);self.os_lock=self.userdata/'os-update'/'lock'
+  self.conf=Path(conf);self.os_defaults=Path(os_defaults);self.locks=Path(locks);self.proc_stat=Path(proc_stat);self.boot=boot;self.mounted=mounted or mount_point
+ def read_root(self,path,limit):
+  fd=S.directory(path.parent,self.owner)
+  try:return S.read_at(fd,path.name,self.owner,limit)
+  finally:os.close(fd)
+ def pins(self):
+  value=S.parse(self.read_root(self.metadata,4096));S.require(isinstance(value,dict)and value.get('schema')==1,'update_backend_mismatch');return value
+ def held(self,path,pin):
+  """A trusted, pinned script as a held fd (caller closes): never a pathname that can be swapped."""
+  S.require(isinstance(pin,dict),'update_backend_unpinned');fd=S.directory(path.parent,self.owner)
+  try:file=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
   finally:os.close(fd)
   try:
    st=os.fstat(file);S.require(stat.S_ISREG(st.st_mode)and st.st_uid==self.owner and st.st_nlink==1 and not st.st_mode&0o022 and 0<st.st_size<=1024*1024,'update_backend_untrusted')
    raw=os.read(file,1024*1024+1);after=os.fstat(file)
-   S.require(metadata.get('schema')==1 and metadata.get('bytes')==len(raw)==st.st_size and metadata.get('sha256')==hashlib.sha256(raw).hexdigest()and (st.st_size,st.st_mtime_ns,st.st_ctime_ns)==(after.st_size,after.st_mtime_ns,after.st_ctime_ns),'update_backend_mismatch')
-   os.lseek(file,0,os.SEEK_SET)
+   S.require(pin.get('bytes')==len(raw)==st.st_size and pin.get('sha256')==hashlib.sha256(raw).hexdigest()and (st.st_size,st.st_mtime_ns,st.st_ctime_ns)==(after.st_size,after.st_mtime_ns,after.st_ctime_ns),'update_backend_mismatch')
+   os.lseek(file,0,os.SEEK_SET);return file
   except BaseException:os.close(file);raise
-  # Execute the verified held inode, not a pathname that an atomic root upgrade can replace.
-  args=['/usr/bin/python3','-I','/proc/self/fd/'+str(file),'apply'if op=='install'else op,'--component','ui']
-  if op=='install':args.append('--now')
-  try:r=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={'PATH':'/usr/bin:/usr/local/sbin','LANG':'C'},timeout=5 if op=='status'else 840,pass_fds=(file,))
+ def execute(self,main,libs,argv,timeout,codes):
+  # Execute verified held inodes; a module the script loads by path gets its held fd too.
+  fds=(main,*libs.values())
+  try:r=subprocess.run(['/usr/bin/python3','-I','/proc/self/fd/'+str(main),*argv],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+   env={'PATH':'/usr/bin:/usr/local/sbin','LANG':'C',**{k:'/proc/self/fd/'+str(v)for k,v in libs.items()}},timeout=timeout,pass_fds=fds)
   except (OSError,subprocess.TimeoutExpired):raise UpdateError('update_command_unavailable')from None
-  finally:os.close(file)
-  S.require(len(r.stdout)<=65536 and r.returncode in (0,2,3),'update_command_failed')
-  rows=[]
-  # status is pretty JSON, apply emits bounded JSON lines.
-  try:value=S.parse(r.stdout,65536)
+  finally:
+   for f in fds:os.close(f)
+  S.require(len(r.stdout)<=65536 and r.returncode in codes,'update_command_failed');return r.returncode,r.stdout
+ @staticmethod
+ def reply(raw):
+  # status is pretty JSON, apply/check emit bounded JSON lines.
+  try:value=S.parse(raw,65536)
   except UpdateError:
-   for raw in r.stdout.splitlines():
-    if raw:rows.append(S.parse(raw,65536))
-   S.require(bool(rows),'update_reply_invalid');value=rows[-1]
-  S.require(isinstance(value,dict),'update_reply_invalid');return r.returncode,value
+   rows=[S.parse(line,65536)for line in raw.splitlines()if line];S.require(bool(rows),'update_reply_invalid');value=rows[-1]
+  S.require(isinstance(value,dict),'update_reply_invalid');return value
+ def cli(self,op):
+  S.require(op in ('status','status-json','check','install'),'update_operation_invalid')
+  argv={'status':['status'],'status-json':['status','--json'],'check':['check'],'install':['apply']}[op]+['--component','ui']+(['--now']if op=='install'else [])
+  code,out=self.execute(self.held(self.updater,self.pins()),{},argv,5 if op.startswith('status')else 840,(0,2,3));return code,self.reply(out)
+ def os_cli(self,op):
+  S.require(op in ('status-json','check','install'),'update_operation_invalid')
+  pins=self.pins();pin=pins.get('os');S.require(isinstance(pin,dict),'update_backend_unpinned');held=[]
+  try:
+   for path,row in ((self.os_updater,pin.get('updater')),(self.updater,pins),(self.abctl,pin.get('abctl'))):held.append(self.held(path,row))
+  except BaseException:
+   for f in held:os.close(f)
+   raise
+  argv={'status-json':['status','--json'],'check':['check'],'install':['apply','--now']}[op]
+  code,out=self.execute(held[0],{'LUMENOS_UPDATE_LIB':held[1],'LUMENOS_ABCTL_LIB':held[2]},argv,{'status-json':5,'check':840,'install':7000}[op],(0,1))
+  return code,self.reply(out)if op=='status-json'else None
  def status(self):return self.cli('status')[1]
- def config(self):
-  path=Path('/etc/lumenos/update.conf');fd=S.directory(path.parent)
-  try:raw=S.read_at(fd,path.name,0,8192).decode()
-  finally:os.close(fd)
+ def ui_document(self):return document(self.cli('status-json')[1],'ui')
+ def os_document(self):return document(self.os_cli('status-json')[1],'os')
+ def values(self,path):
   values={}
-  for line in raw.splitlines():
+  for line in self.read_root(path,8192).decode().splitlines():
    if not line.strip()or line.lstrip().startswith('#'):continue
    key,sep,value=line.partition('=');S.require(bool(sep),'update_config_invalid');values[key.strip()]=value.strip().strip('"')
-  uri=urlsplit(values.get('UI_CHANNEL_URL',''));S.require(uri.scheme=='https'and bool(uri.hostname)and not uri.username and not uri.password,'update_channel_invalid')
+  return values
+ @staticmethod
+ def channel(url):
+  uri=urlsplit(url or '');S.require(uri.scheme=='https'and bool(uri.hostname)and not uri.username and not uri.password,'update_channel_invalid');return urlunsplit((uri.scheme,uri.netloc,uri.path,'',''))
+ def config(self):
+  values=self.values(self.conf)
   window=values.get('INSTALL_HOURS','');S.require(window==''or re.fullmatch(r'(?:[01][0-9]|2[0-3])-(?:[01][0-9]|2[0-3])',window),'update_config_invalid')
-  return {'channel':urlunsplit((uri.scheme,uri.netloc,uri.path,'','')),'install_hours':window}
- def os_status(self):
+  return {'channel':self.channel(values.get('UI_CHANNEL_URL')),'install_hours':window}
+ def os_config(self):
+  # The image default, then the owner config, as lumenos-os-update reads them. Display only.
+  values={}
+  for path in (self.os_defaults,self.conf):
+   try:values.update(self.values(path))
+   except FileNotFoundError:pass
+  return self.channel(values.get('OS_CHANNEL_URL'))
+ def os_release(self):
   # Fixed public metadata only; never source/evaluate os-release as shell.
-  version=None
   try:
    for line in Path('/usr/lib/os-release').read_text().splitlines():
-    if line.startswith('VERSION_ID='):version=line.split('=',1)[1].strip('"')[:96]
+    if line.startswith('VERSION_ID='):return line.split('=',1)[1].strip('"')[:96]or None
   except OSError:pass
-  try:args=Path('/proc/cmdline').read_text().split()
-  except OSError:args=[]
-  slots=[a.split('=',1)[1]for a in args if a.startswith('lumenos.slot=')]
-  return {'slot':slots[0]if len(slots)==1 and slots[0]in ('a','b')else None,'version':version,'available':None,'qualified':False}
- def activity(self):
-  rows=[S.Systemd().status(unit)for unit in UNITS.values()];busy=False
+  return None
+ def booted_at(self):
+  for line in self.proc_stat.read_text().splitlines():
+   if line.startswith('btime '):return int(line.split()[1])
+  raise UpdateError('update_unavailable')
+ def os_layout(self):
+  """Whether THIS boot may take an OS update, from root-side facts only:
+  the slot image's layout marker, the kernel's slot argument, the pinned updaters, a mounted
+  userdata, and boot-ok's receipt for this boot id (it read a valid control block with no trial).
+  Never from tests or build claims; a single-root image has no marker and is never qualified."""
+  facts={'layout':'single-root','qualified':False,'reason':'single_root','slot':None,'control':None}
+  try:marker=self.read_root(self.layout,64)
+  except FileNotFoundError:return facts
+  except (UpdateError,OSError):marker=b''
+  if marker.decode('ascii','replace').strip()!=LAYOUT:facts.update(layout='unknown',reason='layout_unknown');return facts
+  facts.update(layout=LAYOUT,reason='layout_unverified')
+  try:slots=[w[13:]for w in self.cmdline.read_text().split()if w.startswith('lumenos.slot=')]
+  except OSError:return facts
+  if len(slots)!=1 or slots[0]not in ('a','b'):return facts
+  facts['slot']=slots[0]
   try:
-   fd=S.directory('/var/lib/lumenos-update')
-   try:
-    lock=os.open('lock',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
-    try:
-     st=os.fstat(lock);S.require(stat.S_ISREG(st.st_mode)and st.st_uid==0 and st.st_nlink==1,'update_lock_untrusted')
-     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-     except BlockingIOError:busy=True
-    finally:os.close(lock)
-   finally:os.close(fd)
-  except FileNotFoundError:pass
-  return {'available':all(r.get('LoadState')=='loaded'for r in rows),'active':any(r.get('ActiveState')in ('active','activating','deactivating')for r in rows),'updater_busy':busy}
+   pins=self.pins();pin=pins.get('os');S.require(isinstance(pin,dict),'update_backend_unpinned')
+   for path,row in ((self.os_updater,pin.get('updater')),(self.abctl,pin.get('abctl')),(self.updater,pins)):os.close(self.held(path,row))
+  except FileNotFoundError:facts['reason']='updater_missing';return facts
+  except (UpdateError,OSError):facts['reason']='updater_mismatch';return facts
+  if not self.mounted(self.userdata):return facts
+  try:value=S.parse(self.read_root(self.receipt,4096),4096)
+  except FileNotFoundError:facts['reason']='boot_check_pending';return facts
+  except (UpdateError,OSError):return facts
+  if not (isinstance(value,dict)and set(value)=={'schema','layout','boot_id','booted','control','written_at'}and value['schema']==1 and value['layout']==LAYOUT):return facts
+  if value['boot_id']!=self.boot():facts['reason']='boot_check_pending';return facts
+  block=value['control']
+  if not (value['booted']==facts['slot']and isinstance(block,dict)and block.get('active')==facts['slot']and block.get('trial')is None and type(block.get('seq'))is int):return facts
+  facts.update(qualified=True,reason=None,control={'active':block['active'],'trial':None,'seq':block['seq']});return facts
+ def lock_held(self,path):
+  """Is an updater's flock held? Read from /proc/locks, never by taking it: a probe that wins the
+  lock would make a starting updater (boot-ok's commit included) refuse to run."""
+  try:st=os.lstat(path)
+  except FileNotFoundError:return False
+  key='%02x:%02x:%d'%(os.major(st.st_dev),os.minor(st.st_dev),st.st_ino)
+  try:text=self.locks.read_text()
+  except OSError:return True # cannot tell: report busy, start nothing
+  return any(key in line.split()for line in text.splitlines())
+ def activity(self):
+  rows={op:S.Systemd().status(unit)for op,unit in UNITS.items()}
+  loaded=lambda ops:all(rows[op].get('LoadState')=='loaded'for op in ops)
+  return {'available':loaded(UI_OPS),'os_available':loaded(OS_OPS),'active':any(r.get('ActiveState')in ('active','activating','deactivating')for r in rows.values()),
+   'updater_busy':self.lock_held(self.ui_lock),'os_busy':self.lock_held(self.os_lock)}
  def start(self,op):S.require(op in UNITS,'update_operation_invalid');S.Systemd().call(['start','--no-block','--',UNITS[op]])
  def run(self,op):
+  if op in OS_OPS:
+   S.require(self.os_layout()['qualified'],'update_layout_unqualified')
+   code,_=self.os_cli('check'if op=='os-check'else 'install');S.require(code==0,'update_command_failed')
+   if op=='os-check':return 'checked'
+   result=self.os_document()['result'];S.require(result in ('staged','up-to-date','known-bad','deferred','trial-pending'),'update_reply_invalid');return result
   code,row=self.cli(op)
   if op=='check':return 'checked'
   event=row.get('event')
   S.require(event in ('installed','up-to-date','skip-known-bad','rolled-back','rollback-failed'),'update_reply_invalid')
   S.require(code=={'rolled-back':2,'rollback-failed':3}.get(event,0),'update_reply_invalid');return event
+def mount_point(path):
+ try:return os.stat(path).st_dev!=os.stat(Path(path).parent).st_dev
+ except OSError:return False
 
 class Controller:
  def __init__(self,*,backend=None,state=STATE,owner=0,boot=boot_id,now=time.time,monotonic=time.monotonic):self.backend=backend or Backend();self.store=Store(state,owner);self.boot=boot;self.now=now;self.monotonic=monotonic
+ @staticmethod
+ def progress(doc,working,booted_at):
+  """The status document plus two root-side judgements: `this_boot` (written since this boot)
+  and `stale` (an in-progress phase no updater is working on, so it will not finish)."""
+  if doc is None:return None
+  this_boot=doc['updated_at']is not None and doc['updated_at']>=booted_at
+  waiting=doc['phase']in ('staged','rebooting')and this_boot # the restart into the trial is coming
+  return {**doc,'this_boot':this_boot,'stale':doc['phase']in IN_PROGRESS and not working and not waiting}
  def status(self):
+  activity=self.backend.activity();job=self.store.read();phase=job.get('phase')if job else None
+  interrupted=bool(job and phase in ('queued','running')and (job['boot']!=self.boot()or not activity['active']and self.monotonic()-job['requested_mono']>15))
+  running=bool(job and phase in ('queued','running')and not interrupted)
+  booted_at=self.backend.booted_at()
+  return {'ui':self.ui_view(job,running,interrupted,activity,booted_at),'os':self.os_view(job,running,activity,booted_at),'apps':[]}
+ def ui_view(self,job,running,interrupted,activity,booted_at):
   current=self.backend.status();record=current.get('state',{});S.require(isinstance(record,dict),'update_reply_invalid');installed=current.get('installed');available=record.get('available')
   if installed is not None:version_key(installed)
   if available is not None:version_key(available)
-  newer=bool(available and (installed is None or version_key(available)>version_key(installed)))
-  activity=self.backend.activity();job=self.store.read();pending=bool(record.get('pending'));phase=job.get('phase')if job else None
-  interrupted=bool(job and phase in ('queued','running')and (job['boot']!=self.boot()or not activity['active']and self.monotonic()-job['requested_mono']>15))
-  running=bool(job and phase in ('queued','running')and not interrupted)
-  state=('checking'if job['op']=='check'else 'installing')if running else 'busy'if activity['active']or activity['updater_busy']else 'recovery-required'if pending else 'interrupted'if interrupted else job['outcome']if job and phase in ('done','failed')and job['outcome']not in ('checked','installed','up-to-date')else 'failed'if record.get('last_error')else 'available'if newer else 'up-to-date'if available else 'not-checked'
-  can_install=(newer and available not in record.get('bad_versions',[])or pending)and activity['available']and not running and not activity['active']and not activity['updater_busy']
-  return {'ui':{'installed':installed,'available':available,'has_update':newer,'can_install':bool(can_install),'can_check':activity['available']and not running and not activity['active']and not activity['updater_busy'],
-   **self.backend.config(),'last_check':record.get('last_check'),'state':state,'job':job},'os':self.backend.os_status(),'apps':[]}
+  has=newer(available,installed);mine=job if job and job['op']in UI_OPS else None;pending=bool(record.get('pending'))
+  ui_running=bool(running and mine);busy=running or activity['active']or activity['updater_busy']or activity['os_busy']
+  try:doc=self.backend.ui_document()
+  except (UpdateError,OSError):doc=None
+  state=('checking'if mine['op']=='check'else 'installing')if ui_running else 'busy'if busy else 'recovery-required'if pending else 'interrupted'if interrupted and mine else mine['outcome']if mine and mine['phase']in ('done','failed')and mine['outcome']not in ('checked','installed','up-to-date')else 'failed'if record.get('last_error')else 'available'if has else 'up-to-date'if available else 'not-checked'
+  can_check=activity['available']and not busy
+  can_install=(has and available not in record.get('bad_versions',[])or pending)and can_check
+  return {'installed':installed,'available':available,'has_update':has,'can_install':bool(can_install),'can_check':bool(can_check),**self.backend.config(),'last_check':record.get('last_check'),'state':state,'job':mine,
+   'progress':self.progress(doc,ui_running or activity['updater_busy'],booted_at)}
+ def os_view(self,job,running,activity,booted_at):
+  facts=self.backend.os_layout();doc=None;channel=None
+  if facts['layout']==LAYOUT:
+   try:doc=self.backend.os_document()
+   except (UpdateError,OSError):doc=None
+   try:channel=self.backend.os_config()
+   except (UpdateError,OSError):channel=None
+  mine=job if job and job['op']in OS_OPS else None;os_running=bool(running and mine);busy=running or activity['active']or activity['updater_busy']or activity['os_busy']
+  installed=doc['current']if doc else None;available=doc['available']if doc else None;has=newer(available,installed)
+  progress=self.progress(doc,os_running or activity['os_busy'],booted_at);phase=doc['phase']if doc else None;this_boot=bool(progress and progress['this_boot'])
+  if not facts['qualified']:state='unavailable'
+  elif doc is None:state='status-unavailable'
+  elif os_running:state='checking'if mine['op']=='os-check'else 'installing'
+  elif busy:state='busy'
+  elif progress['stale']:state='stale'
+  elif phase in ('staged','rebooting'):state='rebooting'
+  elif phase=='committed'and this_boot:state='committed'
+  elif phase=='rolled_back'and this_boot:state='rolled-back'
+  elif phase=='failed':state='interrupted'if doc['result']=='interrupted'else 'failed'
+  elif has and doc['known_bad']:state='known-bad'
+  else:state='available'if has else 'up-to-date'if available else 'not-checked'
+  can_check=bool(facts['qualified']and activity['os_available']and doc is not None and not busy)
+  can_install=bool(can_check and has and not doc['known_bad']and phase not in ('staged','rebooting','trial'))
+  return {'layout':facts['layout'],'qualified':facts['qualified'],'reason':facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
+   'installed':installed,'available':available,'has_update':has,'can_check':can_check,'can_install':can_install,'channel':channel,'last_check':doc['last_check']if doc else None,
+   'state':state,'job':mine,'progress':progress,'booted_at':booted_at}
  def dispatch(self,value):
-  S.require(isinstance(value,dict)and set(value)=={'op'}and value['op']in ('status','check','install'),'update_operation_invalid');op=value['op']
+  S.require(isinstance(value,dict)and set(value)=={'op'}and value['op']in OPS,'update_operation_invalid');op=value['op']
   if op=='status':return self.status()
   with self.store.lock()as fd:
-   view=self.status()['ui'];S.require(view['can_check'],'update_busy')
-   if op=='install':S.require(view['can_install'],'update_not_available')
+   view=self.status()
+   if op in OS_OPS:
+    row=view['os'];S.require(row['qualified'],'update_layout_unqualified');S.require(row['state']!='status-unavailable','update_status_unavailable');S.require(row['can_check'],'update_busy')
+    if op=='os-install':S.require(row['can_install'],'update_not_available')
+   else:
+    row=view['ui'];S.require(row['can_check'],'update_busy')
+    if op=='install':S.require(row['can_install'],'update_not_available')
    try:S.Manager({},state=self.store.path,owner=self.store.owner).rate(fd)
    except UpdateError as error:
     if str(error)=='service_rate_limited':raise UpdateError('update_rate_limited')from None
     raise
    job={'id':os.urandom(16).hex(),'op':op,'boot':self.boot(),'phase':'queued','requested_at':self.now(),'requested_mono':self.monotonic(),'finished_at':None,'outcome':None}
-   self.store.write(job);S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'ui-update.intent','ui',op)
+   self.store.write(job);S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'os-update.intent'if op in OS_OPS else 'ui-update.intent','os'if op in OS_OPS else 'ui',op)
    try:self.backend.start(op)
    except Exception:
     job.update(phase='failed',finished_at=self.now(),outcome='failed');self.store.write(job);raise UpdateError('update_start_failed')from None
@@ -167,8 +331,10 @@ class Controller:
   with self.store.lock():
    job=self.store.read();S.require(job and job['phase']=='queued'and job['op']==op and job['boot']==self.boot(),'update_job_invalid');job['phase']='running';self.store.write(job)
   try:outcome=self.backend.run(op);phase='done'if outcome!='rollback-failed'else 'failed'
-  except Exception:outcome='failed';phase='failed'
+  except Exception as error:
+   outcome='refused'if str(error)=='update_layout_unqualified'else 'failed';phase='failed'
   with self.store.lock()as fd:
    current=self.store.read();S.require(current and current['id']==job['id'],'update_job_changed')
-   job.update(phase=phase,outcome=outcome,finished_at=self.now());self.store.write(job);S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'ui-update.result','ui',op,error=None if phase=='done'else outcome)
+   job.update(phase=phase,outcome=outcome,finished_at=self.now());self.store.write(job)
+   S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'os-update.result'if op in OS_OPS else 'ui-update.result','os'if op in OS_OPS else 'ui',op,error=None if phase=='done'else outcome)
   return phase=='done'

@@ -1,7 +1,8 @@
-// "Mirror display software": installed/available versions and the Check/Install buttons.
+// "Mirror display software": versions, what is updating, signed notes, progress and the result.
 import { Fact } from '../../components/Fact';
 import { checkedAt, RUNNING_STATES, STATE_LABELS } from './messages';
 import type { UiUpdateStatus, UpdateOp } from './types';
+import { UpdateDetails } from './UpdateDetails';
 
 interface Props {
   ui: UiUpdateStatus;
@@ -15,16 +16,30 @@ export function UiPanel({ ui, locked, onRequest }: Props) {
   const notDowngraded =
     ui.available && !ui.has_update && ui.installed && ui.available !== ui.installed;
   return (
-    <article className="upd-panel">
+    <article className="upd-panel" data-component="ui" aria-label="Mirror display software">
       <h2>Mirror display software</h2>
       <p className="upd-state">{STATE_LABELS[ui.state] || 'Check the update status'}</p>
       <dl className="facts">
         <Fact label="Installed" value={ui.installed} />
-        <Fact label="Signed channel" value={ui.available} />
+        <Fact
+          label="Available"
+          value={ui.has_update ? ui.available : ui.available ? 'Up to date' : null}
+        />
         <Fact label="Last checked" value={checkedAt(ui.last_check)} />
         <Fact label="Automatic install hours" value={ui.install_hours || 'Any time'} />
       </dl>
       <p className="upd-channel">{ui.channel}</p>
+      <UpdateDetails
+        progress={ui.progress}
+        offered={ui.has_update}
+        fallback={ui.available ? { name: 'ui', from: ui.installed, to: ui.available } : null}
+        system={false}
+      />
+      {ui.progress === null ? (
+        <p className="hint">
+          Live progress is unavailable; the state above comes from the updater.
+        </p>
+      ) : null}
       {notDowngraded ? (
         <p className="hint">
           {'The signed channel has ' +

@@ -1,14 +1,19 @@
 """Owner Updates routes with a fake root adapter; no actual updater/systemd/network."""
 from pathlib import Path
-import sys,tempfile,unittest
+import copy,sys,tempfile,unittest
 from aiohttp.test_utils import TestClient,TestServer
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'services/lumenos-control/server'))
 import runtime as R
 class Auth:
  async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
+STATUS={'ui':{'installed':'0.4.0-dev.1','available':'0.1.0','state':'up-to-date','progress':None},
+ 'os':{'layout':'ab-1','qualified':True,'reason':None,'state':'stale','progress':{'phase':'downloading','stale':True,'this_boot':False,'notes':{'title':'<b>x</b>','items':[]}}},'apps':[]}
 class Backend:
- def __init__(self):self.calls=[]
- async def request(self,op):self.calls.append(op);return {'ui':{'installed':'0.4.0-dev.1','available':'0.1.0','state':'up-to-date'},'os':{'qualified':False},'apps':[]}if op=='status'else {'job':{'id':'synthetic','phase':'queued'}}
+ def __init__(self):self.calls=[];self.refuse=None
+ async def request(self,op):
+  self.calls.append(op)
+  if self.refuse and op!='status':raise ValueError(self.refuse)
+  return copy.deepcopy(STATUS)if op=='status'else {'job':{'id':'synthetic','op':op,'phase':'queued'}}
 class Routes(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.core=R.Control(Path(self.tmp.name),auth=Auth(),utc=lambda:2000000000.);self.backend=Backend();self.origin='https://mirror.test:8443'
@@ -16,21 +21,48 @@ class Routes(unittest.IsolatedAsyncioTestCase):
  async def asyncTearDown(self):await self.client.close();self.core.close();self.tmp.cleanup()
  async def login(self):
   r=await self.client.post('/owner/login',headers=self.headers,json={'password':'synthetic-password'});v=await r.json();return {**self.headers,'Cookie':r.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':v['csrf']}
- async def test_owner_status_is_passive_and_check_install_return_queued(self):
-  h=await self.login();r=await self.client.get('/owner/updates',headers=h);self.assertEqual(r.status,200);self.assertFalse((await r.json())['os']['qualified']);self.assertEqual(self.backend.calls,['status'])
-  for action in ('check-now','install-now'):
-   r=await self.client.post('/owner/updates/'+action,headers=h,json={});self.assertEqual(r.status,202);self.assertEqual((await r.json())['job']['phase'],'queued')
-  self.assertEqual(self.backend.calls,['status','check','install'])
- async def test_agent_missing_csrf_wrong_origin_and_extra_args_do_not_reach_root(self):
+ async def post(self,h,path,body):
+  r=await self.client.post('/owner/updates/'+path,headers=h,json=body);return r.status,(await r.json())
+ async def test_status_is_a_passive_passthrough(self):
+  h=await self.login();r=await self.client.get('/owner/updates',headers=h);self.assertEqual(r.status,200);self.assertEqual(await r.json(),STATUS,'stale and layout facts reach the page unchanged')
+  self.assertEqual(r.headers['Cache-Control'],'no-store');self.assertEqual(self.backend.calls,['status'])
+ async def test_checks_take_an_empty_body_and_map_to_fixed_ops(self):
+  h=await self.login()
+  for path,op in (('check-now','check'),('os/check-now','os-check')):
+   status,v=await self.post(h,path,{});self.assertEqual((status,v['job']['op'],v['job']['phase']),(202,op,'queued'))
+   status,v=await self.post(h,path,{'password':'synthetic-password'});self.assertEqual((status,v['error']),(400,'update_fields_invalid'))
+  self.assertEqual(self.backend.calls,['check','os-check'])
+ async def test_installs_need_the_password_and_nothing_else(self):
+  h=await self.login()
+  for path,op in (('install-now','install'),('os/install-now','os-install')):
+   status,v=await self.post(h,path,{});self.assertEqual((status,v['error']),(401,'update_password_required'))
+   status,v=await self.post(h,path,{'password':'wrong'});self.assertEqual((status,v['error']),(401,'login_failed'))
+   for extra in ({'component':'os'},{'url':'https://example.test'},{'command':'rollback'},{'unit':'reboot.target'},{'channel':'beta'}):
+    status,v=await self.post(h,path,{'password':'synthetic-password',**extra});self.assertEqual(status,400)
+   status,v=await self.post(h,path,{'password':'synthetic-password'});self.assertEqual((status,v['job']['op']),(202,op))
+  self.assertEqual(self.backend.calls,['install','os-install'])
+ async def test_agent_missing_csrf_and_wrong_origin_never_reach_root(self):
   r=await self.client.get('/owner/updates',headers={**self.headers,'Authorization':'Bearer sample'});self.assertEqual(r.status,401)
   h=await self.login()
-  for bad in ({k:v for k,v in h.items()if k!='X-CSRF-Token'},{**h,'Origin':'https://evil.test'}):
-   r=await self.client.post('/owner/updates/install-now',headers=bad,json={});self.assertEqual(r.status,403)
-  for body in ({'component':'os'},{'url':'https://example.test'},{'command':'rollback'}):
-   r=await self.client.post('/owner/updates/install-now',headers=h,json=body);self.assertEqual(r.status,400)
-  r=await self.client.post('/owner/updates/os-install',headers=h,json={});self.assertEqual(r.status,404);self.assertEqual(self.backend.calls,[])
+  for path in ('check-now','install-now','os/check-now','os/install-now'):
+   for bad in ({k:v for k,v in h.items()if k!='X-CSRF-Token'},{**h,'Origin':'https://evil.test'},{**h,'X-CSRF-Token':'0'*64}):
+    status,_=await self.post(bad,path,{'password':'synthetic-password'}if 'install'in path else {});self.assertEqual(status,403,path)
+   r=await self.client.post('/owner/updates/'+path,headers={**self.headers,'Authorization':'Bearer sample'},json={});self.assertEqual(r.status,401)
+  for path in ('os-install','os/apply','os/rollback','rollback'):
+   r=await self.client.post('/owner/updates/'+path,headers=h,json={});self.assertEqual(r.status,404)
+  self.assertEqual(self.backend.calls,[])
+ async def test_root_refusals_are_mapped_and_never_echo_raw_errors(self):
+  h=await self.login()
+  for code,status in (('update_layout_unqualified',409),('update_busy',409),('update_not_available',409),('update_rate_limited',429),('update_status_unavailable',503),('/etc/shadow: denied',503)):
+   self.backend.refuse=code;got,v=await self.post(h,'os/install-now',{'password':'synthetic-password'})
+   self.assertEqual((got,v['error']),(status,code if code.startswith('update_')else 'update_unavailable'))
+ async def test_request_rate_is_bounded(self):
+  h=await self.login();codes=[(await self.post(h,'os/check-now',{}))[0]for _ in range(7)];self.assertEqual(codes,[202]*6+[429])
  async def test_get_requires_same_origin_and_all_new_routes_are_documented(self):
   h=await self.login();bad={k:v for k,v in h.items()if k!='Origin'};r=await self.client.get('/owner/updates',headers=bad);self.assertEqual(r.status,403)
-  r=await self.client.get('/openapi.json',headers=self.headers);paths=(await r.json())['paths']
-  for path in ('/owner/updates','/owner/updates/check-now','/owner/updates/install-now','/app.js','/app.css'):self.assertIn(path,paths)
+  r=await self.client.get('/openapi.json',headers=self.headers);spec=await r.json();paths=spec['paths']
+  for path in ('/owner/updates','/owner/updates/check-now','/owner/updates/install-now','/owner/updates/os/check-now','/owner/updates/os/install-now','/app.js','/app.css'):self.assertIn(path,paths)
+  for path in ('/owner/updates/install-now','/owner/updates/os/install-now'):self.assertEqual(paths[path]['post']['requestBody']['content']['application/json']['schema'],{'$ref':'#/components/schemas/Login'})
+  text=str(paths['/owner/updates'])
+  self.assertNotIn('no OS apply route',text);self.assertIn('ab-1',text)
 if __name__=='__main__':unittest.main()

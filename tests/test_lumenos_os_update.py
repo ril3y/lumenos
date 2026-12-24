@@ -32,6 +32,8 @@ def load(tmp):
         'LUMENOS_UPDATE_CONF': str(tmp / 'update.conf'),
         'LUMENOS_UPDATE_STATE': str(tmp / 'ui-state'),
         'LUMENOS_OS_UPDATE_DEFAULTS': str(tmp / 'defaults.conf'),
+        'LUMENOS_OS_LAYOUT_RECEIPT': str(tmp / 'run/layout.json'),
+        'LUMENOS_BOOT_ID_FILE': str(tmp / 'boot_id'),
     }
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
@@ -58,6 +60,7 @@ class OsUpdate(unittest.TestCase):
         (self.tmp / 'allowed_signers').write_text(
             'lumenos-release namespaces="lumenos-update" ' + (self.tmp / 'key.pub').read_text())
         (self.tmp / 'layout').write_text('ab-1\n')
+        (self.tmp / 'boot_id').write_text('11111111-2222-3333-4444-555555555555\n')
         (self.tmp / 'defaults.conf').write_text('OS_CHANNEL_URL=%s\n' % CHANNEL)
         (self.tmp / 'userdata/slots/a').mkdir(parents=True)
         self.m = load(self.tmp)
@@ -436,6 +439,45 @@ class OsUpdate(unittest.TestCase):
         with mock.patch('sys.stdout', out):
             self.m.main(['status', '--json'])
         self.assertEqual(json.loads(out.getvalue())['phase'], 'idle')
+
+    # -- layout receipt (owner page admission) ---------------------------------
+    def receipt(self):
+        path = self.tmp / 'run/layout.json'
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def test_boot_ok_writes_a_boot_bound_layout_receipt_after_its_verdict(self):
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        doc = self.receipt()
+        self.assertEqual({k: doc[k] for k in ('schema', 'layout', 'boot_id', 'booted', 'control')},
+                         {'schema': 1, 'layout': 'ab-1', 'boot_id': '11111111-2222-3333-4444-555555555555',
+                          'booted': 'a', 'control': {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 1}})
+        self.assertEqual((self.tmp / 'run/layout.json').stat().st_mode & 0o777, 0o644)
+
+    def test_receipt_follows_commit_and_rollback_but_not_an_unhealthy_trial(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.uboot()
+        self.down = {'lumenos-web.service'}
+        self.assertEqual(self.boot_ok(), 'unhealthy')
+        self.assertIsNone(self.receipt(), 'no receipt while a trial is undecided')
+        self.down = set()
+        self.assertEqual(self.boot_ok(), 'committed')
+        self.assertEqual((self.receipt()['booted'], self.receipt()['control']['active']), ('b', 'b'))
+
+    def test_no_receipt_without_the_ab_layout_or_a_valid_control_block(self):
+        (self.tmp / 'layout').unlink()
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertIsNone(self.receipt())
+        (self.tmp / 'layout').write_text('ab-1\n')
+        self.set_control(bytes(512))
+        with self.assertRaisesRegex(self.m.UpdateError, 'no valid boot control block'):
+            self.boot_ok()
+        self.assertIsNone(self.receipt())
+
+    def test_a_receipt_write_failure_never_fails_boot_ok(self):
+        (self.tmp / 'run').write_text('not a directory')
+        self.assertEqual(self.boot_ok(), 'unchanged')
+
 
 if __name__ == '__main__':
     unittest.main()

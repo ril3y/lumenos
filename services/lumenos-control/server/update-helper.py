@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""One fixed-op root helper request; no caller-supplied command, component or URL."""
+"""One fixed-op root helper request (status, check, install, os-check, os-install); no caller-supplied
+command, unit, path, channel or URL. Root decides admission (updates_policy.Controller.dispatch)."""
 import importlib.util
 import json
 import os
@@ -12,7 +13,7 @@ spec=importlib.util.spec_from_file_location('owner_update_policy',Path(__file__)
 def peer_allowed(actual,expected):return actual==expected
 def decode(raw):
  P.S.require(raw.endswith(b'\n')and raw.count(b'\n')==1,'update_request_invalid');value=P.S.parse(raw,1024)
- P.S.require(isinstance(value,dict)and set(value)=={'op'}and value['op']in ('status','check','install'),'update_operation_invalid');return value
+ P.S.require(isinstance(value,dict)and set(value)=={'op'}and value['op']in P.OPS,'update_operation_invalid');return value
 def main():
  signal.alarm(40);conn=socket.socket(fileno=os.dup(0));conn.settimeout(5)
  try:

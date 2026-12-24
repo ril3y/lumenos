@@ -1,0 +1,38 @@
+[Unit]
+Description=LumenOS owner-requested OS (A/B) install: stage the inactive slot, arm a counted trial, reboot
+After=network.target
+# Only an A/B slot image carries the layout marker; the root helper and worker also refuse first.
+ConditionPathExists=/usr/share/lumenos/layout
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-worker.py os-install
+StateDirectory=lumenos-control-updates
+StateDirectoryMode=0700
+UMask=0022
+# As lumenos-os-update.service: downloads a whole slot; the reboot ends this unit.
+TimeoutStartSec=2h
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+# Not PrivateDevices: the updater writes the boot control block on the userdata partition.
+ProtectSystem=strict
+ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+TasksMax=32
+Nice=10
+IOSchedulingClass=idle

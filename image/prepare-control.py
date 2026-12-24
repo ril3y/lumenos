@@ -142,6 +142,11 @@ def validate(root,receipt=None,*,owner=0):
     if os.path.lexists(updater):
         backend=json.loads((root/'usr/local/lib/lumenos-control/updates-backend.json').read_text())
         if updater.is_symlink()or not updater.is_file()or backend.get('bytes')!=updater.stat().st_size or backend.get('sha256')!=digest(updater.read_bytes()):raise ValueError('UI updater differs from the control backend pin')
+    for name,key in (('usr/local/sbin/lumenos-os-update','updater'),('usr/local/sbin/lumenos-abctl','abctl')):
+        path=root/name
+        if os.path.lexists(path):
+            pinned=json.loads((root/'usr/local/lib/lumenos-control/updates-backend.json').read_text()).get('os',{}).get(key,{})
+            if path.is_symlink()or not path.is_file()or pinned.get('bytes')!=path.stat().st_size or pinned.get('sha256')!=digest(path.read_bytes()):raise ValueError('OS updater differs from the control backend pin: '+name)
     helper=root/'usr/local/libexec/lumenos-control-pam';builder=module('control_helper_policy',REPO/'scripts/build-control-helper.py')
     if receipt['helper'].get('source_sha256')!=builder.sha(builder.SOURCE)or receipt['helper'].get('sha256')!=digest(helper.read_bytes())or receipt['helper'].get('needed')!=builder.elf(helper):raise ValueError('control helper provenance/ABI differs')
     if receipt['core_sha256']!=receipt['files']['usr/local/lib/lumenos-control/contract.py']['sha256']:raise ValueError('control core pin differs')
