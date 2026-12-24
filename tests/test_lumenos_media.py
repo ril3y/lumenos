@@ -231,6 +231,52 @@ class Media(unittest.TestCase):
         with self.assertRaises(M.Refused):
             self.m.handle({'op': 'start', 'asset_id': 'loop'}, 1000)
 
+    def test_audio_asset_plays_with_aplay_and_never_quarantines(self):
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}, 'loop': {'gc520': '/media/l.h264'}})
+        self.m = self.manager()
+        self.assertEqual(self.m.start('a1', 'chime'), {'accepted': True, 'path': 'audio', 'asset': 'chime'})
+        self.assertEqual((self.spawned[-1].path, self.spawned[-1].clip), ('audio', '/media/chime.wav'))
+        with self.assertRaises(M.Refused):
+            self.m.start('a2', 'loop')                     # one playback at a time
+        self.finish(0)
+        self.assertEqual(self.m.last['result'], 'done')
+        self.m.start('a3', 'chime')
+        self.finish(-signal.SIGKILL)                       # unexpected death: failed, not quarantined
+        self.assertEqual(self.m.last['result'], 'failed')
+        self.assertEqual(self.m.status()['media'], 'available')
+        self.m.start('a4', 'chime')
+        self.m.stop()
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+        self.finish(-signal.SIGTERM)
+        self.assertEqual(self.m.last['result'], 'stopped')
+
+    def test_audio_command_line(self):
+        import unittest.mock as mock
+        with mock.patch.object(M.subprocess, 'Popen') as popen:
+            M.Manager._spawn('audio', '/media/c.wav')
+        self.assertEqual(popen.call_args.args[0], ['/usr/bin/aplay', '-q', '--', '/media/c.wav'])
+
+    def test_audio_entry_cannot_mix_with_video(self):
+        for entry in ({'audio': '/a.wav', 'gc520': '/b.h264'}, {'audio': '/a.wav', 'fallback': '/b.mp4'},
+                      {'audio': 'rel.wav'}, {'speaker': '/a.wav'}):
+            with self.subTest(entry=entry):
+                self.write_registry({'x': entry})
+                with self.assertRaises(M.Refused):
+                    M.load_registry(self.registry, os.geteuid(), self.root)
+
+    def test_shipped_registry_matches_shipped_assets(self):
+        registry = json.loads((REPO / 'services/lumenos-media/assets.json').read_text())
+        manifest = json.loads((REPO / 'services/lumenos-media/assets/manifest.json').read_text())
+        import hashlib
+        for name, info in manifest['files'].items():
+            data = (REPO / 'services/lumenos-media/assets' / name).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (info['bytes'], info['sha256']), name)
+        self.assertEqual(registry['assets'], {
+            'demo-video': {'gc520': '/usr/share/lumenos/media/demo-video.h264',
+                           'fallback': '/usr/share/lumenos/media/demo-video.mp4'},
+            'chime': {'audio': '/usr/share/lumenos/media/chime.wav'}})
+        self.assertEqual(manifest['license'], 'CC0-1.0')
+
     def test_unit_runs_as_mirror_and_binds_to_compositor(self):
         unit = (REPO / 'services/lumenos-media/lumenos-media.service').read_text().splitlines()
         for line in ('User=mirror', 'BindsTo=lumenos-compositor.service', 'Wants=lumenos-gc520-session.service',

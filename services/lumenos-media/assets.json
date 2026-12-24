@@ -1,1 +1,4 @@
-{"schema": 1, "assets": {}}
+{"schema": 1, "assets": {
+ "demo-video": {"gc520": "/usr/share/lumenos/media/demo-video.h264", "fallback": "/usr/share/lumenos/media/demo-video.mp4"},
+ "chime": {"audio": "/usr/share/lumenos/media/chime.wav"}
+}}
