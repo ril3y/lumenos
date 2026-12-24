@@ -78,6 +78,8 @@ if [[ "$MODE" != kernel ]]; then
     [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ && "${TAG,,}" != latest ]] || { echo "invalid --tag: $TAG" >&2; exit 2; }
 fi
 # A/B slot from the release root image just built: ab1 kernel, build-slot, receipt.
+# It is built BEFORE the bundle, which carries it under image/ (image/ab-slot/,
+# image/ab-slot-build.json) so release-manifest.json and the archive pin it.
 build_slot() {
     [[ ! -e "$WORK/ab-kernel" && ! -e "$WORK/ab-slot" && ! -e "$WORK/ab-slot-build.json" ]] \
         || { echo "slot outputs already exist under $WORK" >&2; exit 2; }
@@ -86,9 +88,16 @@ build_slot() {
         --kernel-dist "$WORK/ab-kernel/dist" --tag "$TAG" --expect-commit "$SOURCE_COMMIT" \
         --out "$WORK/ab-slot" --receipt "$WORK/ab-slot-build.json"
 }
+package_bundle() {
+    python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
+        --ab-slot "$WORK/ab-slot" --ab-slot-receipt "$WORK/ab-slot-build.json" --output "$WORK/dist"
+}
 if [[ "$MODE" == slot ]]; then
     [[ -f "$WORK/image/dist/build-components.json" ]] || { echo "slot mode needs a finished image build in $WORK" >&2; exit 2; }
+    # The bundle is made from kernel/dist, image/dist and the slot; an older one lacks the slot.
+    [[ ! -e "$WORK/dist" ]] || { echo "$WORK/dist exists without the A/B slot; remove it (slot mode re-makes it from kernel/dist and image/dist)" >&2; exit 2; }
     build_slot
+    package_bundle
     exit
 fi
 if [[ "$MODE" != kernel ]]; then
@@ -114,7 +123,6 @@ mkdir -p "$WORK"
 python3 -I scripts/build-kernel.py --work "$WORK/kernel" --profile "$PROFILE"
 if [[ "$MODE" == kernel ]]; then exit; fi
 bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
-python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
-    --output "$WORK/dist"
 build_slot
+package_bundle
 echo "candidate inputs ready: python3 -I image/make-candidate.py --build $WORK --out OUT --source-commit $SOURCE_COMMIT"

@@ -8,6 +8,11 @@ from pathlib import Path
 import shutil
 
 REPO = Path(__file__).resolve().parents[1]
+# The A/B slot set (image/ab/build-release-slot.py) is packaged under image/ so that the
+# archive's release-manifest.json pins every byte of it (and of its build receipt).
+SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
+SLOT_DIR = 'image/ab-slot'
+SLOT_RECEIPT = 'image/ab-slot-build.json'
 
 
 def digest(path):
@@ -15,7 +20,31 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def package(kernel, image, output):
+def check_slot(slot, receipt, image):
+    """Structure only (make-candidate.py binds the slot to the build): exactly slot.json and the
+    four slot files, all regular, matching slot.json, and the receipt naming this slot.json and
+    this image's rootfs."""
+    slot, receipt = Path(slot), Path(receipt)
+    present = sorted(p.name for p in slot.iterdir())
+    if present != sorted(SLOT_FILES + ('slot.json',)):
+        raise ValueError('A/B slot directory must hold exactly slot.json and %s' % ', '.join(SLOT_FILES))
+    for path in [receipt, *(slot / n for n in present)]:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('A/B slot file is not a regular file: ' + path.name)
+    slot_raw = (slot / 'slot.json').read_bytes()
+    files = json.loads(slot_raw).get('files') or {}
+    for name in SLOT_FILES:
+        row = files.get(name) or {}
+        if (row.get('bytes'), row.get('sha256')) != ((slot / name).stat().st_size, digest(slot / name)):
+            raise ValueError('A/B slot file %s does not match slot.json' % name)
+    data = json.loads(receipt.read_text())
+    layout = json.loads((image / 'rootfs-layout.json').read_text())
+    if (data.get('slot_json') != {'bytes': len(slot_raw), 'sha256': hashlib.sha256(slot_raw).hexdigest()}
+            or (data.get('rootfs') or {}).get('sha256') != layout.get('sha256')):
+        raise ValueError('ab-slot-build.json does not name this slot.json and rootfs')
+
+
+def package(kernel, image, output, slot=None, slot_receipt=None):
     kman = json.loads((kernel / 'kernel-build.json').read_text())
     components = json.loads((image / 'build-components.json').read_text())
     if kman.get('state') != 'compiled-and-offline-checked' or components.get('kernel_release') != kman.get('kernelrelease'):
@@ -82,6 +111,10 @@ def package(kernel, image, output):
     gc520_policy.P.validate_receipt(gc520)
     gc520_policy.P.validate_packages(gc520_packages)
     gc520_policy.validate_report(gc520_report, gc520)
+    if (slot is None) != (slot_receipt is None):
+        raise ValueError('--ab-slot and --ab-slot-receipt go together')
+    if slot is not None:
+        check_slot(slot, slot_receipt, image)
     output.mkdir(parents=True, exist_ok=False)
     for source, subdir in ((kernel, 'kernel'), (image, 'image')):
         dest = output / subdir; dest.mkdir()
@@ -90,6 +123,11 @@ def package(kernel, image, output):
                 shutil.copy2(path, dest / path.name)
         if source == kernel:
             shutil.copytree(kernel / 'LICENSES', dest / 'LICENSES')
+    if slot is not None:
+        (output / SLOT_DIR).mkdir()
+        for name in ('slot.json', *SLOT_FILES):
+            shutil.copyfile(Path(slot) / name, output / SLOT_DIR / name)
+        shutil.copyfile(slot_receipt, output / SLOT_RECEIPT)
     # Public source/install tools only. Never include SDP/stock signed binaries,
     # real captures, extracted payloads, .git, prebuilt/ or operator work dirs.
     tools = output / 'tools'; tools.mkdir()
@@ -133,8 +171,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('kernel', 'image', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--ab-slot', type=Path, help='A/B slot directory, packaged as ' + SLOT_DIR)
+    parser.add_argument('--ab-slot-receipt', type=Path, help='its ab-slot-build.json, packaged as ' + SLOT_RECEIPT)
     args = parser.parse_args()
-    package(args.kernel, args.image, args.output)
+    package(args.kernel, args.image, args.output, args.ab_slot, args.ab_slot_receipt)
     print('PASS generic release bundle assembled; personalization/hardware qualification still required')
 
 
