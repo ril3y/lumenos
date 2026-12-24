@@ -7,7 +7,7 @@ import runtime as R
 class Auth:
  async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 STATUS={'ui':{'installed':'0.4.0-dev.1','available':'0.1.0','state':'up-to-date','progress':None},
- 'os':{'layout':'ab-1','qualified':True,'reason':None,'state':'stale','progress':{'phase':'downloading','stale':True,'this_boot':False,'notes':{'title':'<b>x</b>','items':[]}}},'apps':[]}
+ 'os':{'layout':'ab-1','admitted':True,'hardware_qualified':False,'reason':None,'state':'stale','progress':{'phase':'downloading','stale':True,'this_boot':False,'notes':{'title':'<b>x</b>','items':[]}}},'apps':[]}
 class Backend:
  def __init__(self):self.calls=[];self.refuse=None
  async def request(self,op):
@@ -53,7 +53,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(self.backend.calls,[])
  async def test_root_refusals_are_mapped_and_never_echo_raw_errors(self):
   h=await self.login()
-  for code,status in (('update_layout_unqualified',409),('update_busy',409),('update_not_available',409),('update_rate_limited',429),('update_status_unavailable',503),('/etc/shadow: denied',503)):
+  for code,status in (('update_layout_not_admitted',409),('update_busy',409),('update_not_available',409),('update_rate_limited',429),('update_status_unavailable',503),('/etc/shadow: denied',503)):
    self.backend.refuse=code;got,v=await self.post(h,'os/install-now',{'password':'synthetic-password'})
    self.assertEqual((got,v['error']),(status,code if code.startswith('update_')else 'update_unavailable'))
  async def test_request_rate_is_bounded(self):

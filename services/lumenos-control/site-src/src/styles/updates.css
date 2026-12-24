@@ -183,3 +183,19 @@
   margin: 4px 0;
   overflow-wrap: anywhere;
 }
+
+/* Unavailable actions (an update is running, nothing to install): plainly not pressable. The
+   base 0.55 opacity alone left the filled accent button reading as enabled on black glass. */
+.upd-panel .actions button:disabled,
+.upd-panel .actions button:disabled:hover {
+  opacity: 1;
+  background: transparent;
+  border-color: var(--line-2);
+  border-style: dashed;
+  color: var(--quiet);
+  cursor: not-allowed;
+  transform: none;
+}
+.upd-qualification {
+  color: var(--warn);
+}

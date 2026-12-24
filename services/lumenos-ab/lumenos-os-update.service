@@ -4,6 +4,10 @@ Wants=network-online.target
 After=network-online.target time-sync.target lumenos-boot-ok.service
 
 [Service]
+# The shared update mutation lock lives here (lumenos-update and lumenos-os-update both take it).
+RuntimeDirectory=lumenos-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Type=oneshot
 ExecStart=/usr/local/sbin/lumenos-os-update apply
 TimeoutStartSec=2h

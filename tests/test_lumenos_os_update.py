@@ -34,6 +34,7 @@ def load(tmp):
         'LUMENOS_OS_UPDATE_DEFAULTS': str(tmp / 'defaults.conf'),
         'LUMENOS_OS_LAYOUT_RECEIPT': str(tmp / 'run/layout.json'),
         'LUMENOS_BOOT_ID_FILE': str(tmp / 'boot_id'),
+        'LUMENOS_UPDATE_MUTATION_LOCK': str(tmp / 'run-lock/mutation.lock'),
     }
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)

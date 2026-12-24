@@ -271,6 +271,12 @@ any step: failed (last_error); a later boot that finds checking/downloading/veri
 `check` now also saves what it found (under the updater lock, so it answers "another
 lumenos-os-update is running" during an apply; read `status --json` instead).
 
+Every mutation (`check`, `apply`, `boot-ok`) first takes the shared update mutation lock
+`/run/lumenos-update/mutation.lock` (the UI updater takes the same one), then its own
+`/lumenos/userdata/os-update/lock`: a UI timer run can never overlap an OS install. `check`
+and `apply` exit 75 at once when it is held; `boot-ok` waits up to 15 min for it and
+`lumenos-boot-ok.service` retries on 75, so a trial is never left unjudged.
+
 #### Layout receipt (owner page admission)
 
 After its verdict (commit, cleared failed trial, or a plain boot), `boot-ok` re-reads the
@@ -286,6 +292,10 @@ active with no trial; a failed write never fails boot-ok. The owner control serv
 OS updates only while this receipt names the running boot (plus the marker, kernel slot,
 pinned updaters and mounted userdata); see services/lumenos-control/server/README.md,
 "Owner Updates view". A single-root system never has one.
+
+The receipt admits this boot's layout; it is not hardware qualification. It does not show
+that U-Boot's trial writes and fallback passed hardware tests, so the owner page reports
+`hardware_qualified: false` next to any OS install it offers.
 
 
 

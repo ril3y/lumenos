@@ -31,7 +31,7 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
   try:return await client.request(op)
   except ValueError as exc:
    code=str(exc);code=code if code.startswith('update_')and len(code)<80 else 'update_unavailable'
-   raise Refused(409 if code in ('update_busy','update_not_available','update_layout_unqualified')else 429 if code=='update_rate_limited'else 503,code)from None
+   raise Refused(409 if code in ('update_busy','update_not_available','update_layout_not_admitted')else 429 if code=='update_rate_limited'else 503,code)from None
   except (OSError,TimeoutError):raise Refused(503,'update_unavailable')from None
  async def read(request):
   same_origin(request);await control.owner(request);return web.json_response(await call('status'))

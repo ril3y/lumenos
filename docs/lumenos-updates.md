@@ -128,7 +128,10 @@ control component.
  "last_error": null,
  "last_check": 1798136929,
  "phase_started_at": 1798136930,
- "updated_at": 1798136932
+ "updated_at": 1798136932,
+ "op_id": "5f0c3a7e9b2d4c61a8e7f3b1c9d2e4a6",
+ "boot_id": "0b6e3c52-8f1a-4d7e-9c2b-5a4f6e8d1c3b",
+ "monotonic_ms": 812345
 }
 ```
 
@@ -149,7 +152,10 @@ Fields (all always present; times are Unix seconds):
 | `file`, `bytes_done`, `bytes_total` | download progress, only during `downloading`/`verifying`, else `null`. Written at most once a second and at the end. OS totals cover all four slot files |
 | `last_error` | short sanitized error of the last failure, else `null` |
 | `last_check` | when the channel was last fetched |
-| `phase_started_at`, `updated_at` | when this phase began, when the file was last written |
+| `phase_started_at`, `updated_at` | when this phase began, when the file was last written (wall clock: display only) |
+| `op_id` | the owner job that wrote it (`LUMENOS_UPDATE_OP_ID`, 32 hex, set only by the root control worker), or `null` for a timer, boot-ok or operator run |
+| `boot_id` | kernel boot id of the writing boot (`/proc/sys/kernel/random/boot_id`), or `null` |
+| `monotonic_ms` | CLOCK_MONOTONIC at the write, in ms: orders writes within one boot without trusting the wall clock |
 
 Phases:
 
@@ -263,8 +269,11 @@ it can be split into chunks if it ever doesn't.
   Restoration is health-checked too: if it also fails, the result is
   `rollback-failed` (exit 3, unit failed) with both errors in `status`, never a
   silent "rolled-back". A plain rollback exits 2.
-- `apply` and `rollback` hold an exclusive lock (`/var/lib/lumenos-update/lock`),
-  so the timer and an operator cannot interleave staging, pruning or switching.
+- `check`, `apply` and `rollback` first take the shared update mutation lock
+  (`/run/lumenos-update/mutation.lock`, also taken by every `lumenos-os-update` mutation),
+  then this updater's own (`/var/lib/lumenos-update/lock`), so no timer, owner job or
+  operator can interleave staging, pruning or switching, and the UI and OS updaters never
+  run at once. A held lock exits 75 (nothing changed).
 
 ### Image integration (done, branch image-integration-claude)
 

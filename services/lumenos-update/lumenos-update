@@ -13,7 +13,12 @@ Whole-image (kernel/driver) updates are a separate A/B mechanism.
 Commands: status [--json] | check | apply [--now] | rollback
 
 Progress for an owner page: /var/lib/lumenos-update/status-<component>.json (0644),
-also printed by `status --json`. See docs/lumenos-updates.md, "Status document".
+also printed by `status --json`. See docs/lumenos-updates.md, "Status document". Every write
+stamps the kernel boot id, CLOCK_MONOTONIC and the root worker's operation id (if any), so a
+reader can tell which run, and which boot, wrote it.
+
+Mutations (check, apply, rollback; and lumenos-os-update's) all take one shared lock,
+/run/lumenos-update/mutation.lock, before their own: timers and owner jobs never overlap.
 """
 import argparse
 import contextlib
@@ -39,6 +44,13 @@ PLATFORM = Path(os.environ.get('LUMENOS_UPDATE_PLATFORM', '/usr/share/lumenos/up
 SIGNERS = Path(os.environ.get('LUMENOS_UPDATE_SIGNERS', '/usr/share/lumenos/update/allowed_signers'))
 STATE_DIR = Path(os.environ.get('LUMENOS_UPDATE_STATE', '/var/lib/lumenos-update'))
 OPT = Path(os.environ.get('LUMENOS_UPDATE_OPT', '/opt/lumenos'))
+# One lock for every update mutation, UI and OS, timer or owner job (lumenos-os-update uses it too).
+MUTATION_LOCK = Path(os.environ.get('LUMENOS_UPDATE_MUTATION_LOCK', '/run/lumenos-update/mutation.lock'))
+BOOT_ID_FILE = Path(os.environ.get('LUMENOS_BOOT_ID_FILE', '/proc/sys/kernel/random/boot_id'))
+# Set only by the root control worker (updates_policy.Backend) for an owner job; timers run without.
+OP_ID_ENV = 'LUMENOS_UPDATE_OP_ID'
+OP_ID_RE = re.compile(r'^[0-9a-f]{32}$')
+BUSY_EXIT = 75                   # EX_TEMPFAIL: another update holds the mutation lock; nothing changed
 IDENTITY = 'lumenos-release'
 NAMESPACE = 'lumenos-update'
 MAX_CHANNEL = 64 * 1024
@@ -70,6 +82,10 @@ COMPONENTS = {
 
 class UpdateError(Exception):
     pass
+
+
+class UpdateBusy(UpdateError):
+    """Another update holds a lock: this run changed nothing."""
 
 
 def log(event, **fields):
@@ -233,8 +249,23 @@ STATUS_PHASES = ('idle', 'checking', 'available', 'up_to_date', 'downloading', '
                  'rebooting', 'trial', 'committed', 'failed', 'rolled_back')
 STATUS_FIELDS = ('schema', 'component', 'phase', 'result', 'current', 'available', 'known_bad', 'notes',
                  'installed_notes', 'components', 'file', 'bytes_done', 'bytes_total', 'last_error',
-                 'last_check', 'phase_started_at', 'updated_at')
+                 'last_check', 'phase_started_at', 'updated_at', 'op_id', 'boot_id', 'monotonic_ms')
 TRANSFER_PHASES = ('downloading', 'verifying')
+
+
+def boot_id():
+    """This boot's kernel id (None if unreadable): survives clock steps, changes every boot."""
+    try:
+        value = BOOT_ID_FILE.read_text().strip()
+    except OSError:
+        return None
+    return value if re.fullmatch(r'[0-9a-f-]{36}', value) else None
+
+
+def operation_id():
+    """The root worker's job id for this run, or None (timer, boot-ok, operator shell)."""
+    value = os.environ.get(OP_ID_ENV)
+    return value if value is not None and OP_ID_RE.match(value) else None
 
 
 def blank_status(component):
@@ -245,12 +276,17 @@ def blank_status(component):
 
 class StatusFile:
     """Public, machine-readable progress (0644, no secrets). The state file stays the truth;
-    this is what an owner page reads. Writing it never fails an update."""
+    this is what an owner page reads. Writing it never fails an update.
+
+    Each write names its writer: `op_id` (the owner job, or None), `boot_id` and `monotonic_ms`
+    (CLOCK_MONOTONIC), so a reader orders it against a job without trusting the wall clock."""
 
     def __init__(self, path, component, clock=None, monotonic=None):
         self.path = Path(path)
         self.clock = clock or (lambda: time.time())
         self.monotonic = monotonic or (lambda: time.monotonic())
+        self.op_id = operation_id()
+        self.boot_id = boot_id()
         self.doc = blank_status(component)
         self._last_progress = None
         try:
@@ -290,6 +326,8 @@ class StatusFile:
             self.write()
 
     def write(self):
+        self.doc.update(op_id=self.op_id, boot_id=self.boot_id,
+                        monotonic_ms=int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1000))
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             durable_write(self.path, (json.dumps(self.doc, indent=1, sort_keys=True) + '\n').encode(), 0o644)
@@ -738,20 +776,49 @@ def rollback(component, probe=None):
     return previous
 
 
-@contextlib.contextmanager
-def exclusive(path=None):
-    """One updater at a time (timer vs. operator): staging/prune/switch are not reentrant."""
-    path = path or STATE_DIR / 'lock'
+def _flock(path, what, wait=0, sleep=time.sleep, monotonic=time.monotonic):
+    """An exclusive flock on `path` as an fd (caller closes), or UpdateBusy.
+    wait>0 retries for that many seconds (boot-ok); 0 refuses at once."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    deadline = monotonic() + wait
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise UpdateError('another lumenos-update is running') from None
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise UpdateBusy(what) from None
+            sleep(1)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def mutation(wait=0, path=None):
+    """The one lock every update mutation takes first (UI and OS updaters, timers and owner
+    jobs): no two updaters ever change the system at once. Always taken before a component lock."""
+    path = path or MUTATION_LOCK
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)    # tmpfs, root only
+    fd = _flock(path, 'another update is running', wait)
+    try:
         yield
     finally:
         os.close(fd)
+
+
+@contextlib.contextmanager
+def exclusive(path=None, mutation_lock=None):
+    """One updater at a time (timer vs. operator): staging/prune/switch are not reentrant.
+    The shared mutation lock first, then this updater's own."""
+    with mutation(path=mutation_lock):
+        fd = _flock(path or STATE_DIR / 'lock', 'another lumenos-update is running')
+        try:
+            yield
+        finally:
+            os.close(fd)
 
 
 def main(argv=None):
@@ -789,6 +856,9 @@ def main(argv=None):
         else:
             with exclusive():
                 rollback(args.component)
+    except UpdateBusy as exc:
+        log('busy', component=args.component, error=str(exc))
+        return BUSY_EXIT
     except (UpdateError, OSError, subprocess.SubprocessError) as exc:
         log('error', component=args.component, error=str(exc))
         return 1
