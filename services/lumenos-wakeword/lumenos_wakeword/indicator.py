@@ -136,13 +136,26 @@ class IndicatorClient:
 
 
 class Lease:
-    """A held indicator lease, renewed in the background.
+    """A held indicator lease, renewed in the background. Single use: one acquire().
 
     Expiry is computed from the *granted* duration and from a clock reading taken BEFORE the
     request was sent (conservative). Renewal runs every granted/3 (or renew_every_s if that is
-    sooner). valid() is False as soon as a renewal fails or the local expiry passes, whichever
-    is first; on_lost callbacks then run once on the lease thread (used to stop capture
-    independently of a reader that may be blocked)."""
+    sooner).
+
+    Loss is terminal. The lease is lost as soon as a renewal fails OR the local (monotonic)
+    expiry passes, whichever is first -- and an independent watchdog thread notices expiry even
+    while a renewal request is blocked. Once lost, nothing revives it: a renewal reply that
+    arrives after the previous deadline (or after loss) is discarded and loses the lease; a new
+    lease needs a new Lease object and a fresh acquire(), and capture restarts only through the
+    normal start path.
+
+    on_lost callbacks run exactly once each: callbacks registered before loss run (on the
+    thread that detected loss) when it happens; a callback registered after loss runs
+    immediately on the registering thread. release() also runs every callback that has not run
+    yet (before the adapter drops the indicator), and a callback registered on a released lease
+    runs immediately: capture must never outlive its indicator."""
+
+    WATCHDOG_POLL_S = 0.25          # bound on watchdog sleeps, so injected test clocks are honoured
 
     def __init__(self, client, kind, ttl_s=30, renew_every_s=None, clock=time.monotonic, on_lost=None):
         self.client, self.kind, self.ttl_s = client, kind, ttl_s
@@ -152,10 +165,13 @@ class Lease:
         self.granted = 0
         self.expires = 0.0
         self.lost = True
+        self.released = False
         self.stop = threading.Event()
         self.thread = None
+        self.watchdog = None
         self.on_lost = [on_lost] if on_lost else []
         self._lost_fired = False
+        self._acquired = False
         self._lock = threading.Lock()
 
     @property
@@ -163,64 +179,132 @@ class Lease:
         base = self.granted / 3.0
         return min(base, self.renew_override) if self.renew_override is not None else base
 
+    def _finished(self):
+        """Lost or released (caller holds the lock)."""
+        return self._lost_fired or self.released
+
     def add_on_lost(self, callback):
-        self.on_lost.append(callback)
-        if self.lease_id is not None and not self.valid():
-            self._fire_lost('already lost')
+        """Register a loss callback. If the lease is already lost or released, the callback runs
+        now, once; otherwise it runs once when loss happens. Never both, never twice."""
+        with self._lock:
+            run_now = self._finished()
+            if not run_now:
+                self.on_lost.append(callback)
+        if run_now:
+            self._run_callback(callback)
 
     def acquire(self):
+        with self._lock:
+            if self._acquired:
+                raise RuntimeError('a Lease is single use: create a new Lease to acquire again')
+            self._acquired = True
         start = self.clock()
-        self.lease_id, self.granted = self.client.lease(self.kind, self.ttl_s)
-        self.expires = start + self.granted
-        self.lost = False
-        self._lost_fired = False
-        self.stop.clear()
+        lease_id, granted = self.client.lease(self.kind, self.ttl_s)
+        expires = start + granted
+        if self.clock() >= expires:
+            # the grant expired while the request was in flight: never hold it
+            try:
+                self.client.release(lease_id)
+            except IndicatorUnavailable:
+                pass
+            raise IndicatorUnavailable('indicator lease grant already expired on arrival')
+        with self._lock:
+            self.lease_id, self.granted, self.expires = lease_id, granted, expires
+            self.lost = False
         self.thread = threading.Thread(target=self._renew_loop, name='indicator-lease', daemon=True)
+        self.watchdog = threading.Thread(target=self._watchdog_loop, name='indicator-lease-expiry', daemon=True)
         self.thread.start()
+        self.watchdog.start()
         return self
 
     def valid(self):
-        return not self.lost and self.clock() < self.expires
+        with self._lock:
+            return not self.lost and not self._finished() and self.clock() < self.expires
+
+    def _run_callback(self, callback):
+        try:
+            callback()
+        except Exception:  # a failing callback must not keep the others from running
+            log.exception('indicator on_lost callback failed')
 
     def _fire_lost(self, reason):
         with self._lock:
-            if self._lost_fired:
+            if self._finished():
                 return
             self._lost_fired = True
-        self.lost = True
+            self.lost = True
+            callbacks, self.on_lost = list(self.on_lost), []
+        self.stop.set()
         log.error('protected %s indicator lost (%s): recording stops', self.kind, reason)
-        for callback in list(self.on_lost):
-            try:
-                callback()
-            except Exception:  # a failing callback must not keep the others from running
-                log.exception('indicator on_lost callback failed')
+        for callback in callbacks:
+            self._run_callback(callback)
+
+    def check_expiry(self):
+        """Fire loss if the local expiry has passed. Returns True if the lease is (now) lost."""
+        with self._lock:
+            if self._finished():
+                return self._lost_fired
+            expired = self.clock() >= self.expires
+        if expired:
+            self._fire_lost('local expiry passed')
+        return expired
+
+    def _watchdog_loop(self):
+        while not self.stop.is_set():
+            if self.check_expiry():
+                return
+            with self._lock:
+                left = self.expires - self.clock()
+            self.stop.wait(max(0.0, min(left, self.WATCHDOG_POLL_S)))
 
     def _renew_loop(self):
         while True:
-            wait = max(0.0, min(self.renew_every, self.expires - self.clock()))
+            with self._lock:
+                wait = max(0.0, min(self.renew_every, self.expires - self.clock()))
             if self.stop.wait(wait):
                 return
-            start = self.clock()
-            if start >= self.expires:
-                self._fire_lost('local expiry passed')
+            if self.check_expiry():
                 return
+            with self._lock:
+                if self._finished():
+                    return
+                lease_id = self.lease_id
+            start = self.clock()
             try:
-                granted = self.client.renew(self.lease_id, self.ttl_s)
+                granted = self.client.renew(lease_id, self.ttl_s)
             except IndicatorUnavailable as exc:
                 self._fire_lost(str(exc))
                 return
-            if self.stop.is_set():
+            with self._lock:
+                if self._finished():
+                    return                       # lost or released while the renewal was in flight
+                late = self.clock() >= self.expires
+                if not late:
+                    self.granted = granted
+                    self.expires = start + granted
+            if late:
+                # the old deadline passed while the renewal was blocked: the lease is gone and
+                # this reply cannot revive it
+                self._fire_lost('renewal reply arrived after the lease had expired')
                 return
-            self.granted = granted
-            self.expires = start + granted
 
     def release(self):
+        """Give the lease back. Capture must never outlive the indicator, so callbacks that have
+        not run yet run here (once) BEFORE the adapter is told to drop the indicator."""
+        with self._lock:
+            already = self.released
+            pending = [] if self._finished() else list(self.on_lost)
+            self.released = True
+            self.lost = True
+            was, self.lease_id = self.lease_id, None
+            self.on_lost = []
         self.stop.set()
-        if self.thread is not None and self.thread is not threading.current_thread():
-            self.thread.join(timeout=3)
-        was = self.lease_id
-        self.lost, self.lease_id = True, None
-        if was:
+        for callback in pending:
+            self._run_callback(callback)
+        for thread in (self.thread, self.watchdog):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=3)
+        if was and not already:
             try:
                 self.client.release(was)
             except IndicatorUnavailable:
