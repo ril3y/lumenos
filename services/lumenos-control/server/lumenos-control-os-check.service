@@ -4,6 +4,10 @@ After=network.target
 # Only an A/B slot image carries the layout marker; the root helper also refuses before queueing.
 ConditionPathExists=/usr/share/lumenos/layout
 [Service]
+# The shared update mutation lock lives here (lumenos-update and lumenos-os-update both take it).
+RuntimeDirectory=lumenos-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Type=oneshot
 User=root
 Group=root

@@ -3,10 +3,19 @@ Description=LumenOS: commit a healthy trial boot, or record a failed one
 After=lumenos-compositor.service lumenos-kiosk.service lumenos-web.service NetworkManager.service ssh.service network-online.target
 
 [Service]
+# The shared update mutation lock lives here (lumenos-update and lumenos-os-update both take it).
+RuntimeDirectory=lumenos-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Type=oneshot
 ExecStart=/usr/local/sbin/lumenos-os-update boot-ok
-# Health wait is 5 min; leave room for the control-block write.
-TimeoutStartSec=8min
+# Up to 15 min waiting for the shared update lock (a running UI update), then the 5 min health
+# wait; leave room for the control-block write.
+TimeoutStartSec=25min
+# Exit 75: the lock was still held, nothing changed. Try again rather than leave a trial unjudged.
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=1 2
 RemainAfterExit=yes
 
 [Install]

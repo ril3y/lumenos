@@ -24,6 +24,7 @@ def load(tmp):
         'LUMENOS_UPDATE_OPT': str(tmp / 'opt'),
         'LUMENOS_UPDATE_SIGNERS': str(tmp / 'allowed_signers'),
         'LUMENOS_UPDATE_CONF': str(tmp / 'update.conf'),
+        'LUMENOS_UPDATE_MUTATION_LOCK': str(tmp / 'run/mutation.lock'),
     })
     loader = importlib.machinery.SourceFileLoader('lumenos_update_' + tmp.name, str(SCRIPT))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -267,11 +268,33 @@ class UpdaterTests(unittest.TestCase):
 
     def test_only_one_updater_runs_at_a_time(self):
         with self.m.exclusive(self.tmp / 'lock'):
-            with self.assertRaisesRegex(self.m.UpdateError, 'another lumenos-update'):
+            with self.assertRaisesRegex(self.m.UpdateBusy, 'another update is running'):
                 with self.m.exclusive(self.tmp / 'lock'):
                     pass
         with self.m.exclusive(self.tmp / 'lock'):
             pass
+
+    def test_the_shared_mutation_lock_comes_first_and_spans_updaters(self):
+        # Another updater's own lock is different; the shared mutation lock still refuses.
+        with self.m.exclusive(self.tmp / 'lock'):
+            with self.assertRaises(self.m.UpdateBusy):
+                with self.m.exclusive(self.tmp / 'other-lock'):
+                    pass
+        # Our own lock held without the shared one (an older updater): refused, shared one released.
+        with self.m.exclusive(self.tmp / 'lock', mutation_lock=self.tmp / 'elsewhere.lock'):
+            with self.assertRaisesRegex(self.m.UpdateBusy, 'another lumenos-update'):
+                with self.m.exclusive(self.tmp / 'lock'):
+                    pass
+            with self.m.mutation():
+                pass
+        self.assertEqual((self.tmp / 'run').stat().st_mode & 0o777, 0o700)
+
+    def test_a_busy_lock_exits_75_and_changes_nothing(self):
+        with self.m.mutation():
+            with mock.patch('sys.stdout', io.StringIO()):
+                self.assertEqual(self.m.main(['check']), 75)
+                self.assertEqual(self.m.main(['apply', '--now']), 75)
+        self.assertFalse((self.tmp / 'state/status-ui.json').exists())
 
     def test_refuses_downgrade_and_replay(self):
         self.publish('2.0.0')

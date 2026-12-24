@@ -73,6 +73,9 @@ TRIES = 3
 HEALTH_UNITS = ('lumenos-compositor.service', 'lumenos-kiosk.service', 'lumenos-web.service',
                 'NetworkManager.service', 'ssh.service')
 HEALTH_WAIT = 300
+# boot-ok waits this long for the shared mutation lock (a UI apply may hold it, at most 14 min)
+# rather than leaving a trial unjudged; check and apply refuse at once instead.
+BOOT_OK_LOCK_WAIT = 15 * 60
 
 
 def log(event, **fields):
@@ -119,18 +122,21 @@ def open_status():
 
 
 @contextlib.contextmanager
-def exclusive():
-    path = USERDATA / 'os-update' / 'lock'
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-    try:
+def exclusive(wait=0):
+    """The shared update mutation lock (also lumenos-update's: UI and OS updates, timers and
+    owner jobs never overlap), then this updater's own. Same order in both updaters."""
+    with U.mutation(wait):
+        path = USERDATA / 'os-update' / 'lock'
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise UpdateError('another lumenos-os-update is running') from None
-        yield
-    finally:
-        os.close(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise U.UpdateBusy('another lumenos-os-update is running') from None
+            yield
+        finally:
+            os.close(fd)
 
 
 def fsync_dir(path):
@@ -536,9 +542,12 @@ def main(argv=None):
             with exclusive():
                 apply(conf, now=a.now, reboot=not a.no_reboot)
         else:
-            with exclusive():
+            with exclusive(wait=BOOT_OK_LOCK_WAIT):
                 outcome = boot_ok(conf)
             return 2 if outcome == 'unhealthy' else 0
+    except U.UpdateBusy as exc:
+        log('busy', error=str(exc))
+        return U.BUSY_EXIT
     except (UpdateError, A.ControlError, OSError, subprocess.SubprocessError) as exc:
         log('error', error=str(exc))
         return 1
