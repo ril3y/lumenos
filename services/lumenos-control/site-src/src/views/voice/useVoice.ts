@@ -1,0 +1,116 @@
+// State and server calls for the Voice view. Reads on show and on Refresh; one request at a time.
+import { useRef, useState } from 'react';
+import { api, errorText, hasStatus } from '../../api/client';
+import { useOnShow } from '../../hooks/useOnShow';
+import { usePassword } from '../../hooks/usePassword';
+import { useSession } from '../../hooks/useSession';
+import { useStatus } from '../../hooks/useStatus';
+import type { Tone } from '../../status/StatusContext';
+import { voiceErrorMessage } from './messages';
+import { isVoiceState, type VoiceSettings, type VoiceState } from './types';
+
+export interface VoiceEnable {
+  settings: VoiceSettings;
+  /** A new bridge token; omitted keeps the stored one. */
+  token?: string;
+  clear_token?: boolean;
+}
+
+const CANCELLED = Symbol('cancelled');
+
+export interface VoiceResult {
+  text: string;
+  tone: Tone | undefined;
+}
+
+export function useVoice() {
+  const status = useStatus();
+  const { signin } = useSession();
+  const { withPassword } = usePassword();
+  const [value, setValue] = useState<VoiceState | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const [locked, setLocked] = useState(false);
+  const [result, setResult] = useState<VoiceResult>({ text: '', tone: undefined });
+  const busy = useRef(false);
+
+  function report(text: string, bad = false): void {
+    const tone: Tone = bad ? 'error' : 'info';
+    setResult({ text, tone });
+    status(text, tone);
+  }
+
+  function render(next: VoiceState): void {
+    setValue(next);
+    setGeneration((g) => g + 1);
+  }
+
+  async function read(): Promise<boolean> {
+    if (busy.current) return false;
+    busy.current = true;
+    setLocked(true);
+    try {
+      const next = await api<unknown>('/owner/voice');
+      if (!isVoiceState(next)) throw new Error('The voice status reply was incomplete.');
+      render(next);
+      return true;
+    } catch (error) {
+      if (hasStatus(error, 401)) signin(errorText(error));
+      else report(voiceErrorMessage(error), true);
+      return false;
+    } finally {
+      busy.current = false;
+      setLocked(false);
+    }
+  }
+
+  async function send(run: () => Promise<unknown>, done: string): Promise<void> {
+    if (busy.current) return;
+    busy.current = true;
+    setLocked(true);
+    let reply: unknown;
+    let error: unknown;
+    try {
+      reply = await run();
+    } catch (caught) {
+      error = caught;
+      const code = (caught as { code?: string }).code;
+      if (hasStatus(caught, 401) && code !== 'login_failed') signin(errorText(caught));
+    } finally {
+      busy.current = false;
+      setLocked(false);
+    }
+    if (reply === CANCELLED) {
+      report('Cancelled. Nothing was changed.');
+      return;
+    }
+    if (isVoiceState(reply)) render(reply);
+    else await read();
+    report(error ? voiceErrorMessage(error) : done, !!error);
+  }
+
+  async function enable(body: VoiceEnable): Promise<void> {
+    const on = value?.enabled === true;
+    await send(
+      async () => {
+        const outcome = await withPassword(
+          {
+            why: on
+              ? 'Saves the Hey Lumen settings and restarts the wake word service.'
+              : 'After “Hey Lumen”, the Mirror records your request and sends it to the agent address you entered.',
+            verb: on ? 'Save and restart' : 'Turn on Hey Lumen',
+          },
+          (password) => api('/owner/voice/enable', 'POST', { ...body, password }),
+        );
+        return outcome.ok ? outcome.value : CANCELLED;
+      },
+      on ? 'Hey Lumen settings saved.' : 'Hey Lumen is on.',
+    );
+  }
+
+  async function disable(): Promise<void> {
+    await send(() => api('/owner/voice/disable', 'POST', {}), 'Hey Lumen is off.');
+  }
+
+  useOnShow(() => void read());
+  return { value, generation, locked, result, read, enable, disable };
+}

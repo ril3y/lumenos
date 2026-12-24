@@ -7,6 +7,7 @@ import './styles/face.css';
 import './styles/services.css';
 import './styles/updates.css';
 import './styles/privacy.css';
+import './styles/voice.css';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing #root');

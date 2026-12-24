@@ -1,0 +1,205 @@
+// Voice: the "Hey Lumen" wake word. On/off (password to turn on), the agent it talks to, and
+// timing. The microphone master in Camera & microphone must allow it first.
+import { useState, type FormEvent } from 'react';
+import { Chip } from '../../components/Chip';
+import { ViewSection } from '../../shell/ViewSection';
+import { STATE_TEXT, resultText } from './messages';
+import type { VoiceState } from './types';
+import { useVoice, type VoiceEnable } from './useVoice';
+
+export function VoiceView() {
+  const { value, generation, locked, result, read, enable, disable } = useVoice();
+  return (
+    <ViewSection aria-label="Voice" aria-busy={locked || undefined}>
+      <header className="view-head">
+        <h1>Voice</h1>
+        <p className="lede">
+          Say “Hey Lumen” and ask. The Mirror shows a listening card, sends what you said to your
+          agent, and the agent answers on the Mirror.
+        </p>
+        <button type="button" className="secondary" disabled={locked} onClick={() => void read()}>
+          Refresh voice status
+        </button>
+      </header>
+      <p className="voice-result" role="status" data-tone={result.tone}>
+        {result.text}
+      </p>
+      {value ? (
+        <VoiceForm
+          key={generation}
+          value={value}
+          locked={locked}
+          onEnable={(body) => void enable(body)}
+          onDisable={() => void disable()}
+        />
+      ) : null}
+    </ViewSection>
+  );
+}
+
+interface FormProps {
+  value: VoiceState;
+  locked: boolean;
+  onEnable: (body: VoiceEnable) => void;
+  onDisable: () => void;
+}
+
+function VoiceForm({ value, locked, onEnable, onDisable }: FormProps) {
+  const [threshold, setThreshold] = useState(value.settings.threshold);
+  const blocked = !value.microphone_allowed;
+  const [tLow, tHigh] = value.limits.threshold;
+  const [sLow, sHigh] = value.limits.start_timeout_s;
+  const [pLow, pHigh] = value.limits.silence_ms;
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fields = event.currentTarget.elements;
+    const text = (name: string) => (fields.namedItem(name) as HTMLInputElement).value.trim();
+    const checked = (name: string) =>
+      (fields.namedItem(name) as HTMLInputElement | null)?.checked === true;
+    const body: VoiceEnable = {
+      settings: {
+        threshold,
+        bridge_url: text('bridge_url') || null,
+        start_timeout_s: Number(text('start_timeout_s')),
+        silence_ms: Math.round(Number(text('silence_ms'))),
+      },
+    };
+    const token = text('token');
+    if (token) body.token = token;
+    else if (checked('clear_token')) body.clear_token = true;
+    onEnable(body);
+  };
+
+  return (
+    <div className="voice-list">
+      <article className="voice-card" data-state={value.state}>
+        <h2>Hey Lumen</h2>
+        <p className="voice-state">
+          <Chip state={value.state}>{STATE_TEXT[value.state]}</Chip>
+        </p>
+        <p className="hint">{resultText(value)}</p>
+        {value.state === 'starting' && !value.renderer_ack_fresh ? (
+          <p className="hint">
+            The Mirror face is not confirming the microphone sign, so the wake word waits. Check
+            that the Mirror is showing its face.
+          </p>
+        ) : null}
+        {value.config_error ? (
+          <p className="voice-warning">
+            The saved wake word settings are invalid. Save them again.
+          </p>
+        ) : null}
+        {blocked ? (
+          <p className="voice-warning">
+            The microphone is blocked. <a href="#privacy">Allow it in Camera & microphone</a> to use
+            Hey Lumen.
+          </p>
+        ) : null}
+        <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={locked || !value.enabled}
+            onClick={onDisable}
+          >
+            Turn off
+          </button>
+        </div>
+      </article>
+      <article className="voice-card">
+        <h2>Settings</h2>
+        <form className="stack" onSubmit={onSubmit} aria-label="Hey Lumen settings">
+          <label className="field">
+            Sensitivity threshold: {threshold.toFixed(2)}
+            <input
+              name="threshold"
+              type="range"
+              min={tLow}
+              max={tHigh}
+              step="0.05"
+              value={threshold}
+              onChange={(e) => setThreshold(Number(e.currentTarget.value))}
+            />
+            <small className="hint">
+              Lower wakes more easily (and by mistake more often). Default{' '}
+              {value.defaults.threshold}.
+            </small>
+          </label>
+          <label className="field">
+            Agent address (voice bridge)
+            <input
+              name="bridge_url"
+              type="url"
+              maxLength={256}
+              required
+              placeholder="http://192.168.1.20:8765/voice"
+              defaultValue={value.settings.bridge_url ?? ''}
+            />
+            <small className="hint">
+              https:// to an IP address, or http:// to an IP address on your home network.
+            </small>
+          </label>
+          <label className="field">
+            Agent token
+            <input
+              name="token"
+              type="password"
+              autoComplete="off"
+              maxLength={512}
+              placeholder={value.token_set ? 'Stored — leave blank to keep it' : 'Optional'}
+            />
+            <small className="hint">
+              Stored on the Mirror as a credential. It is never shown again.
+            </small>
+          </label>
+          {value.token_set ? (
+            <label className="check">
+              <input type="checkbox" name="clear_token" />
+              <span>
+                <b>Remove the stored token</b>
+              </span>
+            </label>
+          ) : null}
+          <div className="pair">
+            <label className="field">
+              Wait for speech (seconds)
+              <input
+                name="start_timeout_s"
+                type="number"
+                min={sLow}
+                max={sHigh}
+                step="0.5"
+                required
+                defaultValue={value.settings.start_timeout_s}
+              />
+              <small className="hint">How long after “Hey Lumen” it waits for you to start.</small>
+            </label>
+            <label className="field">
+              End-of-speech pause (ms)
+              <input
+                name="silence_ms"
+                type="number"
+                min={pLow}
+                max={pHigh}
+                step="100"
+                required
+                defaultValue={value.settings.silence_ms}
+              />
+              <small className="hint">This much quiet ends your request.</small>
+            </label>
+          </div>
+          <div className="actions">
+            <button className="primary" disabled={locked || blocked}>
+              {value.enabled ? 'Save and restart' : 'Turn on Hey Lumen'}
+            </button>
+          </div>
+        </form>
+        <p className="hint">
+          Speech is sent to this agent only after the wake word, while the Mirror shows the
+          listening card. Nothing you say is stored on the Mirror.
+        </p>
+      </article>
+    </div>
+  );
+}

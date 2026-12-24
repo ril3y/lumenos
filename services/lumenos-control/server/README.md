@@ -564,6 +564,27 @@ its independently loaded entry before any change; a concurrent package/registry
 update yields `service_registry_changed`, requiring refresh and fresh confirmation.
 The digest is a continuity check, not an alternate source of policy authority.
 
+## Voice ("Hey Lumen") and the wake-word indicator
+
+- `indicator.py`: the wake-word adapter on `/run/lumenos-indicator/wakeword.sock` (peer uid
+  `lumenos-wakeword`, protocol in `services/lumenos-wakeword/INDICATOR-PROTOCOL.md`) and the
+  state the renderer draws. The kiosk `/display` reply carries `indicator` and `voice`; the
+  light `GET /indicator` carries only those two; the renderer ACKs what it drew with
+  `POST /ack {indicator_seq, voice_seq, visible}` (kiosk peer only; proxied by lumenos-web as
+  `/api/display/indicator` and `/api/display/ack`). Leases/voice states are confirmed only
+  against a ≤2 s ACK of the current sequences. While `/run/lumenos/ui/state.json` says the
+  screen is asleep, recording leases are refused (there is no control-side display wake yet).
+- `voice_routes.py` (`GET /owner/voice`, `POST /owner/voice/enable` with password,
+  `POST /owner/voice/disable`), `voice_policy.py` and the root `voice-helper.py`
+  (`lumenos-control-voice.socket`, Accept=yes). The helper writes `/etc/lumenos/wakeword.json`
+  only after the installed daemon validator (`/opt/lumenos/wakeword/lumenos_wakeword/config.py`)
+  accepts it, the token to `/etc/credstore/lumenos-wakeword.bridge-token` (0600, never read
+  back), and `lumenos-wakeword.service.d/50-network.conf` (`IPAddressAllow=` the bridge IP), then
+  `daemon-reload`. On/off uses the existing service-control helper for the registered
+  `wakeword` service (mode automatic / restart / off); nothing about its generic policy changed.
+- Not hardware-qualified: tmpfiles group ownership, ImportCredential from credstore, and the
+  renderer side of the ACK need a target run.
+
 ## Owner Updates view
 
 `GET /owner/updates` is passive: owner session and same-origin rules, no network

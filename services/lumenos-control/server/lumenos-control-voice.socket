@@ -1,0 +1,12 @@
+[Unit]
+Description=LumenOS owner Voice settings socket
+[Socket]
+ListenStream=/run/lumenos-control-voice.sock
+SocketUser=root
+SocketGroup=lumenos-control
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

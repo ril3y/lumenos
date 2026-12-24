@@ -9,6 +9,7 @@ export const VIEW_IDS = [
   'updates',
   'services',
   'privacy',
+  'voice',
   'connect',
 ] as const;
 
