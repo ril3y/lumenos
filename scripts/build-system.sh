@@ -33,7 +33,7 @@ if [[ "$MODE" == checks ]]; then
     command -v openssl >/dev/null || { echo "checks need openssl" >&2; exit 1; }
     node -e 'process.exit(Number(process.versions.node.split(".")[0])>=18?0:1)' \
         || { echo "checks need Node >= 18 for node --test" >&2; exit 1; }
-    for suite in test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
+    for suite in test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
     # Owner site: pinned toolchain, typecheck/lint/format, committed output == fresh build. Required here.
