@@ -142,23 +142,32 @@ LIST
 # builder container already does; apt still verifies the signed InRelease files
 # (debian-archive-keyring) and every package hash. The image keeps https.
 write_sources "${MIRROR/#https:/http:}" "${SECURITY_MIRROR/#https:/http:}"
-# Emulated apt can wedge on a stalled TLS connection (seen 2026-12-24: the https
-# method spun for 25 min with no I/O). Bound every network step and retry.
+# apt's download methods hang under qemu-user inside this chroot (reproduced
+# 2026-12-24 over both https and http, with by-hash and pipelining off: the
+# http method sits at "Waiting for headers" forever; the same apt 3.0.4 fetch
+# runs in 25 s in a native-arm64 container). So every network fetch runs with
+# the builder's own native apt pointed at the image root: same sources, same
+# keyring (the root's trusted.gpg.d), same signature and hash checks. The
+# emulated apt only installs what is already downloaded, with no network.
 cat > "$ROOT/etc/apt/apt.conf.d/80lumenos-build-network" <<'CONF'
 Acquire::Retries "5";
 Acquire::http::Timeout "60";
 Acquire::https::Timeout "60";
 CONF
+NATIVE_APT=(env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
+    apt-get -o Dir="$ROOT" -o Dir::Bin::Methods=/usr/lib/apt/methods
+    -o Dir::State::status="$ROOT/var/lib/dpkg/status"
+    -o APT::Architecture=arm64 -o APT::Architectures::=arm64
+    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
 apt_network() {
     local try
     for try in 1 2 3; do
-        timeout --kill-after=30 1200 chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
-            DEBIAN_FRONTEND=noninteractive LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" "$@" && return 0
+        timeout --kill-after=30 1200 "${NATIVE_APT[@]}" "$@" && return 0
         echo "apt network step failed or timed out (try $try): $*" >&2
     done
     return 1
 }
-apt_network apt-get update
+apt_network update
 # Reference-only packages may be skipped, but the compositor profile is mandatory.
 in_root apt-cache pkgnames > "$WORK/available.txt"
 python3 "$REPO/image/check-image-packages.py" plan \
@@ -173,7 +182,8 @@ python3 "$REPO/image/check-image-packages.py" plan \
     --required "$REPO/image/required-wakeword-packages.txt" \
     --available "$WORK/available.txt" --output "$WORK/install.txt"
 mapfile -t INSTALL_PACKAGES < "$WORK/install.txt"
-apt_network apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
+apt_network install -y --download-only --no-install-recommends "${INSTALL_PACKAGES[@]}"
+in_root apt-get install -y --no-download --no-install-recommends "${INSTALL_PACKAGES[@]}"
 # The source kernel uses upstream cfg80211 signing keys, not Debian's extra key.
 in_root update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream
 in_root dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\t${Architecture}\n' \
