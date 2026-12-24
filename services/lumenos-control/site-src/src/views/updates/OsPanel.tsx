@@ -21,7 +21,7 @@ function layoutText(os: OsUpdateStatus): string {
 export function OsPanel({ os, locked, onRequest }: Props) {
   const state = os.state ?? 'unavailable';
   const running = OS_RUNNING_STATES.includes(state);
-  if (!os.qualified) {
+  if (!os.admitted) {
     return (
       <article className="upd-panel" data-component="os" aria-label="Operating system">
         <h2>Operating system</h2>
@@ -61,6 +61,10 @@ export function OsPanel({ os, locked, onRequest }: Props) {
         />
         <Fact label="Last checked" value={checkedAt(os.last_check)} />
         <Fact label="Install layout" value={layoutText(os)} />
+        <Fact
+          label="Hardware qualification"
+          value={os.hardware_qualified ? 'Passed' : 'Not yet qualified'}
+        />
       </dl>
       {os.channel ? <p className="upd-channel">{os.channel}</p> : null}
       <UpdateDetails
@@ -69,6 +73,13 @@ export function OsPanel({ os, locked, onRequest }: Props) {
         fallback={null}
         system
       />
+      {os.progress_withheld ? (
+        <p className="hint">
+          {running
+            ? 'Waiting for the system updater’s first report on this request.'
+            : 'The system updater left no report for this request. Check again to see where things stand.'}
+        </p>
+      ) : null}
       {state === 'status-unavailable' ? (
         <p className="upd-banner" data-tone="warn" role="status">
           The system updater’s status could not be read. Nothing is assumed; refresh to try again.
@@ -79,6 +90,14 @@ export function OsPanel({ os, locked, onRequest }: Props) {
         current one and verifies every byte, then restarts the Mirror to try it. If the new system
         is not healthy, the Mirror rolls back to the current one automatically.
       </p>
+      {!os.hardware_qualified ? (
+        <p className="hint upd-qualification" data-testid="os-qualification">
+          This boot confirmed the A/B layout: the running slot is active and no trial is pending.
+          That is not hardware qualification. The trial-boot writes and automatic rollback have not
+          yet passed hardware tests on this Mirror, so install only if you can recover it with
+          lemonshatter.
+        </p>
+      ) : null}
       <div className="actions">
         <button
           type="button"

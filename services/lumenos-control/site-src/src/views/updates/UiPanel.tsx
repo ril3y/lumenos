@@ -35,7 +35,13 @@ export function UiPanel({ ui, locked, onRequest }: Props) {
         fallback={ui.available ? { name: 'ui', from: ui.installed, to: ui.available } : null}
         system={false}
       />
-      {ui.progress === null ? (
+      {ui.progress_withheld ? (
+        <p className="hint">
+          {running
+            ? 'Waiting for the updater’s first report on this request.'
+            : 'The updater left no report for this request; the state above comes from the job.'}
+        </p>
+      ) : ui.progress === null ? (
         <p className="hint">
           Live progress is unavailable; the state above comes from the updater.
         </p>

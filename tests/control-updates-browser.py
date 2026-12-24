@@ -4,7 +4,8 @@ A fake root adapter plays both updaters' status documents through a whole run: U
 install; on a single-root install the OS panel says updates are not available; on an A/B install
 an OS check, install (password dialog), download progress, the restart (lost connection, then a
 lost session), the trial and the committed or rolled-back result. Release notes carry markup that
-must arrive as text.
+must arrive as text. Root withholds the previous run's document until the new job reports; the OS
+panel says admission is not hardware qualification; disabled actions look disabled.
 """
 import argparse
 import asyncio
@@ -25,7 +26,7 @@ FIELDS=('schema','component','phase','result','current','available','known_bad',
 NOTES={'title':'Kernel 6.18.3','items':['Wi-Fi reconnects after sleep','<b>Camera</b> starts faster']}
 UI_NOTES={'title':'Calmer clock','items':['Clock face uses less power']}
 def doc(component,**fields):
-    d=dict.fromkeys(FIELDS);d.update(schema=1,component=component,phase='idle',known_bad=False,components=[],updated_at=BOOT+1,this_boot=True,stale=False);d.update(fields);return d
+    d=dict.fromkeys(FIELDS);d.update(schema=1,component=component,phase='idle',known_bad=False,components=[],updated_at=BOOT+1,this_boot=True,stale=False,operation='other');d.update(fields);return d
 class Auth:
     async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 class Backend:
@@ -44,30 +45,33 @@ class Backend:
             notes=UI_NOTES if newer or self.ui_phase=='installing' else None,components=[{'name':'ui','from':self.installed,'to':'0.4.0'}]if newer or self.ui_phase=='installing' else [],
             file='lumenos-ui-0.4.0.tar.gz'if self.ui_phase=='installing'else None,bytes_done=1048576 if self.ui_phase=='installing'else None,bytes_total=2621440 if self.ui_phase=='installing'else None,last_check=self.checked)
         return {'installed':self.installed,'available':self.available,'has_update':newer,'can_install':newer and not busy,'can_check':not busy,'channel':'https://example.test/ui-stable.json','last_check':self.checked,'install_hours':'02-05',
-            'state':self.ui_phase if self.ui_phase in ('checking','installing','available')else 'busy'if busy else 'up-to-date','job':None,'progress':progress}
+            'state':self.ui_phase if self.ui_phase in ('checking','installing','available')else 'busy'if busy else 'up-to-date','job':None,'progress':progress,'progress_withheld':False}
     def os(self):
         if self.layout=='single-root':
-            return {'layout':'single-root','qualified':False,'reason':'single_root','slot':None,'version':'1.0.0','installed':None,'available':None,'has_update':False,'can_check':False,'can_install':False,'channel':None,'last_check':None,'state':'unavailable','job':None,'progress':None,'booted_at':self.boot}
+            return {'layout':'single-root','admitted':False,'hardware_qualified':False,'reason':'single_root','slot':None,'version':'1.0.0','installed':None,'available':None,'has_update':False,'can_check':False,'can_install':False,'channel':None,'last_check':None,'state':'unavailable','job':None,'progress':None,'progress_withheld':False}
         self.os_ticks+=1;t=self.os_ticks;total=581431296
         if self.os_phase=='checking'and t>=2:self.os_phase='available';self.os_available='1.1.0';self.os_checked=BOOT+10
         elif self.os_phase=='downloading':
-            if t>=4:self.os_phase='verifying'
-        elif self.os_phase=='verifying'and t>=5:self.os_phase='rebooting';self.result='staged'
-        elif self.os_phase=='rebooting'and t>=6 and not self.down:
+            if t>=5:self.os_phase='verifying'
+        elif self.os_phase=='verifying'and t>=6:self.os_phase='rebooting';self.result='staged'
+        elif self.os_phase=='rebooting'and t>=7 and not self.down:
             self.down=1 # the Mirror goes away: two failed reads, then a fresh boot with no sessions
         elif self.os_phase=='trial'and t>=2:
             if self.trial_ok:self.os_phase='committed';self.result='committed';self.os_current='1.1.0'
             else:self.os_phase='rolled_back';self.result='trial-failed';self.error='trial of 1.1.0 failed its health check; still on 1.0.0'
         phase=self.os_phase;newer=self.os_available=='1.1.0'and self.os_current!='1.1.0'
         parts=[{'name':'kernel','from':'6.18.2-lumenos-ab1','to':'6.18.3-lumenos-ab1'},{'name':'rootfs','from':'1.0.0','to':'1.1.0'},{'name':'ui','from':None,'to':'0.4.0'}]
-        transfer=phase in ('downloading','verifying');done=min(total,total*t//4)if transfer else None
+        transfer=phase in ('downloading','verifying');done=min(total,total*t//5)if transfer else None
         progress=doc('os',phase=phase,result=self.result,current=self.os_current,available=self.os_available,known_bad=phase=='rolled_back',notes=NOTES if self.os_available else None,
             installed_notes=NOTES if phase=='committed'else None,components=parts if self.os_available else [],file='root.img'if transfer else None,bytes_done=done,bytes_total=total if transfer else None,
             last_error=self.error,last_check=self.os_checked,updated_at=self.boot+1)
         state={'checking':'checking','downloading':'installing','verifying':'installing','rebooting':'rebooting','trial':'busy','committed':'committed','rolled_back':'rolled-back'}.get(phase,'available'if newer else 'up-to-date'if self.os_available else 'not-checked')
         busy=phase in ('checking','downloading','verifying','rebooting','trial')or self.ui_phase in ('checking','installing')
-        return {'layout':'ab-1','qualified':True,'reason':None,'slot':'b'if phase in ('trial','committed')else 'a','version':self.os_current,'installed':self.os_current,'available':self.os_available,'has_update':newer,'can_check':not busy,
-            'can_install':newer and not busy and phase not in ('rebooting','trial','rolled_back'),'channel':'https://example.test/image-stable.json','last_check':self.os_checked,'state':state,'job':None,'progress':progress,'booted_at':self.boot}
+        # The install's first read: the job is queued and the only document is the previous run's.
+        withheld=phase=='downloading'and t==1
+        if withheld:progress=None
+        return {'layout':'ab-1','admitted':True,'hardware_qualified':False,'reason':None,'slot':'b'if phase in ('trial','committed')else 'a','version':self.os_current,'installed':self.os_current,'available':self.os_available,'has_update':newer,'can_check':not busy,
+            'can_install':newer and not busy and phase not in ('rebooting','trial','rolled_back'),'channel':'https://example.test/image-stable.json','last_check':self.os_checked,'state':state,'job':None,'progress':progress,'progress_withheld':withheld}
     async def request(self,op):
         self.calls.append(op)
         if self.down:
@@ -109,6 +113,7 @@ def main():
                     fresh();backend.reset('single-root');page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#updates');signin(page)
                     view=page.locator('#view-updates');ui=view.locator('[data-component="ui"]');osp=view.locator('[data-component="os"]');dialog=page.locator('dialog.pw-confirm')
+                    look=lambda b:b.evaluate('e=>{const s=getComputedStyle(e);return [s.borderTopStyle,s.backgroundColor,s.cursor,s.opacity]}')
                     # Single-root: OS updates are plainly not available on this layout, with no buttons and no error.
                     expect(osp).to_contain_text('Not available on this install layout');expect(osp).to_contain_text('single-system layout');expect(osp).to_contain_text('Single system')
                     expect(osp.get_by_role('button')).to_have_count(0);expect(view.locator('.upd-feedback')).to_be_hidden()
@@ -135,17 +140,24 @@ def main():
                     # A/B: check, the signed notes and components, then install and follow it through the restart.
                     fresh();backend.reset('ab-1',trial_ok=index!=1);view.get_by_role('button',name='Refresh status',exact=True).click()
                     expect(osp.locator('.upd-state')).to_have_text('Not checked yet');expect(osp).to_contain_text('A/B · running slot A')
+                    # Admission (this boot's layout) is not hardware qualification, and the page says so.
+                    expect(osp).to_contain_text('Not yet qualified');expect(osp.get_by_test_id('os-qualification')).to_contain_text('That is not hardware qualification')
                     osp.get_by_role('button',name='Check now',exact=True).click();expect(osp.get_by_role('button',name='Install and restart',exact=True)).to_be_enabled(timeout=8000)
+                    enabled=look(osp.get_by_role('button',name='Install and restart',exact=True));assert enabled[0]!='dashed'and enabled[1]!='rgba(0, 0, 0, 0)'and enabled[2]=='pointer',enabled
                     changes=osp.locator('.upd-changes');expect(changes).to_contain_text('What’s updating')
                     for row in ('Kernel6.18.2-lumenos-ab1 → 6.18.3-lumenos-ab1','System1.0.0 → 1.1.0','Display softwareUnknown → 0.4.0'):expect(changes).to_contain_text(row,use_inner_text=False)
                     notes=osp.locator('.upd-notes');expect(notes).to_contain_text('Changes in 1.1.0');expect(notes).to_contain_text('Kernel 6.18.3');expect(notes).to_contain_text('<b>Camera</b> starts faster')
                     assert notes.locator('b').count()==0,'notes are text, never markup'
                     page.screenshot(path=str(args.out/('updates-os-available-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically')
+                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically');expect(dialog).to_contain_text('have not yet passed hardware tests')
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_be_hidden()
+                    expect(osp).to_contain_text('Waiting for the system updater’s first report',timeout=4000);expect(osp.locator('.upd-banner')).to_have_count(0)
                     expect(osp.locator('.upd-progress')).to_contain_text('Downloading',timeout=8000);expect(osp.locator('.upd-progress')).to_contain_text('of 581.4 MB')
                     expect(osp.locator('.upd-progress progress')).to_have_attribute('max','581431296')
-                    expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_disabled()
+                    disabled=ui.get_by_role('button',name='Check now',exact=True);expect(disabled).to_be_disabled()
+                    # Disabled reads as disabled: no fill, dashed edge, quiet text; enabled buttons stay solid.
+                    assert look(disabled)==['dashed','rgba(0, 0, 0, 0)','not-allowed','1'],look(disabled)
+                    assert look(ui.get_by_role('button',name='Install now',exact=True))[0]=='dashed'
                     page.screenshot(path=str(args.out/('updates-os-downloading-%s-dpr%s.png'%(width,scale))),full_page=True)
                     expect(osp.locator('.upd-progress')).to_contain_text('Verifying every file',timeout=8000)
                     expect(osp.locator('.upd-state')).to_have_text('Restarting into the new system…',timeout=8000)

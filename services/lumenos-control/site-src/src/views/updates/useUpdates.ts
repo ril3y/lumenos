@@ -126,7 +126,10 @@ export function useUpdates() {
                 why:
                   'Installs LumenOS ' +
                   (target ?? 'from the signed channel') +
-                  '. The Mirror downloads it, then restarts to try it. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.',
+                  '. The Mirror downloads it, then restarts to try it. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.' +
+                  (last.current?.os.hardware_qualified
+                    ? ''
+                    : ' The trial restart and rollback have not yet passed hardware tests on this Mirror.'),
                 verb: 'Install and restart',
               },
           (password) => send(op, password),
