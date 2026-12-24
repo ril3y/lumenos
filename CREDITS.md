@@ -32,6 +32,15 @@ Real engineering layered on top of the above — not a re-skin:
   did not test full restore).
 - **A/B dual-slot, un-brickable updates (RAUC)** and the LumenOS appliance divergence.
 
+## Third-party media
+
+- **Chime sound** (`services/lumenos-media/assets/chime.wav`) — "complete" from the
+  [freedesktop sound theme](https://www.freedesktop.org/wiki/Specifications/sound-theme-spec/)
+  (`sound-theme-freedesktop` 0.8), by Dr. Richard Boulanger et al, licensed
+  [CC-BY-3.0](https://creativecommons.org/licenses/by/3.0/). Converted to 48 kHz stereo WAV.
+  License text and provenance: `licenses/sound-theme-freedesktop-0.8/`, `assets/manifest.json`.
+- The demo video is LumenOS's own generated test pattern (CC0-1.0).
+
 ## Not affiliated
 
 Not affiliated with, or endorsed by, lululemon or NXP. "Mirror" and "lululemon" are trademarks of

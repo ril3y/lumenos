@@ -353,7 +353,30 @@ class Media(unittest.TestCase):
             'demo-video': {'gc520': '/usr/share/lumenos/media/demo-video.h264',
                            'fallback': '/usr/share/lumenos/media/demo-video.mp4'},
             'chime': {'audio': '/usr/share/lumenos/media/chime.wav'}})
-        self.assertEqual(manifest['license'], 'CC0-1.0')
+        self.assertEqual({name: info['license'] for name, info in manifest['files'].items()},
+                         {'demo-video.h264': 'CC0-1.0', 'demo-video.mp4': 'CC0-1.0', 'chime.wav': 'CC-BY-3.0'})
+
+    def test_chime_is_the_attributed_freedesktop_sound_not_a_synthesis(self):
+        assets = REPO / 'services/lumenos-media/assets'
+        chime = json.loads((assets / 'manifest.json').read_text())['files']['chime.wav']
+        self.assertEqual((chime['source_package'], chime['source_version'], chime['source_sha256']),
+                         ('sound-theme-freedesktop', '0.8-6~deb13u1',
+                          'f06d2f85aa1b4c66c2ce5c9cc98459b80a7850cc7454d369529001ca66978199'))
+        self.assertEqual(chime['copyright'], 'Dr. Richard Boulanger et al')
+        credits = (assets / 'CREDITS.txt').read_text()
+        for needle in ('Dr. Richard Boulanger et al', 'Attribution 3.0 Unported', chime['source_sha256']):
+            self.assertIn(needle, credits)
+        license_text = (REPO / chime['license_text']).read_text()
+        self.assertTrue(license_text.startswith('Creative Commons Attribution 3.0 Unported'))
+        upstream = (REPO / 'licenses/sound-theme-freedesktop-0.8/CREDITS').read_text()
+        self.assertRegex(upstream, r'complete\n\s+Copyright: Dr\. Richard Boulanger et al\n.*\n\s+License: CC-BY Attribution 3\.0')
+        generator = (REPO / 'scripts/media/make-demo-assets.py').read_text()
+        self.assertNotIn('math.sin', generator)                    # no synthesized audio
+        self.assertIn(chime['source_sha256'], generator)           # conversion pins the original
+        import wave
+        with wave.open(str(assets / 'chime.wav')) as clip:
+            self.assertEqual((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()), (2, 2, 48000))
+            self.assertAlmostEqual(clip.getnframes() / 48000, 1.089, places=2)
 
     def test_unit_runs_as_mirror_and_binds_to_compositor(self):
         unit = (REPO / 'services/lumenos-media/lumenos-media.service').read_text().splitlines()
