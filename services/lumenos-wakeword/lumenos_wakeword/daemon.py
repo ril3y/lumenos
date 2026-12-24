@@ -2,7 +2,13 @@
 
 States: LISTEN (run the model on every 80 ms frame) -> RECORD (VAD-bounded request, model
 paused) -> LISTEN (model state reset, refractory restarted). The bridge POST runs on one
-worker thread with a one-slot queue, so capture never stalls and requests never pile up.
+worker thread with a one-slot queue, so capture never stalls and requests never pile up. A
+wake word heard while a request is still being answered is ignored.
+
+Voice modal (when control's indicator adapter is present, voice.py): wake -> listening (level)
+-> thinking -> answered/error. The wake sound plays only after control confirmed the modal
+visible; an unconfirmed wake drops the request (no sound, buffered audio zeroed, nothing sent).
+Capture starts at detection (with pre-roll), so nothing said during the confirmation is lost.
 
 Privacy: normal mode makes no intentional audio-file writes. Request audio lives in memory
 until the POST finishes and is then zeroed (best effort: Python, socket and OS copies are not
@@ -31,11 +37,14 @@ from .indicator import IndicatorClient, IndicatorUnavailable, Lease
 from .net import BridgeClient, make_notifier
 from .spool import Spool, SpoolError, SpoolFull
 from .vad import Recorder, make_vad
+from .voice import VoiceChannel, level_of, make_player
 
 log = logging.getLogger('lumenos-wakeword')
 RING_S = 2.0
 CLIP_PRE_S, CLIP_POST_S = 1.5, 0.5          # the handoff's "2 s clip around the trigger"
 MAX_QUEUE_AGE_S = 5.0                       # an older queued request is dropped, never sent late
+WAIT_OUTCOMES = ('not_understood', 'busy', 'error')   # the bridge's wait-mode statuses
+WAKE_DECISION_S = 3.0                       # control answers voice wake within 2 s (socket deadline)
 
 TEXT = {
     'listening': 'Listening…',
@@ -47,6 +56,24 @@ TEXT = {
     'backoff': 'Voice bridge unavailable',
     'busy': 'Still sending the last request',
     'stale': 'Request dropped: it waited too long',
+    'bridge_busy': 'Hermes is busy with another request',
+    'bad_reply': 'Voice bridge sent a bad reply',
+}
+# Voice modal text for each outcome (None: the modal just closes; the answer is a card).
+VOICE_TEXT = {
+    'answered': None,
+    'sent': None,
+    'no_speech': "Didn't catch that",
+    'not_understood': "Didn't catch that",
+    'busy': 'Hermes is busy with another request',
+    'bridge_busy': 'Hermes is busy with another request',
+    'error': "Hermes didn't answer",
+    'bad_reply': "Hermes didn't answer",
+    'not_configured': TEXT['not_configured'],
+    'failed': TEXT['failed'],
+    'backoff': TEXT['backoff'],
+    'refused': TEXT['refused'],
+    'stale': TEXT['stale'],
 }
 
 
@@ -55,8 +82,11 @@ class CollectRefused(RuntimeError):
 
 
 class WakeWordService:
-    def __init__(self, cfg, engine, notifier, bridge, *, spool=None, lease=None, threaded=True):
+    def __init__(self, cfg, engine, notifier, bridge, *, spool=None, lease=None, threaded=True, voice=None):
         self.cfg = cfg
+        self.voice = voice                  # VoiceChannel, or None (no indicator adapter: toasts only)
+        self.session = None                 # the VoiceSession being recorded
+        self.inflight = threading.Event()   # a request is being recorded or answered
         self.engine = engine
         self.detector = Detector(cfg['threshold'], cfg['refractory_s'])
         self.notifier = notifier
@@ -88,9 +118,18 @@ class WakeWordService:
         if self.state == 'listen':
             score = self.engine.process(frame)
             if self.detector.update(score):
-                self._trigger(score)
+                if self.inflight.is_set():
+                    self.events.append(('trigger_ignored', 'busy'))
+                    log.info('wake word ignored: the last request is still being answered')
+                else:
+                    self._trigger(score)
         else:
+            if self.session is not None and self.session.refused:
+                self._abort('not_visible')
+                return
             result = self.recorder.push(frame)
+            if self.session is not None and result is None:
+                self.voice.level(self.session, level_of(frame))
             if result is not None:
                 self._finish(result)
 
@@ -99,11 +138,17 @@ class WakeWordService:
         self.score = score
         self.events.append(('trigger', round(score, 3)))
         log.info('wake word (score %.3f, request %s)', score, self.request_id)
-        self.notifier.toast(TEXT['listening'], ttl_s=self.cfg['notify']['listening_ttl_s'])
-        pre = int(self.cfg['request']['preroll_ms'] * SAMPLE_RATE / 1000)
+        self.inflight.set()
+        req = self.cfg['request']
+        pre = int(req['preroll_ms'] * SAMPLE_RATE / 1000)
         preroll = self.ring[len(self.ring) - pre:] if pre else None
-        self.recorder = Recorder(make_vad(self.cfg['request']), self.cfg['request'],
-                                 preroll=preroll, noise=self.ring)
+        # Capture starts here, at detection: the pre-roll plus everything after it.
+        self.recorder = Recorder(make_vad(req), req, preroll=preroll, noise=self.ring)
+        if self.voice is not None:
+            ttl = req['start_timeout_s'] + req['max_s'] + 5
+            self.session = self.voice.begin(self.request_id, self.recorder, ttl)
+        else:
+            self.notifier.toast(TEXT['listening'], ttl_s=self.cfg['notify']['listening_ttl_s'])
         if self.spool is not None and not self.lease.valid():
             self.events.append(('clip', 'refused_no_indicator'))
             log.error('collect: no valid protected indicator lease; trigger clip NOT saved')
@@ -132,25 +177,46 @@ class WakeWordService:
                 log.warning('collect: clip not saved: %s', exc)
             scrub(audio, *clip['audio'])
 
+    def _back_to_listen(self, recorder):
+        recorder.scrub()
+        self.session = None
+        self.engine.reset()
+        self.detector.hold()
+        self.state = 'listen'
+
+    def _abort(self, reason):
+        """The voice modal was not confirmed visible: drop the capture, send nothing, no sound."""
+        recorder, self.recorder = self.recorder, None
+        self.events.append(('request', reason))
+        log.error('request %s dropped: voice modal not visible (fail closed)', self.request_id)
+        self._back_to_listen(recorder)
+        self.inflight.clear()
+
     def _finish(self, result):
         recorder, self.recorder = self.recorder, None
+        session = self.session
         self.events.append(('request', result))
         if result == 'no_speech':
             log.info('no request heard after the wake word')
-            self.notifier.toast(TEXT['no_speech'], ttl_s=5)
+            if session is not None:
+                self.voice.state(session, 'error', VOICE_TEXT['no_speech'])
+            else:
+                self.notifier.toast(TEXT['no_speech'], ttl_s=5)
+            self.inflight.clear()
         else:
             audio = recorder.audio()
             wav = wav_bytes(audio)
             scrub(audio)
             log.info('request %s: %.1f s (%s)', self.request_id, len(audio) / SAMPLE_RATE, result)
-            self._submit((wav, self.request_id, self.score))
-        recorder.scrub()
-        self.engine.reset()
-        self.detector.hold()
-        self.state = 'listen'
+            if session is not None:
+                self.voice.state(session, 'thinking')
+            self._submit((wav, self.request_id, self.score, session))
+        self._back_to_listen(recorder)
 
     # -- bridge path (worker thread) ------------------------------------------------
     def _submit(self, job):
+        if len(job) == 3:
+            job = job + (None,)
         job = job + (time.monotonic(),)
         if not self.threaded:
             self._deliver(*job)
@@ -160,7 +226,10 @@ class WakeWordService:
         except queue.Full:
             scrub(job[0])
             self.events.append(('bridge', 'busy'))
-            self.notifier.toast(TEXT['busy'], ttl_s=5)
+            if job[3] is not None:
+                self.voice.state(job[3], 'error', TEXT['busy'])
+            else:
+                self.notifier.toast(TEXT['busy'], ttl_s=5)
 
     def _work(self):
         while not self.stopping.is_set():
@@ -170,21 +239,42 @@ class WakeWordService:
                 continue
             self._deliver(*job)
 
-    def _deliver(self, wav, request_id, score, queued_at=None):
+    def _deliver(self, wav, request_id, score, session=None, queued_at=None):
+        reply = None
         try:
-            if queued_at is not None and time.monotonic() - queued_at > MAX_QUEUE_AGE_S:
+            # Fail closed: a request whose voice modal was never confirmed visible is not sent.
+            if session is not None and not session.wait_visible(WAKE_DECISION_S):
+                outcome = 'not_visible'
+            elif session is not None and session.lost:
+                outcome = 'not_visible'
+            elif queued_at is not None and time.monotonic() - queued_at > MAX_QUEUE_AGE_S:
                 outcome = 'stale'           # never deliver an old voice command late
             elif self.stopping.is_set():
                 outcome = 'stale'
             else:
-                outcome = self.bridge.send(wav, request_id, score)
+                outcome, reply = self.bridge.deliver(wav, request_id, score)
         finally:
             scrub(wav)
+            self.inflight.clear()
         self.events.append(('bridge', outcome))
         if outcome == 'not_configured':
             log.warning('voice bridge not configured (bridge.url unset); request %s dropped', request_id)
-        level = 'info' if outcome == 'sent' else 'warning'
-        self.notifier.toast(TEXT[outcome], ttl_s=10 if outcome == 'sent' else 5, level=level)
+        if outcome == 'not_visible':
+            log.error('request %s not sent: voice modal not visible (fail closed)', request_id)
+            return
+        if session is not None:
+            if outcome in ('answered', 'sent'):
+                text = reply.get('transcript') if reply else None
+                self.voice.state(session, 'answered' if outcome == 'answered' else 'idle', text)
+            else:
+                self.voice.state(session, 'error', VOICE_TEXT.get(outcome, TEXT['failed']))
+            return
+        # No voice modal (no indicator adapter): ordinary toasts.
+        if outcome in ('sent', 'answered'):
+            self.notifier.toast(TEXT['sent'], ttl_s=10, level='info')
+        else:
+            text = VOICE_TEXT[outcome] if outcome in WAIT_OUTCOMES else TEXT.get(outcome, TEXT['failed'])
+            self.notifier.toast(text, ttl_s=5, level='warning')
 
     @staticmethod
     def start_collect(cfg, peer_uid=None):
@@ -238,6 +328,10 @@ class WakeWordService:
         finally:
             self.stopping.set()
             capture.close()
+            if self.voice is not None:
+                if self.session is not None:
+                    self.voice.state(self.session, 'idle')
+                self.voice.close()
             if self.lease is not None:
                 self.lease.release()
 
@@ -295,8 +389,16 @@ def main(argv=None):
                 log.error('no protected mic-listening indicator (%s); refusing to listen', exc)
                 return 3
             log.warning('no protected mic-listening indicator yet (%s); listening without one (transitional)', exc)
+    voice = None
+    if cfg['voice']['enabled'] and (listen_lease is not None or lease is not None):
+        # The adapter answered the lease, so it exists: the voice modal goes through it.
+        sound = make_player(cfg['voice']['sound_device']) if cfg['voice']['sound'] else None
+        voice = VoiceChannel(IndicatorClient.from_config(cfg['indicator']), sound=sound,
+                             sound_guard_ms=cfg['request']['sound_guard_ms'])
+    elif cfg['voice']['enabled']:
+        log.warning('no indicator adapter: no voice modal and no wake sound; toasts only (transitional)')
     service = WakeWordService(cfg, engine, make_notifier(cfg['notify'], cfg['indicator']), BridgeClient(cfg['bridge']),
-                              spool=spool, lease=lease)
+                              spool=spool, lease=lease, voice=voice)
     if cfg['indicator']['required_for_listening']:
         service.required_lease = listen_lease
 
