@@ -5,6 +5,10 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=image
 WORK="$REPO/build/out/system"
 PROFILE=mirror-cma256
+# The A/B slot kernel (kernel/config/profiles.json): the initramfs needs loop, overlay,
+# squashfs and erofs built in, so the slot never uses the flash image's kernel.
+AB_PROFILE=mirror-cma256-ab1
+TAG=${LUMENOS_RELEASE_TAG:-}
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 while (( $# )); do
@@ -14,10 +18,12 @@ while (( $# )); do
         --control-dist) CONTROL_DIST="$(realpath -e "${2:?}")"; shift 2 ;;
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?}")"; shift 2 ;;
         --profile) PROFILE=${2:?}; shift 2 ;;
+        --ab-profile) AB_PROFILE=${2:?}; shift 2 ;;
+        --tag) TAG=${2:?}; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-case "$MODE" in image|kernel|reproducibility|checks) ;; *) echo "unknown mode" >&2; exit 2 ;; esac
+case "$MODE" in image|kernel|slot|reproducibility|checks) ;; *) echo "unknown mode" >&2; exit 2 ;; esac
 cd "$REPO"
 [[ "$WORK" != / && "$WORK" != "$REPO" && "$REPO" != "$WORK"/* ]] || { echo "unsafe build work directory" >&2; exit 2; }
 if [[ "$MODE" == checks ]]; then
@@ -33,7 +39,7 @@ if [[ "$MODE" == checks ]]; then
     command -v openssl >/dev/null || { echo "checks need openssl" >&2; exit 1; }
     node -e 'process.exit(Number(process.versions.node.split(".")[0])>=18?0:1)' \
         || { echo "checks need Node >= 18 for node --test" >&2; exit 1; }
-    for suite in test_overlay_copy.py test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
+    for suite in test_overlay_copy.py test_source_identity.py test_release_slot.py test_make_candidate.py test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
     # Owner site: pinned toolchain, typecheck/lint/format, committed output == fresh build. Required here.
@@ -56,7 +62,33 @@ if listed != present:
     raise SystemExit('face fixtures differ from MANIFEST.sha256: %r' % sorted(set(listed) ^ set(present)))
 PY
     node --test tests/face-model.test.mjs
-    bash -n image/build-image.sh scripts/build-kernel.sh scripts/build-system.sh scripts/build-in-container.sh
+    bash -n image/build-image.sh scripts/build-kernel.sh scripts/build-system.sh scripts/build-in-container.sh image/publish-candidate.sh
+    exit
+fi
+IMAGE_FLAVOR=${LUMENOS_IMAGE_FLAVOR:-release}
+[[ "$IMAGE_FLAVOR" == release || "$IMAGE_FLAVOR" == debug ]] || { echo "LUMENOS_IMAGE_FLAVOR must be release or debug" >&2; exit 2; }
+if [[ "$MODE" != kernel ]]; then
+    # Before any kernel build or deletion: readable git metadata (no fallback), and a
+    # clean checkout for a release. build-image.sh records the commit in its receipt.
+    SOURCE_ARGS=(--repo "$REPO")
+    if [[ "$IMAGE_FLAVOR" == release ]]; then SOURCE_ARGS+=(--require-clean); fi
+    SOURCE_COMMIT="$(python3 -I scripts/source-identity.py "${SOURCE_ARGS[@]}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"])')"
+    # Slot identity (slot.json tag, OS channel tag): explicit --tag, else the commit.
+    TAG=${TAG:-lumenos-${SOURCE_COMMIT:0:12}}
+    [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ && "${TAG,,}" != latest ]] || { echo "invalid --tag: $TAG" >&2; exit 2; }
+fi
+# A/B slot from the release root image just built: ab1 kernel, build-slot, receipt.
+build_slot() {
+    [[ ! -e "$WORK/ab-kernel" && ! -e "$WORK/ab-slot" && ! -e "$WORK/ab-slot-build.json" ]] \
+        || { echo "slot outputs already exist under $WORK" >&2; exit 2; }
+    python3 -I scripts/build-kernel.py --work "$WORK/ab-kernel" --profile "$AB_PROFILE"
+    python3 -I image/ab/build-release-slot.py --image-dist "$WORK/image/dist" \
+        --kernel-dist "$WORK/ab-kernel/dist" --tag "$TAG" --expect-commit "$SOURCE_COMMIT" \
+        --out "$WORK/ab-slot" --receipt "$WORK/ab-slot-build.json"
+}
+if [[ "$MODE" == slot ]]; then
+    [[ -f "$WORK/image/dist/build-components.json" ]] || { echo "slot mode needs a finished image build in $WORK" >&2; exit 2; }
+    build_slot
     exit
 fi
 if [[ "$MODE" != kernel ]]; then
@@ -69,10 +101,10 @@ if [[ "$MODE" != kernel ]]; then
 fi
 if [[ "$MODE" == reproducibility ]]; then
     # Never turn a build or file-list match into a bit-reproducibility claim.
-    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
+    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
     # Final dist is self-contained; keep no first-pass build tree during pass2.
     rm -rf "$WORK/first/kernel" "$WORK/first/image"
-    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
+    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
     python3 -I "$REPO/scripts/compare-builds.py" "$WORK/first/dist" "$WORK/second/dist" \
         --report "$WORK/reproducibility.json"
     exit
@@ -84,3 +116,5 @@ if [[ "$MODE" == kernel ]]; then exit; fi
 bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
 python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
     --output "$WORK/dist"
+build_slot
+echo "candidate inputs ready: python3 -I image/make-candidate.py --build $WORK --out OUT --source-commit $SOURCE_COMMIT"

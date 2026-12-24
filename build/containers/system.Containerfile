@@ -10,7 +10,7 @@ RUN rm -f /etc/apt/sources.list.d/* && \
       libc6-dev-arm64-cross gpgv debian-archive-keyring \
       make patch bc bison flex libssl-dev libelf-dev device-tree-compiler kmod \
       debootstrap qemu-user-static dosfstools e2fsprogs xz-utils mtools \
-      zstd cpio pkg-config file && \
+      zstd cpio pkg-config file fakeroot squashfs-tools && \
     dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' \
       > /usr/share/lumenos-builder-packages.tsv && \
     rm -rf /var/lib/apt/lists/*
