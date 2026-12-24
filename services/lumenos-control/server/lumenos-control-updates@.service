@@ -1,5 +1,5 @@
 [Unit]
-Description=LumenOS fixed UI update-control request
+Description=LumenOS fixed UI and OS update-control request
 [Service]
 Type=exec
 User=root

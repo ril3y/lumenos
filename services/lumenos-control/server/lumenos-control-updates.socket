@@ -1,5 +1,5 @@
 [Unit]
-Description=LumenOS owner UI update-control socket
+Description=LumenOS owner UI and OS update-control socket
 [Socket]
 ListenStream=/run/lumenos-control-updates.sock
 SocketUser=root
