@@ -122,7 +122,23 @@ deb [check-valid-until=no] $MIRROR trixie main non-free-firmware
 deb [check-valid-until=no] $MIRROR trixie-updates main non-free-firmware
 deb [check-valid-until=no] $SECURITY_MIRROR trixie-security main non-free-firmware
 LIST
-in_root apt-get update
+# Emulated apt can wedge on a stalled TLS connection (seen 2026-12-24: the https
+# method spun for 25 min with no I/O). Bound every network step and retry.
+cat > "$ROOT/etc/apt/apt.conf.d/80lumenos-build-network" <<'CONF'
+Acquire::Retries "5";
+Acquire::http::Timeout "60";
+Acquire::https::Timeout "60";
+CONF
+apt_network() {
+    local try
+    for try in 1 2 3; do
+        timeout --kill-after=30 1200 chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            DEBIAN_FRONTEND=noninteractive LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" "$@" && return 0
+        echo "apt network step failed or timed out (try $try): $*" >&2
+    done
+    return 1
+}
+apt_network apt-get update
 # Reference-only packages may be skipped, but the compositor profile is mandatory.
 in_root apt-cache pkgnames > "$WORK/available.txt"
 python3 "$REPO/image/check-image-packages.py" plan \
@@ -136,7 +152,7 @@ python3 "$REPO/image/check-image-packages.py" plan \
     --required "$REPO/image/required-hardware-acceptance-packages.txt" \
     --available "$WORK/available.txt" --output "$WORK/install.txt"
 mapfile -t INSTALL_PACKAGES < "$WORK/install.txt"
-in_root apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
+apt_network apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
 # The source kernel uses upstream cfg80211 signing keys, not Debian's extra key.
 in_root update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream
 in_root dpkg-query -W -f='${binary:Package}\t${db:Status-Abbrev}\t${Version}\t${Architecture}\n' \
@@ -271,6 +287,7 @@ rm -rf "$ROOT/opt/locked-wheels"
 
 echo "== 6/7 scrub"
 in_root apt-get clean
+rm -f "$ROOT/etc/apt/apt.conf.d/80lumenos-build-network"
 rm -rf "$ROOT"/var/lib/apt/lists/* "$ROOT"/var/log/* "$ROOT"/tmp/* "$ROOT"/var/tmp/* \
     "$ROOT"/root/.cache "$ROOT"/root/.bash_history "$ROOT"/usr/sbin/policy-rc.d \
     "$ROOT"/etc/ssh/ssh_host_* "$ROOT"/usr/bin/qemu-aarch64-static "$ROOT"/debootstrap
