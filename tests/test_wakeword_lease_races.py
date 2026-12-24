@@ -291,5 +291,65 @@ class ReleaseDuringBlockedRenewalTests(unittest.TestCase):
         self.assertEqual(fake.released, ['L1'])
 
 
+class BlockingGrantIndicator(BlockingIndicator):
+    """The initial lease request blocks until the test lets the grant through."""
+
+    def __init__(self, clock, **kw):
+        super().__init__(clock, **kw)
+        self.lease_started = threading.Event()
+        self.lease_reply = threading.Event()
+
+    def lease(self, kind, ttl_s):
+        self.lease_started.set()
+        self.lease_reply.wait(10)
+        return super().lease(kind, ttl_s)
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'numpy required')
+class AcquireVersusReleaseTests(unittest.TestCase):
+    """code-lulu edb9400 nonblocking follow-up: acquire after release, and release racing an
+    in-flight initial grant, must not return a Lease nor leave the server lease to its TTL."""
+
+    def test_acquire_after_release_refused_without_a_request(self):
+        clock = Clock(100.0)
+        fake = BlockingIndicator(clock)
+        lease = I.Lease(fake, 'mic-recording', ttl_s=5, clock=clock)
+        lease.release()
+        with self.assertRaisesRegex(RuntimeError, 'released'):
+            lease.acquire()
+        self.assertFalse(lease.valid())
+        self.assertIsNone(lease.thread)
+        self.assertEqual(fake.released, [])
+
+    def test_release_during_in_flight_grant_discards_and_releases_it(self):
+        clock = Clock(100.0)
+        fake = BlockingGrantIndicator(clock, lease_ttl=5)
+        lease = I.Lease(fake, 'mic-recording', ttl_s=5, clock=clock)
+        lost = []
+        lease.add_on_lost(lambda: lost.append(1))
+        outcome = []
+
+        def acquire():
+            try:
+                outcome.append(lease.acquire())
+            except I.IndicatorUnavailable as exc:
+                outcome.append(exc)
+        worker = threading.Thread(target=acquire)
+        worker.start()
+        self.assertTrue(fake.lease_started.wait(3))
+        lease.release()
+        self.assertEqual(lost, [1], 'capture callbacks run on release')
+        fake.lease_reply.set()
+        worker.join(5)
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], I.IndicatorUnavailable)
+        self.assertIn('released', str(outcome[0]))
+        self.assertFalse(lease.valid())
+        self.assertIsNone(lease.lease_id)
+        self.assertIsNone(lease.thread)
+        self.assertEqual(fake.released, ['L1'], 'the late grant is given back, not left to TTL')
+        self.assertEqual(lost, [1])
+
+
 if __name__ == '__main__':
     unittest.main()
