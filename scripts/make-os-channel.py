@@ -18,9 +18,10 @@ Every file is re-hashed and must equal slot.json. OUT (new) receives:
 
 Publish OUT's two files plus the four slot files under --base-url, after signing:
 
-    ssh-keygen -Y sign -f KEY -n lumenos-update OUT/image-stable.json   # -> .sig
+    ssh-keygen -Y sign -f KEY -n lumenos-os-update OUT/image-stable.json   # -> .sig
 
-(the release workflow's existing signing step; this tool never sees a key).
+(the OS channel's own namespace: a UI channel is signed with -n lumenos-update, and the device
+refuses either signature in the other's place; this tool never sees a key).
 
 components: kernel comes from slot.json's kernel_release and rootfs is --version, unless
 given; ui and gpu only when given (--component NAME=VERSION). Notes come from a notes JSON
@@ -32,13 +33,12 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-LAYOUT = 'ab-1'
-SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 
 
 def load(name, path):
@@ -51,6 +51,30 @@ def load(name, path):
 
 N = load('lumenos_release_notes', REPO / 'scripts/release-notes.py')
 U = N.U
+
+
+def device_updater():
+    """The device's own OS updater (services/lumenos-ab/lumenos-os-update), for its pure
+    validators. Its library paths point at this checkout while it loads; nothing on the
+    host is read or written by loading it."""
+    env = {'LUMENOS_UPDATE_LIB': str(REPO / 'services/lumenos-update/lumenos-update'),
+           'LUMENOS_ABCTL_LIB': str(REPO / 'services/lumenos-ab/lumenos-abctl')}
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        return load('lumenos_os_update_release', REPO / 'services/lumenos-ab/lumenos-os-update')
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+S = device_updater()
+LAYOUT, SLOT_FILES = S.LAYOUT, S.SLOT_FILES
+# The notes library and the device updater each load lumenos-update: either's UpdateError.
+ERRORS = (U.UpdateError, S.UpdateError)
 
 
 def sha256(path):
@@ -68,12 +92,10 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     if not base_url.startswith('https://') or not base_url.endswith('/'):
         raise U.UpdateError('--base-url must be https:// and end with /')
     slot_bytes = (slot_dir / 'slot.json').read_bytes()
-    slot = U.strict_json(slot_bytes, 'slot.json')
-    files = slot.get('files') or {}
-    if slot.get('schema') != 1 or slot.get('layout') != LAYOUT or not isinstance(slot.get('tag'), str):
-        raise U.UpdateError('slot.json is not a schema-1 %s slot with a tag' % LAYOUT)
-    if sorted(files) != sorted(SLOT_FILES):
-        raise U.UpdateError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
+    # The device's own slot.json rules (lumenos-os-update fetch_slot_manifest): a slot it would
+    # refuse (zero-length or bool bytes, oversized, malformed rows) is never offered.
+    slot = S.validate_slot_manifest(slot_bytes)
+    files = slot['files']
     for name in SLOT_FILES:
         path = slot_dir / name
         if not path.is_file() or path.is_symlink():
@@ -98,7 +120,14 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     }
     if notes is not None:
         channel['notes'] = U.release_notes(notes)
+    # The channel as the device parses it (signature aside), and the slot.json it pins.
+    S.parse_channel(serialize(channel), LAYOUT)
+    S.validate_slot_manifest(slot_bytes, channel['tag'])
     return channel, slot_bytes
+
+
+def serialize(channel):
+    return (json.dumps(channel, indent=1, sort_keys=True) + '\n').encode()
 
 
 def candidate_slot(candidate, pinned_sha256=None):
@@ -158,12 +187,12 @@ def main(argv=None):
         a.out.mkdir()
         try:
             name = 'image-%s.json' % a.channel
-            (a.out / name).write_text(json.dumps(channel, indent=1, sort_keys=True) + '\n')
+            (a.out / name).write_bytes(serialize(channel))
             (a.out / 'slot.json').write_bytes(slot_bytes)
         except BaseException:
             shutil.rmtree(a.out, ignore_errors=True)
             raise
-    except (U.UpdateError, OSError) as exc:
+    except (*ERRORS, OSError) as exc:
         print('make-os-channel: %s' % exc, file=sys.stderr)
         return 1
     print(json.dumps({'channel': str(a.out / name), 'version': a.version,

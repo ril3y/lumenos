@@ -190,6 +190,74 @@ class MakeOsChannel(device.OsUpdate):
                 self.assertFalse((self.tmp / 'out').exists())
 
 
+    def test_zero_length_slot_files_are_refused_like_the_device_does(self):
+        slot_dir, _ = self.make_slot()
+        empty = hashlib.sha256(b'').hexdigest()
+        slot = json.loads((slot_dir / 'slot.json').read_text())
+        for name in self.m.SLOT_FILES:
+            (slot_dir / name).write_bytes(b'')
+            slot['files'][name] = {'bytes': 0, 'sha256': empty}
+        (slot_dir / 'slot.json').write_text(json.dumps(slot))
+        code, err = self.run_make('--slot', str(slot_dir), '--version', '1.1.0', '--base-url', BASE,
+                                  '--out', str(self.tmp / 'out'))
+        self.assertEqual(code, 1)
+        self.assertIn('malformed', err)
+        self.assertFalse((self.tmp / 'out').exists())
+        with self.assertRaisesRegex(self.m.UpdateError, 'malformed'):
+            self.m.validate_slot_manifest((slot_dir / 'slot.json').read_bytes())
+
+    def test_producer_and_device_share_the_slot_manifest_verdict(self):
+        """Every slot.json the device refuses, the producer refuses, from the same function."""
+        self.assertEqual(MAKE.S.validate_slot_manifest.__code__.co_filename, MAKE.S.__file__)
+        self.assertEqual(Path(MAKE.S.__file__), ROOT / 'services/lumenos-ab/lumenos-os-update')
+        good = {'schema': 1, 'layout': 'ab-1', 'tag': 't',
+                'files': {n: {'bytes': 10, 'sha256': 'a' * 64} for n in self.m.SLOT_FILES}}
+        for case, raw in device.SLOT_MANIFEST_REFUSALS(good, self.m):
+            with self.subTest(case=case):
+                channel = {'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(raw).hexdigest()},
+                           'tag': 't'}
+                with self.assertRaises(self.m.UpdateError) as on_device:
+                    self.m.fetch_slot_manifest(channel, lambda url, limit: raw)
+                if case == 'other tag':
+                    continue        # the producer takes its tag from slot.json; only the device has another
+                slot_dir = self.tmp / 'case'
+                shutil.rmtree(slot_dir, ignore_errors=True)
+                slot_dir.mkdir()
+                (slot_dir / 'slot.json').write_bytes(raw)
+                with self.assertRaises(MAKE.ERRORS) as in_producer:
+                    MAKE.build(slot_dir, '1.1.0', BASE)
+                # Refused by the same rule, before any slot file is looked at.
+                self.assertEqual(str(in_producer.exception), str(on_device.exception))
+        raw = json.dumps(good).encode()
+        self.assertEqual(MAKE.S.validate_slot_manifest(raw), self.m.validate_slot_manifest(raw, 't'))
+
+    def test_trailing_newline_versions_are_refused(self):
+        slot_dir, _ = self.make_slot()
+        for kw in ({'version': '1.1.0\n'}, {'components': {'kernel': '1.0\n'}}, {'components': {'ui': '1.4.0\n'}}):
+            with self.subTest(kw=kw):
+                args = {'version': '1.1.0', **kw}
+                with self.assertRaises(MAKE.ERRORS):
+                    MAKE.build(slot_dir, args['version'], BASE, components=args.get('components'))
+        with self.assertRaises(MAKE.ERRORS):
+            MAKE.U.release_components({'kernel': '1.0\n'})
+        with self.assertRaises(MAKE.ERRORS):
+            MAKE.S.U.release_components({'kernel': '1.0\n'})
+
+    def test_channel_signed_in_the_ui_namespace_is_refused_by_the_device(self):
+        slot_dir, files = self.make_slot()
+        out = self.tmp / 'out'
+        self.assertEqual(self.run_make('--slot', str(slot_dir), '--version', '1.1.0', '--base-url', BASE,
+                                       '--out', str(out))[0], 0)
+        body = (out / 'image-stable.json').read_bytes()
+        self.blobs.update({device.CHANNEL: body, device.CHANNEL + '.sig': self.sign(body, namespace='lumenos-update'),
+                           BASE + 'slot.json': (out / 'slot.json').read_bytes()})
+        self.blobs.update({BASE + name: data for name, data in files.items()})
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply(reboot=False)
+        self.blobs[device.CHANNEL + '.sig'] = self.sign(body)
+        self.assertEqual(self.apply(reboot=False), 'staged')
+
+
 # Only the MakeOsChannel tests above run here; the device tests run in their own module.
 for _name in [n for n in dir(device.OsUpdate) if n.startswith('test_')]:
     if _name not in MakeOsChannel.__dict__:
