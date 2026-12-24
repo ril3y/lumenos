@@ -15,11 +15,11 @@ from urllib.parse import urlsplit
 DEFAULTS = {
     'schema': 1,
     # Model name; its files and hashes come from models.lock.json.
-    'model': 'hey_lumen',
+    'model': 'hey_lumen_real',
     # onnx: Debian's python3-onnxruntime. tflite: ai-edge-litert/tflite-runtime (see README).
     'runtime': 'onnx',
     'models_dir': '/opt/lumenos/wakeword/models',
-    'threshold': 0.5,
+    'threshold': 0.3,
     'refractory_s': 1.5,
     'capture': {
         # alsa: arecord on an ALSA PCM. pipewire: pw-record on a PipeWire node.

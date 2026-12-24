@@ -192,7 +192,7 @@ class RepoTests(unittest.TestCase):
     def test_lock_hashes_are_well_formed(self):
         lock = json.loads((SERVICE / 'models.lock.json').read_text())
         entries = [e[rt] for group in ('feature_models', 'wakeword_models') for e in lock[group].values() for rt in ('onnx', 'tflite')]
-        self.assertEqual(len(entries), 8)
+        self.assertEqual(len(entries), 10)
         for e in entries:
             self.assertRegex(e['sha256'], r'^[0-9a-f]{64}$')
             self.assertGreater(e['bytes'], 100000)

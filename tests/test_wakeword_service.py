@@ -80,7 +80,7 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(cfg['collect']['enabled'])
         self.assertIsNone(cfg['bridge']['url'])
         self.assertEqual(cfg['notify']['backend'], 'log')
-        self.assertEqual((cfg['threshold'], cfg['runtime']), (0.5, 'onnx'))
+        self.assertEqual((cfg['threshold'], cfg['runtime']), (0.3, 'onnx'))
 
     def test_example_config_validates(self):
         C.loads((REPO / 'services/lumenos-wakeword/wakeword.example.json').read_bytes())
