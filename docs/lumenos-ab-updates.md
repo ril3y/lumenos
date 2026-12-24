@@ -194,6 +194,97 @@ Tested:
   - with failing health units, `lumenos-boot-ok` rebooted and left the counter for `boot.scr`;
   - with healthy units, it committed: `active=b`, no trial.
 
+### Status and release notes
+
+The OS channel may carry signed `notes` (same rules as the UI; see
+[lumenos-updates.md](lumenos-updates.md#release-notes-signed-optional)) and `components`, the
+target version of each part the release changes or pins:
+
+```json
+{
+ "schema": 1, "channel": "stable", "component": "os", "version": "1.1.0", "layout": "ab-1",
+ "tag": "lumenos-1.1.0", "base_url": "https://github.com/ril3y/lumenos/releases/download/v1.1.0/",
+ "slot": {"url": "https://github.com/ril3y/lumenos/releases/download/v1.1.0/slot.json",
+          "bytes": 1534, "sha256": "<64 hex>"},
+ "components": {"kernel": "6.18.3-lumenos-ab1", "rootfs": "1.1.0", "ui": "1.4.0"},
+ "notes": {"title": "Kernel 6.18.3", "items": ["Wi-Fi reconnects after sleep", "Camera starts faster"]}
+}
+```
+
+`components` is optional; when present it is a non-empty object whose keys are some of
+`kernel`, `rootfs`, `ui`, `gpu` (any other key refuses the channel) and whose values match
+`^[0-9A-Za-z][0-9A-Za-z.+~:_-]{0,63}$`. The release does not know what a Mirror runs, so it
+carries only targets. The device works out `from` itself: the installed slot keeps the
+channel it was staged from (`/slots/<x>/channel.json`, verified then), and its `components`
+are the `from` side. A part the old channel did not list shows `"from": null`.
+
+`lumenos-os-update` writes `/lumenos/userdata/os-update/status.json` (0644, the directory
+stays 0700 and root-only) at each step of `check`, `apply` and `boot-ok`, and
+`lumenos-os-update status --json` prints it. The schema and phases are the shared ones in
+[lumenos-updates.md](lumenos-updates.md#status-document-for-the-owner-page). Mid-download:
+
+```json
+{
+ "schema": 1,
+ "component": "os",
+ "phase": "downloading",
+ "result": null,
+ "current": "1.0.0",
+ "available": "1.1.0",
+ "known_bad": false,
+ "notes": {"title": "Kernel 6.18.3", "items": ["Wi-Fi reconnects after sleep", "Camera starts faster"]},
+ "installed_notes": null,
+ "components": [
+  {"name": "kernel", "from": "6.18.2-lumenos-ab1", "to": "6.18.3-lumenos-ab1"},
+  {"name": "rootfs", "from": "1.0.0", "to": "1.1.0"},
+  {"name": "ui", "from": null, "to": "1.4.0"}
+ ],
+ "file": "root.img",
+ "bytes_done": 214958080,
+ "bytes_total": 581431296,
+ "last_error": null,
+ "last_check": 1798136929,
+ "phase_started_at": 1798136930,
+ "updated_at": 1798137012
+}
+```
+
+After the trial boot is kept: `"phase": "committed"`, `"result": "committed"`,
+`"current": "1.1.0"`, `"installed_notes"` = the notes above, `components` unchanged (what
+this update changed), transfer fields `null`. The OS sequence is:
+
+```
+check:   checking -> available | up_to_date | failed
+apply:   checking -> downloading -> verifying -> staged -> rebooting        (reboot)
+boot-ok: trial -> committed
+         trial -> rebooting (result unhealthy; uses a try)  ... tries run out ...
+         rolled_back (result trial-failed, known_bad true; back on the old slot)
+any step: failed (last_error); a later boot that finds checking/downloading/verifying/
+          staged/rebooting/trial with no trial armed records failed, result interrupted
+```
+
+`apply` while a trial is armed leaves the phase alone and sets `result: trial-pending`.
+`check` now also saves what it found (under the updater lock, so it answers "another
+lumenos-os-update is running" during an apply; read `status --json` instead).
+
+#### Making the OS channel
+
+`scripts/make-os-channel.py` takes a `build-slot.py` slot directory, re-hashes every file
+against its `slot.json`, and writes a new directory with the unsigned `image-<channel>.json`
+and a byte-identical `slot.json`:
+
+```
+python3 scripts/make-os-channel.py --slot build/slot --version 1.1.0 \
+  --base-url https://github.com/ril3y/lumenos/releases/download/v1.1.0/ \
+  --changelog CHANGELOG.md --component ui=1.4.0 --out build/os-channel
+ssh-keygen -Y sign -f "$KEY" -n lumenos-update build/os-channel/image-stable.json
+```
+
+`kernel` defaults to `slot.json`'s `kernel_release` and `rootfs` to `--version`; `ui` and `gpu`
+are listed only when given. Publish `image-stable.json`, its `.sig`, `slot.json` and the four
+slot files under `--base-url`. The tool never reads a key; signing stays the release
+workflow's step with the `LUMENOS_UPDATE_SIGNING_KEY` secret.
+
 **Shared data is not rolled back.** A fallback to the old slot returns the kernel and root, not
 `/etc`, `/home`, `/opt/lumenos` or the shared `/var/lib` state. Rule for image changes: whatever a
 new slot writes into shared state must stay readable by the previous slot (additive config, no
@@ -365,7 +456,9 @@ because userdata is made full size at install.
 3. A `boot.scr` generator, with the control-block logic simulated in tests. The script logic is
    ported to Python and both run against the same vectors.
 4. A slot image builder (`root.img`, slot.json). Done; see "Slot images" below.
-5. `lumenos-os-update` and `lumenos-boot-ok`. Done; QEMU end-to-end. Still to do: power-cut
-   tests at each step, and a release workflow that publishes a signed `image-stable.json`.
+5. `lumenos-os-update` and `lumenos-boot-ok`. Done; QEMU end-to-end. Signed notes, components
+   and the status document are done, and `scripts/make-os-channel.py` writes the channel. Still
+   to do: power-cut tests at each step, and a release workflow that runs build-slot.py and
+   make-os-channel.py, signs and publishes `image-stable.json`.
 6. lemonshatter: `ab-1` install layout (code-lulu).
 7. Hardware: the checks above, then the first A/B install and a forced-failure trial boot.
