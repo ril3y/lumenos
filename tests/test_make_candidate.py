@@ -62,7 +62,8 @@ def build_work(work, flavor='release', raw=b'release root ' * 400, commit=COMMIT
 
         def run(rootfs, rootfs_sha256, kernel_dist, tag, out):
             TRS.write_slot(Path(out), tag, TRS.KVER, rootfs_sha256, commit)
-        with mock.patch.object(TRS.R, 'check_kernel'), mock.patch.object(TRS.R, 'run_build_slot', side_effect=run):
+        with mock.patch.object(TRS.R, 'check_kernel'), mock.patch.object(TRS.R, 'check_control_pins'), \
+                mock.patch.object(TRS.R, 'run_build_slot', side_effect=run):
             TRS.R.build(work / 'image/dist', work / 'ab-kernel/dist', TAG, work / 'ab-slot',
                         work / 'ab-slot-build.json', expect_commit=commit)
     return work

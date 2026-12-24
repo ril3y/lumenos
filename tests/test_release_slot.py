@@ -74,7 +74,7 @@ class ReleaseSlot(unittest.TestCase):
         return run
 
     def build(self, run=None, **kw):
-        with mock.patch.object(R, 'check_kernel') as check, \
+        with mock.patch.object(R, 'check_kernel') as check, mock.patch.object(R, 'check_control_pins'), \
                 mock.patch.object(R, 'run_build_slot', side_effect=run or self.fake_build_slot()):
             result = R.build(self.image, self.kernel, kw.pop('tag', 'lumenos-test'), self.work / 'ab-slot',
                              self.work / 'ab-slot-build.json', **kw)
@@ -138,6 +138,24 @@ class ReleaseSlot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'root.img does not match'):
             self.build(run=run)
 
+    def test_control_backend_os_pins_must_match_the_slot_root(self):
+        pin = lambda data: {'bytes': len(data), 'sha256': digest(data)}
+        files = {'usr/local/sbin/lumenos-os-update': b'updater', 'usr/local/sbin/lumenos-abctl': b'abctl'}
+        backend = {'os': {'updater': pin(b'updater'), 'abctl': pin(b'abctl')}}
+        def root(**changes):
+            tree = {**files, R.SLOT.CONTROL_BACKEND: json.dumps(backend).encode(), **changes}
+            return lambda image, rel: tree.get(rel)
+        with mock.patch.object(R, 'slot_root_file', side_effect=root()):
+            R.check_control_pins('root.img')
+        for name, change, message in (
+                ('updater', {'usr/local/sbin/lumenos-os-update': b'other'}, 'lumenos-os-update'),
+                ('abctl', {'usr/local/sbin/lumenos-abctl': None}, 'lumenos-abctl'),
+                ('unpinned', {R.SLOT.CONTROL_BACKEND: b'{}'}, 'os pins'),
+                ('no backend', {R.SLOT.CONTROL_BACKEND: None}, 'no control backend')):
+            with self.subTest(name=name), mock.patch.object(R, 'slot_root_file', side_effect=root(**change)):
+                with self.assertRaisesRegex(ValueError, message):
+                    R.check_control_pins('root.img')
+
     def test_debug_flavor_is_recorded_not_hidden(self):
         image_fixture(self.work / 'debug-image', flavor='debug')
         self.image = self.work / 'debug-image'
@@ -184,6 +202,13 @@ class RealBuildSlot(unittest.TestCase):
             (src / 'usr/local/sbin/mirror-buttond').write_bytes(b'old')
             (src / 'usr/local/lib/mirror-reboot/mirror_reset_now.ko').write_bytes(b'old')
             (src / 'etc/fstab').write_text('LABEL=MIRRORROOT / ext4 defaults 0 1\n')
+            backend = src / R.SLOT.CONTROL_BACKEND
+            backend.parent.mkdir(parents=True)
+            pin = lambda rel: {'bytes': len((ROOT / rel).read_bytes()),
+                               'sha256': digest((ROOT / rel).read_bytes())}
+            pins = {'os': {'updater': pin('services/lumenos-ab/lumenos-os-update'),
+                           'abctl': pin('services/lumenos-ab/lumenos-abctl')}}
+            backend.write_text(json.dumps(pins))
             ext4 = work / 'rootfs.img'
             with open(ext4, 'wb') as f:
                 f.truncate(32 << 20)
@@ -206,6 +231,18 @@ class RealBuildSlot(unittest.TestCase):
             self.assertEqual((slot['source_rootfs_sha256'], slot['kernel_release'], slot['tag']),
                              (digest(raw), KVER, 'lumenos-test'))
             self.assertEqual(sorted(os.listdir(work / 'ab-slot')), sorted(R.SLOT_FILES + ('slot.json',)))
+            # A stale pin in the image's control backend stops build-slot.py itself.
+            pins['os']['abctl']['sha256'] = '0' * 64
+            backend.write_text(json.dumps(pins))
+            stale = work / 'stale.img'
+            with open(stale, 'wb') as f:
+                f.truncate(32 << 20)
+            subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-d', str(src), str(stale)], check=True)
+            proc = subprocess.run(['python3', '-I', str(R.BUILD_SLOT), '--rootfs', str(stale), '--rootfs-sha256',
+                                   digest(stale.read_bytes()), '--kernel-dist', str(kernel), '--tag', 't',
+                                   '--out', str(work / 'stale-slot')], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('control backend os pins', proc.stdout + proc.stderr)
 
 
 if __name__ == '__main__':

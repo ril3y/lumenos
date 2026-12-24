@@ -90,6 +90,37 @@ def read_xattrs(image, paths):
     return found
 
 
+CONTROL_BACKEND = 'usr/local/lib/lumenos-control/updates-backend.json'
+# The control backend (services/lumenos-control/server/stage-control.py) pins the OS updater
+# and control-block tool it may run; the slot installs them only here, after the image's
+# own pin check, so the slot must carry exactly the pinned bytes.
+CONTROL_OS_PINS = (('updater', 'usr/local/sbin/lumenos-os-update'), ('abctl', 'usr/local/sbin/lumenos-abctl'))
+
+
+def control_pin_mismatches(read):
+    """[] if the control backend's os pins match the slot files; read(rel) -> bytes or None."""
+    raw = read(CONTROL_BACKEND)
+    if raw is None:
+        return None
+    pins = (json.loads(raw).get('os') or {})
+    bad = []
+    for key, rel in CONTROL_OS_PINS:
+        data = read(rel)
+        pin = pins.get(key) or {}
+        if data is None or pin.get('bytes') != len(data) or pin.get('sha256') != hashlib.sha256(data).hexdigest():
+            bad.append(rel)
+    return bad
+
+
+def check_control_pins(root):
+    root = Path(root)
+    read = lambda rel: (root / rel).read_bytes() if (root / rel).is_file() and not (root / rel).is_symlink() else None
+    bad = control_pin_mismatches(read)
+    if bad:
+        raise SystemExit('slot files differ from the control backend os pins: %s' % ', '.join(bad))
+    return bad
+
+
 def adapt(root, kdist, kver):
     """Runs under fakeroot."""
     root, kdist = Path(root), Path(kdist)
@@ -134,6 +165,7 @@ def adapt(root, kdist, kver):
     marker.write_text(LAYOUT + '\n')
     os.chown(marker, 0, 0)
     marker.chmod(0o644)
+    check_control_pins(root)
 
 
 def pseudo_file(xattrs, path):

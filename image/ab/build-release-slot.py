@@ -23,6 +23,7 @@ No device access, no publication, no mounts (build-slot.py uses fakeroot).
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -35,6 +36,9 @@ CHECK_KERNEL = REPO / 'scripts/check-kernel-build.py'
 LAYOUT = 'ab-1'
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 AB_SUFFIX = '-ab1'
+_spec = importlib.util.spec_from_file_location('build_slot', BUILD_SLOT)
+SLOT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(SLOT)
 TAG = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 COMMIT = re.compile('[0-9a-f]{40}')
 
@@ -94,6 +98,23 @@ def inputs(image_dist, kernel_dist, tag, expect_commit):
     return components, layout, kernel, release, commit, rootfs
 
 
+def slot_root_file(root_img, rel):
+    """Bytes of one regular file inside the built squashfs root, or None if absent."""
+    listing = subprocess.run(['unsquashfs', '-lls', str(root_img), rel], capture_output=True, text=True, check=True).stdout
+    if not any(line.startswith('-') and line.endswith('squashfs-root/' + rel) for line in listing.splitlines()):
+        return None
+    return subprocess.run(['unsquashfs', '-cat', str(root_img), rel], capture_output=True, check=True).stdout
+
+
+def check_control_pins(root_img):
+    """The slot root's control backend must pin the os updater/abctl bytes the slot carries."""
+    bad = SLOT.control_pin_mismatches(lambda rel: slot_root_file(root_img, rel))
+    if bad is None:
+        raise ValueError('slot root has no control backend (%s)' % SLOT.CONTROL_BACKEND)
+    if bad:
+        raise ValueError('slot root files differ from the control backend os pins: %s' % ', '.join(bad))
+
+
 def verify_slot(out, tag, release, layout, commit):
     out = Path(out)
     raw = (out / 'slot.json').read_bytes()
@@ -115,6 +136,7 @@ def verify_slot(out, tag, release, layout, commit):
     extra = sorted(p.name for p in out.iterdir() if p.name not in SLOT_FILES + ('slot.json',))
     if extra:
         raise ValueError('unexpected files in slot directory: %s' % extra)
+    check_control_pins(out / 'root.img')
     return slot, raw
 
 
