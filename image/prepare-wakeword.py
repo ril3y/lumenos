@@ -100,6 +100,18 @@ def listening_policy():
     return True
 
 
+def trusted_inventory(lock, runtimes):
+    """{destination: (origin label, mode, bytes, sha256, canonical bytes or None)} from FILES,
+    the canonical source tree and the models.lock.json pins -- never from a receipt."""
+    out = {}
+    for name, (rel, mode) in FILES.items():
+        data = (SRC / rel).read_bytes()
+        out[name] = ('services/lumenos-wakeword/' + rel, mode, len(data), hashlib.sha256(data).hexdigest(), data)
+    for filename, entry in model_plan(lock, runtimes).items():
+        out[APP + '/models/' + filename] = ('models:' + entry['source'], 0o644, entry['bytes'], entry['sha256'], None)
+    return out
+
+
 def _check_parents(root, name):
     target = root / name
     for parent in reversed(target.parent.relative_to(root).parents):
@@ -220,32 +232,41 @@ def validate(root, receipt, owner=0, require_privacy_dropin=True):
     runtimes = receipt.get('runtimes') or []
     if not runtimes or any(r not in EXT for r in runtimes):
         raise ValueError('wakeword receipt runtimes invalid')
-    expected = set(FILES) | {APP + '/models/' + f for f in model_plan(lock, runtimes)}
-    if set(receipt.get('files', {})) != expected:
+    # The receipt is a record, never an authority: what each destination must hold (origin
+    # label, mode, exact bytes) comes from FILES / model_plan and the canonical source tree.
+    inventory = trusted_inventory(lock, runtimes)
+    files = receipt.get('files')
+    if not isinstance(files, dict) or set(files) != set(inventory):
         raise ValueError('wakeword receipt file set differs from the component')
-    for name, record in receipt['files'].items():
+    for name, (origin, mode, size, digest, canonical) in inventory.items():
+        record = files[name]
+        if not isinstance(record, dict) or record.get('source') != origin:
+            raise ValueError('wakeword receipt source label differs from the component: ' + name)
+        if record.get('mode') != mode or record.get('bytes') != size or record.get('sha256') != digest:
+            raise ValueError('wakeword receipt record differs from the canonical %s: %s'
+                             % ('model pin' if canonical is None else 'source', name))
         path = root / name
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1:
             raise ValueError('wakeword file not a regular owner file: ' + name)
-        if stat.S_IMODE(info.st_mode) != record['mode'] or info.st_mode & 0o022:
+        if stat.S_IMODE(info.st_mode) != mode or info.st_mode & 0o022:
             raise ValueError('wakeword file mode differs: ' + name)
         data = path.read_bytes()
-        if len(data) != record['bytes'] or hashlib.sha256(data).hexdigest() != record['sha256']:
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError('wakeword file differs from receipt: ' + name)
-        origin = record.get('source', '')
-        if origin.startswith('services/lumenos-wakeword/'):
-            if (SRC / origin.removeprefix('services/lumenos-wakeword/')).read_bytes() != data:
-                raise ValueError('wakeword file differs from source: ' + name)
+        if canonical is not None and data != canonical:
+            raise ValueError('wakeword file differs from source: ' + name)
         parent = path.parent
         while parent != root:
             pinfo = os.lstat(parent)
             if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != owner or pinfo.st_mode & 0o022:
                 raise ValueError('wakeword directory unsafe: ' + str(parent.relative_to(root)))
             parent = parent.parent
-    for filename, entry in model_plan(lock, runtimes).items():
-        if receipt['files'][APP + '/models/' + filename]['sha256'] != entry['sha256']:
-            raise ValueError('wakeword model differs from models.lock.json: ' + filename)
+    # Staged bytes equal canonical source, so the canonical policy is the staged policy.
+    try:
+        listening_policy()
+    except PrepareError as exc:
+        raise ValueError('wakeword %s' % exc) from None
     unit = (root / UNIT_PATH).read_text()
     if any(gate not in unit.splitlines() for gate in UNIT_GATES):
         raise ValueError('wakeword unit lost its config/marker gates')
