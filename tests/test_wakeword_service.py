@@ -70,7 +70,7 @@ class FakeEngine:
 
 def utterance():
     """Room tone, the wake word stand-in, a request, then silence."""
-    return np.concatenate((quiet(2.0), tone(0.6), quiet(0.3), tone(1.5, 300), quiet(2.5, seed=1)))
+    return np.concatenate((quiet(2.0), tone(0.6), quiet(0.3), tone(1.5, 300), quiet(4.0, seed=1)))
 
 
 @unittest.skipUnless(HAVE_NUMPY, 'numpy required')
@@ -163,27 +163,27 @@ class VadTests(unittest.TestCase):
         result, frames, rec = self.run_recorder(audio)
         self.assertEqual(result, 'speech')
         seconds = frames * FRAME / SAMPLE_RATE
-        self.assertTrue(1.9 <= seconds <= 2.4, seconds)   # 0.2 + 1.2 speech + 0.8 silence
+        self.assertTrue(2.6 <= seconds <= 3.0, seconds)   # 0.2 + 1.2 speech + 1.3 silence
         self.assertAlmostEqual(len(rec.audio()) / SAMPLE_RATE, seconds, places=2)
 
     def test_pause_shorter_than_silence_window_continues(self):
-        audio = np.concatenate((tone(0.5), quiet(0.4), tone(0.5), quiet(2)))
+        audio = np.concatenate((tone(0.8), quiet(1.1), tone(0.5), quiet(2)))
         result, frames, _ = self.run_recorder(audio)
         self.assertEqual(result, 'speech')
-        self.assertGreater(frames * FRAME / SAMPLE_RATE, 2.0)
+        self.assertGreater(frames * FRAME / SAMPLE_RATE, 3.5)
 
     def test_no_speech_times_out(self):
-        result, frames, _ = self.run_recorder(quiet(6, seed=3))
+        result, frames, _ = self.run_recorder(quiet(9, seed=3))
         self.assertEqual(result, 'no_speech')
-        self.assertAlmostEqual(frames * FRAME / SAMPLE_RATE, 3.04, delta=0.1)
+        self.assertAlmostEqual(frames * FRAME / SAMPLE_RATE, 6.0, delta=0.1)
 
-    def test_hard_cap_eight_seconds(self):
-        result, frames, rec = self.run_recorder(tone(12))
+    def test_hard_cap_fifteen_seconds(self):
+        result, frames, rec = self.run_recorder(tone(22))
         self.assertEqual(result, 'max_length')
-        self.assertLessEqual(len(rec.audio()), 8 * SAMPLE_RATE)
+        self.assertEqual(len(rec.audio()), 15 * SAMPLE_RATE)
 
     def test_noise_floor_adapts_to_loud_room(self):
-        loud = quiet(4, amp=2000, seed=4)
+        loud = quiet(8, amp=2000, seed=4)
         result, _, _ = self.run_recorder(loud, noise=quiet(1.5, amp=2000, seed=5))
         self.assertEqual(result, 'no_speech')
 
@@ -252,6 +252,10 @@ class BridgeTests(unittest.TestCase):
         try:
             client = N.BridgeClient(bridge_cfg(server.url))
             self.assertEqual(client.send(wav_bytes(tone(1.5)), '0123456789abcdef', 0.81), 'sent')
+            for _ in range(100):              # the stub logs after it has replied
+                if server.entries:
+                    break
+                time.sleep(0.01)
             entry = server.entries[-1]
             self.assertEqual((entry['result'], entry['rate'], entry['channels'], entry['score']), ('accepted', 16000, 1, '0.810'))
             self.assertAlmostEqual(entry['duration_s'], 1.5, places=2)
@@ -306,6 +310,10 @@ class BridgeTests(unittest.TestCase):
         try:
             client = N.BridgeClient(bridge_cfg(server.url))
             self.assertEqual(client.send(wav_bytes(tone(1), rate=8000), '0123456789abcdef', 0.9), 'refused')
+            for _ in range(100):              # the stub logs after it has replied
+                if server.entries:
+                    break
+                time.sleep(0.01)
             self.assertEqual(server.entries[-1]['result'], 'bad_format')
         finally:
             server.close()
@@ -417,7 +425,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(any('not configured' in line for line in logs.output))
 
     def test_false_trigger_without_speech(self):
-        audio = np.concatenate((quiet(2.0), tone(0.6), quiet(5, seed=2)))
+        audio = np.concatenate((quiet(2.0), tone(0.6), quiet(8, seed=2)))
         service, notifier = self.make(hot=(34,))      # fires as the "wake word" ends
         service.run(ArrayCapture(audio))
         self.assertEqual(service.events[1], ('request', 'no_speech'))
