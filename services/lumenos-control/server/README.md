@@ -548,8 +548,20 @@ installed and available versions, last check, the queued/running/outcome job, an
 updater's own public status document (`lumenos-update status --json`,
 `lumenos-os-update status --json`): phase, download bytes, signed release notes and the
 `components` from → to list. Root re-validates every document (known phases and results,
-plain bounded text; see `updates_policy.document`) and adds `this_boot` (written since this
-boot, from `/proc/stat` btime) and `stale` (an in-progress phase no updater is working on).
+plain bounded text; see `updates_policy.document`) and adds `this_boot` (its `boot_id` is
+this boot's kernel boot id; never inferred from wall time, which steps), `stale` (an
+in-progress phase no updater is working on) and `operation`.
+
+**Each document is bound to the latest job.** The worker hands the updater its job id
+(`LUMENOS_UPDATE_OP_ID`, set only by root in `Backend.execute`), and every status write
+stamps `op_id`, `boot_id` and `monotonic_ms` (CLOCK_MONOTONIC). Root shows a document
+against the component's latest job only if it is the job's own (`operation: job`) or
+provably later (`operation: other`: same boot and a later monotonic stamp, or this boot
+when the job was in an earlier one, e.g. boot-ok's commit after an OS install). Anything
+else (the previous run's commit while a new install is queued, or a run whose status write
+failed) is withheld: `progress: null`, `progress_withheld: true`, and the OS state comes
+from the job (`result-unconfirmed`, `failed`, `busy-refused`, `interrupted`), so an
+earlier operation's result is never shown as this one's. The writer stamps stay root-side.
 An unreadable document is reported as `progress: null` / `status-unavailable`, never as
 success. Notes are rendered as text, never HTML. Apps is reserved as an empty list.
 
@@ -563,11 +575,20 @@ restart; sign in again to see trial → committed or rolled back). Install now b
 `INSTALL_HOURS` but retains signatures, platform/layout admission, the exclusive lock,
 no-downgrade, the health check and rollback. No unit, path, component, channel, URL,
 command, version override or rollback argument can be supplied. One job runs at a time
-across UI and OS, and none starts while either updater holds its lock (read from
-`/proc/locks`, never probed by taking it: winning that race would make boot-ok refuse to
-commit a healthy trial).
+across UI and OS, and none starts while either updater's lock or the shared mutation lock
+is held (read from `/proc/locks`, never probed by taking it: winning that race would make
+boot-ok wait or a timer run refuse).
 
-**OS admission (`os.qualified`) is decided by root for this boot**, from on-device facts
+**One mutation lock serializes every update.** That dispatch snapshot is advisory: the
+real serialization is `/run/lumenos-update/mutation.lock`, which `lumenos-update` and
+`lumenos-os-update` both take (non-blocking) before their own lock for every check, apply,
+rollback and boot-ok, whether a timer or an owner job started them. So the automatic UI
+and OS timers and owner jobs can never mutate at once. A held lock exits 75 and changes
+nothing; the job ends `busy-refused`. boot-ok instead waits up to 15 min for it (a UI apply
+is bounded at 14) and its unit retries on 75, so a trial is never left unjudged. Every unit
+that runs a mutation keeps the tmpfs dir (`RuntimeDirectory=lumenos-update`, preserved).
+
+**OS admission (`os.admitted`) is decided by root for this boot**, from on-device facts
 only, never from source or QEMU tests:
 
 1. `/usr/share/lumenos/layout` reads `ab-1` (written into the slot image by
@@ -582,8 +603,14 @@ only, never from source or QEMU tests:
    verdict, from the control block it re-read, so during a trial's health wait the reason
    is `boot_check_pending`.
 
-`/owner/updates/os/*` refuse with 409 `update_layout_unqualified` otherwise; the worker
+`/owner/updates/os/*` refuse with 409 `update_layout_not_admitted` otherwise; the worker
 re-checks before running `lumenos-os-update apply --now`.
+
+Admission is layout linkage for this boot (the running slot is active, no trial pending).
+It is **not hardware qualification**: it does not show that U-Boot's trial-boot writes and
+automatic rollback passed hardware tests. `os.hardware_qualified` is `false` until a
+reviewed root-side qualification fact exists, and the page and install dialog say so
+wherever an OS install is offered.
 
 A separate peer-UID-checked Unix root adapter queues only the four fixed image-owned
 units, `lumenos-control-ui-check.service`, `lumenos-control-ui-install.service`,
@@ -592,8 +619,8 @@ two carry `ConditionPathExists=/usr/share/lumenos/layout`; os-install has device
 for the control block and runs for up to 2 h). They run the pinned updaters through
 `update-worker.py` under bounded runtime, memory and task limits. The controller cannot stop/control the OS or arbitrary
 system units. The root adapter itself has no network; the two download jobs have
-only the networking needed by the existing signed updater. The existing updater
-lock still arbitrates with the automatic timer. Queued/running jobs and outcomes
+only the networking needed by the existing signed updater. The updater
+and shared mutation locks arbitrate with the automatic timers. Queued/running jobs and outcomes
 are durable under `/var/lib/lumenos-control-updates`; boot identity and monotonic
 time detect an interrupted job without wall-clock/NTP extensions. A killed updater
 may leave its own pending activation; Install now offers Finish recovery in that
