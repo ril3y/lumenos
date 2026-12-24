@@ -267,7 +267,23 @@ any step: failed (last_error); a later boot that finds checking/downloading/veri
 `check` now also saves what it found (under the updater lock, so it answers "another
 lumenos-os-update is running" during an apply; read `status --json` instead).
 
-#### Making the OS channel
+#### Layout receipt (owner page admission)
+
+After its verdict (commit, cleared failed trial, or a plain boot), `boot-ok` re-reads the
+control block and writes `/run/lumenos-os-update/layout.json` (tmpfs, root, 0644):
+
+```json
+{"schema": 1, "layout": "ab-1", "boot_id": "<this boot>", "booted": "a",
+ "control": {"active": "a", "trial": null, "tries_left": 0, "seq": 4}, "written_at": 1798136929}
+```
+
+It is written only when the layout marker says `ab-1` and the block shows the booted slot
+active with no trial; a failed write never fails boot-ok. The owner control server offers
+OS updates only while this receipt names the running boot (plus the marker, kernel slot,
+pinned updaters and mounted userdata); see services/lumenos-control/server/README.md,
+"Owner Updates view". A single-root system never has one.
+
+
 
 `scripts/make-os-channel.py` takes a `build-slot.py` slot directory, re-hashes every file
 against its `slot.json`, and writes a new directory with the unsigned `image-<channel>.json`

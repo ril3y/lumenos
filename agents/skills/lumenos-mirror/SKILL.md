@@ -141,6 +141,13 @@ TLS verification. Settings, updates, apps, pairing, shell, camera and microphone
 are outside these tools. No device or Hermes configuration changes are authorized
 by reading this skill.
 
+Updates are owner-only. The owner checks and installs signed display-software and
+system (A/B) updates on the settings page's Updates view, confirming installs with
+the Mirror password; a system install restarts the Mirror and rolls back by itself
+if the new system is unhealthy. Agent keys cannot read update status or start an
+update. If asked, point the user to the Updates page; never suggest a terminal
+workaround.
+
 Non-MCP clients use the same core: POST /v1/show, /v1/notify and /v1/clear with an
 Idempotency-Key header; DELETE /v1/show/{id}; GET /v1/state. Error bodies contain
 `{"error":"code"}`. The configured origin and certificate are host configuration,

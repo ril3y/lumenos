@@ -179,6 +179,10 @@ bar from `bytes_done`/`bytes_total`, and `last_error` on `failed`/`rolled_back`.
 reboots itself after `rebooting`, so the page should expect the connection to drop and resume
 polling; the next document it gets is `trial`, then `committed` or `rebooting` again.
 
+The owner site's Updates view is that page: the control server's root helper runs both
+`status --json` commands, re-validates the documents and serves them in `GET /owner/updates`
+(`ui.progress`, `os.progress`); see services/lumenos-control/server/README.md.
+
 ## Platform contract
 
 A layer-1 or layer-2 release declares the `platform_api` it needs. Each image

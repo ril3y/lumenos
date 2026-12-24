@@ -3,7 +3,8 @@
 This is a local implementation, not installed or enabled on a Mirror. `entry.py`
 runs the HTTPS service as `lumenos-control`; PAM runs in a separate root,
 socket-activated C helper. No arbitrary command/config/path, camera/audio capture,
-update, app-install or native-player endpoint is exposed.
+app-install or native-player endpoint is exposed; updates run only as fixed root jobs
+(see Owner Updates view).
 
 Routes:
 
@@ -51,7 +52,7 @@ before publication. Plain text and the restricted DOM markdown renderer are supp
 state lists both formats. Markdown creates text nodes/elements, never innerHTML. UI owner settings are
 persisted and published to the kiosk; units are applied there. The idle timeout is
 only a requested setting: physical backlight/dim integration is not implemented.
-The page labels it accordingly. Updates/apps are visibly unavailable.
+The page labels it accordingly. Apps are visibly unavailable.
 
 ## Packaging / provisioning (image owner, after review)
 
@@ -542,25 +543,54 @@ The digest is a continuity check, not an alternate source of policy authority.
 ## Owner Updates view
 
 `GET /owner/updates` is passive: owner session and same-origin rules, no network
-check or install. It reports installed/cached signed-channel UI versions, last check,
-install hours and queued/running/outcome state. It never forwards raw updater errors,
-credentials or arbitrary logs. OS metadata is read from fixed local files;
-`qualified:false` is unconditional and there is no OS apply route. Apps is reserved
-as an empty list until package management exists.
+check or install, `Cache-Control: no-store`. It reports, per component (UI and OS), the
+installed and available versions, last check, the queued/running/outcome job, and the
+updater's own public status document (`lumenos-update status --json`,
+`lumenos-os-update status --json`): phase, download bytes, signed release notes and the
+`components` from → to list. Root re-validates every document (known phases and results,
+plain bounded text; see `updates_policy.document`) and adds `this_boot` (written since this
+boot, from `/proc/stat` btime) and `stale` (an in-progress phase no updater is working on).
+An unreadable document is reported as `progress: null` / `status-unavailable`, never as
+success. Notes are rendered as text, never HTML. Apps is reserved as an empty list.
 
-`POST /owner/updates/check-now` and `/owner/updates/install-now` require owner cookie,
-exact Origin, CSRF and an empty JSON object. Agent keys cannot invoke them. They
-return **202 Queued**, not completion. The browser polls while an update job is
-running and stops when the view is hidden or the job ends. Unknown status disables
-mutation buttons until Refresh succeeds. Install now bypasses `INSTALL_HOURS` but
-retains the updater's signatures, platform admission, exclusive lock, no-downgrade
-check, activation health check and rollback. No component, channel, URL, command,
-version override or rollback argument can be supplied through these endpoints.
+`POST /owner/updates/check-now` and `/owner/updates/os/check-now` take `{}`;
+`/owner/updates/install-now` and `/owner/updates/os/install-now` take `{"password"}` (the
+site's password dialog; 401 `update_password_required` / `login_failed`). All need owner
+cookie, exact Origin and CSRF; agent keys cannot invoke them. They return **202 Queued**,
+not completion. The browser polls every 2 s while a job runs or a phase is moving, and
+every 5 s while the Mirror restarts for an OS install (the owner session ends with the
+restart; sign in again to see trial → committed or rolled back). Install now bypasses
+`INSTALL_HOURS` but retains signatures, platform/layout admission, the exclusive lock,
+no-downgrade, the health check and rollback. No unit, path, component, channel, URL,
+command, version override or rollback argument can be supplied. One job runs at a time
+across UI and OS, and none starts while either updater holds its lock (read from
+`/proc/locks`, never probed by taking it: winning that race would make boot-ok refuse to
+commit a healthy trial).
 
-A separate peer-UID-checked Unix root adapter queues only the two fixed image-owned
-units, `lumenos-control-ui-check.service` and `lumenos-control-ui-install.service`.
-They run the existing UI updater through `update-worker.py` under bounded runtime,
-memory and task limits. The controller cannot stop/control the OS or arbitrary
+**OS admission (`os.qualified`) is decided by root for this boot**, from on-device facts
+only, never from source or QEMU tests:
+
+1. `/usr/share/lumenos/layout` reads `ab-1` (written into the slot image by
+   `image/ab/build-slot.py`). Absent: `layout: single-root`, `reason: single_root`; the page
+   says OS updates are not available on this install layout (not an error).
+2. The kernel command line names exactly one `lumenos.slot=a|b`.
+3. `lumenos-os-update`, `lumenos-abctl` and `lumenos-update` match the pins in
+   `updates-backend.json` (`os.updater`, `os.abctl`, top level).
+4. `/lumenos/userdata` is a mount point.
+5. boot-ok's receipt `/run/lumenos-os-update/layout.json` (tmpfs, root, 0644) names this
+   boot id, the booted slot as `active` and no `trial`. boot-ok writes it after its
+   verdict, from the control block it re-read, so during a trial's health wait the reason
+   is `boot_check_pending`.
+
+`/owner/updates/os/*` refuse with 409 `update_layout_unqualified` otherwise; the worker
+re-checks before running `lumenos-os-update apply --now`.
+
+A separate peer-UID-checked Unix root adapter queues only the four fixed image-owned
+units, `lumenos-control-ui-check.service`, `lumenos-control-ui-install.service`,
+`lumenos-control-os-check.service` and `lumenos-control-os-install.service` (the OS
+two carry `ConditionPathExists=/usr/share/lumenos/layout`; os-install has device access
+for the control block and runs for up to 2 h). They run the pinned updaters through
+`update-worker.py` under bounded runtime, memory and task limits. The controller cannot stop/control the OS or arbitrary
 system units. The root adapter itself has no network; the two download jobs have
 only the networking needed by the existing signed updater. The existing updater
 lock still arbitrates with the automatic timer. Queued/running jobs and outcomes
@@ -588,8 +618,12 @@ upgrade; do not start the check/install worker units as a deployment smoke test.
 Back up receipts/files and wait for both background and timer updates to be idle
 before replacing or rolling back either component.
 
+`lumenos-os-update` loads `lumenos-update` and `lumenos-abctl` by path; the adapter passes
+their held, pinned fds as `LUMENOS_UPDATE_LIB` / `LUMENOS_ABCTL_LIB` (`/proc/self/fd/N`)
+and no other variable, so no device, userdata or channel override reaches it.
+
 Offline checks: `tests/test_control_updates.py`, `test_control_update_routes.py`,
-`test_lumenos_update.py`, and `control-updates-browser.py --out <review-directory>`.
+`test_lumenos_update.py`, `test_lumenos_os_update.py` (layout receipt), and `control-updates-browser.py --out <review-directory>`.
 Tests use injected systemd/credentials/downloads, real local TLS/Unix plumbing and
 locally signed synthetic update fixtures. The real root sandbox, network access,
 restart/rollback behavior and automatic timer race still need approved on-device
