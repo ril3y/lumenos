@@ -244,8 +244,10 @@ class StatusFile:
     """Public, machine-readable progress (0644, no secrets). The state file stays the truth;
     this is what an owner page reads. Writing it never fails an update."""
 
-    def __init__(self, path, component, clock=time.time, monotonic=time.monotonic):
-        self.path, self.clock, self.monotonic = Path(path), clock, monotonic
+    def __init__(self, path, component, clock=None, monotonic=None):
+        self.path = Path(path)
+        self.clock = clock or (lambda: time.time())
+        self.monotonic = monotonic or (lambda: time.monotonic())
         self.doc = blank_status(component)
         self._last_progress = None
         try:
