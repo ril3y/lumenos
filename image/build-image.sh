@@ -321,7 +321,9 @@ truncate -s ${BOOT_MIB}M "$OUT/mirror-boot.img"
 mkfs.vfat --invariant -F 16 -n MIRRORBOOT "$OUT/mirror-boot.img" >/dev/null
 mkdir -p "$WORK/bootmnt"
 # Reserved slots: the flash tool overwrites these bytes in place with the unit's values.
-python3 -c "import sys;sys.stdout.buffer.write(b'@@MIRROR_BOOTSCR_SLOT@@'.ljust(2048,b'\n'))" > "$WORK/bootmnt/boot.scr"
+# boot.scr: 8192 bytes, room for the A/B script (image/ab/make-boot-script.py) as well as
+# the legacy one; check-image-profile.py BOOT_SCRIPT_SLOT_BYTES checks the result.
+python3 -c "import sys;sys.stdout.buffer.write(b'@@MIRROR_BOOTSCR_SLOT@@'.ljust(8192,b'\n'))" > "$WORK/bootmnt/boot.scr"
 python3 -c "import sys;sys.stdout.buffer.write(b'@@MIRROR_CONFIG_SLOT@@'.ljust(4096,b'\n'))" > "$WORK/bootmnt/mirror-config.txt"
 cp "$KERNEL_DTB" "$KERNEL_IMAGE" "$WORK/bootmnt/"
 touch -d "@$SOURCE_DATE_EPOCH" "$WORK/bootmnt/"*
@@ -329,6 +331,7 @@ mcopy -m -i "$OUT/mirror-boot.img" "$WORK/bootmnt/boot.scr" \
     "$WORK/bootmnt/mirror-config.txt" "$WORK/bootmnt/imx8mm-mirror.dtb" \
     "$WORK/bootmnt/Image" ::/
 python3 "$REPO/scripts/normalize-image-metadata.py" --boot-image "$OUT/mirror-boot.img" --epoch "$SOURCE_DATE_EPOCH"
+python3 -I "$REPO/image/check-image-profile.py" boot --image "$OUT/mirror-boot.img"
 
 ( cd "$OUT"; sha256sum mirror-rootfs.img mirror-boot.img > SHA256SUMS.raw
   xz -T1 -6 mirror-rootfs.img )

@@ -141,6 +141,62 @@ def file_record(root, name, elf=False):
 
 
 
+# Reserved FAT files the installer overwrites in place (lemonshatter, image/flash-mirror.py).
+# boot.scr holds the A/B script (image/ab/make-boot-script.py, ~5.7 KB) or the legacy one.
+BOOT_SCRIPT_SLOT_BYTES = 8192
+BOOT_SCRIPT_MARKER = b"@@MIRROR_BOOTSCR_SLOT@@"
+CONFIG_SLOT_BYTES = 4096
+CONFIG_MARKER = b"@@MIRROR_CONFIG_SLOT@@"
+
+
+def reserved_boot_files(data):
+    """{8.3 name: (offset, length)} for contiguous root-directory files of a FAT16 image."""
+    if len(data) < 512 or data[510:512] != b"\x55\xaa":
+        raise ValueError("boot image is not a FAT volume")
+    sector, per_cluster, reserved, fats, entries, sectors_per_fat = struct.unpack_from("<HBHBHxxxH", data, 11)
+    if sector != 512 or per_cluster == 0 or fats == 0 or entries == 0 or sectors_per_fat == 0:
+        raise ValueError("boot image has an unsupported FAT geometry")
+    fat_at, root_at = reserved * sector, (reserved + fats * sectors_per_fat) * sector
+    data_at, cluster_bytes = root_at + entries * 32, per_cluster * sector
+    found = {}
+    for at in range(root_at, root_at + entries * 32, 32):
+        entry = data[at:at + 32]
+        if entry[0] == 0:
+            break
+        if entry[0] == 0xE5 or entry[11] & 0x08 or entry[11] == 0x0F or entry[11] & 0x10:
+            continue
+        name = entry[:8].decode("ascii", "replace").rstrip() + "." + entry[8:11].decode("ascii", "replace").rstrip()
+        first, length = struct.unpack_from("<H", entry, 26)[0], struct.unpack_from("<I", entry, 28)[0]
+        clusters = max(1, -(-length // cluster_bytes))
+        for i in range(clusters):
+            nxt = struct.unpack_from("<H", data, fat_at + (first + i) * 2)[0]
+            if (nxt < 0xFFF8) if i + 1 == clusters else (nxt != first + i + 1):
+                found[name] = (None, length)
+                break
+        else:
+            found[name] = (data_at + (first - 2) * cluster_bytes, length)
+    return found
+
+
+def check_boot_image(path):
+    """The generic boot image reserves exactly the slots the installer patches."""
+    data = Path(path).read_bytes()
+    files = reserved_boot_files(data)
+    for name, marker, size in (("BOOT.SCR", BOOT_SCRIPT_MARKER, BOOT_SCRIPT_SLOT_BYTES),
+                               (None, CONFIG_MARKER, CONFIG_SLOT_BYTES)):
+        if data.count(marker) != 1:
+            raise ValueError(f"boot image must hold exactly one {marker.decode()}")
+        at = data.index(marker)
+        if data[at + len(marker):at + size] != b"\n" * (size - len(marker)):
+            raise ValueError(f"{marker.decode()} slot is not {size} reserved bytes")
+        if name is not None:
+            if files.get(name) != (at, size):
+                raise ValueError(f"{name} must be one contiguous {size}-byte file holding its marker, got {files.get(name)}")
+        elif (at, size) not in files.values():
+            raise ValueError(f"{marker.decode()} is not one contiguous {size}-byte file")
+    return {"boot_script_slot_bytes": BOOT_SCRIPT_SLOT_BYTES, "config_slot_bytes": CONFIG_SLOT_BYTES}
+
+
 # DEBUG-only overlay files (image/build-image.sh DEBUG_ONLY_OVERLAY_FILES, passed to copy-overlay.py --exclude): never in a release root.
 DEBUG_ONLY_FILES = ("etc/lumenos/debug-screenshots", "etc/ssh/sshd_config.d/10-lumenos-debug.conf",
                     "etc/systemd/journald.conf.d/50-lumenos-debug.conf",
@@ -519,6 +575,8 @@ def main(argv=None):
     root.add_argument("--flavor", choices=("release", "debug"), default="release")
     root.add_argument("--source-commit", required=True, help="git rev-parse HEAD the build ran from")
     root.add_argument("--source-tree-clean", choices=("true", "false"), required=True)
+    boot = modes.add_parser("boot")
+    boot.add_argument("--image", required=True)
     artifacts = modes.add_parser("artifacts")
     artifacts.add_argument("--directory", required=True)
     args = parser.parse_args(argv)
@@ -533,6 +591,8 @@ def main(argv=None):
                                 hardware_packages=args.hardware_packages, flavor=args.flavor,
                                 source_commit=args.source_commit, source_tree_clean=args.source_tree_clean == "true")
             Path(args.manifest).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        elif args.mode == "boot":
+            print(json.dumps(check_boot_image(args.image), sort_keys=True))
         else:
             directory = Path(args.directory)
             names = ["mirror-rootfs.img.xz", "mirror-boot.img", "build-components.json", "image-gpu-packages.json",

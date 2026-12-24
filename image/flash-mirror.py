@@ -22,7 +22,8 @@ SECTOR = 512
 CHUNK = 4 * 1024 * 1024
 BOOT_SLOT = b"@@MIRROR_BOOTSCR_SLOT@@"
 CONFIG_SLOT = b"@@MIRROR_CONFIG_SLOT@@"
-BOOT_SLOT_SIZE = 2048
+BOOT_SLOT_SIZE = 8192   # check-image-profile.py BOOT_SCRIPT_SLOT_BYTES
+BOOT_SLOT_SIZES = (2048, BOOT_SLOT_SIZE)   # images built before the 8 KiB reservation
 CONFIG_SLOT_SIZE = 4096
 # As the GPT describes it: the reference table covers 13.0 GiB of a 14.6 GiB chip.
 EXPECTED_DISK_GIB = (12.5, 15.5)
@@ -75,7 +76,17 @@ def patch_slot(image, marker, size, content):
     pos = image.find(marker)
     if pos < 0 or image.find(marker, pos + 1) >= 0:
         die("the boot image is damaged (slot %s)" % marker.decode())
-    image[pos:pos + size] = content.ljust(size, b"\n")
+    sizes = size if isinstance(size, tuple) else (size,)
+    # The reservation is the marker plus newline padding; never write past it.
+    end = pos + len(marker)
+    while end < len(image) and end - pos < max(sizes) and image[end] == 0x0a:
+        end += 1
+    reserved = end - pos
+    if reserved not in sizes:
+        die("the boot image's %s slot is %d bytes, expected %s" % (marker.decode(), reserved, sizes))
+    if len(content) > reserved:
+        die("%s content (%d bytes) does not fit its %d-byte slot" % (marker.decode(), len(content), reserved))
+    image[pos:pos + reserved] = content.ljust(reserved, b"\n")
 
 
 def read_gpt(disk):
@@ -283,7 +294,7 @@ def main():
                 die("not confirmed")
         answers = ask_settings(args)
 
-        patch_slot(boot, BOOT_SLOT, BOOT_SLOT_SIZE, make_boot_scr(parts["userdata"][2]))
+        patch_slot(boot, BOOT_SLOT, BOOT_SLOT_SIZES, make_boot_scr(parts["userdata"][2]))
         patch_slot(boot, CONFIG_SLOT, CONFIG_SLOT_SIZE, make_config(answers))
         if len(boot) > parts["boot_b"][1] * SECTOR:
             die("the boot image is larger than boot_b")
