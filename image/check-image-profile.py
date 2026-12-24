@@ -264,6 +264,14 @@ def media_activation(root, owner=0):
     return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
             "registered_assets": len(registry["assets"]), "hardware_qualified": False}
 
+def wakeword_activation(root, receipt, owner=0):
+    """lumenos-wakeword ships installed but OFF: files/modes/models per its receipt, unit gated
+    and not enabled, no config/marker, microphone allow gate absent (prepare-wakeword.validate)."""
+    spec = importlib.util.spec_from_file_location('wakeword_image_policy', Path(__file__).with_name('prepare-wakeword.py'))
+    policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
+    return policy.validate(root, receipt, owner=owner)
+
+
 def control_activation(root,owner=0,policy=None):
     try:path=image_path(root,'usr/share/lumenos/update/platform.json')
     except FileNotFoundError:return {'state':'not-declared'}
@@ -292,7 +300,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
                  gc520_component=None, gc520_dependencies=None, gc520_packages=None,
-                 hardware_packages=None, flavor="release", source_commit=None, source_tree_clean=None):
+                 hardware_packages=None, wakeword_component=None, flavor="release", source_commit=None, source_tree_clean=None):
     root = Path(root).resolve(strict=True)
     if flavor not in ("release", "debug"):
         raise ValueError("image flavor must be release or debug")
@@ -543,13 +551,18 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
         gc520_runtime_packages = json.loads(Path(gc520_packages).read_text())
         policy.P.validate_packages(gc520_runtime_packages)
         files.extend(file_record(root, policy.P.PREFIX+'/'+n, elf=n in policy.P.ELFS) for n in policy.P.FILES)
+    wakeword = {'state': 'not-inspected'}
+    if wakeword_component is not None:
+        wakeword_receipt = json.loads(Path(wakeword_component).read_text())
+        wakeword = wakeword_activation(root, wakeword_receipt, owner)
+        files.extend(file_record(root, name) for name in sorted(wakeword_receipt['files']))
     return {"schema_version": 1, "scope": "offline staged files; runtime GPU/audio untested",
             "image_flavor": flavor, "source": {"commit": source_commit, "tree_clean": source_tree_clean},
             "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "media_activation": media_activation(root, owner),
-            "web": web, "web_packages": web_runtime_packages, "control":control,
+            "web": web, "web_packages": web_runtime_packages, "control":control, "wakeword": wakeword,
             "hardware_acceptance_packages": diagnostics,
             "boot_components": [{"name": p.name, "bytes": p.stat().st_size, "sha256": digest(p)}
                                 for p in (Path(image), dtb)]}
@@ -572,6 +585,7 @@ def main(argv=None):
     root.add_argument("--web-component", required=True)
     root.add_argument("--web-packages", required=True)
     root.add_argument("--hardware-packages", required=True)
+    root.add_argument("--wakeword-component")
     root.add_argument("--flavor", choices=("release", "debug"), default="release")
     root.add_argument("--source-commit", required=True, help="git rev-parse HEAD the build ran from")
     root.add_argument("--source-tree-clean", choices=("true", "false"), required=True)
@@ -588,7 +602,8 @@ def main(argv=None):
                                 mesa_dependencies=args.mesa_dependencies,
                                 web_component=args.web_component, web_packages=args.web_packages,
                                 gc520_component=args.gc520_component, gc520_dependencies=args.gc520_dependencies, gc520_packages=args.gc520_packages,
-                                hardware_packages=args.hardware_packages, flavor=args.flavor,
+                                hardware_packages=args.hardware_packages,
+                                wakeword_component=args.wakeword_component, flavor=args.flavor,
                                 source_commit=args.source_commit, source_tree_clean=args.source_tree_clean == "true")
             Path(args.manifest).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         elif args.mode == "boot":
@@ -601,6 +616,7 @@ def main(argv=None):
             names.extend(n for n in ("userspace-inputs.json", "installed-packages.tsv",
                                       "kernel-build.json", "kernel-checks.json", "ui-component.json",
                                       "image-ui-packages.json", "dim-component.json",
+                                      "wakeword-component.json", "image-wakeword-packages.json",
                                       "offline-rootfs-derivation.json") if (directory / n).is_file())
             data = {"schema_version": 1, "scope": "generic input artifacts, not personalized boot or per-unit firmware",
                     "artifacts": [{"name": n, "bytes": (directory / n).stat().st_size,

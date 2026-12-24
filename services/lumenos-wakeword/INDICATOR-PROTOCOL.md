@@ -1,0 +1,94 @@
+# Wake word ↔ control: local indicator/notify adapter protocol (draft for code-lulu)
+
+Status: DRAFT 2026-12-22. The client is `lumenos_wakeword/indicator.py`. The control side is
+**not built yet** (code-lulu owns it). Until it exists:
+- collection mode and the `record`/`background` sample tools **refuse to start** (exit 3, with
+  a clear error). The microphone is never opened for them.
+- normal listening refuses too (`indicator.required_for_listening` defaults to true; `false`
+  is a development-only attended bypass).
+
+## Why this exists
+
+A toast is not a microphone indicator. Toasts can be log-only, can lack a key, can be evicted
+by the three-toast limit, can expire, and can be invisible while the screen sleeps. A
+successful POST proves none of the things an indicator must guarantee. Recording beyond the
+in-memory wake pipeline therefore needs a **lease** on a platform-owned indicator that
+control guarantees is shown.
+
+## Transport and authentication
+
+- AF_UNIX stream socket, default `/run/lumenos-indicator/wakeword.sock` (`indicator.socket`).
+  Control creates it with mode 0660, owned `lumenos-control:lumenos-wakeword`. The directory
+  must be traversable by the wake-word service user. It is a separate listener from
+  `kiosk.sock` and has no network exposure.
+- **Server checks:** `SO_PEERCRED` uid == the `lumenos-wakeword` system uid. Anything else is
+  refused. This grant is only Wake-word toasts and mic leases. It is not owner authority,
+  not the kiosk principal, and not a general `cards:write` grant.
+- **Client checks:** `SO_PEERCRED` uid == `indicator.peer_user` (default `lumenos-control`).
+  A socket planted by anyone else is not trusted.
+- One connection per request. One JSON line in and one JSON line out, each ≤ 4096 bytes,
+  UTF-8, no duplicate keys. The client gives up after 2 s.
+- The service sandbox (`ProtectSystem=strict`) does not prevent connecting: Linux applies
+  read-only mounts only to regular files, directories and symlinks, not to sockets.
+
+## Requests
+
+Every request carries `"schema": 1` and `op`.
+
+| op | request | success reply |
+|---|---|---|
+| `lease` | `{"schema":1,"op":"lease","kind":"mic-recording"\|"mic-listening","ttl_s":5..120}` | `{"ok":true,"lease_id":"<opaque ≤64>","ttl_s":N}` |
+| `renew` | `{"schema":1,"op":"renew","lease_id":"…","ttl_s":N}` | `{"ok":true,"lease_id":"…","ttl_s":N}` |
+| `release` | `{"schema":1,"op":"release","lease_id":"…"}` | `{"ok":true}` (idempotent) |
+| `toast` | `{"schema":1,"op":"toast","slot":"status"\|"prompt","text":"≤200 chars","level":"info"\|"warning","ttl_s":5..30}` | `{"ok":true}` |
+
+Failure: `{"ok":false,"error":"<code>"}`. Codes: `indicator_unavailable`,
+`indicator_not_visible`, `lease_unknown`, `lease_expired`, `invalid`, `rate_limited`.
+
+## What `{"ok":true}` on `lease`/`renew` must mean (control's guarantee)
+
+- The indicator is visible now and stays visible until `ttl_s` after the reply. It is drawn
+  by the platform, not as agent content, above all agent cards and toasts. It cannot be
+  dismissed or evicted, and no other publisher can clear it.
+- `mic-recording` (collection, sample tools) and `mic-listening` (normal wake-word listening)
+  are visually distinct. The exact look belongs to the face/UI owners.
+- If control cannot guarantee that, for example because the renderer heartbeat is stale or
+  the kiosk is gone, it **must** answer `ok:false` (`indicator_not_visible`).
+- **Screen off or asleep (decision needed, Riley/code-lulu).** Proposal: while a
+  `mic-recording` lease is held, the backlight never goes fully off; it holds at least the
+  quiet level, so the indicator stays visible. For `mic-listening`, either do the same or
+  accept the LED/none. Until this is decided, the adapter should refuse `mic-recording`
+  while the screen is off rather than claim a visible indicator.
+- The lease ends at expiry, on `release`, or when the client's connection pattern stops
+  (no renew). After that the indicator goes away (unless another lease holds it).
+
+## Client behaviour (implemented)
+
+- Acquire the lease **before** opening the microphone, the spool or any capture process.
+  No lease means refuse (daemon exit 3, data tool exit 3).
+- The **granted** `ttl_s` (strict integer, 1..requested, ≤120) drives everything: expiry is
+  computed from a clock reading taken before the request was sent, and renewal runs every
+  granted/3. A renew reply must carry the same `lease_id` and a valid grant.
+- Replies are validated strictly: exactly one JSON line, no duplicate keys, no trailing bytes,
+  only the fields above for the op (`{"ok":false,"error":…}` for failures). One monotonic
+  deadline (2 s) covers connect, send and every read; at zero remaining the request fails.
+- The first failed or invalid renew, or the local expiry passing, makes the lease invalid
+  immediately and **stops capture** in every mode (listening, collect, sample tools): the
+  capture child is terminated and reaped (SIGTERM, 1 s, SIGKILL, 2 s) from the lease thread,
+  and the reader, which polls every 100 ms, also stops. The process exits 3.
+- Loss is terminal. An independent expiry watchdog fires loss even while a renew request is
+  blocked, and a renew reply that arrives after the previous deadline (or after loss/release)
+  is discarded and loses the lease: it never revives it. A new lease is a fresh `lease`
+  request, and capture restarts only through the normal start path. A grant already expired
+  when its reply arrives is refused and released.
+- Each loss callback runs exactly once: one registered after loss runs immediately, and
+  `release` stops capture before telling the adapter to drop the indicator.
+- `release` on shutdown, best effort.
+
+## Toasts
+
+Ordinary feedback ("Listening…", "Thinking…", bridge errors) goes through `op:"toast"` when
+`notify.backend` is `"local"`. Toasts are best effort and never block audio. The
+`https-transitional` backend (Display API `POST /v1/notify` with a `cards:write` key) stays
+only for attended bring-up. Its `notify.url` is not verified to be this Mirror, so it is
+**not** a guaranteed-local path, and it is never used as the microphone indicator.

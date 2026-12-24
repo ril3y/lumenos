@@ -1,0 +1,3 @@
+# /usr/lib/sysusers.d/lumenos-wakeword.conf
+u lumenos-wakeword - "LumenOS wake word" /nonexistent /usr/sbin/nologin
+m lumenos-wakeword audio

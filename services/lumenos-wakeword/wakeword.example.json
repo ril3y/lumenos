@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "model": "hey_lumen",
+  "runtime": "onnx",
+  "threshold": 0.5,
+  "refractory_s": 1.5,
+  "capture": {"backend": "alsa", "device": "mic", "rate": 48000, "channels": 2, "format": "S32_LE", "channel": 0},
+  "request": {"vad": "auto", "preroll_ms": 500, "max_s": 8, "silence_ms": 800, "start_timeout_s": 3},
+  "bridge": {"url": null, "timeout_s": 10, "connect_timeout_s": 3},
+  "notify": {"backend": "log"},
+  "collect": {"enabled": false}
+}

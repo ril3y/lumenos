@@ -7,11 +7,13 @@ shift || true
 case "$MODE" in image|kernel|slot|reproducibility|checks) ;; *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
+WAKEWORD_MODELS=${LUMENOS_WAKEWORD_MODELS:-}
 BUILD_ARGS=()
 while (( $# )); do
     case "$1" in
         --control-dist) CONTROL_DIST=${2:?missing control helper dist}; shift 2 ;;
         --gc520-sdk) GC520_SDK=${2:?missing GC520 SDK}; shift 2 ;;
+        --wakeword-models) WAKEWORD_MODELS=${2:?missing wakeword models}; shift 2 ;;
         *) BUILD_ARGS+=("$1"); shift ;;
     esac
 done
@@ -28,6 +30,14 @@ fi
 if [[ -n "$CONTROL_DIST" ]]; then
     CONTROL_DIST="$(realpath -e "$CONTROL_DIST")"
     python3 "$REPO/scripts/build-control-helper.py" --verify-dist "$CONTROL_DIST" >/dev/null
+fi
+if [[ "$MODE" == image || "$MODE" == reproducibility ]]; then
+    # The container has no zeus path: the hash-verified model directory is bind-mounted read-only.
+    [[ -n "$WAKEWORD_MODELS" ]] || { echo 'verified --wakeword-models PATH required before container build' >&2; exit 2; }
+fi
+if [[ -n "$WAKEWORD_MODELS" ]]; then
+    WAKEWORD_MODELS="$(realpath -e "$WAKEWORD_MODELS")"
+    python3 -I "$REPO/image/prepare-wakeword.py" --verify-models --models-source "$WAKEWORD_MODELS" --runtime onnx
 fi
 if [[ "$MODE" == image || "$MODE" == slot || "$MODE" == reproducibility ]]; then
     # Builds record the exact source commit and copy the overlay from git blobs, inside a
@@ -53,6 +63,9 @@ if [[ -n "$GC520_SDK" ]]; then
 fi
 if [[ -n "$CONTROL_DIST" ]]; then
     DOCKER_FLAGS+=(--mount "type=bind,src=$CONTROL_DIST,dst=/inputs/control-helper,readonly" --env LUMENOS_CONTROL_DIST=/inputs/control-helper)
+fi
+if [[ -n "$WAKEWORD_MODELS" ]]; then
+    DOCKER_FLAGS+=(--mount "type=bind,src=$WAKEWORD_MODELS,dst=/inputs/wakeword-models,readonly" --env LUMENOS_WAKEWORD_MODELS=/inputs/wakeword-models)
 fi
 if [[ "$MODE" == image || "$MODE" == reproducibility ]]; then DOCKER_FLAGS+=(--privileged); fi
 docker run "${DOCKER_FLAGS[@]}" "$TAG" bash scripts/build-system.sh --mode "$MODE" "${BUILD_ARGS[@]}"

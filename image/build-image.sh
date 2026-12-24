@@ -7,6 +7,7 @@
 #
 # Needs root, debootstrap, qemu-user-static, dosfstools, e2fsprogs, xz-utils, internet.
 # Usage: sudo image/build-image.sh [work-dir] --kernel-dist PATH --gc520-sdk PATH --control-dist PATH
+#            --wakeword-models PATH   (or LUMENOS_WAKEWORD_MODELS; see services/lumenos-wakeword/README.md)
 # The kernel is always the source-built set (--kernel-dist); there is no prebuilt input.
 set -euo pipefail
 
@@ -23,6 +24,7 @@ while (( $# )); do
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?missing GC520 SDK}")"; shift 2 ;;
         --control-dist) CONTROL_DIST="$(realpath -e "${2:?missing control helper dist}")"; shift 2 ;;
         --mesa-archive) MESA_ARCHIVE="$(realpath -e "${2:?missing Mesa archive}")"; shift 2 ;;
+        --wakeword-models) WAKEWORD_MODELS="$(realpath -e "${2:?missing wakeword models}")"; shift 2 ;;  # wakeword
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -67,6 +69,16 @@ python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --verify-sdk
 CONTROL_DIST="$(realpath -e "$CONTROL_DIST")"
 [[ "$CONTROL_DIST" != "$WORK" && "$CONTROL_DIST" != "$WORK"/* ]] || { echo "control helper must be outside destructive image work" >&2; exit 2; }
 python3 "$REPO/scripts/build-control-helper.py" --verify-dist "$CONTROL_DIST" >/dev/null
+# >>> wakeword inputs -- models are not in git: an explicit directory laid out like the
+# training tree (models.lock.json "source" paths) is required and hash-verified here, before
+# any image work. No default, no partial staging: a build without verified models fails.
+WAKEWORD_MODELS=${WAKEWORD_MODELS:-${LUMENOS_WAKEWORD_MODELS:-}}
+[[ -n "$WAKEWORD_MODELS" ]] || { echo "wakeword models required: --wakeword-models PATH or LUMENOS_WAKEWORD_MODELS (services/lumenos-wakeword/README.md)" >&2; exit 2; }
+WAKEWORD_MODELS="$(realpath -e "$WAKEWORD_MODELS")"
+[[ "$WAKEWORD_MODELS" != "$WORK" && "$WAKEWORD_MODELS" != "$WORK"/* ]] || { echo "wakeword models must be outside destructive image work" >&2; exit 2; }
+python3 -I "$REPO/image/prepare-wakeword.py" --verify-models --models-source "$WAKEWORD_MODELS" --runtime onnx \
+    || { echo "wakeword models at $WAKEWORD_MODELS do not match models.lock.json" >&2; exit 2; }
+# <<< wakeword inputs
 # Fail before debootstrap/image mutation on a missing/unpinned candidate input.
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --verify-only
 if [[ -n "$KERNEL_DIST" ]]; then
@@ -134,6 +146,7 @@ python3 "$REPO/image/check-image-packages.py" plan \
     --required "$REPO/image/required-media-packages.txt" \
     --required "$REPO/image/required-gc520-packages.txt" \
     --required "$REPO/image/required-hardware-acceptance-packages.txt" \
+    --required "$REPO/image/required-wakeword-packages.txt" \
     --available "$WORK/available.txt" --output "$WORK/install.txt"
 mapfile -t INSTALL_PACKAGES < "$WORK/install.txt"
 in_root apt-get install -y --no-install-recommends "${INSTALL_PACKAGES[@]}"
@@ -223,6 +236,17 @@ in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
 python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
+# >>> wakeword stage -- installed but OFF: no /etc/lumenos/wakeword.json, no enable marker,
+# unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it
+# without control's protected indicator adapter fails closed (daemon exits 3, mic unopened).
+python3 -I "$REPO/image/prepare-wakeword.py" --root "$ROOT" --models-source "$WAKEWORD_MODELS" --runtime onnx \
+    --receipt "$OUT/wakeword-component.json"
+in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-wakeword.conf
+python3 "$REPO/image/check-image-packages.py" verify \
+    --required "$REPO/image/required-wakeword-packages.txt" \
+    --installed "$WORK/installed-packages.tsv" \
+    --architecture arm64 --manifest "$OUT/image-wakeword-packages.json"
+# <<< wakeword stage
 # Visible-console profile (codex panel-scope, 2026-12-05): a login prompt on the LVDS
 # panel for the first on-device test. getty@tty1 on the DRM framebuffer console; and
 # screen-off.service is MASKED (not enabled) so it cannot blank the backlight at boot.
@@ -307,6 +331,7 @@ python3 "$REPO/image/check-image-profile.py" root --root "$ROOT" \
     --dim-component "$OUT/dim-component.json" \
     --web-component "$OUT/web-component.json" --web-packages "$OUT/image-web-packages.json" \
     --flavor "$IMAGE_FLAVOR" --source-commit "$SOURCE_COMMIT" --source-tree-clean "$SOURCE_TREE_CLEAN" \
+    --wakeword-component "$OUT/wakeword-component.json" \
     --manifest "$OUT/build-components.json"
 truncate -s ${ROOT_MIB}M "$OUT/mirror-rootfs.img"
 find "$ROOT" -xdev -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
@@ -343,6 +368,9 @@ python3 "$REPO/image/check-image-profile.py" artifacts --directory "$OUT"
   sha256sum ui-component.json image-ui-packages.json mesa-component.json \
     mesa-static-dependencies.json dim-component.json web-component.json image-web-packages.json rootfs-layout.json >> SHA256SUMS.files
   sha256sum gc520-component.json gc520-static-dependencies.json image-gc520-packages.json gc520-tests-0.1.0.tar.xz >> SHA256SUMS.files
+  # >>> wakeword sums
+  sha256sum wakeword-component.json image-wakeword-packages.json >> SHA256SUMS.files
+  # <<< wakeword sums
   if [[ -n "$KERNEL_DIST" ]]; then sha256sum kernel-build.json kernel-checks.json >> SHA256SUMS.files; fi )
 du -h "$OUT"/*
 echo "image ready: $OUT"

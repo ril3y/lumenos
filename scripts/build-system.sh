@@ -11,12 +11,14 @@ AB_PROFILE=mirror-cma256-ab1
 TAG=${LUMENOS_RELEASE_TAG:-}
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
+WAKEWORD_MODELS=${LUMENOS_WAKEWORD_MODELS:-}
 while (( $# )); do
     case "$1" in
         --mode) MODE=${2:?}; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?}")"; shift 2 ;;
         --control-dist) CONTROL_DIST="$(realpath -e "${2:?}")"; shift 2 ;;
         --gc520-sdk) GC520_SDK="$(realpath -e "${2:?}")"; shift 2 ;;
+        --wakeword-models) WAKEWORD_MODELS="$(realpath -e "${2:?}")"; shift 2 ;;
         --profile) PROFILE=${2:?}; shift 2 ;;
         --ab-profile) AB_PROFILE=${2:?}; shift 2 ;;
         --tag) TAG=${2:?}; shift 2 ;;
@@ -48,6 +50,10 @@ if [[ "$MODE" == checks ]]; then
     python3 -I -m unittest discover -s tests -p test_owner_site_build.py
     # Every control suite, including the face, owner-site, runtime and transport tests.
     for suite in tests/test_control_*.py; do
+        python3 -I -m unittest discover -s tests -p "${suite#tests/}"
+    done
+    # Wake-word client: lease races, packaging, image wiring (models/runtime tests skip without them).
+    for suite in tests/test_wakeword_*.py; do
         python3 -I -m unittest discover -s tests -p "${suite#tests/}"
     done
     # Face fixtures are the cross-repo contract: edits must regenerate MANIFEST.sha256 (the UI
@@ -98,13 +104,17 @@ if [[ "$MODE" != kernel ]]; then
     python3 scripts/build-control-helper.py --verify-dist "$CONTROL_DIST" >/dev/null
     # Missing immutable Mesa input must fail before spending a kernel build.
     python3 -I image/prepare-mesa.py --verify-only
+    # Wakeword models are not in git (services/lumenos-wakeword/README.md "Models in the image").
+    [[ -n "$WAKEWORD_MODELS" ]] || { echo "--wakeword-models PATH (or LUMENOS_WAKEWORD_MODELS) required" >&2; exit 2; }
+    WAKEWORD_MODELS="$(realpath -e "$WAKEWORD_MODELS")"
+    python3 -I image/prepare-wakeword.py --verify-models --models-source "$WAKEWORD_MODELS" --runtime onnx
 fi
 if [[ "$MODE" == reproducibility ]]; then
     # Never turn a build or file-list match into a bit-reproducibility claim.
-    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
+    bash "$0" --mode image --work "$WORK/first" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST" --wakeword-models "$WAKEWORD_MODELS"
     # Final dist is self-contained; keep no first-pass build tree during pass2.
     rm -rf "$WORK/first/kernel" "$WORK/first/image"
-    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
+    bash "$0" --mode image --work "$WORK/second" --profile "$PROFILE" --tag "$TAG" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST" --wakeword-models "$WAKEWORD_MODELS"
     python3 -I "$REPO/scripts/compare-builds.py" "$WORK/first/dist" "$WORK/second/dist" \
         --report "$WORK/reproducibility.json"
     exit
@@ -113,7 +123,7 @@ fi
 mkdir -p "$WORK"
 python3 -I scripts/build-kernel.py --work "$WORK/kernel" --profile "$PROFILE"
 if [[ "$MODE" == kernel ]]; then exit; fi
-bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST"
+bash image/build-image.sh "$WORK/image" --kernel-dist "$WORK/kernel/dist" --gc520-sdk "$GC520_SDK" --control-dist "$CONTROL_DIST" --wakeword-models "$WAKEWORD_MODELS"
 python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
     --output "$WORK/dist"
 build_slot
