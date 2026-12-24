@@ -250,6 +250,70 @@ class Media(unittest.TestCase):
         self.finish(-signal.SIGTERM)
         self.assertEqual(self.m.last['result'], 'stopped')
 
+    def test_audio_stop_escalates_to_kill_without_quarantine(self):
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}})
+        self.m = self.manager()
+        self.m.start('a1', 'chime')
+        self.m.stop()
+        proc = self.spawned[-1]
+        self.now[0] = M.STOP_GRACE
+        self.m.poll()
+        self.assertFalse(proc.killed)                      # still inside the grace period
+        self.now[0] = M.STOP_GRACE + 1
+        self.m.poll()
+        self.assertTrue(proc.killed)
+        self.assertEqual(self.m.status()['state'], 'stopping')   # killed but not yet reaped
+        self.assertTrue(self.active.exists())
+        self.finish(-signal.SIGKILL)
+        self.assertEqual((self.m.status()['state'], self.m.last['result'], self.m.last['killed']),
+                         ('idle', 'stopped', True))
+        self.assertEqual(self.m.status()['media'], 'available')
+        self.assertFalse(self.active.exists())
+
+    def test_real_aplay_ignoring_sigterm_is_killed_and_reaped(self):
+        import subprocess, sys, time
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}})
+        ready = self.root / 'aplay-ready'
+        fake_aplay = ('import pathlib, signal, sys, time\n'
+                      'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                      'pathlib.Path(sys.argv[1]).touch()\n'
+                      'time.sleep(60)\n')
+        procs = []
+
+        def spawn(path, clip):
+            proc = subprocess.Popen([sys.executable, '-c', fake_aplay, str(ready)], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            procs.append(proc)
+            return proc
+        self.m = M.Manager(self.registry, None, spawn=spawn, clock=lambda: self.now[0],
+                           registry_owner=os.geteuid(), registry_boundary=self.root,
+                           indeterminate=self.marker, active=self.active)
+        self.addCleanup(lambda: [p.kill() for p in procs if p.poll() is None])
+        self.m.start('a1', 'chime')
+        proc = procs[0]
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:   # SIGTERM ignored from here on
+            time.sleep(0.02)
+        self.assertTrue(ready.exists())
+        self.m.stop()
+        time.sleep(0.3)
+        self.m.poll()
+        self.assertIsNone(proc.poll())                     # SIGTERM ignored: still running
+        self.assertEqual(self.m.status()['state'], 'stopping')
+        with self.assertRaisesRegex(M.Refused, 'another playback'):
+            self.m.start('a2', 'chime')                    # output not released early
+        self.now[0] = M.STOP_GRACE + 1
+        deadline = time.monotonic() + 10
+        while self.m.child is not None and time.monotonic() < deadline:
+            self.m.drain()
+            self.m.poll()
+            time.sleep(0.05)
+        self.assertIsNone(self.m.child)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)  # killed and reaped
+        self.assertEqual((self.m.status()['state'], self.m.last['result'], self.m.status()['media']),
+                         ('idle', 'stopped', 'available'))
+        self.assertFalse(self.active.exists())
+
     def test_audio_command_line(self):
         import unittest.mock as mock
         with mock.patch.object(M.subprocess, 'Popen') as popen:
