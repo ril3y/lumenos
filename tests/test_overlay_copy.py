@@ -53,6 +53,14 @@ class Copy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'duplicate'):
             M.copy_overlay(self.repo,self.root,owner=os.getuid(),group=os.getgid(),excludes=['usr/local/sbin/test','usr/local/sbin/test'])
         self.assertEqual(list(self.root.iterdir()),[])
+    def test_copies_the_named_commit_not_a_later_head(self):
+        first=subprocess.check_output(['git','-C',str(self.repo),'rev-parse','HEAD'],text=True).strip()
+        (self.repo/'rootfs/overlay/usr/local/sbin/test').write_text('later\n')
+        self.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qam','later')
+        M.copy_overlay(self.repo,self.root,owner=os.getuid(),group=os.getgid(),commit=first)
+        self.assertEqual((self.root/'usr/local/sbin/test').read_text(),'committed\n')
+        for bad in ('main',first[:12],first.upper()):
+            with self.assertRaisesRegex(ValueError,'40 lowercase hex'):M.copy_overlay(self.repo,self.root,owner=os.getuid(),group=os.getgid(),commit=bad)
     def test_command_line_exclude_is_repeatable(self):
         tool=self.repo/'image/copy-overlay.py';tool.parent.mkdir();tool.write_bytes((ROOT/'image/copy-overlay.py').read_bytes())
         out=subprocess.run(['python3','-I',str(tool),'--root',str(self.root),'--exclude','usr/local/sbin/test','--exclude','etc/systemd/system/test.service'],capture_output=True,text=True)
@@ -74,7 +82,7 @@ class ReleaseFlavor(unittest.TestCase):
         self.assertEqual(build_image_debug_only(),P.DEBUG_ONLY_FILES)
         text=(ROOT/'image/build-image.sh').read_text()
         self.assertIn('if [[ "$IMAGE_FLAVOR" == release ]]; then',text)
-        self.assertIn('copy-overlay.py" --root "$ROOT" "${OVERLAY_EXCLUDES[@]}"',text)
+        self.assertIn('copy-overlay.py" --root "$ROOT" --commit "$SOURCE_COMMIT" "${OVERLAY_EXCLUDES[@]}"',text)
         self.assertNotIn('stage-overlay',text)
     def test_release_omits_debug_retains_and_other_files_are_identical(self):
         debug_only=build_image_debug_only()

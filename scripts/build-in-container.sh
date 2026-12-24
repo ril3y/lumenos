@@ -4,7 +4,13 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=${1:-image}
 shift || true
-case "$MODE" in image|kernel|reproducibility|checks) ;; *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
+case "$MODE" in image|kernel|slot|reproducibility|checks) ;; *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
+if [[ "$MODE" == image || "$MODE" == slot || "$MODE" == reproducibility ]]; then
+    # Builds record the exact source commit and copy the overlay from git blobs, inside a
+    # container that mounts only this checkout. Refuse now (before docker build) if the
+    # git directory lives outside it, e.g. a `git worktree`: use a full clone.
+    python3 -I "$REPO/scripts/source-identity.py" --repo "$REPO" --bind-mount >/dev/null
+fi
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 BUILD_ARGS=()
@@ -33,6 +39,9 @@ BASE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["builder
 TAG=lumenos-build:locked
 docker build --build-arg "BUILDER_BASE=$BASE" -f "$REPO/build/containers/system.Containerfile" -t "$TAG" "$REPO"
 DOCKER_FLAGS=(--rm --mount "type=bind,src=$REPO,dst=/workspace" --workdir /workspace)
+# The checkout is owned by the host user, the build runs as root: let git read it.
+DOCKER_FLAGS+=(--env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/workspace)
+DOCKER_FLAGS+=(--env "LUMENOS_IMAGE_FLAVOR=${LUMENOS_IMAGE_FLAVOR:-release}")
 if [[ -n ${LUMENOS_MESA_ARCHIVE:-} ]]; then
     MESA_INPUT="$(realpath -e "$LUMENOS_MESA_ARCHIVE")"
     DOCKER_FLAGS+=(--mount "type=bind,src=$MESA_INPUT,dst=/inputs/mesa-candidate.tar.xz,readonly" \

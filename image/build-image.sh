@@ -43,6 +43,16 @@ DEBUG_ONLY_OVERLAY_FILES=(
 )
 BOOT_MIB=64
 [[ "$WORK" != / && "$WORK" != "$REPO" && "$REPO" != "$WORK"/* ]] || { echo "unsafe work directory" >&2; exit 2; }
+# Source identity before anything is deleted: the overlay is copied from this exact
+# commit's git blobs and build-components.json records it. An unreadable gitdir (a
+# worktree bind-mounted without its .git, a safe.directory refusal) stops here; there
+# is no fallback to working-tree files. A release image needs a clean checkout.
+SOURCE_ARGS=(--repo "$REPO")
+if [[ "$IMAGE_FLAVOR" == release ]]; then SOURCE_ARGS+=(--require-clean); fi
+SOURCE_IDENTITY="$(python3 -I "$REPO/scripts/source-identity.py" "${SOURCE_ARGS[@]}")"
+SOURCE_COMMIT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["commit"])' "$SOURCE_IDENTITY")"
+SOURCE_TREE_CLEAN="$(python3 -c 'import json,sys; print(str(json.loads(sys.argv[1])["tree_clean"]).lower())' "$SOURCE_IDENTITY")"
+echo "source $SOURCE_COMMIT (clean tree: $SOURCE_TREE_CLEAN, flavor $IMAGE_FLAVOR)"
 MESA_INPUT=()
 if [[ -n "$MESA_ARCHIVE" ]]; then
     MESA_ARCHIVE="$(realpath -e "$MESA_ARCHIVE")"
@@ -167,7 +177,7 @@ OVERLAY_EXCLUDES=()
 if [[ "$IMAGE_FLAVOR" == release ]]; then
     for debug_file in "${DEBUG_ONLY_OVERLAY_FILES[@]}"; do OVERLAY_EXCLUDES+=(--exclude "$debug_file"); done
 fi
-python3 -I "$REPO/image/copy-overlay.py" --root "$ROOT" "${OVERLAY_EXCLUDES[@]}"
+python3 -I "$REPO/image/copy-overlay.py" --root "$ROOT" --commit "$SOURCE_COMMIT" "${OVERLAY_EXCLUDES[@]}"
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --root "$ROOT" --receipt "$OUT/mesa-component.json"
 python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --directory "$WORK/gc520-product"
 python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-product" --receipt "$OUT/gc520-component.json"
@@ -283,6 +293,8 @@ python3 -I "$REPO/image/check-image-packages.py" verify \
     --architecture arm64 --manifest "$OUT/image-gc520-packages.json"
 python3 -I "$REPO/image/audit-gc520-dependencies.py" --root "$ROOT" \
     --receipt "$OUT/gc520-component.json" --report "$OUT/gc520-static-dependencies.json"
+# HEAD must not have moved (and a release checkout must still be clean) at receipt time.
+python3 -I "$REPO/scripts/source-identity.py" "${SOURCE_ARGS[@]}" --expect-commit "$SOURCE_COMMIT" >/dev/null
 python3 "$REPO/image/check-image-profile.py" root --root "$ROOT" \
     --kernel-release "$KVER" --packages "$OUT/image-gpu-packages.json" \
     --hardware-packages "$OUT/image-hardware-acceptance-packages.json" \
@@ -294,7 +306,8 @@ python3 "$REPO/image/check-image-profile.py" root --root "$ROOT" \
     --mesa-dependencies "$OUT/mesa-static-dependencies.json" \
     --dim-component "$OUT/dim-component.json" \
     --web-component "$OUT/web-component.json" --web-packages "$OUT/image-web-packages.json" \
-    --flavor "$IMAGE_FLAVOR" --manifest "$OUT/build-components.json"
+    --flavor "$IMAGE_FLAVOR" --source-commit "$SOURCE_COMMIT" --source-tree-clean "$SOURCE_TREE_CLEAN" \
+    --manifest "$OUT/build-components.json"
 truncate -s ${ROOT_MIB}M "$OUT/mirror-rootfs.img"
 find "$ROOT" -xdev -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mkfs.ext4 -q -F -L MIRRORROOT -b 4096 \

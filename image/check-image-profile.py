@@ -236,10 +236,16 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
                  ui_component=None, ui_packages=None, mesa_component=None, dim_component=None,
                  mesa_dependencies=None, web_component=None, web_packages=None,
                  gc520_component=None, gc520_dependencies=None, gc520_packages=None,
-                 hardware_packages=None, flavor="release"):
+                 hardware_packages=None, flavor="release", source_commit=None, source_tree_clean=None):
     root = Path(root).resolve(strict=True)
     if flavor not in ("release", "debug"):
         raise ValueError("image flavor must be release or debug")
+    if source_commit is not None and (not isinstance(source_commit, str) or re.fullmatch("[0-9a-f]{40}", source_commit) is None):
+        raise ValueError("source commit must be 40 lowercase hex")
+    if source_tree_clean not in (None, True, False) or (source_commit is None) != (source_tree_clean is None):
+        raise ValueError("source commit and tree state are recorded together")
+    if flavor == "release" and source_tree_clean is False:
+        raise ValueError("release image from a modified checkout")
     if flavor == "release":
         for name in DEBUG_ONLY_FILES:
             if os.path.lexists(root / name):
@@ -482,7 +488,8 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
         policy.P.validate_packages(gc520_runtime_packages)
         files.extend(file_record(root, policy.P.PREFIX+'/'+n, elf=n in policy.P.ELFS) for n in policy.P.FILES)
     return {"schema_version": 1, "scope": "offline staged files; runtime GPU/audio untested",
-            "image_flavor": flavor, "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
+            "image_flavor": flavor, "source": {"commit": source_commit, "tree_clean": source_tree_clean},
+            "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
             "mesa_static_dependencies": dependencies,
             "gc520": gc520, "gc520_static_dependencies": gc520_report, "gc520_packages": gc520_runtime_packages,
             "media_activation": media_activation(root, owner),
@@ -510,6 +517,8 @@ def main(argv=None):
     root.add_argument("--web-packages", required=True)
     root.add_argument("--hardware-packages", required=True)
     root.add_argument("--flavor", choices=("release", "debug"), default="release")
+    root.add_argument("--source-commit", required=True, help="git rev-parse HEAD the build ran from")
+    root.add_argument("--source-tree-clean", choices=("true", "false"), required=True)
     artifacts = modes.add_parser("artifacts")
     artifacts.add_argument("--directory", required=True)
     args = parser.parse_args(argv)
@@ -521,7 +530,8 @@ def main(argv=None):
                                 mesa_dependencies=args.mesa_dependencies,
                                 web_component=args.web_component, web_packages=args.web_packages,
                                 gc520_component=args.gc520_component, gc520_dependencies=args.gc520_dependencies, gc520_packages=args.gc520_packages,
-                                hardware_packages=args.hardware_packages, flavor=args.flavor)
+                                hardware_packages=args.hardware_packages, flavor=args.flavor,
+                                source_commit=args.source_commit, source_tree_clean=args.source_tree_clean == "true")
             Path(args.manifest).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
             directory = Path(args.directory)

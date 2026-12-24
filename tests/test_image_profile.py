@@ -88,6 +88,21 @@ class ImageProfile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "flavor"):
             self.inspect(flavor="shipping")
 
+    def test_source_commit_and_tree_state_are_recorded_and_release_needs_clean(self):
+        self.complete()
+        self.assertEqual(self.inspect()["source"], {"commit": None, "tree_clean": None})
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(self.inspect(source_commit=commit, source_tree_clean=True)["source"],
+                         {"commit": commit, "tree_clean": True})
+        self.assertFalse(self.inspect(flavor="debug", source_commit=commit, source_tree_clean=False)["source"]["tree_clean"])
+        with self.assertRaisesRegex(ValueError, "modified checkout"):
+            self.inspect(source_commit=commit, source_tree_clean=False)
+        for bad in ("HEAD", commit[:12], commit.upper()):
+            with self.assertRaisesRegex(ValueError, "40 lowercase hex"):
+                self.inspect(source_commit=bad, source_tree_clean=True)
+        with self.assertRaisesRegex(ValueError, "together"):
+            self.inspect(source_commit=commit)
+
     def test_hardware_acceptance_requires_actual_executable_arm64_tools(self):
         self.complete()
         spec=importlib.util.spec_from_file_location('hardware_policy_test',REPO/'image/hardware-acceptance-policy.py')

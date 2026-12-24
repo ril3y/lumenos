@@ -11,9 +11,10 @@ import unicodedata
 
 PREFIX='rootfs/overlay/'
 
-def payloads(repo):
+def payloads(repo,commit='HEAD'):
     result=[]
-    raw=subprocess.check_output(['git','-C',str(repo),'ls-tree','-rz','HEAD','--','rootfs/overlay'])
+    if commit!='HEAD'and(len(commit)!=40 or any(c not in'0123456789abcdef'for c in commit)):raise ValueError('overlay commit must be HEAD or 40 lowercase hex')
+    raw=subprocess.check_output(['git','-C',str(repo),'ls-tree','-rz',commit+'^{commit}','--','rootfs/overlay'])
     for row in raw.split(b'\0'):
         if not row:continue
         meta,name=row.split(b'\t',1);mode,kind,oid=meta.split()
@@ -46,10 +47,10 @@ def select(rows,excludes=()):
     if unknown:raise ValueError('overlay exclude names no committed overlay file: %s'%', '.join(unknown))
     return [row for row in rows if row[0].as_posix()not in set(wanted)]
 
-def copy_overlay(repo,root,*,owner=0,group=0,excludes=()):
+def copy_overlay(repo,root,*,owner=0,group=0,excludes=(),commit='HEAD'):
     root=Path(root)
     if root.is_symlink()or root.resolve()==Path('/')or not root.is_dir():raise ValueError('private image stage required')
-    rows=select(payloads(repo),excludes)
+    rows=select(payloads(repo,commit),excludes)
     # Preflight every destination before changing any payload or metadata.
     for rel,_,_ in rows:
         current=root
@@ -79,5 +80,6 @@ def copy_overlay(repo,root,*,owner=0,group=0,excludes=()):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,required=True)
     p.add_argument('--exclude',action='append',default=[],metavar='PATH',help='committed file path relative to rootfs/overlay to omit (repeatable, exact match)')
+    p.add_argument('--commit',default='HEAD',help='exact 40-hex commit to copy from (the build\'s recorded source commit)')
     a=p.parse_args()
-    print('Committed overlay files:',copy_overlay(Path(__file__).resolve().parents[1],a.root,excludes=a.exclude))
+    print('Committed overlay files:',copy_overlay(Path(__file__).resolve().parents[1],a.root,excludes=a.exclude,commit=a.commit))
