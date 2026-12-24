@@ -65,6 +65,19 @@ class ImageProfile(unittest.TestCase):
         import os
         return PROFILE.inspect_root(self.root, "test", self.root / "packages.json", self.root / "Image", self.root / "dtb", owner=os.geteuid(), **kwargs)
 
+    def test_release_flavor_refuses_debug_only_files(self):
+        self.complete()
+        self.assertEqual(self.inspect()["image_flavor"], "release")
+        for name in PROFILE.DEBUG_ONLY_FILES:
+            with self.subTest(name=name):
+                path = self.put(name, b"debug\n")
+                with self.assertRaisesRegex(ValueError, "debug-only file in release image"):
+                    self.inspect()
+                self.assertEqual(self.inspect(flavor="debug")["image_flavor"], "debug")
+                path.unlink()
+        with self.assertRaisesRegex(ValueError, "flavor"):
+            self.inspect(flavor="shipping")
+
     def test_hardware_acceptance_requires_actual_executable_arm64_tools(self):
         self.complete()
         spec=importlib.util.spec_from_file_location('hardware_policy_test',REPO/'image/hardware-acceptance-policy.py')
