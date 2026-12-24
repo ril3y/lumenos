@@ -66,9 +66,10 @@ DEFAULTS = {
         'socket': '/run/lumenos-indicator/wakeword.sock',
         'peer_user': 'lumenos-control',   # the adapter's socket peer must be this user
         'lease_ttl_s': 30,
-        # Normal listening: hold a 'mic-listening' lease when the adapter exists. While the
-        # adapter is not built this stays false; set true to refuse to listen without one.
-        'required_for_listening': False,
+        # Normal listening needs a 'mic-listening' lease too: without control's protected
+        # indicator adapter the service refuses to listen (exit 3). false is a DEVELOPMENT-ONLY
+        # attended bypass; never ship it.
+        'required_for_listening': True,
     },
     'collect': {
         'enabled': False,

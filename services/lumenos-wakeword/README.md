@@ -76,11 +76,13 @@ These are two different things:
 - **Protected microphone indicator: a lease.** It comes from control's UID-scoped local
   adapter (protocol: `INDICATOR-PROTOCOL.md`; control side to be built by code-lulu). Collection
   mode and the `record`/`background` tools **fail closed**. They refuse to start, and never open
-  the mic, unless a `mic-recording` lease is held. They stop saving or recording the moment it
-  lapses. Normal listening takes a `mic-listening` lease when the adapter exists. Until then it
-  logs a warning and runs anyway (transitional). `indicator.required_for_listening: true` makes
-  listening fail closed too. The adapter isn't built yet, so **today collection and sample
-  recording always refuse**.
+  the mic, unless a `mic-recording` lease is held. When it lapses they **stop capture**: the
+  capture child is terminated and reaped (bounded polling reads plus the lease's own on-lost
+  callback, so a silent-but-alive child cannot hold the mic). Normal listening also needs a
+  `mic-listening` lease: `indicator.required_for_listening` defaults to **true**, so without the
+  adapter the service refuses to listen (exit 3). `false` is a development-only attended bypass;
+  never ship it. The adapter isn't built yet, so **today the wake word, collection and sample
+  recording all refuse to run**: the component ships disabled behind the microphone master.
 - **Ordinary feedback toasts** ("Listening…", "Thinking…", bridge errors). These are best effort
   and never block audio:
   - `notify.backend: "local"` uses the adapter's `toast` op.

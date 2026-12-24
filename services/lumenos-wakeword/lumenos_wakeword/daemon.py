@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 import numpy as np
 
 from . import config as config_mod
-from .audio import ProcessCapture, scrub, wav_bytes
+from .audio import CaptureStopped, ProcessCapture, scrub, wav_bytes
 from .engine import FRAME, SAMPLE_RATE, Detector, WakeWordEngine
 from .indicator import IndicatorClient, IndicatorUnavailable, Lease
 from .net import BridgeClient, make_notifier
@@ -204,17 +204,37 @@ class WakeWordService:
             raise CollectRefused('collect spool unusable: %s' % exc) from None
         return spool, lease
 
+    def cancel_reason(self):
+        """Polled by the capture between bounded reads: any reason string stops capture."""
+        if self.stopping.is_set():
+            return 'stopping'
+        if self.required_lease is not None and not self.required_lease.valid():
+            return 'protected mic-listening indicator lost'
+        if self.lease is not None and not self.lease.valid():
+            return 'protected mic-recording indicator lost'
+        return None
+
     def run_frames(self, frames):
         for frame in frames:
-            if self.stopping.is_set():
+            reason = self.cancel_reason()
+            if reason == 'stopping':
                 break
-            if self.required_lease is not None and not self.required_lease.valid():
-                raise IndicatorUnavailable('protected mic-listening indicator lost')
+            if reason:
+                raise IndicatorUnavailable(reason)
             self.on_frame(frame)
 
     def run(self, capture):
+        """Lease loss stops capture two ways: the capture polls cancel_reason between bounded
+        reads, and each lease's on_lost callback closes (terminates and reaps) the capture child
+        from the lease thread, independent of the reader."""
+        for lease in (self.required_lease, self.lease):
+            if lease is not None and hasattr(lease, 'add_on_lost'):
+                lease.add_on_lost(lambda: capture.close('protected indicator lost'))
         try:
-            self.run_frames(capture.frames())
+            self.run_frames(capture.frames(cancel=self.cancel_reason))
+        except CaptureStopped as exc:
+            if str(exc) != 'stopping':
+                raise IndicatorUnavailable(str(exc)) from None
         finally:
             self.stopping.set()
             capture.close()

@@ -141,7 +141,7 @@ class CollectFailsClosedTests(unittest.TestCase):
                     WakeWordService.start_collect(self.cfg(d, **notify), peer_uid=os.getuid())
             self.assertFalse((Path(d) / 'spool').exists())
 
-    def test_collect_stops_saving_when_lease_lost(self):
+    def test_collect_stops_capture_when_lease_lost(self):
         from lumenos_wakeword.engine import FRAME
         with tempfile.TemporaryDirectory() as d:
             adapter = FakeAdapter(d)
@@ -169,9 +169,10 @@ class CollectFailsClosedTests(unittest.TestCase):
                 adapter.grant = False
                 time.sleep(1.5)
                 self.assertFalse(lease.valid())
-                service.run_frames(ArrayCapture(np.concatenate((quiet, quiet, tone(0.6), quiet, quiet))).frames())
+                # 8bfca31 review: losing the collection lease stops capture, not only saving
+                with self.assertRaises(I.IndicatorUnavailable):
+                    service.run_frames(ArrayCapture(np.concatenate((quiet, quiet, tone(0.6), quiet, quiet))).frames())
                 self.assertEqual(len(spool.listing()['unreviewed']), 1)          # no clip without a lease
-                self.assertIn(('clip', 'refused_no_indicator'), service.events)
                 lease.release()
             finally:
                 adapter.close()

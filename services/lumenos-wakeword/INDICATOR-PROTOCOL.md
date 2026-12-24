@@ -4,8 +4,8 @@ Status: DRAFT 2026-12-22. The client is `lumenos_wakeword/indicator.py`. The con
 **not built yet** (code-lulu owns it). Until it exists:
 - collection mode and the `record`/`background` sample tools **refuse to start** (exit 3, with
   a clear error). The microphone is never opened for them.
-- normal listening runs without a `mic-listening` lease and logs a warning (transitional).
-  Setting `indicator.required_for_listening: true` makes listening fail closed too.
+- normal listening refuses too (`indicator.required_for_listening` defaults to true; `false`
+  is a development-only attended bypass).
 
 ## Why this exists
 
@@ -66,11 +66,16 @@ Failure: `{"ok":false,"error":"<code>"}`. Codes: `indicator_unavailable`,
 
 - Acquire the lease **before** opening the microphone, the spool or any capture process.
   No lease means refuse (daemon exit 3, data tool exit 3).
-- Renew every `ttl_s/3`. The first failed renew, or the local expiry passing, makes the lease
-  invalid immediately:
-  - collect mode stops saving clips (each is dropped and logged as `refused_no_indicator`);
-  - the sample tools stop recording;
-  - with `required_for_listening`, the daemon stops listening.
+- The **granted** `ttl_s` (strict integer, 1..requested, ≤120) drives everything: expiry is
+  computed from a clock reading taken before the request was sent, and renewal runs every
+  granted/3. A renew reply must carry the same `lease_id` and a valid grant.
+- Replies are validated strictly: exactly one JSON line, no duplicate keys, no trailing bytes,
+  only the fields above for the op (`{"ok":false,"error":…}` for failures). One monotonic
+  deadline (2 s) covers connect, send and every read; at zero remaining the request fails.
+- The first failed or invalid renew, or the local expiry passing, makes the lease invalid
+  immediately and **stops capture** in every mode (listening, collect, sample tools): the
+  capture child is terminated and reaped (SIGTERM, 1 s, SIGKILL, 2 s) from the lease thread,
+  and the reader, which polls every 100 ms, also stops. The process exits 3.
 - `release` on shutdown, best effort.
 
 ## Toasts

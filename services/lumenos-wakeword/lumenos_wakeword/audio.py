@@ -7,13 +7,19 @@ a windowed-sinc low-pass, so we never depend on ALSA plug's linear resampler (it
 No audio is written anywhere by this module.
 """
 import io
+import logging
+import os
+import select
 import subprocess
+import threading
+import time
 import wave
 
 import numpy as np
 
 from .engine import FRAME, SAMPLE_RATE
 
+log = logging.getLogger('lumenos-wakeword')
 FORMAT_BYTES = {'S16_LE': 2, 'S32_LE': 4}
 
 
@@ -91,31 +97,76 @@ class Framer:
             yield frame
 
 
-class ProcessCapture:
-    """Runs arecord/pw-record and yields 80 ms frames. Raises EOFError when it exits."""
+class CaptureStopped(Exception):
+    """Capture was stopped on purpose (lease loss, cancel); the child is terminated and reaped."""
 
-    def __init__(self, cap, popen=subprocess.Popen):
+
+class ProcessCapture:
+    """Runs arecord/pw-record and yields 80 ms frames.
+
+    Reads are bounded: the pipe is polled every poll_s, so a cancel() callback (e.g. "is the
+    protected indicator lease still valid?") is evaluated at least that often even when the
+    child stays alive but produces no bytes. No bytes for stall_s raises EOFError. close() is
+    idempotent, thread-safe (a lease's on_lost callback may call it from another thread) and
+    bounded: SIGTERM, wait term_wait_s, SIGKILL, wait kill_wait_s (a child stuck in an
+    uninterruptible device read may outlive that last wait; that is logged, never ignored)."""
+
+    def __init__(self, cap, popen=subprocess.Popen, poll_s=0.1, stall_s=3.0, term_wait_s=1.0, kill_wait_s=2.0):
         self.converter = Converter(cap['rate'], cap['channels'], cap['format'], cap['channel'])
         self.framer = Framer()
+        self.poll_s, self.stall_s = poll_s, stall_s
+        self.term_wait_s, self.kill_wait_s = term_wait_s, kill_wait_s
+        self._lock = threading.Lock()
+        self.closed = False
+        self.stop_reason = None
         self.proc = popen(capture_argv(cap), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=None, close_fds=True, env={'PATH': '/usr/bin:/bin', 'LANG': 'C'})
 
-    def frames(self):
+    def frames(self, cancel=None):
+        """cancel: optional callable returning a reason string to stop, or None to continue."""
         size = self.converter.input_frame_bytes
+        fd = self.proc.stdout.fileno()
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        last_data = time.monotonic()
         while True:
-            raw = self.proc.stdout.read(size)
+            reason = self.stop_reason or (cancel() if cancel is not None else None)
+            if reason:
+                self.close(reason)
+                raise CaptureStopped(reason)
+            if not poller.poll(int(self.poll_s * 1000)):
+                if time.monotonic() - last_data >= self.stall_s:
+                    self.close('stalled')
+                    raise EOFError('capture produced no audio for %.1f s (stalled)' % self.stall_s)
+                continue
+            try:
+                raw = os.read(fd, size)
+            except OSError:
+                raw = b''
             if not raw:
+                if self.stop_reason:
+                    raise CaptureStopped(self.stop_reason)
                 raise EOFError('capture process ended (exit %s)' % self.proc.poll())
+            last_data = time.monotonic()
             yield from self.framer.push(self.converter.push(raw))
 
-    def close(self):
+    def close(self, reason='closed'):
+        with self._lock:
+            if self.stop_reason is None:
+                self.stop_reason = reason
+            if self.closed:
+                return
+            self.closed = True
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
-                self.proc.wait(timeout=2)
+                self.proc.wait(timeout=self.term_wait_s)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-                self.proc.wait()
+                try:
+                    self.proc.wait(timeout=self.kill_wait_s)
+                except subprocess.TimeoutExpired:
+                    log.error('capture child %s did not exit after SIGKILL within %.1f s', self.proc.pid, self.kill_wait_s)
 
 
 class ArrayCapture:
@@ -124,10 +175,14 @@ class ArrayCapture:
     def __init__(self, samples, loop=False):
         self.samples, self.loop = np.asarray(samples, dtype=np.int16), loop
 
-    def frames(self):
+    def frames(self, cancel=None):
         while True:
             framer = Framer()
-            yield from framer.push(self.samples)
+            for frame in framer.push(self.samples):
+                reason = cancel() if cancel is not None else None
+                if reason:
+                    raise CaptureStopped(reason)
+                yield frame
             if not self.loop:
                 return
 
