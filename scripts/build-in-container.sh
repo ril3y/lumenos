@@ -5,12 +5,6 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=${1:-image}
 shift || true
 case "$MODE" in image|kernel|slot|reproducibility|checks) ;; *) echo "unknown mode: $MODE" >&2; exit 2 ;; esac
-if [[ "$MODE" == image || "$MODE" == slot || "$MODE" == reproducibility ]]; then
-    # Builds record the exact source commit and copy the overlay from git blobs, inside a
-    # container that mounts only this checkout. Refuse now (before docker build) if the
-    # git directory lives outside it, e.g. a `git worktree`: use a full clone.
-    python3 -I "$REPO/scripts/source-identity.py" --repo "$REPO" --bind-mount >/dev/null
-fi
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 BUILD_ARGS=()
@@ -34,6 +28,12 @@ fi
 if [[ -n "$CONTROL_DIST" ]]; then
     CONTROL_DIST="$(realpath -e "$CONTROL_DIST")"
     python3 "$REPO/scripts/build-control-helper.py" --verify-dist "$CONTROL_DIST" >/dev/null
+fi
+if [[ "$MODE" == image || "$MODE" == slot || "$MODE" == reproducibility ]]; then
+    # Builds record the exact source commit and copy the overlay from git blobs, inside a
+    # container that mounts only this checkout. Refuse now (before docker build) if the
+    # git directory lives outside it, e.g. a `git worktree`: use a full clone.
+    python3 -I "$REPO/scripts/source-identity.py" --repo "$REPO" --bind-mount >/dev/null
 fi
 BASE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["builder_base"])' "$REPO/build/locks/userspace.json")"
 TAG=lumenos-build:locked

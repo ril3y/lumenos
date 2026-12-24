@@ -84,7 +84,9 @@ class SourceIdentity(unittest.TestCase):
         (tools / 'docker').write_text('#!/bin/sh\necho "$@" >> %s\n' % log)
         (tools / 'docker').chmod(0o755)
         env = dict(os.environ, PATH=str(tools) + os.pathsep + os.defpath)
-        for mode in ('image', 'slot', 'reproducibility'):
+        # slot mode needs no SDK/control inputs, so it reaches the preflight in a fixture;
+        # image/reproducibility run the same block after their input checks (see below).
+        for mode in ('slot',):
             with self.subTest(mode=mode):
                 proc = subprocess.run(['bash', str(tree / 'scripts/build-in-container.sh'), mode],
                                       env=env, capture_output=True, text=True)
@@ -101,6 +103,8 @@ class SourceIdentity(unittest.TestCase):
         self.assertLess(system.index('scripts/source-identity.py'), system.index('scripts/build-kernel.py'))
         container = (ROOT / 'scripts/build-in-container.sh').read_text()
         self.assertLess(container.index('source-identity.py'), container.index('docker build --build-arg'))
+        self.assertIn('if [[ "$MODE" == image || "$MODE" == slot || "$MODE" == reproducibility ]]; then\n'
+                      '    # Builds record the exact source commit', container)
         self.assertIn('GIT_CONFIG_VALUE_0=/workspace', container)
         self.assertIn('LUMENOS_IMAGE_FLAVOR=', container)
 
