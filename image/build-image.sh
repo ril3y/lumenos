@@ -150,7 +150,7 @@ in_root depmod -a "$KVER"
 echo "== 4/7 LemonadeMirror files and services"
 # System files must not inherit the checkout user's UID (mirror is normally
 # UID1000 in the image). In particular the compositor has privileged VT hooks.
-cp -a --no-preserve=ownership "$REPO/rootfs/overlay/." "$ROOT/"
+python3 "$REPO/image/copy-overlay.py" --root "$ROOT"
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --root "$ROOT" --receipt "$OUT/mesa-component.json"
 python3 -I "$REPO/gc520-runtime/build.py" --sdk "$GC520_SDK" --directory "$WORK/gc520-product"
 python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-product" --receipt "$OUT/gc520-component.json"
