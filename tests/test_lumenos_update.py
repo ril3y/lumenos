@@ -504,10 +504,9 @@ class UpdaterTests(unittest.TestCase):
                 progress(len(data))
             return data
         ticks = iter(range(0, 1000, 2))
-        self.m.time.monotonic = lambda: next(ticks)
-        self.addCleanup(setattr, self.m.time, 'monotonic', __import__('time').monotonic)
-        self.m.apply('ui', self.conf, self.platform, now=True, fetcher=fetch,
-                     signers=self.tmp / 'allowed_signers', probe=self.probe)
+        with mock.patch.object(self.m.time, 'monotonic', lambda: next(ticks)):
+            self.m.apply('ui', self.conf, self.platform, now=True, fetcher=fetch,
+                         signers=self.tmp / 'allowed_signers', probe=self.probe)
         moving = [(d['bytes_done'], d['bytes_total'], d['file']) for d in docs if d['phase'] == 'downloading']
         self.assertGreaterEqual(len(moving), 4)
         self.assertEqual(moving[0], (0, size, 'lumenos-ui-1.0.0.tar.gz'))
