@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server'
@@ -15,13 +17,15 @@ def load(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 P=load('updates_policy_test',BASE/'updates_policy.py')
 BOOTED_AT=1999990000
+BOOT='11111111-2222-3333-4444-555555555555';OLD_BOOT='99999999-2222-3333-4444-555555555555'
 def doc(component,**fields):
- d={k:None for k in P.FIELDS};d.update(schema=1,component=component,phase='idle',known_bad=False,components=[]);d.update(fields);return d
+ # Written this boot by a timer (no op_id), long before any test job (monotonic 1 s).
+ d={k:None for k in P.FIELDS};d.update(schema=1,component=component,phase='idle',known_bad=False,components=[],boot_id=BOOT,monotonic_ms=1000);d.update(fields);return d
 class Backend:
  """Controller fake: every root fact is a plain attribute."""
  def __init__(self):
-  self.calls=[];self.active=False;self.busy=False;self.os_busy=False;self.result='installed';self.available='0.4.0';self.installed='0.4.0-dev.1';self.record={}
-  self.layout={'layout':'single-root','qualified':False,'reason':'single_root','slot':None,'control':None};self.os_doc=None;self.ui_doc=doc('ui');self.os_result='staged'
+  self.calls=[];self.active=False;self.busy=False;self.os_busy=False;self.mutation_busy=False;self.result='installed';self.available='0.4.0';self.installed='0.4.0-dev.1';self.record={}
+  self.layout={'layout':'single-root','admitted':False,'hardware_qualified':False,'reason':'single_root','slot':None,'control':None};self.os_doc=None;self.ui_doc=doc('ui');self.os_result='staged'
  def status(self):return {'installed':self.installed,'state':dict(self.record)}
  def ui_document(self):
   if self.ui_doc is None:raise P.UpdateError('update_command_failed')
@@ -33,19 +37,18 @@ class Backend:
  def os_config(self):return 'https://example.test/image-stable.json'
  def os_release(self):return 'test'
  def os_layout(self):return dict(self.layout)
- def booted_at(self):return BOOTED_AT
- def activity(self):return {'available':True,'os_available':True,'active':self.active,'updater_busy':self.busy,'os_busy':self.os_busy}
+ def activity(self):return {'available':True,'os_available':True,'active':self.active,'updater_busy':self.busy,'os_busy':self.os_busy,'mutation_busy':self.mutation_busy}
  def start(self,op):self.calls.append(('start',op));self.active=True
- def run(self,op):
-  self.calls.append(('run',op))
+ def run(self,op,op_id=None):
+  self.calls.append(('run',op));self.op_id=op_id
   if op=='os-install':
-   if not self.layout['qualified']:raise P.UpdateError('update_layout_unqualified')
+   if not self.layout['admitted']:raise P.UpdateError('update_layout_not_admitted')
    return self.os_result
   if op=='check':self.record.update(available=self.available,last_check=2000000000);return 'checked'
   if self.result=='installed':self.installed=self.available
   return self.result
- def ab(self,qualified=True,**fields):
-  self.layout={'layout':'ab-1','qualified':qualified,'reason':None if qualified else 'boot_check_pending','slot':'a','control':{'active':'a','trial':None,'seq':4}if qualified else None}
+ def ab(self,admitted=True,**fields):
+  self.layout={'layout':'ab-1','admitted':admitted,'hardware_qualified':False,'reason':None if admitted else 'boot_check_pending','slot':'a','control':{'active':'a','trial':None,'seq':4}if admitted else None}
   self.os_doc=doc('os',**{'phase':'available','current':'1.0.0','available':'1.1.0','last_check':BOOTED_AT+5,'updated_at':BOOTED_AT+5,'notes':{'title':'Kernel 6.18.3','items':['Wi-Fi reconnects after sleep']},
    'components':[{'name':'kernel','from':'6.18.2','to':'6.18.3'},{'name':'ui','from':None,'to':'1.4.0'}],**fields})
 class Fixture(unittest.TestCase):
@@ -61,11 +64,12 @@ class Fixture(unittest.TestCase):
 class Jobs(Fixture):
  def setUp(self):
   super().setUp();self.backend=Backend()
-  self.c=P.Controller(backend=self.backend,state=self.base/'state',owner=os.getuid(),boot=lambda:'test-boot',now=lambda:2000000000.)
+  self.tick=[1000.]
+  self.c=P.Controller(backend=self.backend,state=self.base/'state',owner=os.getuid(),boot=lambda:BOOT,now=lambda:2000000000.,monotonic=lambda:self.tick[0])
 class Updates(Jobs):
  def test_status_is_passive_and_older_channel_is_not_an_update(self):
   self.backend.record={'available':'0.1.0','last_check':1999999000}
-  state=self.c.status();self.assertFalse(state['ui']['has_update']);self.assertEqual(state['ui']['state'],'up-to-date');self.assertEqual(state['apps'],[]);self.assertFalse(state['os']['qualified']);self.assertEqual(self.backend.calls,[])
+  state=self.c.status();self.assertFalse(state['ui']['has_update']);self.assertEqual(state['ui']['state'],'up-to-date');self.assertEqual(state['apps'],[]);self.assertFalse(state['os']['admitted']);self.assertFalse(state['os']['hardware_qualified']);self.assertEqual(self.backend.calls,[])
  def test_check_is_queued_once_and_completion_persists(self):
   result=self.c.dispatch({'op':'check'});self.assertEqual(result['job']['phase'],'queued');self.assertEqual(self.backend.calls,[('start','check')]);self.assertEqual(self.c.status()['ui']['state'],'checking')
   with self.assertRaisesRegex(P.UpdateError,'update_busy'):self.c.dispatch({'op':'install'})
@@ -78,7 +82,7 @@ class Updates(Jobs):
    with self.assertRaises(P.UpdateError):self.c.dispatch(request)
   self.assertEqual(self.backend.calls,[])
  def test_job_is_interrupted_on_reboot_and_does_not_stay_running(self):
-  self.c.dispatch({'op':'check'});self.backend.active=False;self.c.boot=lambda:'other-boot'
+  self.c.dispatch({'op':'check'});self.backend.active=False;self.c.boot=lambda:OLD_BOOT
   self.assertEqual(self.c.status()['ui']['state'],'interrupted')
  def test_timer_lock_and_known_bad_disable_install(self):
   self.backend.busy=True
@@ -89,8 +93,8 @@ class Updates(Jobs):
   self.backend.installed='0.4.0-dev.10';self.backend.record={'available':'0.4.0-dev.2'}
   self.assertFalse(self.c.status()['ui']['has_update'])
  def test_dead_job_detection_uses_monotonic_time_not_wall_clock(self):
-  tick=[1000.];self.c.monotonic=lambda:tick[0];self.c.dispatch({'op':'check'});self.backend.active=False
-  self.c.now=lambda:1.;tick[0]+=16
+  self.c.dispatch({'op':'check'});self.backend.active=False
+  self.c.now=lambda:1.;self.tick[0]+=16
   self.assertEqual(self.c.status()['ui']['state'],'interrupted')
  def test_ui_progress_document_is_passed_through_and_marked(self):
   self.backend.record={'available':'0.4.0'};self.backend.ui_doc=doc('ui',phase='downloading',current='0.4.0-dev.1',available='0.4.0',file='ui.tar.gz',bytes_done=5,bytes_total=10,updated_at=BOOTED_AT+9,notes={'title':'Calmer clock','items':['<b>bold</b> stays text']},components=[{'name':'ui','from':'0.4.0-dev.1','to':'0.4.0'}])
@@ -104,14 +108,14 @@ class OsUpdates(Jobs):
  def test_single_root_is_reported_and_every_os_mutation_refused(self):
   os_=self.c.status()['os'];self.assertEqual((os_['layout'],os_['reason'],os_['state'],os_['can_check'],os_['can_install']),('single-root','single_root','unavailable',False,False))
   for op in ('os-check','os-install'):
-   with self.assertRaisesRegex(P.UpdateError,'update_layout_unqualified'):self.c.dispatch({'op':op})
+   with self.assertRaisesRegex(P.UpdateError,'update_layout_not_admitted'):self.c.dispatch({'op':op})
   self.assertEqual(self.backend.calls,[])
  def test_unconfirmed_ab_layout_is_refused_until_boot_ok_receipt(self):
-  self.backend.ab(qualified=False);os_=self.c.status()['os'];self.assertEqual((os_['layout'],os_['reason'],os_['state']),('ab-1','boot_check_pending','unavailable'))
+  self.backend.ab(admitted=False);os_=self.c.status()['os'];self.assertEqual((os_['layout'],os_['reason'],os_['state']),('ab-1','boot_check_pending','unavailable'))
   self.assertEqual(os_['progress']['phase'],'available','the status document is still shown')
-  with self.assertRaisesRegex(P.UpdateError,'update_layout_unqualified'):self.c.dispatch({'op':'os-install'})
+  with self.assertRaisesRegex(P.UpdateError,'update_layout_not_admitted'):self.c.dispatch({'op':'os-install'})
   self.assertEqual(self.backend.calls,[])
- def test_qualified_install_queues_the_fixed_unit_and_blocks_every_other_job(self):
+ def test_admitted_install_queues_the_fixed_unit_and_blocks_every_other_job(self):
   self.backend.ab();os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['has_update'],os_['can_install']),('available',True,True))
   self.assertEqual(os_['progress']['components'][1],{'name':'ui','from':None,'to':'1.4.0'})
   self.assertEqual(self.c.dispatch({'op':'os-install'})['job']['op'],'os-install');self.assertEqual(self.backend.calls,[('start','os-install')])
@@ -129,7 +133,7 @@ class OsUpdates(Jobs):
   self.c.dispatch({'op':'check'})
   with self.assertRaisesRegex(P.UpdateError,'update_busy'):self.c.dispatch({'op':'os-install'})
  def test_worker_rechecks_admission_as_root(self):
-  self.backend.ab();self.c.dispatch({'op':'os-install'});self.backend.layout['qualified']=False
+  self.backend.ab();self.c.dispatch({'op':'os-install'});self.backend.layout['admitted']=False
   self.assertFalse(self.c.worker('os-install'));self.backend.active=False;self.assertEqual(self.c.status()['os']['job']['outcome'],'refused')
  def test_known_bad_and_pending_trial_do_not_offer_install(self):
   self.backend.ab(known_bad=True);os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['can_install'],os_['can_check']),('known-bad',False,True))
@@ -140,13 +144,13 @@ class OsUpdates(Jobs):
   self.backend.ab(phase='downloading',file='root.img',bytes_done=5,bytes_total=10,updated_at=BOOTED_AT+60);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['progress']['stale']),('stale',True),'no updater holds the lock: it will not finish')
   self.backend.os_busy=True;self.assertEqual(self.c.status()['os']['progress']['stale'],False)
-  self.backend.os_busy=False;self.backend.ab(phase='rebooting',result='staged',updated_at=BOOTED_AT-60);os_=self.c.status()['os']
+  self.backend.os_busy=False;self.backend.ab(phase='rebooting',result='staged',updated_at=BOOTED_AT-60,boot_id=OLD_BOOT);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['progress']['this_boot'],os_['progress']['stale']),('stale',False,True),'a restart came but boot-ok never reconciled it')
   self.backend.ab(phase='trial',updated_at=BOOTED_AT+10);self.assertEqual(self.c.status()['os']['state'],'stale','trial without boot-ok holding the lock')
  def test_results_are_bound_to_this_boot(self):
   self.backend.ab(phase='committed',result='committed',current='1.1.0',available='1.1.0',updated_at=BOOTED_AT+30)
   self.assertEqual(self.c.status()['os']['state'],'committed')
-  self.backend.ab(phase='committed',result='committed',current='1.1.0',available='1.1.0',updated_at=BOOTED_AT-30)
+  self.backend.ab(phase='committed',result='committed',current='1.1.0',available='1.1.0',updated_at=BOOTED_AT-30,boot_id=OLD_BOOT)
   self.assertEqual(self.c.status()['os']['state'],'up-to-date','an older commit is history, not news')
   self.backend.ab(phase='rolled_back',result='trial-failed',known_bad=True,last_error='trial of 1.1.0 failed its health check; still on 1.0.0',updated_at=BOOTED_AT+30)
   os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['can_install']),('rolled-back',False));self.assertIn('health check',os_['progress']['last_error'])
@@ -162,6 +166,141 @@ class OsUpdates(Jobs):
                  {'notes':{'title':'x','items':['y']*21}},{'notes':{'title':'x'}},{'last_error':'line\nbreak'},{'components':[{'name':'bootloader','from':None,'to':'1'}]},{'components':[{'name':'ui','from':None,'to':'1 2'}]},{'updated_at':True},{'extra':1}):
    with self.assertRaises(P.UpdateError,msg=change):P.document({**good,**change},'os')
   with self.assertRaises(P.UpdateError):P.document({k:v for k,v in good.items()if k!='file'},'os')
+
+class JobBinding(Jobs):
+ """A status document is the latest job's own, provably later, or withheld: never an earlier result."""
+ def committed(self,**fields):
+  self.backend.ab(**{'phase':'committed','result':'committed','current':'1.0.0','available':'1.1.0','updated_at':1999990030,**fields})
+ def test_previous_commit_is_not_the_new_install_result(self):
+  # Review repro: a committed document from earlier this boot, then a new install at 2000000000.
+  self.committed();self.assertEqual(self.c.status()['os']['state'],'committed')
+  self.tick[0]=5000.;job=self.c.dispatch({'op':'os-install'})['job'];os_=self.c.status()['os']
+  self.assertEqual((os_['state'],os_['progress'],os_['progress_withheld']),('installing',None,True),'no banner from the earlier run')
+  # The job's updater writes its first document: it is shown, as the job's own.
+  self.backend.os_doc=doc('os',phase='downloading',current='1.0.0',available='1.1.0',bytes_done=1,bytes_total=9,op_id=job['id'],monotonic_ms=5001000)
+  os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['progress']['phase'],os_['progress']['operation'],os_['progress_withheld']),('installing','downloading','job',False))
+  self.assertFalse({'op_id','boot_id','monotonic_ms'}&set(os_['progress']),'writer stamps stay root-side')
+ def test_failed_status_write_never_shows_the_earlier_result(self):
+  # The updater ran (job done) but its status write failed: the old commit stays on disk.
+  self.committed();self.tick[0]=5000.;self.c.dispatch({'op':'os-install'});self.assertTrue(self.c.worker('os-install'));self.backend.active=False
+  for _ in range(3): # persistent: every later read still withholds it
+   os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['progress'],os_['progress_withheld']),('result-unconfirmed',None,True))
+  self.assertTrue(os_['can_check'],'a check is the way forward')
+  self.backend.ui_doc=doc('ui',phase='committed',result='installed',current='0.4.0',updated_at=1999990030);self.backend.record={'available':'0.4.0'}
+  self.c.dispatch({'op':'install'});self.c.worker('install');self.backend.active=False;ui=self.c.status()['ui']
+  self.assertEqual((ui['progress'],ui['progress_withheld'],ui['job']['outcome']),(None,True,'installed'))
+ def test_later_timer_and_boot_ok_documents_are_shown_as_other_runs(self):
+  self.backend.ab();self.tick[0]=5000.;self.c.dispatch({'op':'os-check'});self.c.worker('os-check');self.backend.active=False
+  self.backend.ab(phase='up_to_date',result='checked',monotonic_ms=6000000);p=self.c.status()['os']['progress']
+  self.assertEqual((p['operation'],p['this_boot']),('other',True),'a timer run after the job (same boot, later monotonic)')
+  self.backend.ab(phase='up_to_date',result='checked',monotonic_ms=4999999);self.assertIsNone(self.c.status()['os']['progress'],'a millisecond before the job is older')
+  self.backend.ab(phase='up_to_date',result='checked',boot_id=None,monotonic_ms=None);self.assertIsNone(self.c.status()['os']['progress'],'no boot id: not orderable')
+ def test_reboot_into_trial_and_commit_after_the_install_job(self):
+  self.backend.ab();self.tick[0]=5000.;job=self.c.dispatch({'op':'os-install'})['job'];self.backend.os_doc=doc('os',phase='rebooting',result='staged',current='1.0.0',available='1.1.0',op_id=job['id'],monotonic_ms=5100000)
+  self.assertEqual(self.c.status()['os']['progress']['operation'],'job')
+  # New boot: boot-ok commits (no op_id, small monotonic) and the old job never finished.
+  NEW='22222222-2222-3333-4444-555555555555';self.c.boot=lambda:NEW;self.tick[0]=30.;self.backend.active=False
+  self.backend.ab(phase='committed',result='committed',current='1.1.0',available='1.1.0',boot_id=NEW,monotonic_ms=20000);os_=self.c.status()['os']
+  self.assertEqual((os_['state'],os_['progress']['operation'],os_['progress']['this_boot']),('committed','other',True))
+ def test_this_boot_is_the_kernel_boot_id_not_wall_time(self):
+  # Clock steps: wall stamps before btime (clock stepped back) or far in the future (RTC not set).
+  self.committed(updated_at=1000);self.assertEqual(self.c.status()['os']['state'],'committed','same boot id, clock stepped back')
+  self.committed(updated_at=2**40,boot_id=OLD_BOOT);os_=self.c.status()['os'];self.assertEqual((os_['state'],os_['progress']['this_boot']),('available',False),'future wall time, earlier boot: not committed news')
+  self.c.now=lambda:5.;self.tick[0]=5000.;self.c.dispatch({'op':'os-check'})
+  self.backend.os_doc=doc('os',phase='checking',updated_at=1,monotonic_ms=5000500);self.assertEqual(self.c.status()['os']['progress']['phase'],'checking','ordered by monotonic, not by updated_at')
+ def test_busy_refusal_from_the_shared_lock_is_reported(self):
+  self.backend.ab();self.backend.mutation_busy=True
+  for op in ('check','install','os-check','os-install'):
+   with self.assertRaisesRegex(P.UpdateError,'update_busy'):self.c.dispatch({'op':op})
+  self.assertEqual((self.c.status()['ui']['state'],self.c.status()['os']['state']),('busy','busy'))
+  self.backend.mutation_busy=False;self.c.dispatch({'op':'os-check'})
+  def taken(op,op_id=None):raise P.UpdateError('update_busy') # a timer took the lock after dispatch
+  self.backend.run=taken;self.assertFalse(self.c.worker('os-check'));self.backend.active=False;os_=self.c.status()['os']
+  self.assertEqual((os_['job']['outcome'],os_['state'],os_['progress']),('busy-refused','busy-refused',None))
+ def test_worker_hands_its_job_id_to_the_updater(self):
+  job=self.c.dispatch({'op':'check'})['job'];self.c.worker('check');self.assertEqual(self.backend.op_id,job['id'])
+ def test_writer_stamps_are_validated(self):
+  good=doc('os',op_id='a'*32)
+  for change in ({'op_id':'A'*32},{'op_id':'x'},{'op_id':1},{'boot_id':'../x'},{'boot_id':'1'*37},{'monotonic_ms':-1},{'monotonic_ms':1.5},{'monotonic_ms':True}):
+   with self.assertRaises(P.UpdateError,msg=change):P.document({**good,**change},'os')
+  with self.assertRaises(P.UpdateError):P.document({k:v for k,v in good.items()if k!='op_id'},'os')
+
+UPDATER=ROOT/'services/lumenos-update/lumenos-update';OS_UPDATER=ROOT/'services/lumenos-ab/lumenos-os-update';ABCTL=ROOT/'services/lumenos-ab/lumenos-abctl'
+# A held lock in a real process: load the real updater module, enter its lock, report, wait for stdin to close.
+HOLD="""import importlib.machinery,importlib.util,sys
+def load(name,path):
+ l=importlib.machinery.SourceFileLoader(name,path);m=importlib.util.module_from_spec(importlib.util.spec_from_loader(name,l));l.exec_module(m);return m
+m=load('u',sys.argv[1])
+kind=sys.argv[2]
+ctx={'ui':lambda:m.exclusive(),'os':lambda:m.exclusive(),'os-wait':lambda:m.exclusive(wait=20)}[kind]()
+with ctx:
+ print('held',flush=True);sys.stdin.read()
+print('released',flush=True)
+"""
+KILLED="""import importlib.machinery,importlib.util,sys,time
+l=importlib.machinery.SourceFileLoader('u',sys.argv[1]);m=importlib.util.module_from_spec(importlib.util.spec_from_loader('u',l));l.exec_module(m)
+st=m.open_status('ui');st.set(phase='checking',result=None);st.set(phase='downloading',file='ui.tar.gz',bytes_done=1,bytes_total=9)
+print('writing',flush=True);time.sleep(60)
+"""
+@unittest.skipUnless(Path('/usr/bin/python3').exists(),'needs /usr/bin/python3')
+class RealProcesses(Fixture):
+ """Real updater processes and real flock()s: the shared mutation lock and job-stamped status writes."""
+ def setUp(self):
+  super().setUp();b=self.base;(b/'userdata').mkdir();write(b/'layout',b'ab-1\n');write(b/'cmdline',b'lumenos.slot=a\n');write(b/'boot_id',(BOOT+'\n').encode())
+  self.env={'PATH':'/usr/bin:/bin','LANG':'C','LUMENOS_UPDATE_LIB':str(UPDATER),'LUMENOS_ABCTL_LIB':str(ABCTL),'LUMENOS_USERDATA':str(b/'userdata'),'LUMENOS_LAYOUT_FILE':str(b/'layout'),
+   'LUMENOS_CMDLINE':str(b/'cmdline'),'LUMENOS_AB_DEVICE':str(b/'control'),'LUMENOS_UPDATE_CONF':str(b/'update.conf'),'LUMENOS_UPDATE_STATE':str(b/'ui-state'),'LUMENOS_UPDATE_OPT':str(b/'opt'),
+   'LUMENOS_OS_UPDATE_DEFAULTS':str(b/'defaults.conf'),'LUMENOS_OS_LAYOUT_RECEIPT':str(b/'run/layout.json'),'LUMENOS_BOOT_ID_FILE':str(b/'boot_id'),
+   'LUMENOS_UPDATE_MUTATION_LOCK':str(b/'run-update/mutation.lock'),'LUMENOS_UPDATE_PLATFORM':str(b/'platform.json')}
+ def hold(self,script,kind):
+  child=subprocess.Popen(['/usr/bin/python3','-I','-c',HOLD,str(script),kind],env=self.env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+  self.addCleanup(lambda:(child.kill(),child.wait()))
+  return child
+ def cli(self,script,*argv,**env):
+  return subprocess.run(['/usr/bin/python3','-I',str(script),*argv],env={**self.env,**env},stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=60)
+ def test_ui_and_os_updaters_never_mutate_at_once(self):
+  for holder,other,argv,status in ((UPDATER,OS_UPDATER,('check',),self.base/'userdata/os-update/status.json'),(OS_UPDATER,UPDATER,('check','--component','ui'),self.base/'ui-state/status-ui.json'),
+                                   (UPDATER,OS_UPDATER,('apply','--now','--no-reboot'),self.base/'userdata/os-update/status.json'),(OS_UPDATER,UPDATER,('apply','--now'),self.base/'ui-state/status-ui.json'),(UPDATER,UPDATER,('rollback',),None)):
+   with self.subTest(holder=holder.name,other=other.name,argv=argv):
+    child=self.hold(holder,'ui'if holder==UPDATER else 'os');self.assertEqual(child.stdout.readline(),'held\n')
+    r=self.cli(other,*argv);self.assertEqual(r.returncode,75,r.stderr+r.stdout);self.assertIn('another',r.stdout+r.stderr)
+    if status is not None:self.assertFalse(status.exists(),'refused before any status write')
+    child.stdin.close();self.assertEqual(child.stdout.readline(),'released\n');child.wait(10)
+ def test_control_sees_the_shared_lock_held_by_a_real_process(self):
+  backend=P.Backend(owner=os.getuid(),ui_lock=self.base/'ui-state/lock',userdata=self.base/'userdata',mutation_lock=self.base/'run-update/mutation.lock')
+  child=self.hold(OS_UPDATER,'os');child.stdout.readline()
+  self.assertTrue(backend.lock_held(backend.mutation_lock));self.assertTrue(backend.lock_held(backend.os_lock));self.assertFalse(backend.lock_held(backend.ui_lock))
+  child.stdin.close();child.wait(10);self.assertFalse(backend.lock_held(backend.mutation_lock))
+ def test_boot_ok_waits_for_the_lock_instead_of_failing(self):
+  holder=self.hold(UPDATER,'ui');holder.stdout.readline()
+  waiter=self.hold(OS_UPDATER,'os-wait');time.sleep(1.5);self.assertIsNone(waiter.poll(),'still waiting, not refused')
+  holder.stdin.close();self.assertEqual(waiter.stdout.readline(),'held\n');waiter.stdin.close();self.assertEqual(waiter.stdout.readline(),'released\n')
+ def test_busy_exit_maps_to_a_busy_refusal_not_a_failure(self):
+  updater=write(self.base/'sbin/lumenos-update',b'import sys\nsys.exit(75)\n');meta=write(self.base/'lib/updates-backend.json',json.dumps({'schema':1,**pin(updater)}).encode())
+  backend=P.Backend(updater=updater,metadata=meta,owner=os.getuid())
+  with self.assertRaisesRegex(P.UpdateError,'update_busy'):backend.run('check','b'*32)
+ def test_status_writes_carry_the_job_boot_and_monotonic_stamps(self):
+  r=self.cli(UPDATER,'status','--json');doc_=json.loads(r.stdout);self.assertEqual((doc_['op_id'],doc_['boot_id']),(None,None),'nothing written yet')
+  child=subprocess.Popen(['/usr/bin/python3','-I','-c',KILLED,str(UPDATER)],env={**self.env,'LUMENOS_UPDATE_OP_ID':'c'*32},stdout=subprocess.PIPE,text=True)
+  self.addCleanup(lambda:(child.kill(),child.wait()))
+  self.assertEqual(child.stdout.readline(),'writing\n');now=time.clock_gettime(time.CLOCK_MONOTONIC)*1000
+  written=P.document(json.loads(self.cli(UPDATER,'status','--json').stdout),'ui')
+  self.assertEqual((written['op_id'],written['boot_id'],written['phase']),('c'*32,BOOT,'downloading'));self.assertLessEqual(written['monotonic_ms'],now)
+  bad=json.loads(self.cli(UPDATER,'status','--json',LUMENOS_UPDATE_OP_ID='../x').stdout);self.assertEqual(bad['op_id'],'c'*32,'status --json only reads')
+ def test_sigkill_mid_run_then_replay_and_a_new_job(self):
+  # The job's updater is SIGKILLed mid-download: its document stays, stamped with its job id.
+  backend=Backend();c=P.Controller(backend=backend,state=self.base/'state',owner=os.getuid(),boot=lambda:BOOT,now=lambda:2000000000.)
+  backend.record={'available':'0.4.0'};job=c.dispatch({'op':'install'})['job'];self.assertTrue(c.store.read()['phase']=='queued')
+  with c.store.lock():current=c.store.read();current['phase']='running';c.store.write(current) # the worker started it
+  child=subprocess.Popen(['/usr/bin/python3','-I','-c',KILLED,str(UPDATER)],env={**self.env,'LUMENOS_UPDATE_OP_ID':job['id']},stdout=subprocess.PIPE,text=True)
+  self.assertEqual(child.stdout.readline(),'writing\n');child.send_signal(signal.SIGKILL);child.wait(10)
+  real=json.loads(self.cli(UPDATER,'status','--json').stdout);backend.ui_doc=real
+  backend.active=False;c.monotonic=lambda:time.monotonic()+16;ui=c.status()['ui']
+  self.assertEqual((ui['state'],ui['progress']['operation'],ui['progress']['stale']),('interrupted','job',True),'the killed run is shown as the job\'s, and stale')
+  # Replay: the same job cannot be run again by a restarted worker.
+  with self.assertRaisesRegex(P.UpdateError,'update_job_invalid'):c.worker('install')
+  # A new job: the killed run's document is withheld until the new run writes its own.
+  c.dispatch({'op':'check'});ui=c.status()['ui']
+  self.assertEqual((ui['state'],ui['progress'],ui['progress_withheld']),('checking',None,True))
 
 def write(path,data,mode=0o644):
  path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data);path.chmod(mode);return path
@@ -180,8 +319,8 @@ class RootFacts(Fixture):
    userdata=b/'userdata',cmdline=b/'cmdline',ui_lock=b/'var/lock',conf=b/'etc/update.conf',os_defaults=b/'share/os-update.conf',boot=lambda:self.boot,mounted=lambda p:self.mounted)
  def receipt(self,control,**fields):
   write(self.base/'run/layout.json',json.dumps({'schema':1,'layout':'ab-1','boot_id':'boot-1','booted':'a','control':control,'written_at':1,**fields}).encode())
- def facts(self):f=self.backend.os_layout();return f['layout'],f['qualified'],f['reason']
- def test_qualified_only_with_every_root_fact(self):
+ def facts(self):f=self.backend.os_layout();self.assertIs(f['hardware_qualified'],False);return f['layout'],f['admitted'],f['reason']
+ def test_admitted_only_with_every_root_fact(self):
   self.assertEqual(self.facts(),('ab-1',True,None));self.assertEqual(self.backend.os_layout()['control'],{'active':'a','trial':None,'seq':3})
  def test_single_root_and_unknown_markers(self):
   (self.base/'share/layout').unlink();self.assertEqual(self.facts(),('single-root',False,'single_root'))
@@ -239,8 +378,6 @@ class RootFacts(Fixture):
   self.assertEqual(self.backend.os_config(),'https://example.test/image-stable.json')
   write(self.base/'etc/update.conf',b'OS_CHANNEL_URL=https://user:pw@example.test/x.json\n')
   with self.assertRaisesRegex(P.UpdateError,'update_channel_invalid'):self.backend.os_config()
- def test_boot_time_from_proc_stat(self):
-  write(self.base/'stat',b'cpu 1 2\nbtime 1999990000\n');self.backend.proc_stat=self.base/'stat';self.assertEqual(self.backend.booted_at(),1999990000)
  def test_backend_executes_only_verified_held_updater_and_refuses_tamper(self):
   updater=self.base/'updater';updater.write_bytes(b'# synthetic updater\n');updater.chmod(0o644)
   manifest=self.base/'backend.json';manifest.write_text(json.dumps({'schema':1,'bytes':updater.stat().st_size,'sha256':hashlib.sha256(updater.read_bytes()).hexdigest()}));manifest.chmod(0o644)
@@ -263,5 +400,11 @@ class RootFacts(Fixture):
    text=(BASE/unit).read_text();self.assertIn('ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-worker.py '+op+'\n',text)
    if op in P.OS_OPS:self.assertIn('ConditionPathExists=/usr/share/lumenos/layout\n',text)
   self.assertIn('PrivateDevices=yes',(BASE/'lumenos-control-os-check.service').read_text())
+  # Every unit that runs an updater mutation can create and keep the shared mutation lock's tmpfs dir.
+  for unit in [BASE/u for u in P.UNITS.values()]+[ROOT/'services/lumenos-update/lumenos-update.service',ROOT/'services/lumenos-ab/lumenos-os-update.service',ROOT/'services/lumenos-ab/lumenos-boot-ok.service']:
+   text=unit.read_text()
+   for line in ('RuntimeDirectory=lumenos-update\n','RuntimeDirectoryMode=0700\n','RuntimeDirectoryPreserve=yes\n'):self.assertIn(line,text,unit.name)
+  boot_ok=(ROOT/'services/lumenos-ab/lumenos-boot-ok.service').read_text()
+  self.assertIn('Restart=on-failure\n',boot_ok);self.assertIn('RestartPreventExitStatus=1 2\n',boot_ok,'only a busy lock (75) is retried')
   self.assertIn('ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-helper.py\n',(BASE/'lumenos-control-updates@.service').read_text())
 if __name__=='__main__':unittest.main()
