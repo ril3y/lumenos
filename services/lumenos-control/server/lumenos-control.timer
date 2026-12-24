@@ -1,8 +1,7 @@
 [Unit]
-Description=Start the optional LumenOS control service without delaying boot
+Description=Start the configured LumenOS owner endpoint once after boot
 [Timer]
 OnBootSec=15
-OnUnitInactiveSec=60
-Unit=lumenos-control-bootstrap.service
+Unit=lumenos-control.service
 [Install]
 WantedBy=timers.target

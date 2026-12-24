@@ -207,12 +207,14 @@ operator (these commands have not been run by code-lulu):
 sudo systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 sudo systemctl daemon-reload
 sudo systemctl restart lumenos-web.service
-sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer
+sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer lumenos-control-bootstrap.timer
 ```
 
 The web restart loads mirror's new supplementary group. The service has no Install
-section: enable the socket and timer. If the timer already fired before the per-unit
-config existed, start lumenos-control.service explicitly after provisioning.
+section: enable the socket and both timers. Fresh provisioning requests the
+service once when ready. For a manually provisioned endpoint, an explicit
+`systemctl start lumenos-control.service` is also supported; discovery/SAN
+publication is not a prerequisite for an existing configuration.
 
 ## Exceptional clock recovery (root operator only)
 
@@ -676,8 +678,11 @@ control component; the older paired script must not be reused with this update.
 
 ## Fresh-install owner endpoint bootstrap
 
-The control timer runs `lumenos-control-bootstrap.service` after 15 seconds and
-retries once per minute without holding the boot transaction. It creates the
+Two independent timers avoid holding the boot transaction. `lumenos-control.timer`
+requests the configured service once after boot, independently of discovery or
+certificate-SAN checks. `lumenos-control-bootstrap.timer` attempts provisioning
+after about 15–75 seconds and retries while prerequisites are missing. It stops
+for the rest of the boot after success; a later operator Stop stays stopped. It creates the
 endpoint only after `/var/lib/mirror-firstboot/critical.done`, a synchronized
 clock and exactly one private primary IPv4 address are available. No camera,
 microphone or PAM operation is performed by this bootstrap. The configured
@@ -689,11 +694,26 @@ by an ordinary boot. `/etc/lumenos/control-info.json` contains only the HTTPS UR
 certificate SHA-256 and fixed-address policy, so the installer can retrieve it
 through its authenticated first-boot SSH channel. The fingerprint must still be
 checked over that channel; finding this public file over the LAN is not trust.
-The bootstrap requests the unprivileged web service only after validation.
+For a new endpoint the bootstrap requests the unprivileged web service after
+validation. Existing operator configuration is preserved and may start even if
+the optional discovery/SAN check cannot be completed. Unchanged discovery data
+is never rewritten. Missing firstboot, clock or LAN readiness is a normal wait,
+not a failed systemd unit. Public runtime status (state, reason, timestamp, no
+secrets) is written to `/run/lumenos-control-bootstrap/status.json`; this is a
+consumer hook, not yet an on-glass settings-status widget.
+
+Recovery reclaims a partially service-owned TLS staging directory using CAP_CHOWN
+before deleting its contents. An unpublished certificate for an old IP may be
+replaced before control.json exists; published identity is never silently rotated.
+If the firstboot hostname cannot be represented safely in a DNS SAN, the new
+IP-pinned endpoint uses the additional name `lumenos-mirror` instead.
 
 This version retains explicit-IP binding and exact Host/Origin checks. Reserve
 the initial address in DHCP. An address change requires explicit administrator
 configuration/certificate-pin migration; the bootstrap does not silently widen
 the bind or rotate the owner identity. IPv6-only or ambiguous multi-address
 networks remain unconfigured and retry; existing operator config is preserved.
+At boot, status also records whether the configured IPv4 address is still assigned.
+A missing address reports the DHCP/pin-migration recovery action without rebinding.
+This is a boot check, not continuous DHCP monitoring.
 No owner credentials, config or TLS identity are baked into a generic image.

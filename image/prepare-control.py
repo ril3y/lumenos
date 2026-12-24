@@ -14,7 +14,8 @@ import tempfile
 
 REPO=Path(__file__).resolve().parents[1]
 RECEIPT='usr/share/lumenos/control-component.json'
-LINKS={'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
+LINKS={'etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer':'../lumenos-control-bootstrap.timer',
+       'etc/systemd/system/timers.target.wants/lumenos-control.timer':'../lumenos-control.timer',
        'etc/systemd/system/sockets.target.wants/lumenos-control-auth.socket':'../lumenos-control-auth.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-service-control.socket':'../lumenos-service-control.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket',

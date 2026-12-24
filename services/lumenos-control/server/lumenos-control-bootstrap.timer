@@ -1,0 +1,8 @@
+[Unit]
+Description=Wait for firstboot, clock and LAN without delaying boot
+[Timer]
+OnBootSec=15
+OnUnitInactiveSec=60
+Unit=lumenos-control-bootstrap.service
+[Install]
+WantedBy=timers.target

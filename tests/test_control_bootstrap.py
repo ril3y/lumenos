@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+from unittest.mock import patch
 import unittest
 
 BASE=Path(__file__).resolve().parents[1]/'services/lumenos-control/server'
@@ -76,11 +79,89 @@ class Bootstrap(unittest.TestCase):
         again=self.b.bootstrap(self.config,self.state,hostname='test-mirror',address=None,
             owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,ready=False,synchronized=False)
         self.assertEqual(result,again)
+    def test_info_replay_does_not_rewrite_flash(self):
+        self.run_bootstrap(ready=True,synchronized=True)
+        path=self.etc/'control-info.json';before=path.stat()
+        self.run_bootstrap(ready=True,synchronized=True)
+        self.assertEqual((before.st_ino,before.st_mtime_ns),(path.stat().st_ino,path.stat().st_mtime_ns))
+    def test_pending_recovery_as_root_without_dac_override(self):
+        prefix=['unshare','--map-root-user','--map-auto']
+        pre=subprocess.run(prefix+['true'],capture_output=True)
+        if pre.returncode:self.skipTest('mapped user namespace unavailable')
+        script="""
+import importlib.util,os,tempfile
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('bootstrap',sys.argv[1]);b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+with tempfile.TemporaryDirectory() as folder:
+ state=Path(folder);pending=state/'tls.pending';pending.mkdir(mode=0o700)
+ key=pending/'key.pem';key.write_text('partial');key.chmod(0o600)
+ os.chown(key,1,1);os.chown(pending,1,1)
+ try:
+  b.recover_tls_pending(state,0,1)
+  assert not pending.exists()
+ finally:
+  if pending.exists():os.chown(pending,0,0)
+"""
+        result=subprocess.run(prefix+['setpriv','--bounding-set=-all,+chown,+dac_read_search,+fowner',sys.executable,'-c','import sys\n'+script,str(BASE/'bootstrap.py')],capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+    def test_run_waits_successfully_then_stops_retrying_and_preserves_operator_stop(self):
+        status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755)
+        starts=[];stops=[]
+        options=dict(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,
+                     address_reader=lambda:('192.168.2.3','192.168.2.0/24'),start=lambda:starts.append(True),stop_retry=lambda:stops.append(True))
+        self.assertEqual(self.b.run_once(ready=False,synchronized=False,**options),0)
+        self.assertEqual(json.loads(status.read_text())['state'],'waiting');self.assertEqual(starts,[]);self.assertFalse(done.exists())
+        with patch.object(self.b,'make_tls',self.tls),patch.object(self.b,'verify_tls',lambda *a:'a'*64):
+            self.assertEqual(self.b.run_once(ready=True,synchronized=True,**options),0)
+        self.assertEqual(starts,[True]);self.assertEqual(stops,[True]);before=status.stat()
+        self.assertEqual(self.b.run_once(ready=True,synchronized=True,**options),0)
+        self.assertEqual(starts,[True]);self.assertEqual(before.st_mtime_ns,status.stat().st_mtime_ns)
+    def test_existing_config_start_does_not_depend_on_discovery_san(self):
+        self.run_bootstrap(ready=True,synchronized=True)
+        # Crash after publish's link but before its staging-name unlink.
+        os.link(self.config,self.etc/'.control-bootstrap.pending')
+        status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755);starts=[]
+        with patch.object(self.b,'verify_tls',side_effect=ValueError('SAN mismatch')):
+            result=self.b.run_once(config=self.config,state=self.state,status=status,done=done,hostname='test-mirror',ready=False,synchronized=False,
+                owner=os.getuid(),service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,address_reader=lambda:None,assigned_reader=lambda:{'192.168.2.8'},start=lambda:starts.append(True),stop_retry=lambda:None)
+        self.assertEqual(result,0);self.assertEqual(starts,[True]);self.assertTrue(done.exists())
+        self.assertEqual(json.loads(status.read_text())['state'],'configured')
+        self.assertIn('discovery_warning',json.loads(status.read_text()))
+        self.assertIs(json.loads(status.read_text())['bind_present'],False)
+        self.assertIn('DHCP reservation',json.loads(status.read_text())['reason'])
+    def test_unpublished_certificate_for_an_old_ip_is_replaced(self):
+        if not __import__('shutil').which('openssl'):self.skipTest('openssl required')
+        tls=self.state/'tls';self.b.make_tls(tls,'test-mirror','192.168.2.9')
+        result=self.b.bootstrap(self.config,self.state,hostname='mirror.home',address=('192.168.2.3','192.168.2.0/24'),owner=os.getuid(),
+            service_uid=os.getuid(),service_gid=os.getgid(),check_ancestors=False,ready=True,synchronized=True)
+        cfg=json.loads(self.config.read_text());self.assertEqual(self.b.verify_tls(cfg,os.getuid()),result['certificate_sha256'])
+        cfg['origin']='https://192.168.2.9:8443'
+        with self.assertRaises(subprocess.CalledProcessError):self.b.verify_tls(cfg,os.getuid())
+    def test_missing_published_config_never_rotates_identity(self):
+        self.run_bootstrap(ready=True,synchronized=True);before=(self.state/'tls/cert.pem').read_bytes();self.config.unlink()
+        with self.assertRaises(ValueError):self.run_bootstrap(ready=True,synchronized=True)
+        self.assertEqual((self.state/'tls/cert.pem').read_bytes(),before);self.assertEqual(len(self.calls),1)
+    def test_unsuitable_firstboot_hostname_does_not_block_ip_endpoint(self):
+        self.b.bootstrap(self.config,self.state,hostname='my_mirror',address=('192.168.2.3','192.168.2.0/24'),owner=os.getuid(),service_uid=os.getuid(),
+            service_gid=os.getgid(),check_ancestors=False,ready=True,synchronized=True,make_tls=self.tls,verify_tls=lambda *a:'a'*64)
+        self.assertEqual(self.calls[0][0],'lumenos-mirror')
+    def test_address_selection_rejects_ambiguity_and_skips_unusable_addresses(self):
+        routes=[{'dst':'default','dev':'eth0','metric':100},{'dst':'default','dev':'wlan0','metric':600}]
+        addrs=[{'ifname':'eth0','addr_info':[{'family':'inet','local':'192.168.2.3','prefixlen':24,'scope':'global'}]},
+               {'ifname':'wlan0','addr_info':[{'family':'inet','local':'192.168.3.3','prefixlen':24,'scope':'global'}]}]
+        self.assertEqual(self.b.select_address(routes,addrs),('192.168.2.3','192.168.2.0/24'))
+        for flag in ('tentative','deprecated'):
+            addrs[0]['addr_info'][0][flag]=True
+            with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
+            del addrs[0]['addr_info'][0][flag]
+        addrs[0]['addr_info'].append({'family':'inet','local':'192.168.2.4','prefixlen':24,'scope':'global'})
+        with self.assertRaises(ValueError):self.b.select_address(routes,addrs)
     def test_unit_is_timer_started_and_does_not_gate_boot(self):
-        timer=(BASE/'lumenos-control.timer').read_text();unit=(BASE/'lumenos-control-bootstrap.service').read_text()
-        self.assertIn('Unit=lumenos-control-bootstrap.service',timer);self.assertIn('OnUnitInactiveSec=60',timer)
+        timer=(BASE/'lumenos-control.timer').read_text();retry=(BASE/'lumenos-control-bootstrap.timer').read_text();unit=(BASE/'lumenos-control-bootstrap.service').read_text()
+        self.assertIn('Unit=lumenos-control.service',timer);self.assertNotIn('OnUnitInactiveSec',timer)
+        self.assertIn('Unit=lumenos-control-bootstrap.service',retry);self.assertIn('OnUnitInactiveSec=60',retry)
         self.assertNotIn('WantedBy=multi-user.target',unit);self.assertIn('PrivateDevices=yes',unit)
-        self.assertIn('systemctl --no-block start lumenos-control.service',unit)
+        self.assertNotIn('ExecStartPost',unit);self.assertIn('ConditionPathExists=!/run/lumenos-control-bootstrap/done',unit)
         stage=(BASE/'stage-control.py').read_text();self.assertIn("'bootstrap.py'",stage);self.assertIn("'provision-tls.py'",stage)
 
 if __name__=='__main__':unittest.main()
