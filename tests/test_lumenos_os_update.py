@@ -56,7 +56,7 @@ class OsUpdate(unittest.TestCase):
         self.key = self.tmp / 'key'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)], check=True)
         (self.tmp / 'allowed_signers').write_text(
-            'lumenos-release namespaces="lumenos-update" ' + (self.tmp / 'key.pub').read_text())
+            'lumenos-release namespaces="lumenos-update,lumenos-os-update" ' + (self.tmp / 'key.pub').read_text())
         (self.tmp / 'layout').write_text('ab-1\n')
         (self.tmp / 'defaults.conf').write_text('OS_CHANNEL_URL=%s\n' % CHANNEL)
         (self.tmp / 'userdata/slots/a').mkdir(parents=True)
@@ -97,11 +97,11 @@ class OsUpdate(unittest.TestCase):
         code = 3 if args[:1] == ('is-active',) and args[-1] in self.down else 0
         return subprocess.CompletedProcess(args, code, '', '')
 
-    def sign(self, data, key=None):
+    def sign(self, data, key=None, namespace='lumenos-os-update'):
         path = self.tmp / 'to-sign'
         path.write_bytes(data)
         Path(str(path) + '.sig').unlink(missing_ok=True)
-        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key or self.key), '-n', 'lumenos-update',
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key or self.key), '-n', namespace,
                         str(path)], check=True)
         return Path(str(path) + '.sig').read_bytes()
 
@@ -252,6 +252,46 @@ class OsUpdate(unittest.TestCase):
         with self.assertRaisesRegex(self.m.UpdateError, 'layout'):
             self.apply()
         self.assertIsNone(self.control()['trial'])
+
+    def test_os_channel_has_its_own_signature_namespace(self):
+        # The trusted key is allowed in both namespaces (as in the shipped allowed_signers), so
+        # only the namespace separates a UI-signed file from an OS channel.
+        self.assertEqual((self.m.NAMESPACE, self.m.U.NAMESPACE), ('lumenos-os-update', 'lumenos-update'))
+        self.publish('1.1.0')
+        body = self.blobs[CHANNEL]
+        self.blobs[CHANNEL + '.sig'] = self.sign(body, namespace='lumenos-update')
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.apply()
+        self.assertIsNone(self.control()['trial'])
+        os_sig = self.sign(body)
+        with self.assertRaisesRegex(self.m.UpdateError, 'signature'):
+            self.m.U.verify_signature(body, os_sig, self.tmp / 'allowed_signers')     # the UI verifier
+        self.m.U.verify_signature(body, self.sign(body, namespace='lumenos-update'), self.tmp / 'allowed_signers')
+        self.blobs[CHANNEL + '.sig'] = os_sig
+        self.assertEqual(self.apply(reboot=False), 'staged')
+
+    def test_shipped_allowed_signers_admits_both_namespaces(self):
+        line = (ROOT / 'services/lumenos-update/allowed_signers').read_text().split()
+        self.assertEqual(line[:2], ['lumenos-release', 'namespaces="lumenos-update,lumenos-os-update"'])
+
+    def test_slot_manifest_rows_must_be_exact(self):
+        row = {'bytes': 10, 'sha256': 'a' * 64}
+        good = {'schema': 1, 'layout': 'ab-1', 'tag': 't', 'files': {n: dict(row) for n in self.m.SLOT_FILES}}
+        self.assertEqual(self.m.validate_slot_manifest(json.dumps(good).encode(), 't'), good)
+        for case, value in SLOT_MANIFEST_REFUSALS(good, self.m):
+            with self.subTest(case=case):
+                with self.assertRaises(self.m.UpdateError):
+                    self.m.validate_slot_manifest(value, 't')
+
+    def test_anchored_fields_refuse_a_trailing_newline(self):
+        U = self.m.U
+        for call in (lambda: U.parse_version('1.1.0\n'), lambda: U.release_components({'kernel': '1.0\n'}),
+                     lambda: self.m.parse_channel(json.dumps({
+                         'schema': 1, 'component': 'os', 'version': '1.1.0', 'layout': 'ab-1', 'tag': 't',
+                         'base_url': BASE, 'slot': {'url': BASE + 'slot.json', 'sha256': 'a' * 64 + '\n'}}).encode(),
+                         'ab-1')):
+            with self.assertRaises(U.UpdateError):
+                call()
 
     def test_nothing_is_staged_while_a_trial_is_pending_or_off_the_active_slot(self):
         self.publish('1.1.0')
@@ -436,6 +476,45 @@ class OsUpdate(unittest.TestCase):
         with mock.patch('sys.stdout', out):
             self.m.main(['status', '--json'])
         self.assertEqual(json.loads(out.getvalue())['phase'], 'idle')
+
+
+def SLOT_MANIFEST_REFUSALS(good, m):
+    """(case, slot.json bytes) that both the device and scripts/make-os-channel.py refuse."""
+    def with_row(name, row):
+        doc = json.loads(json.dumps(good))
+        doc['files'][name] = row
+        return json.dumps(doc).encode()
+
+    def with_key(key, value):
+        doc = json.loads(json.dumps(good))
+        doc[key] = value
+        return json.dumps(doc).encode()
+    sha = 'a' * 64
+    return [
+        ('zero bytes', with_row('root.img', {'bytes': 0, 'sha256': sha})),
+        ('negative bytes', with_row('initrd', {'bytes': -1, 'sha256': sha})),
+        ('bool bytes', with_row('Image', {'bytes': True, 'sha256': sha})),
+        ('float bytes', with_row('Image', {'bytes': 10.0, 'sha256': sha})),
+        ('string bytes', with_row('Image', {'bytes': '10', 'sha256': sha})),
+        ('oversized', with_row('root.img', {'bytes': m.MAX_FILE + 1, 'sha256': sha})),
+        ('short sha', with_row('initrd', {'bytes': 10, 'sha256': 'a' * 63})),
+        ('newline sha', with_row('initrd', {'bytes': 10, 'sha256': sha + '\n'})),
+        ('upper sha', with_row('initrd', {'bytes': 10, 'sha256': 'A' * 64})),
+        ('row is a list', with_row('Image', [10, sha])),
+        ('row is a string', with_row('Image', sha)),
+        ('extra row key', with_row('Image', {'bytes': 10, 'sha256': sha, 'url': 'https://x/'})),
+        ('missing bytes', with_row('Image', {'sha256': sha})),
+        ('files is a list', with_key('files', list(m.SLOT_FILES))),
+        ('extra file', with_row('extra', {'bytes': 10, 'sha256': sha})),
+        ('wrong layout', with_key('layout', 'single-1')),
+        ('wrong schema', with_key('schema', 2)),
+        ('no tag', with_key('tag', None)),
+        ('other tag', with_key('tag', 'u')),
+        ('not an object', b'[]'),
+        ('duplicate key', b'{"schema": 1, "schema": 1}'),
+        ('too large', json.dumps({**good, 'pad': 'x' * m.MAX_SLOT_JSON}).encode()),
+    ]
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,1 +1,1 @@
-lumenos-release namespaces="lumenos-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFWgvZZiOkynGHFnipEI7RYicFUcPnPmXrK71gAiBgHx lumenos-release
+lumenos-release namespaces="lumenos-update,lumenos-os-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFWgvZZiOkynGHFnipEI7RYicFUcPnPmXrK71gAiBgHx lumenos-release

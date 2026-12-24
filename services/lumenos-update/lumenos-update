@@ -77,7 +77,7 @@ def log(event, **fields):
 
 
 def parse_version(text):
-    m = VERSION_RE.match(text or '')
+    m = VERSION_RE.fullmatch(text) if isinstance(text, str) else None
     if not m:
         raise UpdateError('invalid version: %r' % (text,))
     major, minor, patch, pre = m.groups()
@@ -129,7 +129,10 @@ def fetch_with_progress(fetcher, url, limit, progress):
     return fetcher(url, limit, progress=progress) if accepts else fetcher(url, limit)
 
 
-def verify_signature(data, signature, signers=SIGNERS):
+def verify_signature(data, signature, signers=SIGNERS, namespace=NAMESPACE):
+    """ssh-keygen -Y verify for identity lumenos-release in `namespace`: lumenos-update for
+    UI channels (this updater), lumenos-os-update for OS channels (lumenos-os-update). A
+    signature made for one namespace never verifies in the other."""
     if not signers.exists():
         raise UpdateError('no trusted signers installed at %s' % signers)
     with tempfile.TemporaryDirectory() as tmp:
@@ -137,7 +140,7 @@ def verify_signature(data, signature, signers=SIGNERS):
         sig_path.write_bytes(signature)
         result = subprocess.run(
             ['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', IDENTITY,
-             '-n', NAMESPACE, '-s', str(sig_path)],
+             '-n', namespace, '-s', str(sig_path)],
             input=data, capture_output=True, timeout=30)
     if result.returncode != 0:
         raise UpdateError('channel signature verification failed')
@@ -199,7 +202,7 @@ def release_components(value):
     if not isinstance(value, dict) or not value or set(value) - set(COMPONENT_NAMES):
         raise UpdateError('components must map some of %s to a version' % ', '.join(COMPONENT_NAMES))
     for name, version in value.items():
-        if not isinstance(version, str) or not COMPONENT_VERSION.match(version):
+        if not isinstance(version, str) or not COMPONENT_VERSION.fullmatch(version):
             raise UpdateError('components.%s version is malformed' % name)
     return {name: value[name] for name in COMPONENT_NAMES if name in value}
 
@@ -368,7 +371,7 @@ def check_channel(component, conf, platform, fetcher=fetch, signers=SIGNERS):
                           % (channel.get('platform_api'), supported))
     for key in ('manifest', 'archive'):
         ref = channel.get(key) or {}
-        if not HEX64.match(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
+        if not HEX64.fullmatch(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
             raise UpdateError('channel %s reference is malformed' % key)
     # Optional signed release notes: validated here, so nothing unverified reaches a status page.
     channel['notes'] = release_notes(channel.get('notes'))
@@ -400,7 +403,7 @@ def stage_release(component, channel, fetcher=fetch, status=None):
     expected = {}
     for entry in manifest.get('files', []):
         safe_member_path(entry['path'], spec['roots'])
-        if entry['path'] in expected or not HEX64.match(entry.get('sha256', '')):
+        if entry['path'] in expected or not HEX64.fullmatch(str(entry.get('sha256', ''))):
             raise UpdateError('manifest file list is malformed')
         expected[entry['path']] = entry
     if not expected or len(expected) > MAX_FILES:

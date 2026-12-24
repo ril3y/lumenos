@@ -31,7 +31,10 @@ unit-specific is a release bug.
 
 - Every channel file is signed with an OpenSSH ed25519 key, and the device
   checks it with `ssh-keygen -Y verify` (namespace `lumenos-update`, identity
-  `lumenos-release`). openssh-client is already in the image, so the check
+  `lumenos-release`). The whole-system OS channel (`lumenos-os-update`,
+  docs/lumenos-ab-updates.md) uses the same key in its own namespace
+  `lumenos-os-update`, so a UI channel signature can never pass as an OS channel
+  signature or the reverse. openssh-client is already in the image, so the check
   adds no new crypto library.
 - The channel file pins the release manifest by sha256. The manifest pins the
   archive and every file inside it by sha256 and size, so one signature
