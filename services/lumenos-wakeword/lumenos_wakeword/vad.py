@@ -5,6 +5,7 @@ webrtcvad is used when importable (it is not packaged in Debian trixie); otherwi
 energy VAD with a noise floor learned from the audio just before the trigger.
 """
 import math
+import threading
 
 import numpy as np
 
@@ -99,17 +100,20 @@ class Recorder:
         self.last_speech = None    # decision index of the last speech decision
         self.result = None
         self._exclude_ms = 0       # set from another thread (the voice thread), applied here
+        self._lock = threading.Lock()
 
     def exclude(self, ms):
         """No speech may START during the next `ms` of audio (the wake sound). Safe to call from
-        another thread: it is a single attribute store, picked up at the next push()."""
-        self._exclude_ms = max(self._exclude_ms, int(ms))
+        another thread; it takes effect at the next push()."""
+        with self._lock:
+            self._exclude_ms = max(self._exclude_ms, int(ms))
 
     def push(self, frame):
         if self.result is not None:
             return self.result
-        if self._exclude_ms:
+        with self._lock:
             ms, self._exclude_ms = self._exclude_ms, 0
+        if ms:
             self.guard_until = max(self.guard_until, self.seen + ms // VAD_MS)
             if not self.started:
                 self.speech_frames = 0
