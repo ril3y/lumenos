@@ -22,7 +22,6 @@ What it does: listens to the mic, runs openWakeWord (melspectrogram → embeddin
 | `/opt/lumenos/wakeword/models/` | `models.lock.json` + the 3 model files per runtime, hash-checked at staging **and** at every start |
 | `/etc/systemd/system/lumenos-wakeword.service` | the unit (off by default) |
 | `/usr/lib/sysusers.d/lumenos-wakeword.conf` | system user `lumenos-wakeword`, member of `audio` only |
-| `/usr/share/lumenos/services/wakeword.json` | Services registry entry (`uses: microphone, network`, default off) |
 | `/usr/share/lumenos/wakeword/wakeword.example.json` | example config; the real `/etc/lumenos/wakeword.json` is **not** shipped |
 | `/var/lib/lumenos-wakeword/spool/` | only in collect mode (0700, files 0600) |
 
@@ -128,17 +127,19 @@ written down ahead of time. Do not run them without that OK.
    and confirm it prints `"ok": true` with the model hashes verified.
 7. **Run the CPU check (below) before enabling.**
 8. Turn it on from the owner site → Services → Wake word. Microphone services need the
-   password again. The registry helper creates `/etc/lumenos/sensors/enable-wakeword`. Until the
-   helper knows this entry, turn it on by hand: `touch /etc/lumenos/sensors/enable-wakeword && systemctl start lumenos-wakeword`.
+   password again, and the Camera & microphone master must allow the microphone. The registry
+   helper creates `/etc/lumenos/sensors/enable-wakeword`.
 9. Rollback: `systemctl disable --now lumenos-wakeword`, remove the marker and `/etc/lumenos/wakeword.json`.
    Optionally remove `/opt/lumenos/wakeword`, the unit, the drop-in and the credentials.
 
-Services registry integration: code-lulu's control commit 2d0e998 (`feat/owner-updates-code-lulu`)
-maps `wakeword` → `lumenos-wakeword.service`, `wakeword-marker` → `/etc/lumenos/sensors/enable-wakeword`,
-and uses `[microphone, network]`. This branch's registry entry and unit Condition use exactly
-those names (tested). With that commit, control refuses Start/Manual/Automatic while
-`/etc/lumenos/wakeword.json` is missing or untrusted, and still allows Stop/Off. The unit's
-`--check` preflight remains the semantic validator. This branch doesn't touch control.
+Services registry integration: control owns and stages the registry entry
+`/usr/share/lumenos/services/wakeword.json` (`services/lumenos-control/server/services/wakeword.json`),
+so Wake word is listed even when this component is absent; this component does not write or claim
+that path. Control maps `wakeword` -> `lumenos-wakeword.service`, `wakeword-marker` ->
+`/etc/lumenos/sensors/enable-wakeword`, `[microphone, network]`, and refuses Start/Manual/Automatic
+while `/etc/lumenos/wakeword.json` is missing or untrusted (Stop/Off still work). The microphone
+privacy master (`/etc/lumenos/privacy/microphone-allowed`, control's privacy drop-in for this unit)
+must be Allowed as well. The unit's `--check` preflight remains the semantic validator.
 
 ## CPU check (on the Mirror, before enabling)
 

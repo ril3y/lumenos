@@ -90,7 +90,7 @@ class RegistryTests(unittest.TestCase):
     """services-spec.md §2, mirrored from service_policy.validate_entry (control branch)."""
 
     def test_entry(self):
-        row = json.loads((SERVICE / 'registry/wakeword.json').read_text())
+        row = json.loads((REPO / 'services/lumenos-control/server/services/wakeword.json').read_text())
         self.assertEqual(set(row), {'schema', 'id', 'name', 'unit', 'description', 'uses', 'modes', 'default',
                                     'requires', 'conflicts', 'logs'})
         self.assertEqual(row['schema'], 1)
@@ -128,7 +128,9 @@ class StagingTests(unittest.TestCase):
             self.assertFalse((root / 'etc/lumenos/sensors').exists())
             for name in ('hey_lumen.onnx', 'hey_lumen.tflite', 'melspectrogram.onnx', 'embedding_model.tflite'):
                 self.assertTrue((root / 'opt/lumenos/wakeword/models' / name).is_file())
-            self.assertTrue((root / 'usr/share/lumenos/services/wakeword.json').is_file())
+            # control owns the registry entry; the wakeword receipt must not claim it
+            self.assertFalse((root / 'usr/share/lumenos/services/wakeword.json').exists())
+            self.assertNotIn('usr/share/lumenos/services/wakeword.json', receipt['files'])
             self.assertTrue((root / 'opt/lumenos/wakeword/lumenos_wakeword/daemon.py').is_file())
             self.assertEqual((root / 'opt/lumenos/wakeword/lumenos-wakeword').stat().st_mode & 0o777, 0o755)
 

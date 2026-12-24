@@ -24,7 +24,6 @@ FILES = {
     APP + '/INDICATOR-PROTOCOL.md': ('INDICATOR-PROTOCOL.md', 0o644),
     APP + '/models/models.lock.json': ('models.lock.json', 0o644),
     'usr/share/lumenos/wakeword/wakeword.example.json': ('wakeword.example.json', 0o644),
-    'usr/share/lumenos/services/wakeword.json': ('registry/wakeword.json', 0o644),
     'usr/lib/sysusers.d/lumenos-wakeword.conf': ('lumenos-wakeword.sysusers', 0o644),
     'etc/systemd/system/lumenos-wakeword.service': ('lumenos-wakeword.service', 0o644),
 }
@@ -32,7 +31,10 @@ for module in sorted((SRC / 'lumenos_wakeword').glob('*.py')):
     FILES[APP + '/lumenos_wakeword/' + module.name] = ('lumenos_wakeword/' + module.name, 0o644)
 EXT = {'onnx': '.onnx', 'tflite': '.tflite'}
 REQUIRED = REPO / 'image/required-wakeword-packages.txt'
+# Control owns usr/share/lumenos/services/wakeword.json (stage-control.py REGISTRY); this
+# component must not write or claim it in its receipt.
 FORBIDDEN = ('etc/lumenos/wakeword.json', 'etc/lumenos/sensors/enable-wakeword')
+CONTROL_OWNED = ('usr/share/lumenos/services/wakeword.json',)
 
 
 class PrepareError(Exception):

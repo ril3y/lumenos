@@ -358,7 +358,7 @@ class UnitAndStagingTests(unittest.TestCase):
 
     def test_registry_names_match_control_mapping(self):
         # control 2d0e998: 'wakeword-marker' -> 'enable-wakeword', ('lumenos-wakeword.service', ..., ['microphone','network'])
-        row = json.loads((SERVICE / 'registry/wakeword.json').read_text())
+        row = json.loads((REPO / 'services/lumenos-control/server/services/wakeword.json').read_text())
         self.assertEqual((row['id'], row['unit'], row['requires'], row['uses']),
                          ('wakeword', 'lumenos-wakeword.service', ['wakeword-marker'], ['microphone', 'network']))
 
