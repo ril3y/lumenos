@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish a derived candidate as a GitHub pre-release, then prove the published
+# Publish a candidate (derived or fresh, with its A/B slot set if any) as a GitHub pre-release, then prove the published
 # asset is byte-identical to the descriptor. Outward-facing: run only with the
 # owner's approval. Usage: image/publish-candidate.sh WORK_DIR NOTES_FILE
 set -euo pipefail
@@ -12,9 +12,26 @@ ARCHIVE="$WORK/$ASSET"; RELJSON="$WORK/${ASSET%.tar}.release.json"
 [[ "$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)" == "$SHA" && "$(stat -c %s "$ARCHIVE")" == "$BYTES" ]]
 # The source commit must be fetchable from the release repository.
 gh api "repos/$REPO/commits/$COMMIT" --jq .sha | grep -qx "$COMMIT"
+# The A/B slot set (make-candidate.py), as flat assets: an OS channel made by
+# make-os-channel.py --candidate can use this release's download URL as --base-url.
+SLOT_ASSETS=()
+if [[ -f "$WORK/ab-slot-descriptor.json" ]]; then
+    python3 -I - "$WORK" <<'PY'
+import hashlib,json,sys
+from pathlib import Path
+w=Path(sys.argv[1]); ab=json.loads((w/'ab-slot-descriptor.json').read_text())
+rows={'slot.json':ab['slot']['slot_json'],**ab['slot']['files']}
+for name,row in rows.items():
+    data=(w/'ab-slot'/name).read_bytes()
+    if {'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}!=row: sys.exit('slot asset differs: '+name)
+PY
+    SLOT_ASSETS=("$WORK/ab-slot-descriptor.json" "$WORK/ab-slot-build.json" \
+        "$WORK/ab-slot/slot.json" "$WORK/ab-slot/Image" "$WORK/ab-slot/imx8mm-mirror.dtb" \
+        "$WORK/ab-slot/initrd" "$WORK/ab-slot/root.img")
+fi
 gh release create "$TAG" -R "$REPO" --prerelease --target "$COMMIT" \
     --title "LumenOS Mirror candidate ${TAG#lumenos-candidate-}" --notes-file "$NOTES" \
-    "$ARCHIVE" "$RELJSON" "$DESC"
+    "$ARCHIVE" "$RELJSON" "$DESC" "${SLOT_ASSETS[@]}"
 # Read back what GitHub serves.
 CHECK=$(mktemp -d)
 gh release download "$TAG" -R "$REPO" -p "$ASSET" -D "$CHECK"
