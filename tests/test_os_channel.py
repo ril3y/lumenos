@@ -136,14 +136,15 @@ class MakeOsChannel(device.OsUpdate):
     def test_channel_from_a_candidate_slot_set_is_staged_by_the_device(self):
         candidate, result = self.make_candidate()
         out = self.tmp / 'out'
-        code, err = self.run_make('--candidate', str(candidate), '--ab-slot-descriptor-sha256',
-                                  result['ab_slot_descriptor_sha256'], '--version', '1.1.0', '--base-url', BASE,
+        code, err = self.run_make('--candidate', str(candidate), '--archive-sha256',
+                                  result['archive_sha256'], '--version', '1.1.0', '--base-url', BASE,
                                   '--out', str(out))
         self.assertEqual((code, err), (0, ''))
         body = (out / 'image-stable.json').read_bytes()
         channel = json.loads(body)
         ab = json.loads((candidate / 'ab-slot-descriptor.json').read_text())
         self.assertEqual(channel['slot']['sha256'], ab['slot']['slot_json']['sha256'])
+        self.assertEqual(channel['slot']['sha256'], ab['archive_members']['image/ab-slot/slot.json']['sha256'])
         self.assertEqual((channel['tag'], channel['components']['kernel']), (ab['slot']['tag'], ab['slot']['kernel_release']))
         self.blobs.update({device.CHANNEL: body, device.CHANNEL + '.sig': self.sign(body),
                            BASE + 'slot.json': (out / 'slot.json').read_bytes()})
@@ -153,18 +154,37 @@ class MakeOsChannel(device.OsUpdate):
     def test_candidate_slot_refusals(self):
         candidate, result = self.make_candidate()
         args = ['--version', '1.1.0', '--base-url', BASE, '--out', str(self.tmp / 'out')]
-        code, err = self.run_make('--candidate', str(candidate), '--ab-slot-descriptor-sha256', '0' * 64, *args)
-        self.assertEqual(code, 1)
-        self.assertIn('not the pinned one', err)
-        slot = candidate / 'ab-slot/slot.json'
-        slot.write_bytes(slot.read_bytes().replace(b'"tag"', b'"tag" ', 1))
-        code, err = self.run_make('--candidate', str(candidate), *args)
-        self.assertEqual(code, 1)
-        self.assertIn('not the one ab-slot-descriptor.json pins', err)
-        code, err = self.run_make('--slot', str(candidate / 'ab-slot'), '--ab-slot-descriptor-sha256',
-                                  result['ab_slot_descriptor_sha256'], *args)
-        self.assertEqual(code, 1)
-        self.assertFalse((self.tmp / 'out').exists())
+
+        def refused(message, *source):
+            code, err = self.run_make(*(source or ('--candidate', str(candidate))), *args)
+            self.assertEqual(code, 1)
+            self.assertIn(message, err)
+            self.assertFalse((self.tmp / 'out').exists())
+        refused('not the pinned archive', '--candidate', str(candidate), '--archive-sha256', '0' * 64)
+        # The informational descriptor carries no trust: editing it changes nothing.
+        ab = candidate / 'ab-slot-descriptor.json'
+        ab.write_text(ab.read_text().replace('"layout"', '"layout" ', 1))
+        for name in ('slot.json', 'root.img'):
+            with self.subTest(flat=name):
+                path = candidate / 'ab-slot' / name
+                original = path.read_bytes()
+                path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                refused('ab-slot/%s is not the archived image/ab-slot/%s' % (name, name))
+                path.write_bytes(original)
+        archive = next(candidate.glob('*.tar'))
+        original = archive.read_bytes()
+        archive.write_bytes(original[:-1] + b'\1')
+        refused('is not the archive candidate-descriptor.json pins')
+        archive.write_bytes(original)
+        refused('applies to --candidate', '--slot', str(candidate / 'ab-slot'), '--archive-sha256',
+                result['archive_sha256'])
+        # publish-candidate.sh flips github.published, changing the descriptor's bytes, not the archive pin.
+        desc = candidate / 'candidate-descriptor.json'
+        doc = json.loads(desc.read_text())
+        doc['github']['published'] = True
+        desc.write_text(json.dumps(doc, indent=2, sort_keys=True) + '\n')
+        self.assertEqual(self.run_make('--candidate', str(candidate), '--archive-sha256', result['archive_sha256'],
+                                       *args)[0], 0)
 
     def test_refuses_a_slot_that_does_not_match_its_manifest(self):
         slot_dir, _ = self.make_slot()

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Write the UNSIGNED OS (image) channel file for one built A/B slot.
 
-    make-os-channel.py (--candidate CANDIDATE [--ab-slot-descriptor-sha256 H] | --slot DIR) \\
+    make-os-channel.py (--candidate CANDIDATE [--archive-sha256 H] | --slot DIR) \\
         --version 1.2.0 --base-url https://.../download/v1.2.0/ \\
         [--notes notes.json | --changelog CHANGELOG.md] [--component ui=1.4.0 ...] \\
         [--channel stable] --out OUT
 
-CANDIDATE is image/make-candidate.py's OUT: its ab-slot-descriptor.json pins slot.json and
-the four slot files by sha256 (and must itself match --ab-slot-descriptor-sha256 when
-given), and its ab-slot/ directory is the slot. The candidate's rootfs and kernel are
-what the channel offers. --slot DIR takes a bare image/ab/build-slot.py output instead
-(Image, imx8mm-mirror.dtb, initrd, root.img, slot.json).
+CANDIDATE is image/make-candidate.py's OUT. Its slot set is authenticated through the
+archive (which must match --archive-sha256 when given, and candidate-descriptor.json's
+archive and release_manifest_sha256 pins): the archived release-manifest.json's
+image/ab-slot/* entries are what every flat CANDIDATE/ab-slot file must equal. (ab-slot-descriptor.json is informational only.)
+The candidate's rootfs and kernel are what the channel offers. --slot DIR takes a bare
+image/ab/build-slot.py output instead (Image, imx8mm-mirror.dtb, initrd, root.img, slot.json).
 Every file is re-hashed and must equal slot.json. OUT (new) receives:
 
     image-<channel>.json   the channel file to sign, pinning slot.json by sha256
@@ -36,6 +37,7 @@ import json
 import os
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -73,6 +75,7 @@ def device_updater():
 
 S = device_updater()
 LAYOUT, SLOT_FILES = S.LAYOUT, S.SLOT_FILES
+ARCHIVED_SLOT = 'image/ab-slot/'      # where make-candidate's archive carries the slot set
 # The notes library and the device updater each load lumenos-update: either's UpdateError.
 ERRORS = (U.UpdateError, S.UpdateError)
 
@@ -130,25 +133,42 @@ def serialize(channel):
     return (json.dumps(channel, indent=1, sort_keys=True) + '\n').encode()
 
 
-def candidate_slot(candidate, pinned_sha256=None):
-    """The slot directory of a make-candidate output, after checking ab-slot-descriptor.json."""
+def candidate_slot(candidate, archive_sha256=None):
+    """The slot directory of a make-candidate output, authenticated through its archive:
+    archive sha256 (the reviewed --archive-sha256 pin, which never changes when the
+    descriptor's `published` flips, and candidate-descriptor.json's) -> release-manifest.json
+    -> the image/ab-slot/* entries, which every flat CANDIDATE/ab-slot file must equal.
+    ab-slot-descriptor.json is informational and not consulted for trust."""
     candidate = Path(candidate)
-    raw = (candidate / 'ab-slot-descriptor.json').read_bytes()
-    if pinned_sha256 is not None and hashlib.sha256(raw).hexdigest() != pinned_sha256:
-        raise U.UpdateError('ab-slot-descriptor.json is not the pinned one')
-    ab = U.strict_json(raw, 'ab-slot-descriptor.json')
-    if ab.get('schema') != 1 or ab.get('kind') != 'lumenos-ab-slot-candidate' or ab.get('layout') != LAYOUT:
-        raise U.UpdateError('ab-slot-descriptor.json is not a schema-1 %s slot candidate' % LAYOUT)
-    slot = ab.get('slot') or {}
+    raw = (candidate / 'candidate-descriptor.json').read_bytes()
+    descriptor = U.strict_json(raw, 'candidate-descriptor.json')
+    if descriptor.get('schema') != 1 or descriptor.get('kind') != 'lumenos-generic-image-candidate':
+        raise U.UpdateError('candidate-descriptor.json is not a schema-1 generic image candidate')
+    asset = (descriptor.get('github') or {}).get('asset')
+    if not isinstance(asset, str) or Path(asset).name != asset or not asset.endswith('.tar'):
+        raise U.UpdateError('candidate-descriptor.json names no archive')
+    archive = candidate / asset
+    actual = sha256(archive)
+    if archive_sha256 is not None and actual != archive_sha256:
+        raise U.UpdateError('%s is not the pinned archive' % asset)
+    if {'bytes': archive.stat().st_size, 'sha256': actual} != descriptor.get('archive'):
+        raise U.UpdateError('%s is not the archive candidate-descriptor.json pins' % asset)
+    with tarfile.open(archive, 'r:') as tar:
+        manifest_raw = tar.extractfile('release-manifest.json').read()
+    if hashlib.sha256(manifest_raw).hexdigest() != descriptor.get('release_manifest_sha256'):
+        raise U.UpdateError('archived release-manifest.json is not the pinned one')
+    listed = U.strict_json(manifest_raw, 'release-manifest.json').get('files') or {}
     slot_dir = candidate / 'ab-slot'
-    pinned = slot.get('slot_json') or {}
-    slot_bytes = (slot_dir / 'slot.json').read_bytes()
-    if pinned != {'bytes': len(slot_bytes), 'sha256': hashlib.sha256(slot_bytes).hexdigest()}:
-        raise U.UpdateError('slot.json is not the one ab-slot-descriptor.json pins')
-    listed = U.strict_json(slot_bytes, 'slot.json')
-    if listed.get('files') != slot.get('files') or listed.get('tag') != slot.get('tag') \
-            or listed.get('tag') != (ab.get('candidate') or {}).get('tag'):
-        raise U.UpdateError('slot.json files/tag differ from ab-slot-descriptor.json')
+    for name in ('slot.json', *SLOT_FILES):
+        want = listed.get(ARCHIVED_SLOT + name)
+        if want is None:
+            raise U.UpdateError('the candidate archive carries no A/B slot set (%s%s)' % (ARCHIVED_SLOT, name))
+        path = slot_dir / name
+        if path.is_symlink() or not path.is_file() or sha256(path) != want:
+            raise U.UpdateError('ab-slot/%s is not the archived %s%s' % (name, ARCHIVED_SLOT, name))
+    tag = (descriptor.get('github') or {}).get('tag')
+    if U.strict_json((slot_dir / 'slot.json').read_bytes(), 'slot.json').get('tag') != tag:
+        raise U.UpdateError('slot.json tag differs from the candidate tag %r' % (tag,))
     return slot_dir
 
 
@@ -164,7 +184,7 @@ def main(argv=None):
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument('--candidate', type=Path, help='image/make-candidate.py output directory')
     source.add_argument('--slot', type=Path, help='a bare image/ab/build-slot.py output directory')
-    ap.add_argument('--ab-slot-descriptor-sha256', help='reviewed pin for CANDIDATE/ab-slot-descriptor.json')
+    ap.add_argument('--archive-sha256', help="reviewed pin for CANDIDATE's archive (make-candidate archive_sha256)")
     ap.add_argument('--version', required=True)
     ap.add_argument('--base-url', required=True)
     group = ap.add_mutually_exclusive_group()
@@ -180,9 +200,9 @@ def main(argv=None):
         components = dict(a.component)
         if len(components) != len(a.component):
             raise U.UpdateError('a component is given twice')
-        if a.ab_slot_descriptor_sha256 and not a.candidate:
-            raise U.UpdateError('--ab-slot-descriptor-sha256 applies to --candidate')
-        slot_dir = candidate_slot(a.candidate, a.ab_slot_descriptor_sha256) if a.candidate else a.slot
+        if a.archive_sha256 and not a.candidate:
+            raise U.UpdateError('--archive-sha256 applies to --candidate')
+        slot_dir = candidate_slot(a.candidate, a.archive_sha256) if a.candidate else a.slot
         channel, slot_bytes = build(slot_dir, a.version, a.base_url, notes, components, a.channel)
         a.out.mkdir()
         try:
@@ -192,7 +212,7 @@ def main(argv=None):
         except BaseException:
             shutil.rmtree(a.out, ignore_errors=True)
             raise
-    except (*ERRORS, OSError) as exc:
+    except (*ERRORS, OSError, KeyError, tarfile.TarError) as exc:
         print('make-os-channel: %s' % exc, file=sys.stderr)
         return 1
     print(json.dumps({'channel': str(a.out / name), 'version': a.version,

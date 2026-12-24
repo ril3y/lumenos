@@ -275,9 +275,10 @@ lumenos-os-update is running" during an apply; read `status --json` instead).
 
 A release build now makes the slot itself: `build-system.sh --mode image` ends with the
 ab1 kernel and `image/ab/build-release-slot.py` on the image's own rootfs, and
-`image/make-candidate.py` copies it into the candidate with a pinned sibling
-`ab-slot-descriptor.json` (see lumenos-build.md, "Release candidate from a fresh build").
-From a candidate: `make-os-channel.py --candidate OUT --ab-slot-descriptor-sha256 H ...`.
+the installer bundle carries it under `image/ab-slot/` (pinned by the archive's
+`release-manifest.json`); `image/make-candidate.py` binds it and extracts flat copies for
+publishing (see lumenos-build.md, "Release candidate from a fresh build").
+From a candidate: `make-os-channel.py --candidate OUT --archive-sha256 H ...`.
 
 `scripts/make-os-channel.py` takes a `build-slot.py` slot directory, re-hashes every file
 against its `slot.json`, and writes a new directory with the unsigned `image-<channel>.json`
