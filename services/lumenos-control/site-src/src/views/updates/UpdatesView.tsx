@@ -1,4 +1,4 @@
-// Updates: signed display-software updates, the OS slot and (future) apps.
+// Updates: signed display-software and system (A/B) updates, and (future) apps.
 import { ViewSection } from '../../shell/ViewSection';
 import { AppsPanel } from './AppsPanel';
 import { OsPanel } from './OsPanel';
@@ -11,7 +11,9 @@ export function UpdatesView() {
     <ViewSection aria-label="Updates">
       <header className="view-head">
         <h1>Updates</h1>
-        <p className="lede">Check signed display updates and see what is installed.</p>
+        <p className="lede">
+          Check for signed updates over Wi-Fi, see what each one changes, and install it.
+        </p>
         <button
           type="button"
           className="secondary"
@@ -29,7 +31,7 @@ export function UpdatesView() {
         {value ? (
           <>
             <UiPanel ui={value.ui} locked={bodyLocked} onRequest={(op) => void request(op)} />
-            <OsPanel os={value.os} />
+            <OsPanel os={value.os} locked={bodyLocked} onRequest={(op) => void request(op)} />
             <AppsPanel />
           </>
         ) : null}

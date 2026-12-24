@@ -1,8 +1,14 @@
-"""Synthetic HTTPS Updates walkthrough. No host units, PAM, camera or device calls."""
+"""Synthetic HTTPS Updates walkthrough. No host units, PAM, network, device or reboot.
+
+A fake root adapter plays both updaters' status documents through a whole run: UI check and
+install; on a single-root install the OS panel says updates are not available; on an A/B install
+an OS check, install (password dialog), download progress, the restart (lost connection, then a
+lost session), the trial and the committed or rolled-back result. Release notes carry markup that
+must arrive as text.
+"""
 import argparse
 import asyncio
-import importlib.util
-import json
+import copy
 from pathlib import Path
 import socket
 import ssl
@@ -14,21 +20,67 @@ from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
 import runtime as R
+BOOT=2000000000
+FIELDS=('schema','component','phase','result','current','available','known_bad','notes','installed_notes','components','file','bytes_done','bytes_total','last_error','last_check','phase_started_at','updated_at')
+NOTES={'title':'Kernel 6.18.3','items':['Wi-Fi reconnects after sleep','<b>Camera</b> starts faster']}
+UI_NOTES={'title':'Calmer clock','items':['Clock face uses less power']}
+def doc(component,**fields):
+    d=dict.fromkeys(FIELDS);d.update(schema=1,component=component,phase='idle',known_bad=False,components=[],updated_at=BOOT+1,this_boot=True,stale=False);d.update(fields);return d
 class Auth:
     async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 class Backend:
-    def __init__(self):self.calls=[];self.reset()
-    def reset(self):self.phase='idle';self.ticks=0;self.installed='0.4.0-dev.10';self.available='0.4.0-dev.2';self.checked=None
-    async def request(self,op):
-        self.calls.append(op)
-        if op!='status':self.phase='checking'if op=='check'else 'installing';self.ticks=0;return {'job':{'id':'synthetic','phase':'queued'}}
-        if self.phase in ('checking','installing'):
+    def __init__(self):self.calls=[];self.control=None;self.reset('single-root')
+    def reset(self,layout,trial_ok=True):
+        self.calls=[];self.layout=layout;self.trial_ok=trial_ok;self.ui_phase='idle';self.ticks=0;self.installed='0.4.0-dev.10';self.available='0.4.0-dev.2';self.checked=None
+        self.os_phase='idle';self.os_ticks=0;self.os_current='1.0.0';self.os_available=None;self.os_checked=None;self.down=0;self.result=None;self.error=None;self.boot=BOOT
+    def ui(self):
+        if self.ui_phase in ('checking','installing'):
             self.ticks+=1
             if self.ticks>=2:
-                if self.phase=='checking':self.phase='available';self.available='0.4.0';self.checked=2000000000
-                else:self.phase='idle';self.installed='0.4.0'
-        running=self.phase in ('checking','installing');newer=self.available=='0.4.0'and self.installed!='0.4.0'
-        return {'ui':{'installed':self.installed,'available':self.available,'has_update':newer,'can_install':newer and not running,'can_check':not running,'channel':'https://example.test/ui-stable.json','last_check':self.checked,'install_hours':'02-05','state':self.phase if self.phase!='idle'else 'up-to-date','job':None},'os':{'slot':None,'version':'synthetic','qualified':False,'available':None},'apps':[]}
+                if self.ui_phase=='checking':self.ui_phase='available';self.available='0.4.0';self.checked=BOOT+5
+                else:self.ui_phase='idle';self.installed='0.4.0'
+        running=self.ui_phase in ('checking','installing');newer=self.available=='0.4.0'and self.installed!='0.4.0';busy=running or self.os_phase in ('checking','downloading','verifying')
+        progress=doc('ui',phase={'checking':'checking','installing':'downloading','available':'available'}.get(self.ui_phase,'up_to_date'if self.checked else 'idle'),current=self.installed,available=self.available,
+            notes=UI_NOTES if newer or self.ui_phase=='installing' else None,components=[{'name':'ui','from':self.installed,'to':'0.4.0'}]if newer or self.ui_phase=='installing' else [],
+            file='lumenos-ui-0.4.0.tar.gz'if self.ui_phase=='installing'else None,bytes_done=1048576 if self.ui_phase=='installing'else None,bytes_total=2621440 if self.ui_phase=='installing'else None,last_check=self.checked)
+        return {'installed':self.installed,'available':self.available,'has_update':newer,'can_install':newer and not busy,'can_check':not busy,'channel':'https://example.test/ui-stable.json','last_check':self.checked,'install_hours':'02-05',
+            'state':self.ui_phase if self.ui_phase in ('checking','installing','available')else 'busy'if busy else 'up-to-date','job':None,'progress':progress}
+    def os(self):
+        if self.layout=='single-root':
+            return {'layout':'single-root','qualified':False,'reason':'single_root','slot':None,'version':'1.0.0','installed':None,'available':None,'has_update':False,'can_check':False,'can_install':False,'channel':None,'last_check':None,'state':'unavailable','job':None,'progress':None,'booted_at':self.boot}
+        self.os_ticks+=1;t=self.os_ticks;total=581431296
+        if self.os_phase=='checking'and t>=2:self.os_phase='available';self.os_available='1.1.0';self.os_checked=BOOT+10
+        elif self.os_phase=='downloading':
+            if t>=4:self.os_phase='verifying'
+        elif self.os_phase=='verifying'and t>=5:self.os_phase='rebooting';self.result='staged'
+        elif self.os_phase=='rebooting'and t>=6 and not self.down:
+            self.down=1 # the Mirror goes away: two failed reads, then a fresh boot with no sessions
+        elif self.os_phase=='trial'and t>=2:
+            if self.trial_ok:self.os_phase='committed';self.result='committed';self.os_current='1.1.0'
+            else:self.os_phase='rolled_back';self.result='trial-failed';self.error='trial of 1.1.0 failed its health check; still on 1.0.0'
+        phase=self.os_phase;newer=self.os_available=='1.1.0'and self.os_current!='1.1.0'
+        parts=[{'name':'kernel','from':'6.18.2-lumenos-ab1','to':'6.18.3-lumenos-ab1'},{'name':'rootfs','from':'1.0.0','to':'1.1.0'},{'name':'ui','from':None,'to':'0.4.0'}]
+        transfer=phase in ('downloading','verifying');done=min(total,total*t//4)if transfer else None
+        progress=doc('os',phase=phase,result=self.result,current=self.os_current,available=self.os_available,known_bad=phase=='rolled_back',notes=NOTES if self.os_available else None,
+            installed_notes=NOTES if phase=='committed'else None,components=parts if self.os_available else [],file='root.img'if transfer else None,bytes_done=done,bytes_total=total if transfer else None,
+            last_error=self.error,last_check=self.os_checked,updated_at=self.boot+1)
+        state={'checking':'checking','downloading':'installing','verifying':'installing','rebooting':'rebooting','trial':'busy','committed':'committed','rolled_back':'rolled-back'}.get(phase,'available'if newer else 'up-to-date'if self.os_available else 'not-checked')
+        busy=phase in ('checking','downloading','verifying','rebooting','trial')or self.ui_phase in ('checking','installing')
+        return {'layout':'ab-1','qualified':True,'reason':None,'slot':'b'if phase in ('trial','committed')else 'a','version':self.os_current,'installed':self.os_current,'available':self.os_available,'has_update':newer,'can_check':not busy,
+            'can_install':newer and not busy and phase not in ('rebooting','trial','rolled_back'),'channel':'https://example.test/image-stable.json','last_check':self.os_checked,'state':state,'job':None,'progress':progress,'booted_at':self.boot}
+    async def request(self,op):
+        self.calls.append(op)
+        if self.down:
+            self.down+=1
+            if self.down<=3:raise OSError('the Mirror is restarting')
+            # Back up after the restart: a new boot, the trial running, every owner session gone.
+            self.down=0;self.boot+=100;self.os_phase='trial';self.os_ticks=0;self.result=None;self.control.sessions.clear()
+        if op=='check':self.ui_phase='checking';self.ticks=0
+        elif op=='install':self.ui_phase='installing';self.ticks=0
+        elif op=='os-check':self.os_phase='checking';self.os_ticks=0
+        elif op=='os-install':self.os_phase='downloading';self.os_ticks=0;self.result=None
+        if op!='status':return {'job':{'id':'0'*32,'op':op,'phase':'queued','outcome':None}}
+        return {'ui':self.ui(),'os':self.os(),'apps':[]}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory()as folder:
@@ -38,7 +90,7 @@ def main():
         sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
         ready=threading.Event();stop=threading.Event();errors=[];backend=Backend()
         async def serve():
-            control=R.Control(base,auth=Auth());runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],update_client=backend),access_log=None)
+            control=R.Control(base,auth=Auth());backend.control=control;runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],update_client=backend),access_log=None)
             await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
             try:
                 while not stop.is_set():await asyncio.sleep(.05)
@@ -47,33 +99,71 @@ def main():
             try:asyncio.run(serve())
             except BaseException as error:errors.append(error);ready.set()
         worker=threading.Thread(target=thread);worker.start();assert ready.wait(5)
+        def fresh():backend.control.peer_buckets.clear();backend.control.buckets.clear();backend.control.login_failures=0  # test-only: refill rate budgets
+        def signin(page):form=page.locator('#login');form.get_by_label('Mirror password',exact=True).fill('synthetic-password');form.get_by_role('button',name='Sign in',exact=True).click()
         try:
             assert not errors,errors
             with sync_playwright()as playwright:
                 browser=playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
-                for width,height,scale in [(1120,860,1),(540,960,2),(390,844,2)]:
-                    backend.reset();page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
-                    js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#updates')
-                    page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
-                    view=page.locator('#view-updates');expect(view).to_contain_text('it will not be downgraded.')
-                    expect(view.get_by_role('button',name='Install now',exact=True)).to_be_disabled()
-                    expect(view.get_by_role('button',name='OS update unavailable')).to_be_disabled()
-                    view.get_by_role('button',name='Check now',exact=True).click();expect(view.get_by_role('button',name='Install now',exact=True)).to_be_enabled(timeout=8000)
-                    expect(view).to_contain_text('Update available')
+                for index,(width,height,scale) in enumerate([(1120,860,1),(540,960,2),(390,844,2)]):
+                    fresh();backend.reset('single-root');page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                    js=[];page.on('pageerror',lambda error:js.append(str(error)));page.goto(origin+'/#updates');signin(page)
+                    view=page.locator('#view-updates');ui=view.locator('[data-component="ui"]');osp=view.locator('[data-component="os"]');dialog=page.locator('dialog.pw-confirm')
+                    # Single-root: OS updates are plainly not available on this layout, with no buttons and no error.
+                    expect(osp).to_contain_text('Not available on this install layout');expect(osp).to_contain_text('single-system layout');expect(osp).to_contain_text('Single system')
+                    expect(osp.get_by_role('button')).to_have_count(0);expect(view.locator('.upd-feedback')).to_be_hidden()
+                    expect(ui).to_contain_text('it will not be downgraded.');expect(ui.get_by_role('button',name='Install now',exact=True)).to_be_disabled()
+                    assert page.locator('#view-updates input[type=password]').count()==0
+                    page.screenshot(path=str(args.out/('updates-single-root-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    # UI: check, see what is updating and the notes, install through the password dialog.
+                    ui.get_by_role('button',name='Check now',exact=True).click();expect(ui.get_by_role('button',name='Install now',exact=True)).to_be_enabled(timeout=8000)
+                    expect(ui.locator('.upd-state')).to_have_text('Update available');expect(ui.locator('.upd-changes')).to_contain_text('Display software');expect(ui.locator('.upd-changes')).to_contain_text('0.4.0-dev.10 → 0.4.0')
+                    expect(ui.locator('.upd-notes')).to_contain_text('Calmer clock')
                     page.screenshot(path=str(args.out/('updates-available-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    view.get_by_role('button',name='Install now',exact=True).click();expect(view).to_contain_text('Installing and checking the display')
-                    expect(view.get_by_role('button',name='Install now',exact=True)).to_be_disabled()
-                    expect(view.locator('.upd-state')).to_have_text('Up to date',timeout=8000)
-                    page.reload();expect(view).to_be_visible();expect(view).to_contain_text('0.4.0')
+                    ui.get_by_role('button',name='Install now',exact=True).click();expect(dialog).to_be_visible();expect(dialog).to_contain_text('Installs display software 0.4.0')
+                    dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(view.locator('.upd-feedback')).to_contain_text('Install cancelled');assert 'install'not in backend.calls
+                    ui.get_by_role('button',name='Install now',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Install',exact=True).click()
+                    expect(dialog).to_contain_text('Password not confirmed');assert 'install'not in backend.calls
+                    dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install',exact=True).click();expect(dialog).to_be_hidden()
+                    expect(ui).to_contain_text('Installing and checking the display');expect(ui.locator('.upd-progress')).to_contain_text('1.0 MB of 2.6 MB')
+                    expect(ui.locator('.upd-state')).to_have_text('Up to date',timeout=8000);expect(ui.locator('.upd-progress')).to_have_count(0)
+                    # Unreadable status: say so and lock, then recover on Refresh.
                     page.route('**/owner/updates',lambda r:r.fulfill(status=503,json={'error':'update_unavailable'}))
                     view.get_by_role('button',name='Refresh status',exact=True).click();expect(view.locator('.upd-feedback')).to_contain_text('unavailable')
-                    expect(view.get_by_role('button',name='Check now',exact=True)).to_be_disabled()
-                    page.screenshot(path=str(args.out/('updates-unavailable-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    page.unroute('**/owner/updates');view.get_by_role('button',name='Refresh status',exact=True).click();expect(view.get_by_role('button',name='Check now',exact=True)).to_be_enabled()
+                    expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_disabled()
+                    page.unroute('**/owner/updates');view.get_by_role('button',name='Refresh status',exact=True).click();expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_enabled()
+                    # A/B: check, the signed notes and components, then install and follow it through the restart.
+                    fresh();backend.reset('ab-1',trial_ok=index!=1);view.get_by_role('button',name='Refresh status',exact=True).click()
+                    expect(osp.locator('.upd-state')).to_have_text('Not checked yet');expect(osp).to_contain_text('A/B · running slot A')
+                    osp.get_by_role('button',name='Check now',exact=True).click();expect(osp.get_by_role('button',name='Install and restart',exact=True)).to_be_enabled(timeout=8000)
+                    changes=osp.locator('.upd-changes');expect(changes).to_contain_text('What’s updating')
+                    for row in ('Kernel6.18.2-lumenos-ab1 → 6.18.3-lumenos-ab1','System1.0.0 → 1.1.0','Display softwareUnknown → 0.4.0'):expect(changes).to_contain_text(row,use_inner_text=False)
+                    notes=osp.locator('.upd-notes');expect(notes).to_contain_text('Changes in 1.1.0');expect(notes).to_contain_text('Kernel 6.18.3');expect(notes).to_contain_text('<b>Camera</b> starts faster')
+                    assert notes.locator('b').count()==0,'notes are text, never markup'
+                    page.screenshot(path=str(args.out/('updates-os-available-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically')
+                    dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_be_hidden()
+                    expect(osp.locator('.upd-progress')).to_contain_text('Downloading',timeout=8000);expect(osp.locator('.upd-progress')).to_contain_text('of 581.4 MB')
+                    expect(osp.locator('.upd-progress progress')).to_have_attribute('max','581431296')
+                    expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_disabled()
+                    page.screenshot(path=str(args.out/('updates-os-downloading-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    expect(osp.locator('.upd-progress')).to_contain_text('Verifying every file',timeout=8000)
+                    expect(osp.locator('.upd-state')).to_have_text('Restarting into the new system…',timeout=8000)
+                    expect(view.locator('.upd-feedback')).to_contain_text('The Mirror is restarting',timeout=12000)
+                    page.screenshot(path=str(args.out/('updates-os-restarting-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    expect(page.locator('#login').get_by_label('Mirror password',exact=True)).to_be_visible(timeout=25000);signin(page)  # the restart ended the session
+                    if index!=1:
+                        expect(osp.locator('.upd-banner[data-tone="ok"]')).to_contain_text('Installed 1.1.0. The new system passed its health check and is kept.',timeout=10000)
+                        expect(osp.locator('.upd-state')).to_have_text('Update installed');expect(osp).to_contain_text('running slot B');expect(osp.locator('.upd-changes')).to_contain_text('What was updated')
+                        page.screenshot(path=str(args.out/('updates-os-committed-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    else:
+                        expect(osp.locator('.upd-banner[data-tone="error"]')).to_contain_text('trial of 1.1.0 failed its health check; still on 1.0.0',timeout=10000)
+                        expect(osp.locator('.upd-state')).to_have_text('Update rolled back');expect(osp).to_contain_text('1.1.0 (failed earlier; not offered)');expect(osp.get_by_role('button',name='Install and restart',exact=True)).to_be_disabled()
+                        page.screenshot(path=str(args.out/('updates-os-rolled-back-%s-dpr%s.png'%(width,scale))),full_page=True)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)
         assert not errors,errors
-    print('Updates HTTPS walkthrough PASS (1120/540/390px, DPR 1/2)')
+    print('Updates HTTPS walkthrough PASS (1120/540/390px, DPR 1/2; single-root, UI install, OS install committed and rolled back)')
 if __name__=='__main__':main()

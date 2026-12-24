@@ -1,16 +1,109 @@
-// "Operating system": OS updates are not qualified yet, so only the layout is reported.
-import type { OsUpdateStatus } from './types';
+// "Operating system": A/B system updates over Wi-Fi. Root decides whether this boot may take one;
+// on any other install layout the panel says so plainly and offers nothing.
+import { Fact } from '../../components/Fact';
+import { checkedAt, OS_REASONS, OS_RUNNING_STATES, OS_STATE_LABELS } from './messages';
+import type { OsUpdateStatus, UpdateOp } from './types';
+import { UpdateDetails } from './UpdateDetails';
 
-export function OsPanel({ os }: { os: OsUpdateStatus }) {
-  const layout = os.slot ? 'Slot ' + os.slot.toUpperCase() : 'Single-root or unknown layout';
+interface Props {
+  os: OsUpdateStatus;
+  locked: boolean;
+  onRequest: (op: UpdateOp) => void;
+}
+
+function layoutText(os: OsUpdateStatus): string {
+  if (os.layout === 'ab-1')
+    return 'A/B' + (os.slot ? ' · running slot ' + os.slot.toUpperCase() : '');
+  if (os.layout === 'single-root') return 'Single system';
+  return 'Unknown';
+}
+
+export function OsPanel({ os, locked, onRequest }: Props) {
+  const state = os.state ?? 'unavailable';
+  const running = OS_RUNNING_STATES.includes(state);
+  if (!os.qualified) {
+    return (
+      <article className="upd-panel" data-component="os" aria-label="Operating system">
+        <h2>Operating system</h2>
+        <p className="upd-state" data-tone="quiet">
+          {OS_STATE_LABELS.unavailable}
+        </p>
+        <dl className="facts">
+          <Fact label="Installed" value={os.version} />
+          <Fact label="Install layout" value={layoutText(os)} />
+        </dl>
+        <p className="hint">
+          {OS_REASONS[os.reason ?? ''] ?? 'System updates are not offered on this boot.'}
+        </p>
+        {os.progress ? (
+          <UpdateDetails progress={os.progress} offered={false} fallback={null} system />
+        ) : null}
+      </article>
+    );
+  }
   return (
-    <article className="upd-panel">
+    <article className="upd-panel" data-component="os" aria-label="Operating system">
       <h2>Operating system</h2>
-      <p className="upd-warning">OS updates are not qualified on hardware yet.</p>
-      <p className="hint">{layout + ' · ' + (os.version || 'Version not reported')}</p>
-      <button type="button" className="secondary" disabled>
-        OS update unavailable
-      </button>
+      <p className="upd-state">{OS_STATE_LABELS[state] || 'Check the update status'}</p>
+      <dl className="facts">
+        <Fact label="Installed" value={os.installed ?? os.version} />
+        <Fact
+          label="Available"
+          value={
+            os.has_update && os.progress?.known_bad
+              ? os.available + ' (failed earlier; not offered)'
+              : os.has_update
+                ? os.available
+                : os.available
+                  ? 'Up to date'
+                  : null
+          }
+        />
+        <Fact label="Last checked" value={checkedAt(os.last_check)} />
+        <Fact label="Install layout" value={layoutText(os)} />
+      </dl>
+      {os.channel ? <p className="upd-channel">{os.channel}</p> : null}
+      <UpdateDetails
+        progress={os.progress}
+        offered={Boolean(os.has_update && !os.progress?.known_bad)}
+        fallback={null}
+        system
+      />
+      {state === 'status-unavailable' ? (
+        <p className="upd-banner" data-tone="warn" role="status">
+          The system updater’s status could not be read. Nothing is assumed; refresh to try again.
+        </p>
+      ) : null}
+      <p className="hint">
+        Only signed system releases are installed. Install now downloads the new system next to the
+        current one and verifies every byte, then restarts the Mirror to try it. If the new system
+        is not healthy, the Mirror rolls back to the current one automatically.
+      </p>
+      <div className="actions">
+        <button
+          type="button"
+          className={os.can_install ? 'secondary' : 'primary'}
+          disabled={locked || !os.can_check}
+          onClick={() => onRequest('os-check')}
+        >
+          Check now
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={locked || !os.can_install}
+          onClick={() => onRequest('os-install')}
+        >
+          Install and restart
+        </button>
+      </div>
+      {!os.can_install ? (
+        <p className="hint">
+          {running
+            ? 'Install stays disabled while an update runs.'
+            : 'Install stays disabled until a newer eligible release is checked.'}
+        </p>
+      ) : null}
     </article>
   );
 }
