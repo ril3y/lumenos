@@ -19,6 +19,11 @@ Progress for an owner page: /lumenos/userdata/os-update/status.json (0644; phase
 download bytes, signed release notes and components), also printed by `status --json`.
 See docs/lumenos-ab-updates.md, "Status and release notes".
 
+Layout receipt: once boot-ok has reached its verdict, it writes /run/lumenos-os-update/layout.json
+(0644, tmpfs, so it never outlives the boot): this boot's id, the booted slot and the control
+block it read. The owner page offers OS updates only while that receipt matches the running
+boot; a single-root system never has one.
+
 Never writes the bootloader, its environment, the GPT or vendor partitions; on
 userdata it writes only /slots/<inactive>, /os-update and the control block.
 """
@@ -56,6 +61,8 @@ LAYOUT_FILE = Path(os.environ.get('LUMENOS_LAYOUT_FILE', '/usr/share/lumenos/lay
 DEVICE = os.environ.get('LUMENOS_AB_DEVICE')
 CMDLINE = os.environ.get('LUMENOS_CMDLINE', '/proc/cmdline')
 DEFAULTS = Path(os.environ.get('LUMENOS_OS_UPDATE_DEFAULTS', '/usr/share/lumenos/update/os-update.conf'))
+LAYOUT_RECEIPT = Path(os.environ.get('LUMENOS_OS_LAYOUT_RECEIPT', '/run/lumenos-os-update/layout.json'))
+BOOT_ID = Path(os.environ.get('LUMENOS_BOOT_ID_FILE', '/proc/sys/kernel/random/boot_id'))
 LAYOUT = 'ab-1'
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 MAX_SLOT_JSON = 256 * 1024
@@ -385,6 +392,27 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
     return 'staged'
 
 
+def write_layout_receipt(booted):
+    """Boot-bound facts for the owner page, re-read from the control block after boot-ok's
+    write. Never fails boot-ok: a missing receipt only keeps OS updates unavailable."""
+    try:
+        layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
+        if layout != LAYOUT:
+            return None
+        with control() as tx:
+            _, block = A.choose(tx.read())
+        if block is None or block['active'] != booted or block['trial'] != b'\0':
+            return None
+        doc = {'schema': 1, 'layout': LAYOUT, 'boot_id': BOOT_ID.read_text().strip(),
+               'booted': booted.decode(), 'control': A.describe(block), 'written_at': int(time.time())}
+        LAYOUT_RECEIPT.parent.mkdir(mode=0o755, exist_ok=True)
+        U.durable_write(LAYOUT_RECEIPT, (json.dumps(doc, indent=1, sort_keys=True) + '\n').encode(), 0o644)
+        return doc
+    except (OSError, UpdateError, A.ControlError) as exc:
+        log('layout-receipt-failed', error=U.public_error(exc))
+        return None
+
+
 def healthy(units, wait, systemctl, clock=time.monotonic, sleep=time.sleep):
     deadline = clock() + wait
     while True:
@@ -468,6 +496,7 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         status.set(phase='failed', result='interrupted', current=running['version'],
                    installed_notes=running['notes'],
                    last_error='the last update step was interrupted (restart or power loss)')
+    write_layout_receipt(booted)
     return outcome
 
 
