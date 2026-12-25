@@ -12,7 +12,7 @@
       "height": 1920,
       "path": "/usr/share/lumenos/acceptance/fixtures/gc520-portrait-8.h264",
       "raw_yuv420_sha256": "88e0b70883cb11b9b071fff1b2103cb4a66c149e9ffe31389e6e092331a12ab2",
-      "sha256": "23ee41ce212528628c56a18fb80dd0088dd8aeae69eafacee91fd8103915ee37",
+      "sha256": "a863b9ef164b2fb3d21777d835508d73c7a2af369fa231ea0785caebeae5ee3f",
       "width": 1080
     },
     "h264": {
@@ -26,7 +26,7 @@
       "height": 96,
       "path": "/usr/share/lumenos/acceptance/fixtures/vpu-g1-8.h264",
       "raw_yuv420_sha256": "fb846789dd4b90ec5ab6f08134fe57de45de742b3647118d98477260ef94408e",
-      "sha256": "4ab894aa42357d80c51ef3af5a5296d838cec55d4a16e7fc97e05df5dc71dd5b",
+      "sha256": "b8f9fd0396aa60e234f65e722610bbce6f2040b61c37ee78b1c6e2d9c832ca57",
       "width": 128
     },
     "hevc": {

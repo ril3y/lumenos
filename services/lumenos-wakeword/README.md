@@ -6,11 +6,62 @@ triggers per hour on synthetic clips). Use this to bring up the pipeline, not as
 
 What it does: listens to the mic, runs openWakeWord (melspectrogram → embedding → `hey_lumen`,
 16 kHz, 80 ms frames, CPU only), and on a trigger:
-1. shows a **"Listening…"** toast (feedback only, see "Toasts and the protected indicator");
-2. records the request until you stop talking (VAD; 8 s hard cap; 0.5 s pre-roll);
-3. POSTs the WAV to the configured **voice bridge** on zeus (`bridge.url`). If the URL is
-   unset, it logs the drop and toasts "Voice bridge not configured". The answer comes back as
-   a Hermes card through the existing `mirror` MCP tools; this service never shows answers.
+1. starts recording the request **at detection** (0.5 s pre-roll) and asks control to show the
+   **voice modal** (`voice` op, below). Only after control confirms the modal is visible does it
+   play the wake sound. If it is not confirmed, the request is dropped: no sound, nothing sent;
+2. records until you stop talking (see "Request timing");
+3. POSTs the WAV to the configured **voice bridge** on zeus (`bridge.url`) with
+   `X-Lumen-Wait: 1`, while the modal shows "Hermes is thinking". The bridge replies when Hermes
+   is done; the answer appears as a normal Hermes agent card (drawn by the bridge), and the modal
+   closes, or shows "Didn't catch that" / "Hermes didn't answer". If the URL is unset, it logs
+   the drop and shows "Voice bridge not configured".
+
+Without control's adapter (development bypass only) there is no modal and no sound: toasts.
+
+## Request timing
+
+Riley's live test (2026-12-24) hit two faults: three of nine captures were exactly 1.44 s (the
+capture ended before he spoke) and one was cut at the 8 s cap. Cause: speech "started" on the
+tail of "hey lumen" and on the beep, then 0.8 s of quiet ended the request. Now:
+
+| `request.` | default | cap | meaning |
+|---|---|---|---|
+| `start_timeout_s` | 6 | 10 | from detection; no speech in this window ends the request ("Didn't catch that") |
+| `silence_ms` | 1300 | 3000 | quiet after speech has started that ends the request (natural pauses are shorter) |
+| `max_s` | 15 | 20 | whole WAV, pre-roll included (the bridge accepts up to 20.5 s) |
+| `preroll_ms` | 500 | 1500 | audio before detection kept at the front |
+| `start_guard_ms` | 400 | 1000 | after detection, speech cannot *start* (the wake-word tail) |
+| `sound_guard_ms` | 700 | 2000 | from when the wake sound is played, speech cannot *start* |
+
+The guards never drop audio; they only keep the wake-word tail and the beep from counting as
+"the request has begun". `tests/test_wakeword_voice.py` replays Riley's own recordings (five
+takes joined with 0.9–1.2 s pauses, about 8 s) after a wake word and the beep, at fast and slow
+ACK and reply timings, and checks the posted WAV holds all of it. It also checks that the old
+timing reproduces the 1.44 s failure.
+
+## Voice modal (indicator `voice` op)
+
+`wake` → `listening` (input `level` 0..1, at most 10 updates/s) → `thinking` → `answered` |
+`error` (with a short text) | `idle`, all with the same 16-hex `request_id` the bridge gets. Each
+state carries `ttl_s` (≤ 90) as a dead-man; the daemon re-sends the current state before a
+third of it has passed. The traffic runs on its own thread, so a slow adapter never stalls the
+capture. A `listening` update refused as not visible also stops the capture (not sent). A wake
+word heard while a request is still being answered is ignored. States of a superseded request
+are never sent. Config: `voice.enabled`, `voice.sound`, `voice.sound_device` (`speakers`).
+
+The wake sound is not generated: it is the approved freedesktop "complete" sound
+(sound-theme-freedesktop 0.8, CC-BY-3.0, Dr. Richard Boulanger et al) that the image installs
+as `/usr/share/lumenos/media/chime.wav` with `CREDITS.txt` and `CC-BY-3.0.txt` beside it (source:
+`services/lumenos-media/assets/`). It is validated once at start (root-owned regular file,
+≤ 512 KiB, 16-bit PCM WAV, ≤ 2 s; otherwise no sound) and piped to a bounded `aplay` (duration
++ 1 s, then SIGTERM, SIGKILL after 0.5 s). The modal stays confirmed while it plays (re-checked
+every 0.25 s); losing it, any other state, a newer wake, lease loss, stop or disable stops the
+sound first. Speech cannot start until the sound has ended (`sound_guard_ms` is raised to the
+sound's length + 100 ms).
+
+Display asleep: control grants the protected glyph only while the panel is known lit, so the
+daemon holds no lease and has no microphone open while it is dark; it re-arms every 3 s and
+resumes when the display wakes. Protocol: `INDICATOR-PROTOCOL.md`.
 
 ## Files
 
@@ -119,8 +170,8 @@ These are two different things:
   adapter the service refuses to listen (exit 3). `false` is a development-only attended bypass;
   never ship it. The adapter isn't built yet, so **today the wake word, collection and sample
   recording all refuse to run**: the component ships disabled behind the microphone master.
-- **Ordinary feedback toasts** ("Listening…", "Thinking…", bridge errors). These are best effort
-  and never block audio:
+- **Ordinary feedback toasts** ("Listening…", "Thinking…", bridge errors), used only when there
+  is no voice modal. These are best effort and never block audio:
   - `notify.backend: "local"` uses the adapter's `toast` op.
   - `"log"` (the default) writes to the journal only.
   - `"https-transitional"` uses `POST /v1/notify` with a dedicated `cards:write` key (systemd
@@ -245,6 +296,7 @@ All of the following need control's indicator adapter (above) and refuse without
 
 ```
 python3 -I -m unittest discover -s tests -p 'test_wakeword_service.py'     # numpy only
+python3 -I -m unittest discover -s tests -p 'test_wakeword_voice.py'       # timing, voice modal, bridge wait mode
 python3 -I -m unittest discover -s tests -p 'test_wakeword_packaging.py'   # stdlib
 python3 -I -m unittest discover -s tests -p 'test_wakeword_review.py'      # review regressions
 python3 -I -m unittest discover -s tests -p 'test_wakeword_lease_races.py' # lease expiry/callback races

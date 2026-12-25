@@ -1,0 +1,37 @@
+# EXAMPLE systemd --user unit: run the LumenOS voice bridge persistently on the house server.
+# Not installed by anything. To use it (see README "Run persistently"):
+#   install -Dm644 tools/voice-bridge/lumenos-voice-bridge.service ~/.config/systemd/user/lumenos-voice-bridge.service
+#   install -Dm600 /dev/stdin ~/.config/lumenos-voice-bridge/env   # the settings below
+#   systemctl --user daemon-reload && systemctl --user enable --now lumenos-voice-bridge
+#   loginctl enable-linger "$USER"     # keep it running without a login session
+#
+# ~/.config/lumenos-voice-bridge/env (mode 0600), for example:
+#   VOICE_BRIDGE_REPO=/fast-pool/projects/lumenos-core-wakeword-claude
+#   VOICE_BRIDGE_PYTHON=/fast-pool/projects/lumenos-voice-bridge/venv/bin/python
+#   VOICE_BRIDGE_BIND=<this server's LAN IPv4, from: ip -4 addr>
+#   VOICE_BRIDGE_PORT=8790
+#   VOICE_BRIDGE_TOKEN_FILE=%h/.config/lumenos-voice-bridge/token     (write the real path)
+#   VOICE_BRIDGE_HERMES=<path to hermes, from: command -v hermes>
+#   VOICE_BRIDGE_ARGS=--gpu 0
+[Unit]
+Description=LumenOS voice bridge (hey lumen request -> local STT -> Hermes -> Mirror card)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/lumenos-voice-bridge/env
+# The token file must exist (mode 0600): the bridge then requires Authorization: Bearer <token>.
+ExecStartPre=/usr/bin/test -s ${VOICE_BRIDGE_TOKEN_FILE}
+ExecStart=/usr/bin/env ${VOICE_BRIDGE_PYTHON} -I ${VOICE_BRIDGE_REPO}/tools/voice-bridge/voice-bridge.py \
+    --bind ${VOICE_BRIDGE_BIND} --port ${VOICE_BRIDGE_PORT} --token-file ${VOICE_BRIDGE_TOKEN_FILE} \
+    --hermes ${VOICE_BRIDGE_HERMES} $VOICE_BRIDGE_ARGS
+Restart=on-failure
+RestartSec=10
+# Logs (one JSON line per request, never the words) go to the user journal:
+#   journalctl --user -u lumenos-voice-bridge
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

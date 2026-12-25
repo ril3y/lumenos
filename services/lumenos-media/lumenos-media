@@ -10,8 +10,11 @@ line of JSON, one response line:
   {"op":"status"}
 
 Assets come only from the root-owned registry /etc/lumenos/media/assets.json:
-  {"schema":1,"assets":{"<id>":{"gc520":"/abs/clip.h264","fallback":"/abs/clip.mp4"}}}
-Either path may be absent. Nothing outside the registry is ever played.
+  {"schema":1,"assets":{"<id>":{"gc520":"/abs/clip.h264","fallback":"/abs/clip.mp4"},
+                         "<id>":{"audio":"/abs/sound.wav"}}}
+A video entry may omit either path. An audio entry has only "audio" (played with aplay on
+the ALSA default, which routes stereo to both tweeter and woofer amps). Nothing outside
+the registry is ever played. One playback (video or audio) owns the manager at a time.
 
 Fallback rule (from the GC520 player's exit contract, gc520-runtime/src/player.c):
   exit 0                                  -> done
@@ -47,6 +50,7 @@ INDETERMINATE = Path('/run/lumenos-media/indeterminate')
 ACTIVE = Path('/run/lumenos-media/active')
 REGISTRY = Path('/etc/lumenos/media/assets.json')
 GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
+APLAY = '/usr/bin/aplay'
 FALLBACK = '/usr/local/sbin/lumenos-media-play'
 ALLOWED_UIDS = (0, 1000)
 MAX_REQUEST = 4096
@@ -88,7 +92,8 @@ def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
     for asset_id, entry in data['assets'].items():
         if not isinstance(asset_id, str) or not 0 < len(asset_id) <= 64 or not asset_id.replace('-', '').replace('_', '').isalnum():
             raise Refused('invalid asset id')
-        if not isinstance(entry, dict) or not set(entry) <= {'gc520', 'fallback'} or not entry:
+        if not isinstance(entry, dict) or not entry or not (
+                set(entry) <= {'gc520', 'fallback'} or set(entry) == {'audio'}):
             raise Refused('invalid asset entry: ' + asset_id)
         for kind, value in entry.items():
             if not isinstance(value, str) or not value.startswith('/') or '..' in Path(value).parts or '\0' in value:
@@ -151,6 +156,7 @@ class Manager:
         self.request = None
         self.output = bytearray()
         self.stopping_since = None
+        self.killed = False        # this run's stop was escalated to SIGKILL
         self.indeterminate_path = indeterminate
         self.indeterminate = None  # reason, while ALL playback is refused (until reboot)
         if indeterminate is not None and os.path.lexists(indeterminate):
@@ -174,7 +180,8 @@ class Manager:
     # -- process control -------------------------------------------------
     @staticmethod
     def _spawn(path, clip):
-        command = [GC520, '--file', clip] if path == 'gc520' else [FALLBACK, '--clip', clip]
+        command = ([GC520, '--file', clip] if path == 'gc520' else
+                   [APLAY, '-q', '--', clip] if path == 'audio' else [FALLBACK, '--clip', clip])
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, close_fds=True,
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
@@ -214,10 +221,15 @@ class Manager:
         if self.child is None:
             return False
         if self.stopping_since is not None and self.child.poll() is None \
-                and self.clock() - self.stopping_since > STOP_GRACE and self.path == 'fallback' \
+                and self.clock() - self.stopping_since > STOP_GRACE and self.path in ('fallback', 'audio') \
                 and not self.killed:
-            # GStreamer only. It shares the Hantro decoder, so a forced kill quarantines media.
-            self.mark_indeterminate('fallback player did not stop within %ds; killed' % STOP_GRACE)
+            # Bounded stop: SIGTERM, then SIGKILL after STOP_GRACE, then reap. GC520 is never
+            # killed here (it retires its own GPU state). GStreamer shares the Hantro decoder, so
+            # its forced kill quarantines media; aplay holds only the ALSA PCM, so it does not.
+            # Either way the output stays owned (state "stopping") until the kernel reaps the
+            # child: an un-reaped aplay may still hold the PCM.
+            if self.path == 'fallback':
+                self.mark_indeterminate('fallback player did not stop within %ds; killed' % STOP_GRACE)
             self.killed = True
             self.child.kill()
         code = self.child.poll()
@@ -243,6 +255,10 @@ class Manager:
                     return True
                 verdict = 'failed'
             result = 'stopped' if user_stop and verdict != 'indeterminate' else verdict
+        elif path == 'audio':
+            # aplay touches no decoder, GPU or display state: nothing to quarantine, and a stop
+            # we escalated to SIGKILL is still the user's stop.
+            result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         else:
             # GStreamer: a signal death we did not ask for (or our forced kill) may leave
             # decoder/DMA-BUF state behind, so it quarantines media like GC520 uncertainty.
@@ -253,7 +269,7 @@ class Manager:
             else:
                 result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
-                     'request_id': request, 'report': report}
+                     'request_id': request, 'report': report, 'killed': self.killed}
         self.path = self.asset = self.request = None
         if self.active_path is not None:
             # The outcome is recorded (any quarantine is already durable).
@@ -300,7 +316,9 @@ class Manager:
         entry = self._assets().get(asset_id)
         if entry is None:
             raise Refused('unknown asset')
-        if entry.get('gc520'):
+        if entry.get('audio'):
+            path, clip = 'audio', entry['audio']
+        elif entry.get('gc520'):
             path, clip = 'gc520', entry['gc520']
         else:
             path, clip = 'fallback', entry['fallback']

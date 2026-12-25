@@ -11,7 +11,7 @@ Mirror side: bridge.url = "http://<zeus-ip>:8790/utterance" with "allow_plaintex
 (LAN IP literal only), or put it behind TLS and use https with bridge.ca_file.
 
 Device -> bridge protocol (what the real bridge should accept too):
-  POST <path>  Content-Type: audio/wav  (16 kHz mono 16-bit PCM, <= 8 s)
+  POST <path>  Content-Type: audio/wav  (16 kHz mono 16-bit PCM, <= 20.5 s)
   X-Lumen-Request-Id: 16 hex   X-Lumen-Wake-Score: 0.000-1.000   X-Lumen-Source: mirror
   Authorization: Bearer <token>   (optional; required when the bridge is given a token)
   -> 202 {"status":"accepted","request_id":...}. The answer reaches the glass as a Hermes card.
@@ -87,9 +87,9 @@ def make_handler(path, token, delay_s, log):
                 finally:
                     raw[:] = bytes(len(raw))       # discard the audio
                 entry.update(bytes=length, **meta)
-                if (meta['channels'], meta['sample_width'], meta['rate']) != (1, 2, 16000) or meta['duration_s'] > 8.5:
+                if (meta['channels'], meta['sample_width'], meta['rate']) != (1, 2, 16000) or meta['duration_s'] > 20.5:
                     entry['result'] = 'bad_format'
-                    return self.reply(422, {'error': 'need_16k_mono_s16_le_8s'})
+                    return self.reply(422, {'error': 'need_16k_mono_s16_le_20s'})
                 if delay_s:
                     time.sleep(delay_s)
                 entry['result'] = 'accepted'

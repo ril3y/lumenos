@@ -180,8 +180,37 @@ class Backoff:
         self.until = 0.0
 
 
+WAIT_STATUSES = ('answered', 'not_understood', 'busy', 'error')
+
+
+def parse_wait_reply(body, request_id):
+    """The bridge's wait-mode reply: {"status","request_id","transcript","reason"}. Returns a
+    dict, or None if it is not exactly that shape for this request."""
+    try:
+        value = json.loads(bytes(body).decode('utf-8'))
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(value, dict) or value.get('status') not in WAIT_STATUSES or value.get('request_id') != request_id:
+        return None
+    out = {'status': value['status'], 'request_id': request_id}
+    for key, limit in (('transcript', 300), ('reason', 120)):
+        item = value.get(key)
+        if item is None:
+            out[key] = None
+        elif isinstance(item, str) and len(item) <= limit:
+            out[key] = item
+        else:
+            return None
+    return out
+
+
 class BridgeClient:
-    """POST one request WAV to the voice bridge. Returns a short outcome code."""
+    """POST one request WAV to the voice bridge. send() returns a short outcome code;
+    deliver() returns (outcome, reply) where reply is the parsed wait-mode body or None.
+
+    Outcomes: answered | not_understood | busy | error (wait mode, HTTP 200 from the bridge),
+    sent (202: an older bridge without wait mode), bad_reply (200 that is not the wait shape),
+    bridge_busy (429), refused (other HTTP status), failed (network), backoff, not_configured."""
 
     def __init__(self, cfg, *, poster=post, clock=time.monotonic):
         self.cfg = cfg
@@ -194,28 +223,42 @@ class BridgeClient:
         return bool(self.cfg['url'])
 
     def send(self, wav, request_id, score):
+        return self.deliver(wav, request_id, score)[0]
+
+    def deliver(self, wav, request_id, score):
         if not self.configured:
-            return 'not_configured'
+            return 'not_configured', None
         if self.backoff.blocked():
-            return 'backoff'
+            return 'backoff', None
         headers = {'Content-Type': 'audio/wav', 'X-Lumen-Request-Id': request_id,
                    'X-Lumen-Wake-Score': '%.3f' % score, 'X-Lumen-Source': 'mirror',
                    'User-Agent': 'lumenos-wakeword/1'}
+        if self.cfg.get('wait'):
+            headers['X-Lumen-Wait'] = '1'
         if self.token:
             headers['Authorization'] = 'Bearer ' + self.token
         try:
-            status, _ = self.poster(self.cfg['url'], wav, headers, connect_timeout=self.cfg['connect_timeout_s'],
-                                    timeout=self.cfg['timeout_s'], ca_file=self.cfg['ca_file'])
+            status, body = self.poster(self.cfg['url'], wav, headers, connect_timeout=self.cfg['connect_timeout_s'],
+                                       timeout=self.cfg['timeout_s'], ca_file=self.cfg['ca_file'])
         except NetError as exc:
             self.backoff.failure()
             log.warning('bridge post failed (%s); backing off %.0fs', exc, self.backoff.delay)
-            return 'failed'
+            return 'failed', None
+        if status == 200 and self.cfg.get('wait'):
+            self.backoff.success()
+            reply = parse_wait_reply(body, request_id)
+            if reply is None:
+                log.warning('bridge wait reply is not {"status","request_id","transcript","reason"} for this request')
+                return 'bad_reply', None
+            return reply['status'], reply
         if 200 <= status < 300:
             self.backoff.success()
-            return 'sent'
+            return 'sent', None
+        if status == 429:
+            return 'bridge_busy', None          # one request at a time on the bridge: no backoff
         self.backoff.failure()
         log.warning('bridge answered HTTP %d; backing off %.0fs', status, self.backoff.delay)
-        return 'refused'
+        return 'refused', None
 
 
 class LogNotifier:

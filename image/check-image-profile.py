@@ -192,6 +192,14 @@ def media_activation(root, owner=0):
     registry = json.loads(image_path(root, "etc/lumenos/media/assets.json").read_text())
     if registry.get("schema") != 1 or not isinstance(registry.get("assets"), dict):
         raise ValueError("media registry is malformed")
+    for asset_id, entry in registry["assets"].items():
+        for clip in entry.values() if isinstance(entry, dict) else ():
+            try:
+                info = image_path(root, str(clip).lstrip("/")).lstat()
+            except (FileNotFoundError, ValueError):
+                raise ValueError("registered media asset missing from image: " + asset_id) from None
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ValueError("registered media asset must be a root-owned regular file: " + asset_id)
     return {"gc520_default": True, "state": "default-on-with-hantro-fallback",
             "registered_assets": len(registry["assets"]), "hardware_qualified": False}
 
