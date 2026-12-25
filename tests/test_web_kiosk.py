@@ -399,9 +399,9 @@ class IndicatorBridge(unittest.TestCase):
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/indicator')),403)
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/indicator?x=1',headers={'Host':'127.0.0.1:8080'})),400)
                 headers={'Origin':WEB.ORIGIN,'X-LumenOS-Request':'1','Content-Type':'application/json'}
-                ack={'indicator_seq':4,'voice_seq':9,'visible':True}
+                ack={'indicator_seq':4,'voice_seq':9,'indicator':'cleared','voice':'cleared'}
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers=headers)),200)
-                for bad in ({**ack,'visible':1},{**ack,'indicator_seq':-1},{**ack,'voice_seq':True},{'indicator_seq':4,'visible':True},{**ack,'extra':1}):
+                for bad in ({**ack,'indicator':'visible'},{**ack,'voice':True},{'indicator_seq':4,'voice_seq':9,'visible':True},{**ack,'indicator_seq':-1},{**ack,'voice_seq':True},{'indicator_seq':4,'indicator':'shown'},{**ack,'extra':1}):
                     self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(bad).encode(),headers=headers)),400,bad)
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers={'Content-Type':'application/json'})),403)
                 self.assertEqual(calls,[('GET','/indicator',None),('POST','/ack',ack)])

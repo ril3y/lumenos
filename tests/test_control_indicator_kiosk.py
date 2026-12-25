@@ -59,8 +59,10 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
     async def test_ack_is_kiosk_only_and_strict(self):
         good = await self.kiosk(os.getuid())
         bad = await self.kiosk(os.getuid() + 1)
+        self.control.indicator.awake = lambda: True
+        self.control.indicator.leases['x'] = {'kind': 'mic-listening', 'created': 0, 'expires': 1e12, 'hold': 1e12, 'confirmed': True, 'revoked': False}
         feed = self.control.indicator.feed()
-        ack = {'indicator_seq': feed['indicator']['seq'], 'voice_seq': feed['voice']['seq'], 'visible': True}
+        ack = {'indicator_seq': feed['indicator']['seq'], 'voice_seq': feed['voice']['seq'], 'indicator': 'shown', 'voice': 'cleared'}
         async with ClientSession(connector=UnixConnector(path=str(bad))) as c:
             async with c.post('http://localhost/ack', json=ack) as r:
                 self.assertEqual(r.status, 403)
@@ -68,7 +70,9 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status, 403)
         self.assertIsNone(self.control.indicator.ack)
         async with ClientSession(connector=UnixConnector(path=str(good))) as c:
-            for wrong in ({**ack, 'visible': 'yes'}, {**ack, 'indicator_seq': 1.5}, {'visible': True}, {**ack, 'extra': 0}):
+            legacy = {'indicator_seq': ack['indicator_seq'], 'voice_seq': ack['voice_seq'], 'visible': True}
+            for wrong in (legacy, {**ack, 'indicator': 'visible'}, {**ack, 'voice': True}, {**ack, 'indicator_seq': 1.5},
+                          {'indicator': 'shown'}, {**ack, 'extra': 0}):
                 async with c.post('http://localhost/ack', json=wrong) as r:
                     self.assertEqual((r.status, (await r.json())['error']), (400, 'ack_invalid'), wrong)
             async with c.post('http://localhost/ack', json=ack) as r:
@@ -79,6 +83,7 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
         kiosk = await self.kiosk(os.getuid())
         indicator = R.indicator_for(self.control)
         indicator.ack_wait_s = 1.0
+        indicator.awake = lambda: True
         adapter = self.root / 'ind'
         adapter.mkdir(mode=0o750)
         server = await R.INDICATOR.serve(indicator, adapter / 'wakeword.sock', allowed_uid=os.getuid())
@@ -89,7 +94,10 @@ class Kiosk(unittest.IsolatedAsyncioTestCase):
                 while not stop.is_set():
                     async with c.get('http://localhost/display') as r:
                         value = await r.json()
-                    async with c.post('http://localhost/ack', json={'indicator_seq': value['indicator']['seq'], 'voice_seq': value['voice']['seq'], 'visible': True}) as r:
+                    glyph = 'shown' if value['indicator']['kind'] else 'cleared'
+                    modal = 'cleared' if value['voice']['state'] in ('idle', 'answered') else 'shown'
+                    async with c.post('http://localhost/ack', json={'indicator_seq': value['indicator']['seq'], 'voice_seq': value['voice']['seq'],
+                                                                     'indicator': glyph, 'voice': modal}) as r:
                         self.assertEqual(r.status, 200)
                     await asyncio.sleep(0.05)
         task = asyncio.ensure_future(renderer())
