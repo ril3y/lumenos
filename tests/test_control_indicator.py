@@ -34,15 +34,27 @@ def line(**value):
 
 
 class Renderer:
-    """Polls the feed like the kiosk renderer and ACKs what it 'drew'."""
+    """Polls the feed like the kiosk renderer and ACKs, per surface, what it 'drew' (contract
+    7.1). visible=False plays a hidden document: both surfaces 'hidden'."""
 
     def __init__(self, indicator, visible=True, every=0.02):
         self.indicator, self.visible, self.every, self.task = indicator, visible, every, None
 
+    @staticmethod
+    def surfaces(feed, visible=True):
+        if not visible:
+            return 'hidden', 'hidden'
+        glyph = 'shown' if feed['indicator']['kind'] else 'cleared'
+        modal = 'cleared' if feed['voice']['state'] in ('idle', 'answered') else 'shown'
+        return glyph, modal
+
+    def ack_once(self):
+        feed = self.indicator.feed()
+        self.indicator.acknowledge(feed['indicator']['seq'], feed['voice']['seq'], *self.surfaces(feed, self.visible))
+
     async def run(self):
         while True:
-            feed = self.indicator.feed()
-            self.indicator.acknowledge(feed['indicator']['seq'], feed['voice']['seq'], self.visible)
+            self.ack_once()
             await asyncio.sleep(self.every)
 
     def __enter__(self):
@@ -51,6 +63,13 @@ class Renderer:
 
     def __exit__(self, *exc):
         self.task.cancel()
+
+
+def ui_state(path, **fields):
+    value = {'scene': 'day', 'awake': True, 'policyStatus': 'shared-policy', 'backlightMode': 'full', 'ts': time.time()}
+    value.update(fields)
+    path.write_text(json.dumps(value))
+    os.chmod(path, 0o644)
 
 
 class Parsing(unittest.TestCase):
@@ -70,54 +89,129 @@ class Parsing(unittest.TestCase):
             with self.assertRaises(I.IndicatorError, msg=raw[:60]):
                 I.parse_line(raw)
 
-    def test_display_asleep_is_fail_awake(self):
+    def test_display_must_be_known_awake(self):
+        """Missing, stale, untrusted, fail-awake-without-policy or off state is NOT awake (the
+        probe's 'missing ui state' case classified it awake)."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'state.json'
-            self.assertFalse(I.display_asleep(path))
-            path.write_text(json.dumps({'awake': False, 'ts': time.time()}))
-            os.chmod(path, 0o644)
-            self.assertTrue(I.display_asleep(path))
-            self.assertFalse(I.display_asleep(path, owners={os.getuid() + 1}))
-            path.write_text(json.dumps({'awake': False, 'ts': time.time() - 60}))
-            self.assertFalse(I.display_asleep(path), 'stale state counts as awake')
-            path.write_text(json.dumps({'awake': True, 'ts': time.time()}))
-            self.assertFalse(I.display_asleep(path))
+            self.assertTrue(I.display_asleep(Path('/nonexistent/voice-review-state')), 'missing state is not awake')
+            self.assertFalse(I.display_awake(path))
+            ui_state(path)
+            self.assertTrue(I.display_awake(path))
+            self.assertFalse(I.display_awake(path, owners={os.getuid() + 1}), 'untrusted owner')
+            for fields, why in (({'awake': False}, 'asleep'), ({'backlightMode': 'off'}, 'backlight off'),
+                                ({'policyStatus': 'unavailable'}, 'fail-awake without the shared policy'),
+                                ({'awake': 'yes'}, 'not a boolean'), ({'ts': time.time() - 60}, 'stale'),
+                                ({'ts': time.time() + 30}, 'future (clock step)'), ({'ts': None}, 'no ts')):
+                ui_state(path, **fields)
+                self.assertFalse(I.display_awake(path), why)
+            ui_state(path)
             os.chmod(path, 0o666)
-            self.assertFalse(I.display_asleep(path))
+            self.assertFalse(I.display_awake(path), 'world-writable')
+            os.chmod(path, 0o644)
+            link = Path(folder) / 'link.json'
+            link.symlink_to(path)
+            self.assertFalse(I.display_awake(link), 'symlink')
+
+    def test_display_state_needs_a_live_writer(self):
+        """A frozen writer is not fresh even if a wall-clock step makes its ts look current."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            mono = [100.0]
+            wall = [2000000000.0]
+            ui_state(path, ts=wall[0])
+            state = I.DisplayState(path, utc=lambda: wall[0], clock=lambda: mono[0])
+            self.assertTrue(state())
+            mono[0] += 11
+            wall[0] += 1                       # wall clock stepped back: ts still looks 1 s old
+            self.assertFalse(state(), 'ts unchanged for 11 s of monotonic time')
+            ui_state(path, ts=wall[0])
+            mono[0] += 1
+            self.assertTrue(state(), 'the writer moved again')
+            wall[0] += 3600                    # clock step forward
+            mono[0] += 1
+            self.assertFalse(state())
+
+
+RID_A, RID_B = 'a' * 16, 'b' * 16
 
 
 class Semantics(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.clock = Clock()
         self.toasts = []
-        self.ind = I.Indicator(clock=self.clock, utc=lambda: 2000000000.0, toast=lambda *a: self.toasts.append(a))
+        self.awake = True
+        self.ind = I.Indicator(clock=self.clock, utc=lambda: 2000000000.0, awake=lambda: self.awake,
+                               toast=lambda *a: self.toasts.append(a))
         self.ind.ack_wait_s = 0.3
+        self.ind.renew_wait_s = 0.3
 
     async def call(self, **value):
         return json.loads(await I.answer(self.ind, line(**value)))
 
-    async def test_lease_requires_fresh_ack_of_current_seq(self):
+    async def test_default_is_fail_closed(self):
+        ind = I.Indicator()
+        with Renderer(ind):
+            reply = json.loads(await I.answer(ind, line(op='lease', kind='mic-listening', ttl_s=30)))
+        self.assertEqual(reply, {'ok': False, 'error': 'indicator_not_visible'})
+
+    async def test_lease_requires_fresh_shown_ack_of_current_seq(self):
         self.assertEqual(await self.call(op='lease', kind='mic-listening', ttl_s=30), {'ok': False, 'error': 'indicator_not_visible'})
         self.assertIsNone(self.ind.kind, 'a refused lease does not keep the glyph')
-        # An ACK of an old sequence (or visible=false) never confirms.
-        self.ind.acknowledge(self.ind.indicator_seq, self.ind.voice_seq, True)
+        # An ACK of an old sequence, a hidden page or a 'cleared' glyph never confirms.
+        self.ind.acknowledge(self.ind.indicator_seq, self.ind.voice_seq, 'shown', 'cleared')
         self.assertEqual((await self.call(op='lease', kind='mic-listening', ttl_s=30))['error'], 'indicator_not_visible')
         with Renderer(self.ind, visible=False):
             self.assertEqual((await self.call(op='lease', kind='mic-listening', ttl_s=30))['error'], 'indicator_not_visible')
         with Renderer(self.ind):
             granted = await self.call(op='lease', kind='mic-listening', ttl_s=30)
             self.assertEqual(set(granted), {'ok', 'lease_id', 'ttl_s'})
+            self.assertEqual(granted['ttl_s'], I.LEASE_GRANT_S, 'the grant is short, not the requested 30 s')
             self.assertEqual(self.ind.feed()['indicator']['kind'], 'mic-listening')
             renewed = await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=30)
-            self.assertEqual(renewed, {'ok': True, 'lease_id': granted['lease_id'], 'ttl_s': 30})
-        # Renderer gone: the ACK goes stale after 2 s and renew refuses (and drops the glyph).
-        self.clock.offset += I.ACK_FRESH_S + 0.1
-        self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=30))['error'], 'indicator_not_visible')
-        self.assertIsNone(self.ind.kind)
-        self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=30))['error'], 'lease_expired')
+            self.assertEqual(renewed, {'ok': True, 'lease_id': granted['lease_id'], 'ttl_s': I.LEASE_GRANT_S})
         self.assertEqual((await self.call(op='renew', lease_id='never', ttl_s=30))['error'], 'lease_unknown')
 
-    async def test_kinds_are_distinct_and_recording_wins(self):
+    async def test_probe_ack_disappeared_lease_is_bounded(self):
+        """Probe 'ack disappeared': a 120 s request no longer leaves 117 s of authorization
+        after the renderer goes away. The grant is 4 s, the server revokes once the ACK is
+        stale, renew refuses, and the glyph is held only through the capture-stop grace."""
+        with Renderer(self.ind):
+            granted = await self.call(op='lease', kind='mic-listening', ttl_s=120)
+        self.assertEqual(granted['ttl_s'], I.LEASE_GRANT_S)
+        row = self.ind.leases[granted['lease_id']]
+        self.clock.offset += 3
+        self.assertFalse(self.ind._fresh())
+        self.ind.sweep()
+        self.assertTrue(row['revoked'], 'a stale ACK revokes the lease')
+        self.assertLessEqual(row['expires'] - self.clock(), 1.0 + 1e-6)
+        self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=120))['error'], 'indicator_not_visible')
+        self.assertEqual(self.ind.feed()['indicator']['kind'], 'mic-listening', 'glyph held while capture may still be stopping')
+        self.clock.offset += 1 + I.CAPTURE_STOP_GRACE_S
+        self.assertIsNone(self.ind.feed()['indicator']['kind'], 'glyph gone after grant + stop grace')
+        self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=120))['error'], 'lease_expired')
+
+    async def test_hidden_ack_revokes_at_once(self):
+        with Renderer(self.ind):
+            granted = await self.call(op='lease', kind='mic-listening', ttl_s=30)
+        feed = self.ind.feed()
+        self.ind.acknowledge(feed['indicator']['seq'], feed['voice']['seq'], 'hidden', 'hidden')
+        self.assertTrue(self.ind.leases[granted['lease_id']]['revoked'])
+        with Renderer(self.ind):
+            self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=30))['error'], 'indicator_not_visible',
+                             'a revoked lease is not revived by a later good ACK')
+
+    async def test_stalled_renew_expires(self):
+        """Client stops renewing (stalled): server-side grant runs out, renew is lease_expired."""
+        with Renderer(self.ind):
+            granted = await self.call(op='lease', kind='mic-recording', ttl_s=5)
+            self.clock.offset += I.LEASE_GRANT_S + 0.01
+            self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=5))['error'], 'lease_expired')
+            self.assertEqual(self.ind.feed()['indicator']['kind'], 'mic-recording', 'still inside the stop grace')
+            self.clock.offset += I.CAPTURE_STOP_GRACE_S
+            self.assertIsNone(self.ind.feed()['indicator']['kind'])
+
+    async def test_release_drops_glyph_at_once(self):
         with Renderer(self.ind):
             listening = await self.call(op='lease', kind='mic-listening', ttl_s=30)
             seq = self.ind.indicator_seq
@@ -129,39 +223,143 @@ class Semantics(unittest.IsolatedAsyncioTestCase):
             await self.call(op='release', lease_id=listening['lease_id'])
         self.assertEqual(self.ind.feed()['indicator']['kind'], None)
 
-    async def test_dead_man_expiry_clears_glyph(self):
+    async def test_probe_listening_while_asleep_refused_both_kinds(self):
+        """Probe 'listening while asleep': both kinds refused, nothing published."""
+        self.awake = False
         with Renderer(self.ind):
-            granted = await self.call(op='lease', kind='mic-recording', ttl_s=5)
-        self.clock.offset += 5.01
-        self.assertIsNone(self.ind.feed()['indicator']['kind'])
-        self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=5))['error'], 'lease_expired')
+            seq = self.ind.indicator_seq
+            for kind in ('mic-listening', 'mic-recording'):
+                self.assertEqual(await self.call(op='lease', kind=kind, ttl_s=30), {'ok': False, 'error': 'indicator_not_visible'}, kind)
+            self.assertEqual((self.ind.kind, self.ind.indicator_seq), (None, seq), 'nothing published while asleep')
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=10),
+                             {'ok': False, 'error': 'indicator_not_visible'})
+            self.assertEqual(self.ind.feed()['voice']['state'], 'idle')
 
-    async def test_recording_refused_while_asleep_listening_kept(self):
-        self.ind.asleep = lambda: True
+    async def test_asleep_transition_after_grant_revokes_and_clears(self):
         with Renderer(self.ind):
-            self.assertEqual((await self.call(op='lease', kind='mic-recording', ttl_s=30))['error'], 'indicator_not_visible')
-            self.assertTrue((await self.call(op='lease', kind='mic-listening', ttl_s=30))['ok'])
-            self.assertEqual(await self.call(op='voice', state='wake', request_id='0123456789abcdef', ttl_s=10), {'ok': True, 'visible': False})
+            granted = await self.call(op='lease', kind='mic-listening', ttl_s=30)
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30), {'ok': True, 'visible': True})
+            self.awake = False
+            self.ind.sweep()
+            self.assertTrue(self.ind.leases[granted['lease_id']]['revoked'])
+            self.assertEqual(self.ind.feed()['voice']['state'], 'idle', 'modal cleared, request retired')
+            self.assertEqual((await self.call(op='renew', lease_id=granted['lease_id'], ttl_s=30))['error'], 'indicator_not_visible')
+            # Probe 'same wake after screen sleeps': never visible:true again.
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30), {'ok': False, 'error': 'stale_request'})
+            self.awake = True
+            self.assertEqual(await self.call(op='voice', state='listening', request_id=RID_A, ttl_s=30), {'ok': False, 'error': 'stale_request'})
+
+    async def test_asleep_during_the_ack_wait(self):
+        async def sleep_soon():
+            await asyncio.sleep(0.05)
+            self.awake = False
+        task = asyncio.ensure_future(sleep_soon())
+        # No renderer yet: the lease is pending when the display goes dark.
+        self.assertEqual(await self.call(op='lease', kind='mic-listening', ttl_s=30), {'ok': False, 'error': 'indicator_not_visible'})
+        await task
+        self.assertIsNone(self.ind.kind)
+        self.awake = True
+        task = asyncio.ensure_future(sleep_soon())
+        reply = await self.call(op='voice', state='wake', request_id=RID_B, ttl_s=30)
+        await task
+        self.assertEqual(reply, {'ok': True, 'visible': False})
+        # A renderer that ACKs after the display went dark confirms nothing.
+        with Renderer(self.ind):
+            await asyncio.sleep(0.05)
+            self.assertFalse(self.ind.voice_visible(self.ind.voice_seq))
+            self.assertEqual(await self.call(op='lease', kind='mic-listening', ttl_s=30), {'ok': False, 'error': 'indicator_not_visible'})
+
+    async def test_keepalive_uses_the_same_predicate(self):
+        """Same-state updates never return an early visible:true: hidden page, stale ACK, or
+        the renderer's error hold having closed the modal all make the keep-alive false."""
+        with Renderer(self.ind):
+            await self.call(op='lease', kind='mic-listening', ttl_s=30)
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30), {'ok': True, 'visible': True})
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30), {'ok': True, 'visible': True})
+        self.clock.offset += I.ACK_FRESH_S + 0.1
+        self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30), {'ok': True, 'visible': False}, 'stale ACK')
+        with Renderer(self.ind):
+            self.assertEqual(await self.call(op='voice', state='error', request_id=RID_A, ttl_s=6, text="Didn't catch that"), {'ok': True, 'visible': True})
+        feed = self.ind.feed()
+        # The renderer's 4 s error hold closed the modal: it reports voice 'hidden' for this seq.
+        self.ind.acknowledge(feed['indicator']['seq'], feed['voice']['seq'], 'cleared' if not feed['indicator']['kind'] else 'shown', 'hidden')
+        self.assertEqual(await self.call(op='voice', state='error', request_id=RID_A, ttl_s=6, text="Didn't catch that"), {'ok': True, 'visible': False})
 
     async def test_voice_waits_for_ack_of_that_seq(self):
-        rid = '0123456789abcdef'
-        self.assertEqual(await self.call(op='voice', state='wake', request_id=rid, ttl_s=10), {'ok': True, 'visible': False})
+        self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=10), {'ok': True, 'visible': False})
         with Renderer(self.ind):
-            self.assertEqual(await self.call(op='voice', state='listening', request_id=rid, ttl_s=10, level=0.4), {'ok': True, 'visible': True})
+            self.assertEqual(await self.call(op='voice', state='listening', request_id=RID_A, ttl_s=10, level=0.4), {'ok': True, 'visible': True})
             self.assertEqual(self.ind.feed()['voice']['state'], 'listening')
-            self.assertEqual(await self.call(op='voice', state='thinking', request_id=rid, ttl_s=60, text='turn on the lights'), {'ok': True, 'visible': True})
+            self.assertEqual(await self.call(op='voice', state='thinking', request_id=RID_A, ttl_s=60, text='turn on the lights'), {'ok': True, 'visible': True})
             feed = self.ind.feed()['voice']
-            self.assertEqual((feed['state'], feed['text'], feed['request_id']), ('thinking', 'turn on the lights', rid))
-            self.assertEqual(await self.call(op='voice', state='answered', request_id=rid, ttl_s=4), {'ok': True, 'visible': True})
+            self.assertEqual((feed['state'], feed['text'], feed['request_id']), ('thinking', 'turn on the lights', RID_A))
+            self.assertEqual(await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=4), {'ok': True, 'visible': True},
+                             'answered is confirmed by the cleared modal, not a visible one')
         status = self.ind.status()
         self.assertEqual((status['last_result'], status['last_wake_utc']), ('answered', 2000000000))
         self.assertNotIn('turn on', json.dumps(status), 'no transcript in owner status')
         self.clock.offset += 4.01
         self.assertEqual(self.ind.feed()['voice']['state'], 'idle', 'ttl dead-man clears the modal')
 
+    async def test_cleared_states_are_not_shown_states(self):
+        """An ACK claiming the modal is 'shown' does not confirm answered/idle, and 'cleared'
+        does not confirm wake."""
+        def acker(surface):
+            feed = self.ind.feed()
+            self.ind.acknowledge(feed['indicator']['seq'], feed['voice']['seq'], 'cleared', surface)
+        self.ind.ack_wait_s = 0.05
+        acker('cleared')
+        reply = await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=10)
+        self.assertEqual(reply['visible'], False)
+        acker('cleared')
+        self.assertEqual((await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=10))['visible'], False)
+        acker('shown')
+        self.assertEqual((await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=10))['visible'], True)
+        await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=4)
+        acker('shown')
+        self.assertEqual((await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=4))['visible'], False)
+        acker('cleared')
+        self.assertEqual((await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=4))['visible'], True)
+
+    async def test_probe_late_answer_after_newer_wake(self):
+        """Probe 'late answer after newer wake' plus every other delayed old state."""
+        with Renderer(self.ind):
+            await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30)
+            await self.call(op='voice', state='thinking', request_id=RID_A, ttl_s=30)
+            self.assertEqual(await self.call(op='voice', state='wake', request_id=RID_B, ttl_s=30), {'ok': True, 'visible': True})
+            seq = self.ind.voice_seq
+            for state, extra in (('answered', {}), ('error', {'text': 'Hermes didn\'t answer'}), ('listening', {'level': 0.5}),
+                                 ('thinking', {}), ('wake', {})):
+                self.assertEqual(await self.call(op='voice', state=state, request_id=RID_A, ttl_s=30, **extra),
+                                 {'ok': False, 'error': 'stale_request'}, state)
+            self.assertEqual(await self.call(op='voice', state='idle', request_id=RID_A, ttl_s=2), {'ok': True, 'visible': False},
+                             'an old idle is a no-op')
+            current = self.ind.feed()['voice']
+            self.assertEqual((current['state'], current['request_id'], current['seq']), ('wake', RID_B, seq))
+
+    async def test_order_within_one_request_and_duplicates(self):
+        with Renderer(self.ind):
+            await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30)
+            await self.call(op='voice', state='listening', request_id=RID_A, ttl_s=30)
+            self.assertEqual((await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30))['error'], 'stale_request')
+            await self.call(op='voice', state='thinking', request_id=RID_A, ttl_s=30)
+            self.assertEqual((await self.call(op='voice', state='listening', request_id=RID_A, ttl_s=30))['error'], 'stale_request')
+            self.assertEqual(await self.call(op='voice', state='thinking', request_id=RID_A, ttl_s=30, text='lights'), {'ok': True, 'visible': True},
+                             'a transcript update of the same state is allowed')
+            self.assertEqual(await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=5), {'ok': True, 'visible': True})
+            seq = self.ind.voice_seq
+            self.assertEqual(await self.call(op='voice', state='answered', request_id=RID_A, ttl_s=5), {'ok': True, 'visible': True},
+                             'duplicate is an idempotent keep-alive')
+            self.assertEqual(self.ind.voice_seq, seq)
+            self.assertEqual((await self.call(op='voice', state='error', request_id=RID_A, ttl_s=5))['error'], 'stale_request', 'final is final')
+            self.assertEqual(await self.call(op='voice', state='idle', request_id=RID_A, ttl_s=2), {'ok': True, 'visible': True})
+            self.assertEqual(await self.call(op='voice', state='idle', request_id=RID_A, ttl_s=2), {'ok': True, 'visible': False}, 'duplicate idle')
+            self.assertEqual((await self.call(op='voice', state='wake', request_id=RID_A, ttl_s=30))['error'], 'stale_request', 'retired id')
+
     async def test_voice_level_coalesced_and_idle(self):
         rid = 'fedcba9876543210'
         with Renderer(self.ind):
+            await self.call(op='voice', state='wake', request_id=rid, ttl_s=10)
             await self.call(op='voice', state='listening', request_id=rid, ttl_s=10, level=0.1)
             seq = self.ind.voice_seq
             for i in range(5):
@@ -179,6 +377,11 @@ class Semantics(unittest.IsolatedAsyncioTestCase):
             value = {'op': 'voice', 'state': 'wake', 'request_id': rid, 'ttl_s': 5, **bad}
             self.assertEqual(await self.call(**value), {'ok': False, 'error': 'invalid'}, bad)
 
+    async def test_ack_shape_is_strict(self):
+        for bad in ((1, 2, True, True), (1, 2, 'visible', 'shown'), (1, 2, 'shown', None), (1.0, 2, 'shown', 'shown'), (True, 2, 'shown', 'shown')):
+            with self.assertRaises(I.IndicatorError, msg=bad):
+                self.ind.acknowledge(*bad)
+
     async def test_rate_limits(self):
         codes = [(await self.call(op='release', lease_id='x'))['ok'] for _ in range(60)]
         self.assertIn(False, codes)
@@ -195,7 +398,7 @@ class Socket(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         os.chmod(self.tmp.name, 0o750)
         self.path = Path(self.tmp.name) / 'wakeword.sock'
-        self.ind = I.Indicator()
+        self.ind = I.Indicator(awake=lambda: True)
         self.ind.ack_wait_s = 0.3
 
     async def asyncTearDown(self):
@@ -208,8 +411,8 @@ class Socket(unittest.IsolatedAsyncioTestCase):
             client = client_mod.IndicatorClient(str(self.path), os.getuid())
             with Renderer(self.ind):
                 lease_id, ttl = await asyncio.to_thread(client.lease, 'mic-listening', 30)
-                self.assertEqual(ttl, 30)
-                self.assertEqual(await asyncio.to_thread(client.renew, lease_id, 30), 30)
+                self.assertEqual(ttl, I.LEASE_GRANT_S, 'the client accepts the short grant')
+                self.assertEqual(await asyncio.to_thread(client.renew, lease_id, 30), I.LEASE_GRANT_S)
                 await asyncio.to_thread(client.release, lease_id)
             with self.assertRaises(client_mod.IndicatorUnavailable):
                 await asyncio.to_thread(client.lease, 'mic-listening', 30)

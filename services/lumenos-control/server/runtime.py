@@ -326,8 +326,8 @@ def create_kiosk_app(control,*,uid):
     async def ack(request):
         # What the renderer actually drew. Only this kiosk principal (peer uid checked above) can confirm.
         value=await body(request)
-        need(isinstance(value,dict)and set(value)=={'indicator_seq','voice_seq','visible'},400,'ack_invalid')
-        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['visible'])
+        need(isinstance(value,dict)and set(value)=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
+        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'])
         except INDICATOR.IndicatorError:raise Refused(400,'ack_invalid')from None
         return web.json_response({'status':'acknowledged'})
     async def face(request):
@@ -350,7 +350,8 @@ async def start_indicator(control,mirror,*,path=INDICATOR_SOCKET):
     indicator=indicator_for(control)
     try:
         wakeword=pwd.getpwnam('lumenos-wakeword')
-        indicator.asleep=lambda:INDICATOR.display_asleep(owners={0,mirror.pw_uid})
+        # Microphone consent needs a trusted, fresh, known-awake display (contract 7.2).
+        indicator.awake=INDICATOR.DisplayState(owners={0,mirror.pw_uid},utc=control._utc,clock=control.clock)
         return await INDICATOR.serve(indicator,path,allowed_uid=wakeword.pw_uid,group=wakeword.pw_gid)
     except (KeyError,OSError,INDICATOR.IndicatorError)as error:
         print('lumenos-control: wake-word indicator adapter unavailable: '+type(error).__name__,flush=True);return None

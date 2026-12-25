@@ -26,7 +26,8 @@ if HAVE_NUMPY:
     from lumenos_wakeword.engine import FRAME, SAMPLE_RATE
     from lumenos_wakeword.indicator import IndicatorClient, IndicatorUnavailable
     from lumenos_wakeword.vad import EnergyVad, Recorder
-    from lumenos_wakeword.voice import VoiceChannel, VoiceSession, chime_wav
+    from lumenos_wakeword import voice as VO
+    from lumenos_wakeword.voice import VoiceChannel, VoiceSession
 
 REAL = WAKEWORD_ROOT / 'data/real'
 RID = '0123456789abcdef'
@@ -42,11 +43,24 @@ def quiet(seconds, amp=30, seed=0):
     return (rng.standard_normal(int(seconds * SAMPLE_RATE)) * amp).astype(np.int16)
 
 
+CHIME = REPO / 'services/lumenos-media/assets/chime.wav'      # the approved CC-BY-3.0 freedesktop sound
+
+
 def chime16(gain=0.1):
-    """The wake sound as the mic hears it (16 kHz, attenuated through the room)."""
-    with wave.open(io.BytesIO(chime_wav(SAMPLE_RATE))) as w:
+    """The shipped wake sound as the mic hears it: the asset's own samples, mixed to mono,
+    averaged down 48 kHz -> 16 kHz and attenuated through the room. Nothing is synthesized."""
+    with wave.open(str(CHIME)) as w:
+        channels, rate = w.getnchannels(), w.getframerate()
         x = np.frombuffer(w.readframes(w.getnframes()), '<i2').astype(np.float32)
+    x = x.reshape(-1, channels).mean(axis=1)
+    factor = rate // SAMPLE_RATE
+    x = x[:len(x) // factor * factor].reshape(-1, factor).mean(axis=1)
     return (x * gain).astype(np.int16)
+
+
+def chime_guard_ms():
+    with wave.open(str(CHIME)) as w:
+        return int(np.ceil(w.getnframes() / w.getframerate() * 1000)) + 100
 
 
 def wav_seconds(body):
@@ -131,15 +145,19 @@ class TimingTests(unittest.TestCase):
 
     def test_wake_sound_cannot_start_the_request(self):
         beep_at = int(1.0 * SAMPLE_RATE)
-        audio = np.concatenate((quiet(1.0, seed=1), chime16(gain=0.5), quiet(2.0, seed=3), tone(1.5, 300), quiet(2, seed=2)))
+        chime = chime16(gain=0.5)
+        audio = np.concatenate((quiet(1.0, seed=1), chime, quiet(2.0, seed=3), tone(1.5, 300), quiet(2, seed=2)))
+        speech_at = 1.0 + len(chime) / SAMPLE_RATE + 2.0
         rec = self.recorder()
-        result, at = run(rec, audio, exclude_at=beep_at, exclude_ms=700)
+        # The channel excludes max(sound_guard_ms, the sound's duration + 100 ms).
+        result, at = run(rec, audio, exclude_at=beep_at, exclude_ms=max(700, chime_guard_ms()))
         self.assertEqual(result, 'speech')
-        self.assertGreaterEqual(at / SAMPLE_RATE, 3.2 + 1.5 + 1.2)
-        # Control: the same audio without the exclusion ends right after the beep.
+        self.assertGreaterEqual(at / SAMPLE_RATE, speech_at + 1.5 + 1.2)
+        # Control: the same audio without the exclusion: the sound itself was the "request",
+        # over before the person spoke.
         result, at = run(self.recorder(sound_guard_ms=0), audio)
         self.assertEqual(result, 'speech')
-        self.assertLess(at / SAMPLE_RATE, 2.8)
+        self.assertLess(at / SAMPLE_RATE, speech_at)
 
     def test_pause_inside_request_and_end_of_speech(self):
         audio = np.concatenate((tone(1.0), quiet(1.2, seed=1), tone(1.0), quiet(3, seed=2)))
@@ -350,7 +368,15 @@ class VoiceHarness:
             return (poster or default_poster)(url, body, headers, **k)
         bridge.poster = record_poster
         holder = {}
-        self.channel = VoiceChannel(self.indicator.client(), sound=self.sound,
+        harness = self
+
+        class Sound:
+            # Stands in for WakeSound (never runs aplay): counts plays; the real guard length.
+            guard_ms = chime_guard_ms()
+
+            def __call__(self):
+                return harness.sound()
+        self.channel = VoiceChannel(self.indicator.client(), sound=Sound(),
                                     sound_guard_ms=self.cfg['request']['sound_guard_ms'],
                                     clock=lambda: holder['service'].frames * FRAME / SAMPLE_RATE,
                                     threaded=channel_threaded)

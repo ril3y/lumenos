@@ -156,6 +156,7 @@ class Manager:
         self.request = None
         self.output = bytearray()
         self.stopping_since = None
+        self.killed = False        # this run's stop was escalated to SIGKILL
         self.indeterminate_path = indeterminate
         self.indeterminate = None  # reason, while ALL playback is refused (until reboot)
         if indeterminate is not None and os.path.lexists(indeterminate):
@@ -220,10 +221,15 @@ class Manager:
         if self.child is None:
             return False
         if self.stopping_since is not None and self.child.poll() is None \
-                and self.clock() - self.stopping_since > STOP_GRACE and self.path == 'fallback' \
+                and self.clock() - self.stopping_since > STOP_GRACE and self.path in ('fallback', 'audio') \
                 and not self.killed:
-            # GStreamer only. It shares the Hantro decoder, so a forced kill quarantines media.
-            self.mark_indeterminate('fallback player did not stop within %ds; killed' % STOP_GRACE)
+            # Bounded stop: SIGTERM, then SIGKILL after STOP_GRACE, then reap. GC520 is never
+            # killed here (it retires its own GPU state). GStreamer shares the Hantro decoder, so
+            # its forced kill quarantines media; aplay holds only the ALSA PCM, so it does not.
+            # Either way the output stays owned (state "stopping") until the kernel reaps the
+            # child: an un-reaped aplay may still hold the PCM.
+            if self.path == 'fallback':
+                self.mark_indeterminate('fallback player did not stop within %ds; killed' % STOP_GRACE)
             self.killed = True
             self.child.kill()
         code = self.child.poll()
@@ -250,7 +256,8 @@ class Manager:
                 verdict = 'failed'
             result = 'stopped' if user_stop and verdict != 'indeterminate' else verdict
         elif path == 'audio':
-            # aplay touches no decoder, GPU or display state: nothing to quarantine.
+            # aplay touches no decoder, GPU or display state: nothing to quarantine, and a stop
+            # we escalated to SIGKILL is still the user's stop.
             result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         else:
             # GStreamer: a signal death we did not ask for (or our forced kill) may leave
@@ -262,7 +269,7 @@ class Manager:
             else:
                 result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
-                     'request_id': request, 'report': report}
+                     'request_id': request, 'report': report, 'killed': self.killed}
         self.path = self.asset = self.request = None
         if self.active_path is not None:
             # The outcome is recorded (any quarantine is already durable).

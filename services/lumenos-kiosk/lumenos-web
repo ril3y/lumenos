@@ -234,7 +234,8 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 self.control_reply('POST','/dismiss',body);return
             if path == '/api/display/ack':
                 seq=lambda v:type(v) is int and 0<=v<=2**53
-                if set(body)!={'indicator_seq','voice_seq','visible'} or not seq(body['indicator_seq']) or not seq(body['voice_seq']) or type(body['visible']) is not bool:
+                surface=lambda v:isinstance(v,str) and v in ('shown','cleared','hidden')
+                if set(body)!={'indicator_seq','voice_seq','indicator','voice'} or not seq(body['indicator_seq']) or not seq(body['voice_seq']) or not surface(body['indicator']) or not surface(body['voice']):
                     self.send_error(400);return
                 self.control_reply('POST','/ack',body);return
             if path == '/api/media/stop':

@@ -157,7 +157,8 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         h = await self.login()
         await self.post('/owner/voice/enable', {'password': 'right', 'settings': SETTINGS}, h)
         ind = R.indicator_for(self.control)
-        ind.leases['x'] = {'kind': 'mic-listening', 'expires': 10 ** 9}
+        ind.awake = lambda: True
+        ind.leases['x'] = {'kind': 'mic-listening', 'created': 0, 'expires': 10 ** 9, 'hold': 10 ** 9, 'confirmed': False, 'revoked': False}
         ind.last_wake_utc, ind.last_result = 1999999990, 'answered'
         ind.voice = {'state': 'thinking', 'request_id': '0' * 16, 'text': 'secret words', 'level': None, 'expires': 10 ** 9}
         r = await self.client.get('/owner/voice', headers=h)

@@ -569,11 +569,17 @@ The digest is a continuity check, not an alternate source of policy authority.
 - `indicator.py`: the wake-word adapter on `/run/lumenos-indicator/wakeword.sock` (peer uid
   `lumenos-wakeword`, protocol in `services/lumenos-wakeword/INDICATOR-PROTOCOL.md`) and the
   state the renderer draws. The kiosk `/display` reply carries `indicator` and `voice`; the
-  light `GET /indicator` carries only those two; the renderer ACKs what it drew with
-  `POST /ack {indicator_seq, voice_seq, visible}` (kiosk peer only; proxied by lumenos-web as
-  `/api/display/indicator` and `/api/display/ack`). Leases/voice states are confirmed only
-  against a ≤2 s ACK of the current sequences. While `/run/lumenos/ui/state.json` says the
-  screen is asleep, recording leases are refused (there is no control-side display wake yet).
+  light `GET /indicator` carries only those two; the renderer ACKs, per surface, what is on
+  glass with `POST /ack {indicator_seq, voice_seq, indicator, voice}` (each `shown|cleared|hidden`;
+  kiosk peer only; proxied by lumenos-web as `/api/display/indicator` and `/api/display/ack`).
+  Leases (both kinds), renewals and every positive voice reply need a trusted, fresh, known-awake
+  display (`/run/lumenos/ui/state.json` from lumenos-ui-state with the shared lumenos-dim policy;
+  missing/stale/untrusted = not awake) AND a ≤2 s ACK showing the current sequences. Grants are
+  4 s; a 0.25 s sweep revokes every lease when the display is not awake, the renderer reports the
+  glyph hidden, or it stops confirming it for 2 s (glyph held through the client's 3.5 s capture
+  stop grace). Voice requests are ordered: only a wake admits a new request; late states of
+  older requests are `stale_request`. Details: INDICATOR-PROTOCOL.md "Control side" and
+  mirror-notes/voice-first-class-contract.md section 7.
 - `voice_routes.py` (`GET /owner/voice`, `POST /owner/voice/enable` with password,
   `POST /owner/voice/disable`), `voice_policy.py` and the root `voice-helper.py`
   (`lumenos-control-voice.socket`, Accept=yes). The helper writes `/etc/lumenos/wakeword.json`

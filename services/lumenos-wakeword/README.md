@@ -46,9 +46,22 @@ timing reproduces the 1.44 s failure.
 state carries `ttl_s` (≤ 90) as a dead-man; the daemon re-sends the current state before a
 third of it has passed. The traffic runs on its own thread, so a slow adapter never stalls the
 capture. A `listening` update refused as not visible also stops the capture (not sent). A wake
-word heard while a request is still being answered is ignored. Config: `voice.enabled`,
-`voice.sound`, `voice.sound_device` (`speakers`; the chime is generated in memory and piped to
-`aplay`). Protocol: `INDICATOR-PROTOCOL.md`.
+word heard while a request is still being answered is ignored. States of a superseded request
+are never sent. Config: `voice.enabled`, `voice.sound`, `voice.sound_device` (`speakers`).
+
+The wake sound is not generated: it is the approved freedesktop "complete" sound
+(sound-theme-freedesktop 0.8, CC-BY-3.0, Dr. Richard Boulanger et al) that the image installs
+as `/usr/share/lumenos/media/chime.wav` with `CREDITS.txt` and `CC-BY-3.0.txt` beside it (source:
+`services/lumenos-media/assets/`). It is validated once at start (root-owned regular file,
+≤ 512 KiB, 16-bit PCM WAV, ≤ 2 s; otherwise no sound) and piped to a bounded `aplay` (duration
++ 1 s, then SIGTERM, SIGKILL after 0.5 s). The modal stays confirmed while it plays (re-checked
+every 0.25 s); losing it, any other state, a newer wake, lease loss, stop or disable stops the
+sound first. Speech cannot start until the sound has ended (`sound_guard_ms` is raised to the
+sound's length + 100 ms).
+
+Display asleep: control grants the protected glyph only while the panel is known lit, so the
+daemon holds no lease and has no microphone open while it is dark; it re-arms every 3 s and
+resumes when the display wakes. Protocol: `INDICATOR-PROTOCOL.md`.
 
 ## Files
 

@@ -30,6 +30,16 @@ CREDITS.md for details.
             that work and credits it; no code is copied from it here.
 
 ------------------------------------------------------------------------------
+3. freedesktop sound theme (one sound)
+   Source : sound-theme-freedesktop 0.8 (Debian 0.8-6~deb13u1), stereo/complete.oga
+   Author : Dr. Richard Boulanger et al  (http://www.archive.org/details/Berklee44v11)
+   Use    : services/lumenos-media/assets/chime.wav, converted to 48 kHz S16LE
+            stereo WAV; no other changes.
+   License: CC-BY-3.0 (Creative Commons Attribution 3.0 Unported). Full text and
+            upstream CREDITS in licenses/sound-theme-freedesktop-0.8/; the image
+            installs both next to the file in /usr/share/lumenos/media/.
+
+------------------------------------------------------------------------------
 Additions by this project (native Rust SDP / lemonshatter installer, verified
 3-area backup, writable-UMS restore, A/B RAUC updates) are original work added
 without removing or modifying any upstream notice above.

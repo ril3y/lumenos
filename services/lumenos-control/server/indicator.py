@@ -1,8 +1,10 @@
 """Wake-word indicator adapter (services/lumenos-wakeword/INDICATOR-PROTOCOL.md).
 
 The platform-owned microphone glyph and the voice modal. Control publishes both in the kiosk
-feed; the renderer ACKs what it actually drew over the kiosk principal. A lease or a voice
-state is confirmed to the wake-word daemon only against a fresh ACK of the current sequence.
+feed; the renderer ACKs, per surface, what it actually has on glass over the kiosk principal
+(contract section 7). A lease or a voice state is confirmed to the wake-word daemon only while the
+display is trusted, fresh and known awake AND a fresh ACK shows the current sequence; leases are
+granted for a few seconds and revoked as soon as either goes away.
 
 Two halves:
 - Indicator: transport-neutral state (leases, voice state, renderer ACK). Injected clock.
@@ -11,6 +13,7 @@ Two halves:
   never on the network, not owner authority and not a cards:write grant.
 """
 import asyncio
+import collections
 import json
 import math
 import os
@@ -25,18 +28,28 @@ import time
 MAX_LINE = 4096
 KINDS = ('mic-recording', 'mic-listening')     # recording wins when both are held
 VOICE_STATES = ('wake', 'listening', 'thinking', 'answered', 'error', 'idle')
+SURFACES = ('shown', 'cleared', 'hidden')     # per-surface renderer ACK (contract 7.1)
 ACK_FRESH_S = 2.0           # a lease/voice confirmation needs a renderer ACK at most this old
-ACK_WAIT_S = 1.5            # how long one request waits for the renderer to ACK a change
+ACK_WAIT_S = 1.5            # how long a lease or a voice change waits for the renderer to ACK it
+RENEW_WAIT_S = 1.0          # how long a renew waits (the client renews every grant/3 = 1.33 s)
+LEASE_GRANT_S = 4           # granted lease lifetime: short, so capture is bound to renderer liveness
+CAPTURE_STOP_GRACE_S = 3.5  # client capture stop: SIGTERM, 1 s, SIGKILL, 2 s (+ margin)
+SWEEP_S = 0.25              # revocation/expiry sweep cadence of the adapter task
 LEVEL_INTERVAL_S = 0.1      # level updates are coalesced to at most 10 per second in the feed
 MAX_LEASES = 4
-LEASE_TTL = (5, 120)
+LEASE_TTL = (5, 120)        # requested; the grant is min(requested, LEASE_GRANT_S)
 VOICE_TTL = (1, 90)
 TOAST_TTL = (5, 30)
 TEXT_MAX = 200
+RETIRED_MAX = 64
+RANK = {'wake': 0, 'listening': 1, 'thinking': 2, 'answered': 3, 'error': 3}
 REQUEST_ID = re.compile(r'[0-9a-f]{16}\Z')
 LEASE_ID = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
 UI_STATE = Path('/run/lumenos/ui/state.json')
-UI_STATE_FRESH_S = 10.0
+UI_STATE_FRESH_S = 10.0     # lumenos-ui-state rewrites it every 2 s
+UI_STATE_FUTURE_S = 2.0
+AWAKE_CACHE_S = 0.5
+AWAKE_MODES = ('full', 'quiet')
 SHAPES = {
     'lease': ({'schema', 'op', 'kind', 'ttl_s'}, set()),
     'renew': ({'schema', 'op', 'lease_id', 'ttl_s'}, set()),
@@ -92,53 +105,112 @@ def plain_text(value):
     return isinstance(value, str) and 0 < len(value) <= TEXT_MAX and value.isprintable() and value.strip() == value
 
 
-def display_asleep(path=UI_STATE, *, owners=None, utc=time.time):
-    """True only when the shared UI state (written by the mirror UI worker from lumenos-dim's
-    policy) is fresh, trusted and says the display is not awake. Unknown counts as awake, the
-    same fail-awake rule lumenos-dim uses."""
+def read_ui_state(path=UI_STATE, *, owners=None):
+    """The shared UI state record, or None unless it is a trusted file: regular, no symlink,
+    owner in `owners`, not group/world writable, 1..16384 bytes, one JSON object."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
-        return False
+        return None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16384 or info.st_mode & 0o022:
-            return False
+            return None
         if owners is not None and info.st_uid not in owners:
-            return False
-        value = json.loads(os.read(fd, 16385), parse_constant=_constant)
-        ts = value.get('ts') if isinstance(value, dict) else None
-        if type(ts) not in (int, float) or not math.isfinite(ts) or abs(utc() - ts) > UI_STATE_FRESH_S:
-            return False
-        return value.get('awake') is False
-    except (OSError, ValueError, IndicatorError):
-        return False
+            return None
+        value = json.loads(os.read(fd, 16385), object_pairs_hook=_pairs, parse_constant=_constant)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError, UnicodeError, RecursionError, IndicatorError):
+        return None
     finally:
         os.close(fd)
 
 
+def known_awake(value, utc_now):
+    """Microphone consent rule (contract 7.2): the record is wall-clock fresh and says the shared
+    lumenos-dim policy (the one the root dimmer runs) has the panel lit. The display's own
+    fail-awake rule (no policy, no presence feed) is availability, not consent: it is NOT awake
+    here unless the shared policy produced it."""
+    if not isinstance(value, dict):
+        return False
+    ts = value.get('ts')
+    if type(ts) not in (int, float) or not math.isfinite(ts) or not -UI_STATE_FUTURE_S <= utc_now - ts <= UI_STATE_FRESH_S:
+        return False
+    return (value.get('awake') is True and value.get('policyStatus') == 'shared-policy'
+            and value.get('backlightMode') in AWAKE_MODES)
+
+
+def display_awake(path=UI_STATE, *, owners=None, utc=time.time):
+    """One stateless read: True only for a trusted, fresh, known-awake record."""
+    return known_awake(read_ui_state(path, owners=owners), utc())
+
+
+def display_asleep(path=UI_STATE, *, owners=None, utc=time.time):
+    """Asleep OR unknown. Missing, stale, untrusted or fail-awake state counts as asleep here
+    (fail closed for the microphone)."""
+    return not display_awake(path, owners=owners, utc=utc)
+
+
+class DisplayState:
+    """Callable awake check for the adapter: display_awake() plus a monotonic liveness rule
+    (the record's ts must have changed within UI_STATE_FRESH_S of control's monotonic clock, so a
+    frozen writer stays stale across a wall-clock step), cached for AWAKE_CACHE_S."""
+
+    def __init__(self, path=UI_STATE, *, owners=None, utc=time.time, clock=time.monotonic):
+        self.path, self.owners, self.utc, self.clock = path, owners, utc, clock
+        self.last_ts = None
+        self.changed_at = None
+        self.cached_at = -math.inf
+        self.cached = False
+
+    def __call__(self):
+        now = self.clock()
+        if 0 <= now - self.cached_at < AWAKE_CACHE_S:
+            return self.cached
+        value = read_ui_state(self.path, owners=self.owners)
+        ts = value.get('ts') if isinstance(value, dict) else None
+        if ts is not None and ts != self.last_ts:
+            self.last_ts, self.changed_at = ts, now
+        alive = self.changed_at is not None and 0 <= now - self.changed_at <= UI_STATE_FRESH_S
+        self.cached, self.cached_at = bool(alive and known_awake(value, self.utc())), now
+        return self.cached
+
+
+def _never_awake():
+    return False
+
+
 class Indicator:
     """Lease/voice/ACK state. Sequences start from a per-process random base so an ACK from a
-    renderer that saw a previous daemon can never confirm this one's state."""
+    renderer that saw a previous daemon can never confirm this one's state.
 
-    def __init__(self, *, clock=time.monotonic, utc=time.time, asleep=lambda: False, toast=None):
+    awake: callable, True only when the display is trusted, fresh and known awake (DisplayState
+    in production). Default: never awake (fail closed). `asleep` is accepted as its negation."""
+
+    def __init__(self, *, clock=time.monotonic, utc=time.time, awake=None, asleep=None, toast=None):
         self.clock = clock
         self.utc = utc
-        self.asleep = asleep
+        if awake is None:
+            awake = (lambda: not asleep()) if asleep is not None else _never_awake
+        self.awake = awake
         self.publish_toast = toast
         self.indicator_seq = secrets.randbelow(2 ** 31)
         self.voice_seq = secrets.randbelow(2 ** 31)
         self.kind = None
-        self.leases = {}
-        self.ended = {}                 # recently expired lease ids -> True (lease_expired)
+        self.leases = {}                # id -> {'kind','created','expires','hold','confirmed','revoked'}
+        self.ended = {}                 # recently gone lease ids -> True (lease_expired)
         self.voice = None               # {'state','request_id','text','level','expires'}
+        self.retired = collections.deque(maxlen=RETIRED_MAX)
         self.level_pending = None
         self.level_at = -math.inf
-        self.ack = None                 # {'indicator_seq','voice_seq','visible','at'}
+        self.ack = None                 # {'indicator_seq','voice_seq','indicator','voice','at'}
+        self.shown_at = -math.inf       # last ACK showing the glyph of the then-current seq
         self.last_wake_utc = None
         self.last_result = None
+        self.revocations = 0
         self.buckets = {}
         self.ack_wait_s = ACK_WAIT_S
+        self.renew_wait_s = RENEW_WAIT_S
         self._event = None
 
     # ---- state ----
@@ -155,16 +227,50 @@ class Indicator:
         while len(self.ended) > 64:
             self.ended.pop(next(iter(self.ended)))
 
+    def _fresh(self):
+        return self.ack is not None and 0 <= self.clock() - self.ack['at'] <= ACK_FRESH_S
+
+    def _revoke(self, rows, reason):
+        for row in rows:
+            row['revoked'] = True
+        if rows:
+            self.revocations += 1
+
+    def _retire(self):
+        if self.voice is not None:
+            self.retired.append(self.voice['request_id'])
+
     def sweep(self):
         now = self.clock()
         for lease_id, row in list(self.leases.items()):
-            if row['expires'] <= now:
+            if row['hold'] <= now:
+                # Grant expiry plus the client's capture-stop grace: only now may the glyph go.
                 self._end(lease_id)
+        live = [row for row in self.leases.values() if not row['revoked'] and row['expires'] > now]
+        if live or self.voice is not None:
+            awake = self.awake()
+            if not awake:
+                # Asleep or unknown: no protected glyph can be seen, so no microphone lease.
+                self._revoke(live, 'asleep')
+                live = []
+                if self.voice is not None:
+                    if self.voice['state'] in ('wake', 'listening', 'thinking'):
+                        self.last_result = 'expired'
+                    self._retire()
+                    self._set_voice(None)
+            if live and self._fresh() and self.ack['indicator'] == 'hidden':
+                # The renderer says the glyph is not on glass: revoke every lease it saw.
+                self._revoke([row for row in live if row['created'] <= self.ack['at']], 'hidden')
+            confirmed = [row for row in live if row['confirmed'] and not row['revoked']]
+            if confirmed and now - self.shown_at > ACK_FRESH_S:
+                # No fresh ACK showing the glyph: the renderer stalled, died or lost the page.
+                self._revoke(confirmed, 'stale')
         self._refresh_kind()
         if self.voice is not None and self.voice['expires'] <= now:
             # Dead-man: the daemon stopped updating, so the modal goes away.
             if self.voice['state'] in ('wake', 'listening', 'thinking'):
                 self.last_result = 'expired'
+            self._retire()
             self._set_voice(None)
         if self.level_pending is not None and now - self.level_at >= LEVEL_INTERVAL_S and self.voice is not None:
             self.voice['level'] = self.level_pending
@@ -195,24 +301,37 @@ class Indicator:
                 'renderer_ack_fresh': self._fresh(), 'last_wake_utc': self.last_wake_utc, 'last_result': self.last_result}
 
     # ---- renderer ACK ----
-    def acknowledge(self, indicator_seq, voice_seq, visible):
-        require(strict_int(indicator_seq, 0, 2 ** 53) and strict_int(voice_seq, 0, 2 ** 53) and type(visible) is bool)
-        self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'visible': visible, 'at': self.clock()}
+    def acknowledge(self, indicator_seq, voice_seq, indicator, voice):
+        """What the renderer has on glass now, per surface (contract 7.1)."""
+        require(strict_int(indicator_seq, 0, 2 ** 53) and strict_int(voice_seq, 0, 2 ** 53)
+                and isinstance(indicator, str) and indicator in SURFACES and isinstance(voice, str) and voice in SURFACES)
+        now = self.clock()
+        self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'indicator': indicator, 'voice': voice, 'at': now}
+        if indicator == 'shown' and indicator_seq == self.indicator_seq and self.kind is not None:
+            self.shown_at = now
+        self.sweep()
         if self._event is not None:
             self._event.set()
             self._event = None
 
-    def _fresh(self):
-        return self.ack is not None and 0 <= self.clock() - self.ack['at'] <= ACK_FRESH_S
+    def _indicator_applied(self):
+        """The fresh ACK shows exactly the current indicator state (glyph, or no glyph)."""
+        return (self._fresh() and self.ack['indicator_seq'] == self.indicator_seq
+                and self.ack['indicator'] == ('shown' if self.kind is not None else 'cleared'))
 
     def indicator_visible(self):
         self.sweep()
-        return self._fresh() and self.ack['visible'] and self.ack['indicator_seq'] == self.indicator_seq
+        return self.kind is not None and self.awake() and self._indicator_applied()
 
     def voice_visible(self, seq):
+        """Every positive voice reply: known awake, a fresh ACK of this exact voice seq showing the
+        modal (wake/listening/thinking/error) or the cleared state (idle/answered), and the
+        current indicator state applied."""
         self.sweep()
-        return (self._fresh() and self.ack['visible'] and seq == self.voice_seq and self.ack['voice_seq'] == seq
-                and self.ack['indicator_seq'] == self.indicator_seq)
+        if seq != self.voice_seq or not self.awake() or not self._indicator_applied():
+            return False
+        want = 'cleared' if self.voice is None or self.voice['state'] == 'answered' else 'shown'
+        return self.ack['voice_seq'] == seq and self.ack['voice'] == want
 
     async def _wait(self, predicate, timeout=None):
         deadline = self.clock() + (self.ack_wait_s if timeout is None else timeout)
@@ -251,47 +370,52 @@ class Indicator:
             return self.toast(value['slot'], value['text'], value['level'], value['ttl_s'])
         return await self.set_voice(value)
 
-    def _recording_needs_awake(self, kind):
-        # Screen asleep: there is no display wake path from control (lumenos-dim has no input for
-        # it), so a recording lease is refused rather than claimed visible on a dark panel.
-        require(not (kind == 'mic-recording' and self.asleep()), 'indicator_not_visible')
-
     async def lease(self, kind, ttl_s):
         require(kind in KINDS and strict_int(ttl_s, *LEASE_TTL))
         self.sweep()
         require(len(self.leases) < MAX_LEASES, 'indicator_unavailable')
-        self._recording_needs_awake(kind)
+        # Both kinds: no trusted, fresh, known-awake display means no visible glyph, so no lease.
+        # Nothing is published for a refused request.
+        require(self.awake(), 'indicator_not_visible')
+        grant = min(ttl_s, LEASE_GRANT_S)
+        now = self.clock()
         lease_id = secrets.token_urlsafe(24)
-        self.leases[lease_id] = {'kind': kind, 'expires': self.clock() + ttl_s}
+        row = {'kind': kind, 'created': now, 'expires': now + grant, 'hold': now + grant + CAPTURE_STOP_GRACE_S,
+               'confirmed': False, 'revoked': False}
+        self.leases[lease_id] = row
         self._refresh_kind()
-        if not await self._wait(self.indicator_visible) or lease_id not in self.leases:
+        if not await self._wait(lambda: self.leases.get(lease_id) is row and not row['revoked'] and self.indicator_visible()):
+            # Never confirmed, so the client never opened the microphone: the glyph can go now.
             self.leases.pop(lease_id, None)
             self._refresh_kind()
             raise IndicatorError('indicator_not_visible')
-        return {'ok': True, 'lease_id': lease_id, 'ttl_s': ttl_s}
+        row['confirmed'] = True
+        return {'ok': True, 'lease_id': lease_id, 'ttl_s': grant}
 
     async def renew(self, lease_id, ttl_s):
         require(isinstance(lease_id, str) and LEASE_ID.fullmatch(lease_id) and strict_int(ttl_s, *LEASE_TTL))
         self.sweep()
         row = self.leases.get(lease_id)
         require(row is not None, 'lease_expired' if lease_id in self.ended else 'lease_unknown')
-        try:
-            self._recording_needs_awake(row['kind'])
-        except IndicatorError:
-            self._end(lease_id)
-            self._refresh_kind()
-            raise
-        row['expires'] = max(row['expires'], self.clock() + ttl_s)
-        if not await self._wait(self.indicator_visible) or self.leases.get(lease_id) is not row:
-            # The client treats this as loss and stops capture; the glyph goes with it.
-            self._end(lease_id)
-            self._refresh_kind()
+        require(row['expires'] > self.clock(), 'lease_expired')
+        require(not row['revoked'], 'indicator_not_visible')
+        grant = min(ttl_s, LEASE_GRANT_S)
+        if not await self._wait(lambda: self.leases.get(lease_id) is row and not row['revoked'] and self.indicator_visible(),
+                                self.renew_wait_s):
+            # The client treats this as loss and stops capture. The glyph stays until the old
+            # grant plus the capture-stop grace has passed (sweep), never shorter.
+            if self.leases.get(lease_id) is row:
+                self._revoke([row], 'renew')
             raise IndicatorError('indicator_not_visible')
-        return {'ok': True, 'lease_id': lease_id, 'ttl_s': ttl_s}
+        now = self.clock()
+        row['expires'] = now + grant
+        row['hold'] = now + grant + CAPTURE_STOP_GRACE_S
+        return {'ok': True, 'lease_id': lease_id, 'ttl_s': grant}
 
     def release(self, lease_id):
         require(isinstance(lease_id, str) and LEASE_ID.fullmatch(lease_id))
         if lease_id in self.leases:
+            # The client releases only after its capture stopped: the glyph may go at once.
             self._end(lease_id)
         self.sweep()
         return {'ok': True}
@@ -311,33 +435,44 @@ class Indicator:
         require('text' not in value or plain_text(text))
         self.sweep()
         now = self.clock()
+        current = self.voice
         if state == 'idle':
-            if self.voice is not None and self.voice['request_id'] == request_id:
-                self._set_voice(None)
+            if current is None or current['request_id'] != request_id:
+                return {'ok': True, 'visible': False}        # nothing of this request is shown: no-op
+            self._retire()
+            self._set_voice(None)
             seq = self.voice_seq
-        elif self.voice is not None and (self.voice['state'], self.voice['request_id'], self.voice['text']) == (state, request_id, text):
-            # Same state: a level/keep-alive update. No new sequence, no wait; the level is
-            # coalesced into the feed at most every LEVEL_INTERVAL_S.
-            self.voice['expires'] = now + ttl_s
+            return {'ok': True, 'visible': await self._wait(lambda: self.voice_visible(seq))}
+        if current is None or current['request_id'] != request_id:
+            # Only a wake admits a request, and only a new one. Anything else is an older (or
+            # superseded) request's late message: it must not replace or close the current one.
+            require(state == 'wake' and request_id not in self.retired, 'stale_request')
+            require(self.awake(), 'indicator_not_visible')
+            self._retire()
+            self._set_voice({'state': 'wake', 'request_id': request_id, 'text': text, 'level': None, 'expires': now + ttl_s})
+            self.level_at = now
+            self.last_wake_utc = int(self.utc())
+            self.last_result = None
+            seq = self.voice_seq
+            return {'ok': True, 'visible': await self._wait(lambda: self.voice_visible(seq))}
+        if (current['state'], current['text']) == (state, text):
+            # Same state: a level/keep-alive update. No new sequence and no wait, but the same
+            # visibility predicate as a change: never an early visible:true.
+            current['expires'] = now + ttl_s
             if level is not None:
                 if now - self.level_at >= LEVEL_INTERVAL_S:
-                    self.voice['level'], self.level_pending, self.level_at = float(level), None, now
+                    current['level'], self.level_pending, self.level_at = float(level), None, now
                 else:
                     self.level_pending = float(level)
             return {'ok': True, 'visible': self.voice_visible(self.voice_seq)}
-        else:
-            self._set_voice({'state': state, 'request_id': request_id, 'text': text,
-                             'level': float(level) if level is not None else None, 'expires': now + ttl_s})
-            self.level_at = now
-            if state == 'wake':
-                self.last_wake_utc = int(self.utc())
-                self.last_result = None
-            elif state in ('answered', 'error'):
-                self.last_result = state
-            seq = self.voice_seq
-        if state != 'idle' and self.asleep():
-            # Published (it shows when the screen wakes) but not confirmed visible now.
-            return {'ok': True, 'visible': False}
+        # Within one request states only move forward, and a final state is final.
+        require(RANK[state] >= RANK[current['state']] and RANK[current['state']] < 3, 'stale_request')
+        self._set_voice({'state': state, 'request_id': request_id, 'text': text,
+                         'level': float(level) if level is not None else None, 'expires': now + ttl_s})
+        self.level_at = now
+        if state in ('answered', 'error'):
+            self.last_result = state
+        seq = self.voice_seq
         return {'ok': True, 'visible': await self._wait(lambda: self.voice_visible(seq))}
 
 
@@ -413,7 +548,19 @@ async def serve(indicator, path, *, allowed_uid, group=None, mode=0o660, deadlin
         finally:
             writer.close()
 
-    return await asyncio.start_unix_server(client, sock=bind_socket(path, group=group, mode=mode), limit=MAX_LINE)
+    server = await asyncio.start_unix_server(client, sock=bind_socket(path, group=group, mode=mode), limit=MAX_LINE)
+
+    async def sweeper():
+        # Revocation does not wait for traffic: display asleep, a hidden ACK or a stalled renderer
+        # is acted on within SWEEP_S even when nobody polls or renews.
+        while server.is_serving():
+            try:
+                indicator.sweep()
+            except Exception:       # noqa: BLE001 - the sweep must never stop the adapter
+                pass
+            await asyncio.sleep(SWEEP_S)
+    server.lumenos_sweeper = asyncio.ensure_future(sweeper())
+    return server
 
 
 def toast_publisher(control, validate, *, publisher='wakeword'):

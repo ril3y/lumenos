@@ -122,6 +122,15 @@ int main(void)
  p.b.expected=(struct gp_session){1000,42,1};CHECK(preflight(&p.b)==0);
  p.b.g.peer_pid=43;CHECK(preflight(&p.b)==-ENOTSUP);p.b.g.peer_pid=42;
  p.b.g.seats=0;CHECK(preflight(&p.b)==-ENOTSUP);
+ {char *text=NULL;size_t size=0;char message[256];FILE *out;
+  /* bounded, JSON-escaped gp_media error_message in the final report */
+  memset(message,'x',sizeof(message));memcpy(message,"bad \"caps\"\\\n\x01\xc3",14);message[255]=0;
+  out=open_memstream(&text,&size);CHECK(out && report_message(out,message,sizeof(message))==0);CHECK(!fclose(out));
+  CHECK(!strncmp(text,"\"bad \\\"caps\\\"\\\\\\u000a\\u0001\\u00c3xxx",36));
+  CHECK(size==2+32+(GP_REPORT_MESSAGE_MAX-14) && text[size-1]=='"' && text[size-2]=='x');free(text);text=NULL;
+  out=open_memstream(&text,&size);CHECK(out && report_message(out,"",1)==0);CHECK(!fclose(out));
+  CHECK(size==2 && !strcmp(text,"\"\""));free(text);
+ }
  printf("{\"assertions\":%u,\"device_execution\":false,\"Wayland_connection\":false,\"pass\":true}\n",checks);
  return 0;
 }
