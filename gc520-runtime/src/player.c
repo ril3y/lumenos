@@ -563,6 +563,20 @@ static int detach_player(struct player *p)
  if(!e)b->restored_sync=1;
  return e;
 }
+/* gp_media's last error as a bounded JSON string: at most GP_REPORT_MESSAGE_MAX input bytes,
+ * quote/backslash escaped, every control or non-ASCII byte as \u00XX (always valid JSON/UTF-8). */
+#define GP_REPORT_MESSAGE_MAX 200
+static int report_message(FILE *out,const char *message,size_t size)
+{
+ size_t n=strnlen(message,size<GP_REPORT_MESSAGE_MAX?size:GP_REPORT_MESSAGE_MAX);
+ int bad=fputc('"',out)==EOF;
+ for(size_t i=0;i<n && !bad;++i){unsigned char c=(unsigned char)message[i];
+  if(c=='"' || c=='\\')bad=fprintf(out,"\\%c",c)<0;
+  else if(c<0x20 || c>=0x7f)bad=fprintf(out,"\\u%04x",c)<0;
+  else bad=fputc(c,out)==EOF;
+  }
+ return bad || fputc('"',out)==EOF?-EIO:0;
+}
 #ifndef GP_NO_MAIN
 int main(int argc,char **argv)
 {
@@ -612,7 +626,9 @@ int main(int argc,char **argv)
   if(cleanup && !e)e=cleanup;
   }
  if(user_stop && !uncertain && !p->b.cleanup_error && !p->media.stop_error)e=0;
- printf("{\"component\":\"lumenos-gc520\",\"version\":\"0.1.0\",\"error\":%d,\"cleanup_error\":%d,\"frames\":%"PRIu64",\"presented\":%"PRIu64",\"missed_vblanks\":%"PRIu64",\"user_stop\":%s,\"uncertain\":%s,\"software_restored\":%s,\"hardware_qualified\":false}\n",e,p->b.cleanup_error,p->frames,p->presented,p->missed_vblanks,user_stop?"true":"false",uncertain?"true":"false",p->b.restored_sync?"true":"false");
+ printf("{\"component\":\"lumenos-gc520\",\"version\":\"0.1.0\",\"error\":%d,\"cleanup_error\":%d,\"frames\":%"PRIu64",\"presented\":%"PRIu64",\"missed_vblanks\":%"PRIu64",\"user_stop\":%s,\"uncertain\":%s,\"software_restored\":%s,\"hardware_qualified\":false,\"error_message\":",e,p->b.cleanup_error,p->frames,p->presented,p->missed_vblanks,user_stop?"true":"false",uncertain?"true":"false",p->b.restored_sync?"true":"false");
+ (void)report_message(stdout,p->media.error_message,sizeof(p->media.error_message));
+ fputs("}\n",stdout);
  if(uncertain || p->media.stop_error){fputs("GC520 resources retained until process exit; no retry/reset/reuse.\n",stderr);
   return 3;
   }

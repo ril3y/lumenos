@@ -189,6 +189,17 @@ class ImageProfile(unittest.TestCase):
         result=self.inspect()['media_activation']
         self.assertEqual((result['gc520_default'],result['state'],result['hardware_qualified']),
                          (True,'default-on-with-hantro-fallback',False))
+        registry=self.put('etc/lumenos/media/assets.json',
+                          b'{"schema": 1, "assets": {"chime": {"audio": "/usr/share/lumenos/media/chime.wav"}}}\n')
+        registry.chmod(0o644)
+        with self.assertRaisesRegex(ValueError,'asset missing from image: chime'):
+            self.inspect()
+        clip=self.put('usr/share/lumenos/media/chime.wav',b'RIFF')
+        clip.chmod(0o666)
+        with self.assertRaisesRegex(ValueError,'root-owned regular file: chime'):
+            self.inspect()
+        clip.chmod(0o644)
+        self.assertEqual(self.inspect()['media_activation']['registered_assets'],1)
         self.put(PROFILE.MEDIA_MARKERS[0],b'yes\n')
         with self.assertRaisesRegex(ValueError,'enable marker'):
             self.inspect()

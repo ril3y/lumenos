@@ -50,7 +50,10 @@ def generate(destination):
                     '-color_trc', 'smpte170m', '-g', '8', '-bf', '0', '-qp', '28']
             if codec == 'h264':
                 args += ['-profile:v', 'high', '-level:v', '4.2' if key == 'gc520' else '3.1',
-                         '-x264-params', 'threads=1:lookahead_threads=1:scenecut=0:force-cfr=1']
+                         '-x264-params', 'threads=1:lookahead_threads=1:scenecut=0:force-cfr=1:'
+                         # ffmpeg's -color_* do not reach libx264; GStreamer sets the range only
+                         # when primaries, transfer and matrix are all signalled (GC520 needs it).
+                         'colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:range=tv']
             else:
                 args += ['-profile:v', 'main', '-x265-params',
                          'pools=none:frame-threads=1:wpp=0:log-level=error:scenecut=0']

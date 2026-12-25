@@ -231,6 +231,153 @@ class Media(unittest.TestCase):
         with self.assertRaises(M.Refused):
             self.m.handle({'op': 'start', 'asset_id': 'loop'}, 1000)
 
+    def test_audio_asset_plays_with_aplay_and_never_quarantines(self):
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}, 'loop': {'gc520': '/media/l.h264'}})
+        self.m = self.manager()
+        self.assertEqual(self.m.start('a1', 'chime'), {'accepted': True, 'path': 'audio', 'asset': 'chime'})
+        self.assertEqual((self.spawned[-1].path, self.spawned[-1].clip), ('audio', '/media/chime.wav'))
+        with self.assertRaises(M.Refused):
+            self.m.start('a2', 'loop')                     # one playback at a time
+        self.finish(0)
+        self.assertEqual(self.m.last['result'], 'done')
+        self.m.start('a3', 'chime')
+        self.finish(-signal.SIGKILL)                       # unexpected death: failed, not quarantined
+        self.assertEqual(self.m.last['result'], 'failed')
+        self.assertEqual(self.m.status()['media'], 'available')
+        self.m.start('a4', 'chime')
+        self.m.stop()
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+        self.finish(-signal.SIGTERM)
+        self.assertEqual(self.m.last['result'], 'stopped')
+
+    def test_audio_stop_escalates_to_kill_without_quarantine(self):
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}})
+        self.m = self.manager()
+        self.m.start('a1', 'chime')
+        self.m.stop()
+        proc = self.spawned[-1]
+        self.now[0] = M.STOP_GRACE
+        self.m.poll()
+        self.assertFalse(proc.killed)                      # still inside the grace period
+        self.now[0] = M.STOP_GRACE + 1
+        self.m.poll()
+        self.assertTrue(proc.killed)
+        self.assertEqual(self.m.status()['state'], 'stopping')   # killed but not yet reaped
+        self.assertTrue(self.active.exists())
+        self.finish(-signal.SIGKILL)
+        self.assertEqual((self.m.status()['state'], self.m.last['result'], self.m.last['killed']),
+                         ('idle', 'stopped', True))
+        self.assertEqual(self.m.status()['media'], 'available')
+        self.assertFalse(self.active.exists())
+
+    def test_real_aplay_ignoring_sigterm_is_killed_and_reaped(self):
+        import subprocess, sys, time
+        self.write_registry({'chime': {'audio': '/media/chime.wav'}})
+        ready = self.root / 'aplay-ready'
+        fake_aplay = ('import pathlib, signal, sys, time\n'
+                      'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                      'pathlib.Path(sys.argv[1]).touch()\n'
+                      'time.sleep(60)\n')
+        procs = []
+
+        def spawn(path, clip):
+            proc = subprocess.Popen([sys.executable, '-c', fake_aplay, str(ready)], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            procs.append(proc)
+            return proc
+        self.m = M.Manager(self.registry, None, spawn=spawn, clock=lambda: self.now[0],
+                           registry_owner=os.geteuid(), registry_boundary=self.root,
+                           indeterminate=self.marker, active=self.active)
+        self.addCleanup(lambda: [p.kill() for p in procs if p.poll() is None])
+        self.m.start('a1', 'chime')
+        proc = procs[0]
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:   # SIGTERM ignored from here on
+            time.sleep(0.02)
+        self.assertTrue(ready.exists())
+        self.m.stop()
+        time.sleep(0.3)
+        self.m.poll()
+        self.assertIsNone(proc.poll())                     # SIGTERM ignored: still running
+        self.assertEqual(self.m.status()['state'], 'stopping')
+        with self.assertRaisesRegex(M.Refused, 'another playback'):
+            self.m.start('a2', 'chime')                    # output not released early
+        self.now[0] = M.STOP_GRACE + 1
+        deadline = time.monotonic() + 10
+        while self.m.child is not None and time.monotonic() < deadline:
+            self.m.drain()
+            self.m.poll()
+            time.sleep(0.05)
+        self.assertIsNone(self.m.child)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)  # killed and reaped
+        self.assertEqual((self.m.status()['state'], self.m.last['result'], self.m.status()['media']),
+                         ('idle', 'stopped', 'available'))
+        self.assertFalse(self.active.exists())
+
+    def test_gc520_error_message_is_reported_but_never_changes_classification(self):
+        self.m.start('r1', 'only-gc520')
+        self.finish(1, {**self.CLEAN, 'presented': 0, 'error': -95,
+                        'error_message': 'caps refused: \\"range\\" missing'})
+        self.assertEqual(self.m.last['result'], 'failed')          # no fallback registered
+        self.assertEqual(self.m.last['report']['error_message'], 'caps refused: \\"range\\" missing')
+        self.m.start('r2', 'loop')
+        self.finish(1, {**self.CLEAN, 'presented': 5, 'error_message': 'x' * 200})
+        self.assertEqual((self.m.last['result'], len(self.spawned)), ('failed', 2))
+        self.m.start('r3', 'loop')
+        self.finish(1, {'uncertain': True, 'cleanup_error': 0, 'software_restored': True,
+                        'presented': 0, 'error_message': ''})
+        self.assertEqual(self.m.status()['media'], 'indeterminate-until-reboot')
+
+    def test_audio_command_line(self):
+        import unittest.mock as mock
+        with mock.patch.object(M.subprocess, 'Popen') as popen:
+            M.Manager._spawn('audio', '/media/c.wav')
+        self.assertEqual(popen.call_args.args[0], ['/usr/bin/aplay', '-q', '--', '/media/c.wav'])
+
+    def test_audio_entry_cannot_mix_with_video(self):
+        for entry in ({'audio': '/a.wav', 'gc520': '/b.h264'}, {'audio': '/a.wav', 'fallback': '/b.mp4'},
+                      {'audio': 'rel.wav'}, {'speaker': '/a.wav'}):
+            with self.subTest(entry=entry):
+                self.write_registry({'x': entry})
+                with self.assertRaises(M.Refused):
+                    M.load_registry(self.registry, os.geteuid(), self.root)
+
+    def test_shipped_registry_matches_shipped_assets(self):
+        registry = json.loads((REPO / 'services/lumenos-media/assets.json').read_text())
+        manifest = json.loads((REPO / 'services/lumenos-media/assets/manifest.json').read_text())
+        import hashlib
+        for name, info in manifest['files'].items():
+            data = (REPO / 'services/lumenos-media/assets' / name).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (info['bytes'], info['sha256']), name)
+        self.assertEqual(registry['assets'], {
+            'demo-video': {'gc520': '/usr/share/lumenos/media/demo-video.h264',
+                           'fallback': '/usr/share/lumenos/media/demo-video.mp4'},
+            'chime': {'audio': '/usr/share/lumenos/media/chime.wav'}})
+        self.assertEqual({name: info['license'] for name, info in manifest['files'].items()},
+                         {'demo-video.h264': 'CC0-1.0', 'demo-video.mp4': 'CC0-1.0', 'chime.wav': 'CC-BY-3.0'})
+
+    def test_chime_is_the_attributed_freedesktop_sound_not_a_synthesis(self):
+        assets = REPO / 'services/lumenos-media/assets'
+        chime = json.loads((assets / 'manifest.json').read_text())['files']['chime.wav']
+        self.assertEqual((chime['source_package'], chime['source_version'], chime['source_sha256']),
+                         ('sound-theme-freedesktop', '0.8-6~deb13u1',
+                          'f06d2f85aa1b4c66c2ce5c9cc98459b80a7850cc7454d369529001ca66978199'))
+        self.assertEqual(chime['copyright'], 'Dr. Richard Boulanger et al')
+        credits = (assets / 'CREDITS.txt').read_text()
+        for needle in ('Dr. Richard Boulanger et al', 'Attribution 3.0 Unported', chime['source_sha256']):
+            self.assertIn(needle, credits)
+        license_text = (REPO / chime['license_text']).read_text()
+        self.assertTrue(license_text.startswith('Creative Commons Attribution 3.0 Unported'))
+        upstream = (REPO / 'licenses/sound-theme-freedesktop-0.8/CREDITS').read_text()
+        self.assertRegex(upstream, r'complete\n\s+Copyright: Dr\. Richard Boulanger et al\n.*\n\s+License: CC-BY Attribution 3\.0')
+        generator = (REPO / 'scripts/media/make-demo-assets.py').read_text()
+        self.assertNotIn('math.sin', generator)                    # no synthesized audio
+        self.assertIn(chime['source_sha256'], generator)           # conversion pins the original
+        import wave
+        with wave.open(str(assets / 'chime.wav')) as clip:
+            self.assertEqual((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()), (2, 2, 48000))
+            self.assertAlmostEqual(clip.getnframes() / 48000, 1.089, places=2)
+
     def test_unit_runs_as_mirror_and_binds_to_compositor(self):
         unit = (REPO / 'services/lumenos-media/lumenos-media.service').read_text().splitlines()
         for line in ('User=mirror', 'BindsTo=lumenos-compositor.service', 'Wants=lumenos-gc520-session.service',
