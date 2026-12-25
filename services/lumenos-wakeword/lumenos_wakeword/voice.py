@@ -30,6 +30,7 @@ import io
 import logging
 import math
 import os
+import select
 import stat
 import subprocess
 import threading
@@ -107,32 +108,91 @@ def read_sound(path=SOUND_FILE, owner=0):
 
 class Playback:
     """One bounded aplay run. alive() until reaped; stop() is idempotent, thread-safe and
-    bounded (SIGTERM, SOUND_TERM_WAIT_S, SIGKILL, SOUND_KILL_WAIT_S). A deadline thread stops it
-    at duration + SOUND_DEADLINE_MARGIN_S even if aplay hangs."""
+    bounded (SIGTERM, SOUND_TERM_WAIT_S, SIGKILL, SOUND_KILL_WAIT_S).
+
+    One monotonic deadline (duration + SOUND_DEADLINE_MARGIN_S, from start) covers delivering
+    the bytes AND the child's exit: the pipe is written non-blocking with select(), so a child
+    that never reads cannot hold the writer past the deadline. Only the writer thread ever
+    touches stdin; stop() signals and reaps the child without waiting on the pipe, and the
+    writer then closes stdin itself. done is set only once the child is really reaped."""
+
+    WRITE_SLICE_S = 0.05            # the writer rechecks stop/deadline at least this often
 
     def __init__(self, argv, data, duration_s, popen=subprocess.Popen):
         self.duration_s = duration_s
         self._lock = threading.Lock()
         self._stopped = False
+        self._stop_requested = threading.Event()
         self.done = threading.Event()
         self.killed = False
+        self.deadline = time.monotonic() + duration_s + SOUND_DEADLINE_MARGIN_S
         self.proc = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          close_fds=True, env={'PATH': '/usr/bin:/bin', 'LANG': 'C'})
+                          close_fds=True, bufsize=0, env={'PATH': '/usr/bin:/bin', 'LANG': 'C'})
         self.thread = threading.Thread(target=self._run, args=(bytes(data),), name='wake-sound', daemon=True)
         self.thread.start()
 
+    def _remaining(self):
+        return self.deadline - time.monotonic()
+
+    def _deliver(self, data):
+        """Write data to the child's stdin before the deadline. True when all of it went in."""
+        stdin = self.proc.stdin
+        try:
+            fd = stdin.fileno()
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            fd = None
+        if fd is None:                  # a test double without a real pipe
+            try:
+                stdin.write(data)
+                return True
+            except (OSError, ValueError):
+                return False
+        os.set_blocking(fd, False)
+        view = memoryview(data)
+        while view:
+            if self._stop_requested.is_set():
+                return False
+            left = self._remaining()
+            if left <= 0:
+                return False
+            try:
+                _, writable, _ = select.select([], [fd], [], min(left, self.WRITE_SLICE_S))
+            except (OSError, ValueError):
+                return False
+            if not writable:
+                continue
+            try:
+                n = os.write(fd, view[:65536])
+            except BlockingIOError:
+                continue
+            except (BrokenPipeError, OSError, ValueError):
+                return False
+            view = view[n:]
+        return True
+
     def _run(self, data):
         try:
+            delivered = self._deliver(data)
             try:
-                self.proc.stdin.write(data)
-                self.proc.stdin.close()
+                self.proc.stdin.close()     # the writer owns stdin: nothing else closes it
             except (OSError, ValueError):
                 pass
-            try:
-                self.proc.wait(timeout=self.duration_s + SOUND_DEADLINE_MARGIN_S)
-            except subprocess.TimeoutExpired:
-                log.warning('wake sound outlived its %.1f s deadline: stopping it', self.duration_s + SOUND_DEADLINE_MARGIN_S)
+            if not delivered and not self._stop_requested.is_set() and self.proc.poll() is None:
+                log.warning('wake sound could not be delivered before its %.1f s deadline: stopping it',
+                            self.duration_s + SOUND_DEADLINE_MARGIN_S)
                 self.stop('deadline')
+                return
+            while self.proc.poll() is None and not self._stop_requested.is_set():
+                left = self._remaining()
+                if left <= 0:
+                    log.warning('wake sound outlived its %.1f s deadline: stopping it',
+                                self.duration_s + SOUND_DEADLINE_MARGIN_S)
+                    self.stop('deadline')
+                    return
+                try:
+                    self.proc.wait(timeout=min(left, self.WRITE_SLICE_S))
+                except subprocess.TimeoutExpired:
+                    pass
         finally:
             if self.proc.poll() is not None:
                 self.done.set()
@@ -146,27 +206,30 @@ class Playback:
         return True
 
     def stop(self, reason='stopped'):
+        self._stop_requested.set()      # the writer stops within WRITE_SLICE_S and closes stdin
         with self._lock:
             first, self._stopped = not self._stopped, True
         if not first:
             self.done.wait(SOUND_TERM_WAIT_S + SOUND_KILL_WAIT_S)
             return
-        try:
-            self.proc.stdin.close()
-        except (OSError, ValueError):
-            pass
         if self.proc.poll() is None:
             log.info('wake sound stopped (%s)', reason)
-            self.proc.terminate()
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
             try:
                 self.proc.wait(timeout=SOUND_TERM_WAIT_S)
             except subprocess.TimeoutExpired:
                 self.killed = True
-                self.proc.kill()
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
                 try:
                     self.proc.wait(timeout=SOUND_KILL_WAIT_S)
                 except subprocess.TimeoutExpired:
-                    log.error('wake sound player %s did not exit after SIGKILL', self.proc.pid)
+                    log.error('wake sound player %s did not exit after SIGKILL; not reaped', self.proc.pid)
         if self.proc.poll() is not None:
             self.done.set()
 
@@ -247,6 +310,7 @@ class VoiceChannel:
         self.sent = []                        # (state, request_id, level, text, visible) for tests/log
         self.dropped = []                     # (state, request_id) of superseded sessions, never sent
         self.stopping = False
+        self.closed = False                   # terminal: set under cond by close(), never cleared
         if threaded:
             self.thread = threading.Thread(target=self._loop, name='voice', daemon=True)
             self.thread.start()
@@ -254,7 +318,9 @@ class VoiceChannel:
     # -- API (any thread) -----------------------------------------------------------
     def begin(self, request_id, recorder, ttl_s):
         session = VoiceSession(request_id, recorder, max(1, min(90, int(ttl_s))))
-        self._put((session, 'wake', None))
+        if not self._put((session, 'wake', None)):
+            session.visible = False           # closed: the capture thread drops it, no sound
+            session.decided.set()
         return session
 
     def state(self, session, state, text=None):
@@ -270,27 +336,37 @@ class VoiceChannel:
             self._maybe_level()
 
     def close(self):
-        """Stop: the wake sound (if any) is stopped and reaped before this returns."""
+        """Terminal stop. Queued work is discarded, late RPC results are ignored, and no wake
+        sound can start once this returns; one already playing is stopped and reaped first."""
         with self.cond:
+            self.closed = True
             self.stopping = True
+            self.queue.clear()
+            self.pending_level = None
             self.cond.notify()
         self._stop_sound('voice channel closed')
 
     # -- worker -----------------------------------------------------------------------
     def _put(self, item):
         if not self.threaded:
+            if self.closed:
+                return False
             self._handle(*item)
-            return
+            return True
         with self.cond:
+            if self.closed:
+                return False
             self.queue.append(item)
             self.cond.notify()
+        return True
 
     def _loop(self):
         while True:
             with self.cond:
                 if not self.queue and not self.stopping:
                     self.cond.wait(0.05)
-                if self.stopping and not self.queue:
+                if self.stopping:
+                    self.queue.clear()        # close() is terminal: queued work is discarded
                     break
                 item = self.queue.popleft() if self.queue else None
             if item is not None:
@@ -302,11 +378,33 @@ class VoiceChannel:
         self._stop_sound('voice channel closed')
 
     def _stop_sound(self, reason):
-        playing, self.playing = self.playing, None
+        with self.cond:
+            playing, self.playing = self.playing, None
         if playing is not None:
             playing[1].stop(reason)
 
+    def _start_sound(self, session):
+        """Start the wake sound and take ownership of it atomically with the closed/current
+        check, so close() either sees it in self.playing (and stops it) or it never starts."""
+        with self.cond:
+            if self.closed or session is not self.current:
+                return False
+            if session.recorder is not None:
+                # Exclude the sound from speech-start detection BEFORE it can reach the mic.
+                session.recorder.exclude(self.sound_guard_ms)
+            playback = self.sound()
+            session.sound_played = True
+            if playback is not None:
+                self.playing = (session, playback)
+        return True
+
+    def _live(self, session):
+        """False once closed or superseded: rechecked after every blocking operation."""
+        return not self.closed and session is self.current
+
     def _send(self, session, state, level=None, text=None):
+        if self.closed:
+            return False
         ttl = session.ttl_s if state in ('wake', 'listening') else TTL[state]
         try:
             self.client.voice(state, session.request_id, ttl_s=ttl, level=level, text=text)
@@ -326,12 +424,19 @@ class VoiceChannel:
         return visible
 
     def _handle(self, session, state, text):
+        if self.closed:
+            if state == 'wake':
+                session.visible = False
+                session.decided.set()
+            return
         if state == 'wake':
             # A new request supersedes whatever was current (and its sound).
             self._stop_sound('newer wake')
             self.current = session
             session.state = 'wake'
             visible = self._send(session, 'wake')
+            if visible and not self._live(session):
+                visible = False             # closed or superseded while the RPC was blocked
             session.visible = visible
             session.decided.set()
             if not visible:
@@ -339,18 +444,18 @@ class VoiceChannel:
                 if self.current is session:
                     self.current = None
                 return
-            playback = None
-            if self.sound is not None:
-                # Exclude the sound from speech-start detection BEFORE it can reach the mic.
-                if session.recorder is not None:
-                    session.recorder.exclude(self.sound_guard_ms)
-                playback = self.sound()
-                session.sound_played = True
-            if playback is not None:
-                self.playing = (session, playback)
+            if self.sound is not None and not self._start_sound(session):
+                session.visible = False
+                session.lost = True
+                return
             session.state = 'listening'
             self._send(session, 'listening')
+            if not self._live(session):
+                self._stop_sound('voice channel closed')
+                return
             self.sound_confirmed_at = self.clock()
+            return
+        if self.closed:
             return
         if session is not self.current:
             # A superseded (or never admitted) session: its late states never reach control.
