@@ -520,7 +520,10 @@ class VoiceStateTests(unittest.TestCase):
         h.indicator.delay_s = 0.3
         start = time.monotonic()
         audio = wake_then(tone(1.5, 300))
-        h.service.run(ArrayCapture(audio))
+        # listen_once keeps the channel open (run() closes it, and close() is terminal: queued
+        # and late states after close are discarded, see test_wakeword_voice_safety).
+        self.addCleanup(h.service.voice.close)
+        h.service.listen_once(ArrayCapture(audio))
         self.assertEqual(len(h.posted), 1)
         deadline = time.monotonic() + 5
         while 'answered' not in h.states() and time.monotonic() < deadline:

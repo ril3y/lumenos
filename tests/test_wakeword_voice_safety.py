@@ -210,6 +210,226 @@ class BoundedPlaybackTests(unittest.TestCase):
         self.assertEqual(popen.procs[0].signals, ['TERM', 'KILL'])
 
 
+SILENT_CHILD = 'import time; time.sleep(60)'                # never reads stdin, no audio
+TERM_IGNORING_CHILD = ('import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                       'sys.stdout.write("ready"); sys.stdout.flush(); time.sleep(60)')
+
+
+def real_popen(**extra):
+    """subprocess.Popen whose stdout is the parent's /dev/null as Playback asks, with optional
+    overrides; returns (popen, procs) so the test can always reap the child."""
+    import subprocess
+    procs = []
+
+    def popen(argv, **kwargs):
+        kwargs.update(extra)
+        proc = subprocess.Popen(argv, **kwargs)
+        procs.append(proc)
+        return proc
+    return popen, procs
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'numpy required')
+class RealPipePlaybackTests(unittest.TestCase):
+    """Real children and real pipes (no audio device, no audio data): Codex re-review P1."""
+
+    def reap(self, procs):
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
+
+    def test_full_pipe_cannot_hold_the_deadline(self):
+        import sys
+        popen, procs = real_popen()
+        self.addCleanup(self.reap, procs)
+        with mock.patch.object(VO, 'SOUND_DEADLINE_MARGIN_S', 0.2):
+            start = time.monotonic()
+            playback = Playback([sys.executable, '-c', SILENT_CHILD], b'x' * (4 << 20), 0.01, popen=popen)
+            self.assertTrue(playback.done.wait(VO.SOUND_TERM_WAIT_S + VO.SOUND_KILL_WAIT_S + 1.5))
+        self.assertLess(time.monotonic() - start, 0.2 + VO.SOUND_TERM_WAIT_S + VO.SOUND_KILL_WAIT_S + 1.0)
+        self.assertIsNotNone(procs[0].poll())
+        playback.thread.join(2)
+        self.assertFalse(playback.thread.is_alive())
+        self.assertTrue(procs[0].stdin.closed)
+
+    def test_stop_never_waits_on_a_blocked_pipe(self):
+        import sys
+        popen, procs = real_popen()
+        self.addCleanup(self.reap, procs)
+        playback = Playback([sys.executable, '-c', SILENT_CHILD], b'x' * (4 << 20), 30.0, popen=popen)
+        time.sleep(0.2)                                     # the pipe is full now
+        stoppers = [threading.Thread(target=playback.stop, args=('test %d' % i,)) for i in range(3)]
+        start = time.monotonic()
+        for t in stoppers:
+            t.start()
+        for t in stoppers:
+            t.join(VO.SOUND_TERM_WAIT_S + VO.SOUND_KILL_WAIT_S + 1.0)
+            self.assertFalse(t.is_alive(), 'stop() blocked')
+        self.assertLess(time.monotonic() - start, VO.SOUND_TERM_WAIT_S + VO.SOUND_KILL_WAIT_S + 1.0)
+        self.assertTrue(playback.done.is_set())
+        self.assertFalse(playback.alive())
+        playback.thread.join(2)
+        self.assertFalse(playback.thread.is_alive())
+
+    def test_term_ignoring_child_is_killed_and_reaped(self):
+        import subprocess
+        import sys
+        popen, procs = real_popen(stdout=subprocess.PIPE)
+        self.addCleanup(self.reap, procs)
+        playback = Playback([sys.executable, '-c', TERM_IGNORING_CHILD], b'x' * (4 << 20), 30.0, popen=popen)
+        self.addCleanup(lambda: procs[0].stdout.close())
+        self.assertEqual(procs[0].stdout.read(5), b'ready')  # SIGTERM is ignored from here on
+        playback.stop('test')
+        self.assertTrue(playback.killed)
+        self.assertEqual(procs[0].poll(), -9)
+        self.assertTrue(playback.done.is_set())
+
+    def test_partial_writes_deliver_every_byte_to_a_reader(self):
+        import subprocess
+        import sys
+        reader = 'import sys; data = sys.stdin.buffer.read(); sys.stdout.write(str(len(data)))'
+        popen, procs = real_popen(stdout=subprocess.PIPE)
+        self.addCleanup(self.reap, procs)
+        payload = b'y' * (1 << 20)                          # far above one pipe buffer
+        playback = Playback([sys.executable, '-c', reader], payload, 5.0, popen=popen)
+        self.assertTrue(playback.done.wait(8))
+        self.addCleanup(lambda: procs[0].stdout.close())
+        self.assertEqual(procs[0].stdout.read(), str(len(payload)).encode())
+        self.assertFalse(playback.killed)
+
+    def test_not_reaped_is_never_reported_as_done(self):
+        popen = FakePopen('hang')
+        playback = Playback(['aplay'], b'x', 30.0, popen=popen)
+        proc = popen.procs[0]
+        proc.kill = lambda: proc.signals.append('KILL')      # SIGKILL "fails": child stays
+        with mock.patch.object(VO, 'SOUND_TERM_WAIT_S', 0.05), mock.patch.object(VO, 'SOUND_KILL_WAIT_S', 0.05):
+            playback.stop('test')
+        self.assertFalse(playback.done.is_set())
+        self.assertTrue(playback.alive())
+        proc.code = -9                                       # finally gone
+        self.assertFalse(playback.alive())
+
+
+class BlockingClient:
+    """An indicator client whose voice() RPC blocks until released; records calls."""
+
+    def __init__(self):
+        self.calls = []
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def voice(self, state, request_id, **kwargs):
+        self.calls.append(state)
+        self.started.set()
+        if not self.release.wait(5):
+            raise AssertionError('never released')
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'numpy required')
+class TerminalCloseTests(unittest.TestCase):
+    """close() is terminal: queued work, late RPC results and sound startup after it never act."""
+
+    def setUp(self):
+        self.sounds = []
+
+        def sound():
+            self.sounds.append(time.monotonic())
+            return FakePlayback([])
+        self.sound = sound
+
+    def test_close_during_wake_rpc_starts_no_sound(self):
+        client = BlockingClient()
+        channel = VoiceChannel(client, sound=self.sound)
+        session = channel.begin('a' * 16, None, 30)
+        self.assertTrue(client.started.wait(2))
+        channel.close()
+        closed_at = time.monotonic()
+        client.release.set()
+        channel.thread.join(3)
+        self.assertFalse(channel.thread.is_alive())
+        self.assertEqual(self.sounds, [])
+        self.assertTrue(session.decided.is_set())
+        self.assertFalse(session.wait_visible(0))
+        self.assertEqual(client.calls, ['wake'])            # no listening after close
+        self.assertIsNone(channel.playing)
+        self.assertGreater(time.monotonic(), closed_at)
+
+    def test_close_between_rpc_success_and_sound_ownership(self):
+        client = BlockingClient()
+        client.release.set()
+        channel = VoiceChannel(client, sound=self.sound, threaded=False)
+        real_live = channel._live
+
+        def live_then_close(session):
+            ok = real_live(session)
+            channel.close()                                 # close lands right after the check
+            return ok
+        channel._live = live_then_close
+        session = channel.begin('b' * 16, None, 30)
+        self.assertEqual(self.sounds, [])
+        self.assertFalse(session.visible)
+        self.assertIsNone(channel.playing)
+
+    def test_queued_wakes_are_discarded(self):
+        client = BlockingClient()
+        channel = VoiceChannel(client, sound=self.sound)
+        first = channel.begin('c' * 16, None, 30)
+        self.assertTrue(client.started.wait(2))
+        queued = [channel.begin(ch * 16, None, 30) for ch in 'de']
+        channel.close()
+        client.release.set()
+        channel.thread.join(3)
+        self.assertEqual(self.sounds, [])
+        self.assertEqual(client.calls, ['wake'])
+        for session in [first] + queued:
+            self.assertFalse(session.wait_visible(0.5))
+
+    def test_begin_and_state_after_close_do_nothing(self):
+        client = BlockingClient()
+        client.release.set()
+        channel = VoiceChannel(client, sound=self.sound)
+        channel.close()
+        channel.thread.join(3)
+        session = channel.begin('f' * 16, None, 30)
+        channel.state(session, 'thinking')
+        channel.level(session, 0.5)
+        self.assertTrue(session.decided.is_set())
+        self.assertFalse(session.visible)
+        self.assertEqual((client.calls, self.sounds), ([], []))
+
+    def test_close_while_playback_starts_stops_it(self):
+        client = BlockingClient()
+        client.release.set()
+        started = threading.Event()
+        proceed = threading.Event()
+        playbacks = []
+
+        def slow_sound():
+            started.set()
+            proceed.wait(2)
+            playback = FakePlayback([])
+            playbacks.append(playback)
+            return playback
+        channel = VoiceChannel(client, sound=slow_sound)
+        channel.begin('g' * 16, None, 30)
+        self.assertTrue(started.wait(2))
+        closer = threading.Thread(target=channel.close)
+        closer.start()
+        time.sleep(0.1)
+        self.assertTrue(closer.is_alive(), 'close must wait for the starting sound to be owned')
+        proceed.set()
+        closer.join(3)
+        self.assertFalse(closer.is_alive())
+        calls_at_close = len(client.calls)
+        self.assertEqual(len(playbacks), 1)
+        self.assertFalse(playbacks[0].running)               # stopped before close returned
+        channel.thread.join(3)
+        # A listening RPC may already have been in flight while close ran; none starts after.
+        self.assertEqual(len(client.calls), calls_at_close)
+        self.assertIsNone(channel.playing)
+
+
 class FakePlayback:
     def __init__(self, log):
         self.log, self.running, self.stops = log, True, []
