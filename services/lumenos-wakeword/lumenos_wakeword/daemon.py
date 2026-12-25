@@ -37,7 +37,7 @@ from .indicator import IndicatorClient, IndicatorUnavailable, Lease
 from .net import BridgeClient, make_notifier
 from .spool import Spool, SpoolError, SpoolFull
 from .vad import Recorder, make_vad
-from .voice import VoiceChannel, level_of, make_player
+from .voice import SoundError, VoiceChannel, WakeSound, level_of
 
 log = logging.getLogger('lumenos-wakeword')
 RING_S = 2.0
@@ -45,6 +45,7 @@ CLIP_PRE_S, CLIP_POST_S = 1.5, 0.5          # the handoff's "2 s clip around the
 MAX_QUEUE_AGE_S = 5.0                       # an older queued request is dropped, never sent late
 WAIT_OUTCOMES = ('not_understood', 'busy', 'error')   # the bridge's wait-mode statuses
 WAKE_DECISION_S = 3.0                       # control answers voice wake within 2 s (socket deadline)
+REARM_S = 3.0                               # wait between mic-listening lease attempts while not visible
 
 TEXT = {
     'listening': 'Listening…',
@@ -313,10 +314,12 @@ class WakeWordService:
                 raise IndicatorUnavailable(reason)
             self.on_frame(frame)
 
-    def run(self, capture):
-        """Lease loss stops capture two ways: the capture polls cancel_reason between bounded
-        reads, and each lease's on_lost callback closes (terminates and reaps) the capture child
-        from the lease thread, independent of the reader."""
+    def listen_once(self, capture):
+        """One capture under the current leases. Lease loss stops capture two ways: the capture
+        polls cancel_reason between bounded reads, and each lease's on_lost callback closes
+        (terminates and reaps) the capture child from the lease thread, independent of the
+        reader. Raises IndicatorUnavailable on loss; returns at end of input or on stop. Any
+        request in progress is dropped and its modal closed; the service stays usable."""
         for lease in (self.required_lease, self.lease):
             if lease is not None and hasattr(lease, 'add_on_lost'):
                 lease.add_on_lost(lambda: capture.close('protected indicator lost'))
@@ -326,14 +329,73 @@ class WakeWordService:
             if str(exc) != 'stopping':
                 raise IndicatorUnavailable(str(exc)) from None
         finally:
-            self.stopping.set()
             capture.close()
+            if self.recorder is not None:
+                recorder, self.recorder = self.recorder, None
+                session = self.session
+                self._back_to_listen(recorder)
+                self.inflight.clear()
+                if session is not None:
+                    self.voice.state(session, 'idle')
+            elif self.voice is not None and self.session is not None:
+                self.voice.state(self.session, 'idle')
+
+    def run(self, capture):
+        """listen_once(), then stop for good: voice closed (wake sound stopped), collect lease
+        released."""
+        try:
+            self.listen_once(capture)
+        finally:
+            self.stopping.set()
             if self.voice is not None:
-                if self.session is not None:
-                    self.voice.state(self.session, 'idle')
                 self.voice.close()
             if self.lease is not None:
                 self.lease.release()
+
+    def run_armed(self, open_capture, acquire, *, rearm_s=REARM_S, sleep=None):
+        """Normal listening: hold a fresh mic-listening lease, capture under it, and when control
+        takes it away because the glyph is not visible (display asleep or unknown, renderer gone),
+        stop capture, wait and re-arm with a NEW lease and a NEW capture. Other adapter failures
+        end the loop (exit 3). acquire() returns a held Lease or raises IndicatorUnavailable."""
+        sleep = sleep or self.stopping.wait
+        try:
+            while not self.stopping.is_set():
+                try:
+                    lease = acquire()
+                except IndicatorUnavailable as exc:
+                    if not_visible(exc):
+                        self.events.append(('armed', 'waiting'))
+                    else:
+                        raise
+                    sleep(rearm_s)
+                    continue
+                self.required_lease = lease
+                self.events.append(('armed', 'listening'))
+                try:
+                    self.listen_once(open_capture())
+                    if not self.stopping.is_set() and not lease.valid():
+                        raise IndicatorUnavailable('protected mic-listening indicator lost')
+                    if not self.stopping.is_set():
+                        return                      # end of input (tests, bench)
+                except IndicatorUnavailable as exc:
+                    if self.stopping.is_set():
+                        return
+                    log.warning('%s; capture stopped, re-arming when the glyph can be shown', exc)
+                    self.events.append(('armed', 'lost'))
+                finally:
+                    self.required_lease = None
+                    lease.release()
+                sleep(rearm_s)
+        finally:
+            self.stopping.set()
+            if self.voice is not None:
+                self.voice.close()
+
+
+def not_visible(exc):
+    """The adapter exists and refused only because the protected glyph cannot be shown now."""
+    text = str(exc)
+    return 'indicator_not_visible' in text or 'lease_expired' in text or 'lease_unknown' in text or 'indicator lost' in text
 
 
 def network_dropin(cfg):
@@ -373,43 +435,66 @@ def main(argv=None):
                           'collect': cfg['collect']['enabled'], 'bridge': bool(cfg['bridge']['url'])}))
         return 0
     spool = lease = listen_lease = None
+    adapter = False                     # control's indicator adapter answered
+    armed = cfg['indicator']['required_for_listening'] and not cfg['collect']['enabled']
     if cfg['collect']['enabled']:
         try:
             spool, lease = WakeWordService.start_collect(cfg)
         except CollectRefused as exc:
             log.error('%s', exc)
             return 3
+        adapter = True
         log.warning('COLLECT MODE: trigger clips are saved to %s while the indicator lease holds', cfg['collect']['spool'])
     else:
         try:
-            listen_lease = Lease(IndicatorClient.from_config(cfg['indicator']), 'mic-listening',
-                                 ttl_s=cfg['indicator']['lease_ttl_s']).acquire()
+            client = IndicatorClient.from_config(cfg['indicator'])
+            listen_lease = Lease(client, 'mic-listening', ttl_s=cfg['indicator']['lease_ttl_s']).acquire()
+            adapter = True
         except IndicatorUnavailable as exc:
-            if cfg['indicator']['required_for_listening']:
+            if armed and not_visible(exc):
+                # The adapter is there; the glyph just cannot be shown now (display dark).
+                adapter = True
+                log.info('protected mic-listening indicator not visible yet (%s); waiting for the display', exc)
+            elif armed:
                 log.error('no protected mic-listening indicator (%s); refusing to listen', exc)
                 return 3
-            log.warning('no protected mic-listening indicator yet (%s); listening without one (transitional)', exc)
+            else:
+                log.warning('no protected mic-listening indicator yet (%s); listening without one (transitional)', exc)
     voice = None
-    if cfg['voice']['enabled'] and (listen_lease is not None or lease is not None):
-        # The adapter answered the lease, so it exists: the voice modal goes through it.
-        sound = make_player(cfg['voice']['sound_device']) if cfg['voice']['sound'] else None
+    if cfg['voice']['enabled'] and adapter:
+        # The adapter answered, so it exists: the voice modal goes through it.
+        sound = None
+        if cfg['voice']['sound']:
+            try:
+                sound = WakeSound.load(cfg['voice']['sound_device'])
+            except SoundError as exc:
+                log.warning('no wake sound: %s', exc)
         voice = VoiceChannel(IndicatorClient.from_config(cfg['indicator']), sound=sound,
                              sound_guard_ms=cfg['request']['sound_guard_ms'])
     elif cfg['voice']['enabled']:
         log.warning('no indicator adapter: no voice modal and no wake sound; toasts only (transitional)')
     service = WakeWordService(cfg, engine, make_notifier(cfg['notify'], cfg['indicator']), BridgeClient(cfg['bridge']),
                               spool=spool, lease=lease, voice=voice)
-    if cfg['indicator']['required_for_listening']:
-        service.required_lease = listen_lease
 
     def stop(signum, _frame):
         service.stopping.set()
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
-    capture = ProcessCapture(cfg['capture'])
     log.info('listening for %s (%s, threshold %.2f)', cfg['model'], cfg['runtime'], cfg['threshold'])
+    first = [listen_lease]
+
+    def acquire():
+        held, first[0] = first[0], None
+        if held is not None:
+            return held
+        return Lease(IndicatorClient.from_config(cfg['indicator']), 'mic-listening',
+                     ttl_s=cfg['indicator']['lease_ttl_s']).acquire()
     try:
-        service.run(capture)
+        if armed:
+            # The microphone opens only under a held lease, and closes whenever it is lost.
+            service.run_armed(lambda: ProcessCapture(cfg['capture']), acquire)
+        else:
+            service.run(ProcessCapture(cfg['capture']))
     except EOFError as exc:
         log.error('%s', exc)
         return 1
@@ -417,6 +502,8 @@ def main(argv=None):
         log.error('%s; stopped listening', exc)
         return 3
     finally:
+        if first[0] is not None:
+            first[0].release()
         if listen_lease is not None:
             listen_lease.release()
     return 0
