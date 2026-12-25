@@ -130,3 +130,65 @@ Ordinary feedback ("Listening…", "Thinking…", bridge errors) goes through `o
 `https-transitional` backend (Display API `POST /v1/notify` with a `cards:write` key) stays
 only for attended bring-up. Its `notify.url` is not verified to be this Mirror, so it is
 **not** a guaranteed-local path, and it is never used as the microphone indicator.
+
+## Control side (implemented 2026-12-24, `services/lumenos-control/server/indicator.py`; review fixes, contract section 7)
+
+- Listener: `/run/lumenos-indicator/wakeword.sock`, bound by lumenos-control inside the tmpfiles
+  directory `d /run/lumenos-indicator 2750 lumenos-control lumenos-wakeword` (setgid, so the
+  socket is `0660 lumenos-control:lumenos-wakeword` with no group membership). Peer uid must be
+  `lumenos-wakeword`; any other peer is closed with no reply. If the user or directory is
+  missing, control runs without the adapter and the daemon refuses to listen (exit 3).
+- Strict lines: exactly one `\n`, ≤4096 B, UTF-8, no duplicate keys, no NaN/Infinity,
+  `schema` the integer 1, exact field set per op. Malformed → `{"ok":false,"error":"invalid"}`.
+  All ops share a 40-burst/20-per-s budget (`rate_limited`); toasts 6-burst/1 per 2 s.
+- Renderer ACK (kiosk principal, `POST /ack`): `{"indicator_seq":int,"voice_seq":int,
+  "indicator":"shown"|"cleared"|"hidden","voice":"shown"|"cleared"|"hidden"}`: what is on glass
+  now, per surface (`cleared` = that seq's state has no glyph/modal and none is drawn; `hidden` =
+  anything else: hidden page, display asleep per the renderer, stale feed, the renderer's 4 s
+  error hold having closed the modal, not painted yet). The old `visible` boolean is refused.
+- Known awake (both kinds, every renew, every positive voice reply): `/run/lumenos/ui/state.json`
+  (lumenos-ui-state, every 2 s) is a regular non-symlink file owned by root or mirror, not
+  group/world writable, ≤16 KiB; `ts` within -2..10 s of the wall clock AND changed within the
+  last 10 s of control's monotonic clock; `awake:true`; `policyStatus:"shared-policy"`;
+  `backlightMode` `full|quiet`. Anything else (missing, stale, untrusted, the UI worker's
+  fail-awake without the shared policy, off) is NOT awake. Re-read at most every 0.5 s.
+- `lease`: not awake → `indicator_not_visible`, nothing published. Otherwise the kind is
+  published and control waits ≤1.5 s for a fresh (≤2 s) `indicator:"shown"` ACK of the current
+  indicator seq. Grant: `min(ttl_s, 4)`. `renew`: the row must be live and not revoked, awake,
+  and a fresh shown ACK within ≤1 s; grant again `min(ttl_s, 4)` from now. `renew` of an
+  expired lease → `lease_expired`, unknown → `lease_unknown`, revoked → `indicator_not_visible`.
+  At most 4 lease rows (`indicator_unavailable`). Both kinds held → the feed shows
+  `mic-recording`.
+- Revocation, by a 0.25 s sweep task and on every op/feed/ACK: not awake (also clears the voice
+  state and retires its request); a fresh ACK with `indicator:"hidden"` (for leases created
+  before it); no `shown` ACK of the then-current seq for >2 s (confirmed leases). An expired or
+  revoked lease keeps the glyph in the feed until grant expiry + 3.5 s (client stop: SIGTERM,
+  1 s, SIGKILL, 2 s); `release` removes it at once.
+- `toast`: published as a `notify` toast, publisher `wakeword`, ids `wakeword-status` /
+  `wakeword-prompt` (replace in place, normal three-toast lane).
+
+### `voice` op
+
+```
+{"schema":1,"op":"voice","state":"wake"|"listening"|"thinking"|"answered"|"error"|"idle",
+ "request_id":"16 lowercase hex","ttl_s":1..90,
+ "level":0..1 (only with state listening, optional),"text":"≤200 printable, one line, optional"}
+-> {"ok":true,"visible":true|false}
+   or {"ok":false,"error":"invalid"|"rate_limited"|"stale_request"|"indicator_not_visible"}
+```
+- `visible:true` ⇔ known awake AND a fresh ACK of exactly this voice seq with `voice:"shown"`
+  (wake/listening/thinking/error) or `voice:"cleared"` (answered/idle) AND the current indicator
+  seq applied (`shown` if a kind is held, else `cleared`). A change waits ≤1.5 s for it; the
+  state stays published either way. Play the wake sound only after `visible:true`.
+- Ordering: a `wake` with a request_id that is neither current nor retired admits a new request
+  (not awake → `indicator_not_visible`, not published) and retires the previous one. Non-wake
+  states of any other request, a wake of a retired id, a backwards move (wake → listening →
+  thinking → answered|error) or a change after a final state → `stale_request`, nothing
+  changes. `idle` of the current request clears and retires it; of anything else it is a no-op
+  `{"ok":true,"visible":false}`. Retired ids: the last 64.
+- The same (state, request_id, text) again is a keep-alive/level update: no new seq, no wait,
+  the SAME predicate (never an early `visible:true`). Levels are coalesced into the feed at most
+  every 100 ms.
+- `ttl_s` is a dead man: without an update the voice state returns to idle at expiry (retired).
+- Owner status keeps only the last wake time and the last result (`answered`, `error`, or
+  `expired` for a dead-man/asleep clear); never the text.
