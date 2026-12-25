@@ -154,8 +154,14 @@ Acquire::Retries "5";
 Acquire::http::Timeout "60";
 Acquire::https::Timeout "60";
 CONF
+# Dir is a prefix, not a chroot: absolute keyring links in the root would
+# resolve on the builder. Trust only the root's own keyring bytes, staged as
+# regular files, and record their digests.
+python3 "$REPO/image/stage-apt-trust.py" --root "$ROOT" --out "$WORK/native-apt-trust" > "$OUT/native-apt-trust.json"
 NATIVE_APT=(env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC DEBIAN_FRONTEND=noninteractive
     apt-get -o Dir="$ROOT" -o Dir::Bin::Methods=/usr/lib/apt/methods
+    -o Dir::Etc::TrustedParts="$WORK/native-apt-trust/trusted.gpg.d"
+    -o Dir::Etc::Trusted="$WORK/native-apt-trust/trusted.gpg"
     -o Dir::State::status="$ROOT/var/lib/dpkg/status"
     -o APT::Architecture=arm64 -o APT::Architectures::=arm64
     -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
