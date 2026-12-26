@@ -4,6 +4,7 @@ import { ViewSection } from '../../shell/ViewSection';
 import { DisplayPreview } from './DisplayPreview';
 import { TEXT_SIZES } from './textSizes';
 import { useDisplaySettings } from './useDisplaySettings';
+import { SetupCardSetting } from './SetupCardSetting';
 import { BacklightStatus } from './BacklightStatus';
 
 export function DisplayView() {
@@ -76,6 +77,7 @@ export function DisplayView() {
           </button>
         </div>
       </form>
+      <SetupCardSetting />
     </ViewSection>
   );
 }
