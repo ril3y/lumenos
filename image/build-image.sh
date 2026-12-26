@@ -78,6 +78,9 @@ WAKEWORD_MODELS="$(realpath -e "$WAKEWORD_MODELS")"
 [[ "$WAKEWORD_MODELS" != "$WORK" && "$WAKEWORD_MODELS" != "$WORK"/* ]] || { echo "wakeword models must be outside destructive image work" >&2; exit 2; }
 python3 -I "$REPO/image/prepare-wakeword.py" --verify-models --models-source "$WAKEWORD_MODELS" --runtime onnx \
     || { echo "wakeword models at $WAKEWORD_MODELS do not match models.lock.json" >&2; exit 2; }
+# The onnx runtime is the locked PyPI wheel (Debian's python3-onnxruntime SIGILLs on the A53).
+python3 -I "$REPO/image/prepare-wakeword.py" --fetch-runtime "$WORK/locked-inputs/wakeword-runtime" \
+    || { echo "wakeword runtime wheel does not match build/locks/wakeword-runtime.json" >&2; exit 2; }
 # <<< wakeword inputs
 # Fail before debootstrap/image mutation on a missing/unpinned candidate input.
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --verify-only
@@ -280,7 +283,7 @@ in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it
 # without control's protected indicator adapter fails closed (daemon exits 3, mic unopened).
 python3 -I "$REPO/image/prepare-wakeword.py" --root "$ROOT" --models-source "$WAKEWORD_MODELS" --runtime onnx \
-    --receipt "$OUT/wakeword-component.json"
+    --runtime-wheels "$WORK/locked-inputs/wakeword-runtime" --receipt "$OUT/wakeword-component.json"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-wakeword.conf
 python3 "$REPO/image/check-image-packages.py" verify \
     --required "$REPO/image/required-wakeword-packages.txt" \

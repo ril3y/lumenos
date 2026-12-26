@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from wakeword_support import HAVE_NUMPY, REPO, SERVICE, WAKEWORD_ROOT, load_tool
+from wakeword_support import HAVE_NUMPY, HAVE_RUNTIME, REPO, SERVICE, WAKEWORD_ROOT, WAKEWORD_RUNTIME, load_tool
 
 if HAVE_NUMPY:
     import numpy as np
@@ -366,13 +366,15 @@ class UnitAndStagingTests(unittest.TestCase):
     def test_required_runtime_packages_listed(self):
         names = [l.split()[0] for l in (REPO / 'image/required-wakeword-packages.txt').read_text().splitlines()
                  if l.strip() and not l.startswith('#')]
-        self.assertEqual(names, ['python3-numpy', 'python3-onnxruntime'])
+        self.assertEqual(names, ['python3-numpy'])  # onnxruntime: locked wheel, not Debian's (SIGILL on the A53)
 
     def staging(self):
         prep = load_tool('prepare_wakeword_review', REPO / 'image/prepare-wakeword.py')
         lock = json.loads((SERVICE / 'models.lock.json').read_text())
         if not (WAKEWORD_ROOT / lock['wakeword_models']['hey_lumen']['onnx']['source']).is_file():
             self.skipTest('model sources not found')
+        if not HAVE_RUNTIME:
+            self.skipTest('runtime wheel not found')
         return prep
 
     def test_staging_preflights_before_writing(self):
@@ -387,7 +389,7 @@ class UnitAndStagingTests(unittest.TestCase):
             victim = Path(src) / lock['wakeword_models']['hey_lumen2']['onnx']['source']
             victim.write_bytes(victim.read_bytes()[:-1] + b'\0')
             with self.assertRaises(prep.PrepareError):
-                prep.install(root, src, ('onnx',))
+                prep.install(root, src, ('onnx',), WAKEWORD_RUNTIME)
             self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_staging_refuses_dangling_activation_symlink_and_overwrite(self):
@@ -396,12 +398,12 @@ class UnitAndStagingTests(unittest.TestCase):
             (Path(root) / 'etc/lumenos').mkdir(parents=True)
             (Path(root) / 'etc/lumenos/wakeword.json').symlink_to('/nonexistent-target')
             with self.assertRaises(prep.PrepareError):
-                prep.install(root, WAKEWORD_ROOT, ('onnx',))
+                prep.install(root, WAKEWORD_ROOT, ('onnx',), WAKEWORD_RUNTIME)
             self.assertFalse((Path(root) / 'opt').exists())
         with tempfile.TemporaryDirectory() as root:
-            prep.install(root, WAKEWORD_ROOT, ('onnx',))
+            prep.install(root, WAKEWORD_ROOT, ('onnx',), WAKEWORD_RUNTIME)
             with self.assertRaises(prep.PrepareError):
-                prep.install(root, WAKEWORD_ROOT, ('onnx',))       # never overwrites a staged tree
+                prep.install(root, WAKEWORD_ROOT, ('onnx',), WAKEWORD_RUNTIME)       # never overwrites a staged tree
 
 
 if __name__ == '__main__':

@@ -3,7 +3,11 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+# The locked onnxruntime wheel (build/locks/wakeword-runtime.json), ahead of dist-packages:
+# Debian's python3-onnxruntime 1.21.0 dies with SIGILL on the Cortex-A53.
+sys.path.insert(1, os.path.join(HERE, 'vendor'))
 from lumenos_wakeword.daemon import main  # noqa: E402
 
 sys.exit(main())

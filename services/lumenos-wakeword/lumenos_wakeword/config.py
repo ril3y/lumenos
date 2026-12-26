@@ -16,7 +16,7 @@ DEFAULTS = {
     'schema': 1,
     # Model name; its files and hashes come from models.lock.json.
     'model': 'hey_lumen_real',
-    # onnx: Debian's python3-onnxruntime. tflite: ai-edge-litert/tflite-runtime (see README).
+    # onnx: the locked onnxruntime wheel in vendor/ (build/locks/wakeword-runtime.json). tflite: ai-edge-litert/tflite-runtime (see README).
     'runtime': 'onnx',
     'models_dir': '/opt/lumenos/wakeword/models',
     'threshold': 0.3,

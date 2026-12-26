@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from wakeword_support import HAVE_NUMPY, REPO, SERVICE, WAKEWORD_ROOT, load_tool
+from wakeword_support import HAVE_NUMPY, HAVE_RUNTIME, REPO, SERVICE, WAKEWORD_ROOT, WAKEWORD_RUNTIME, load_tool
 
 PREP = load_tool('prepare_wakeword_image', REPO / 'image/prepare-wakeword.py')
 PROFILE = load_tool('check_image_profile_wakeword', REPO / 'image/check-image-profile.py')
@@ -32,14 +32,14 @@ class ModelSourceTests(unittest.TestCase):
     def test_missing_model_source_fails_loudly(self):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(PREP.PrepareError, 'missing'):
-                PREP.install(root, src, ('onnx',))
+                PREP.install(root, src, ('onnx',), WAKEWORD_RUNTIME)
             self.assertEqual(list(Path(root).iterdir()), [], 'nothing may be staged without models')
 
     def test_wrong_model_bytes_fail_before_any_write(self):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as root:
             fake_models(src)
             with self.assertRaisesRegex(PREP.PrepareError, 'does not match'):
-                PREP.install(root, src, ('onnx',))
+                PREP.install(root, src, ('onnx',), WAKEWORD_RUNTIME)
             self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_listening_policy_requires_the_indicator(self):
@@ -91,13 +91,13 @@ class BuildWiringTests(unittest.TestCase):
         self.assertIn('--wakeword-models', system)
 
 
-@unittest.skipUnless(HAVE_MODELS, 'model sources not found under %s' % WAKEWORD_ROOT)
+@unittest.skipUnless(HAVE_MODELS and HAVE_RUNTIME, 'model sources or runtime wheel not found')
 class StagedRootTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = Path(self.dir.name)
-        self.receipt = PREP.install(self.root, WAKEWORD_ROOT, ('onnx',))
+        self.receipt = PREP.install(self.root, WAKEWORD_ROOT, ('onnx',), WAKEWORD_RUNTIME)
         dropin = self.root / PREP.PRIVACY_DROPIN
         dropin.parent.mkdir(parents=True)
         dropin.write_text('[Unit]\nConditionPathExists=/etc/lumenos/privacy/microphone-allowed\n')
@@ -194,8 +194,8 @@ class StagedRootTests(unittest.TestCase):
 
     def test_any_edited_source_file_with_forged_receipt_refused(self):
         for name, record in sorted(self.receipt['files'].items()):
-            if '/models/' in name and name.endswith(('.onnx', '.tflite')):
-                continue
+            if '/models/' in name and name.endswith(('.onnx', '.tflite')) or '/vendor/' in name:
+                continue  # lock-pinned bytes, covered below
             with self.subTest(name=name):
                 original = (self.root / name).read_bytes()
                 self.receipt['files'][name] = self.restage(name, original.decode() + '\n# edited\n')
@@ -205,6 +205,27 @@ class StagedRootTests(unittest.TestCase):
                 (self.root / name).write_bytes(original)
                 (self.root / name).chmod(record['mode'])
                 self.receipt['files'][name] = record
+        self.assertEqual(self.validate()['state'], 'installed-off')
+
+    def test_vendored_runtime_is_pinned_and_tampering_refused(self):
+        rlock = json.loads((REPO / 'build/locks/wakeword-runtime.json').read_text())
+        vendor = {n for n in self.receipt['files'] if '/vendor/' in n}
+        self.assertEqual(vendor, {PREP.VENDOR + '/' + n for n in rlock['files']})
+        self.assertTrue((self.root / PREP.VENDOR / 'onnxruntime/__init__.py').is_file())
+        self.assertFalse((self.root / PREP.VENDOR / 'bin').exists())
+        self.assertEqual(self.receipt['runtime_lock_sha256'],
+                         hashlib.sha256((REPO / 'build/locks/wakeword-runtime.json').read_bytes()).hexdigest())
+        name = PREP.VENDOR + '/onnxruntime/__init__.py'
+        record = self.receipt['files'][name]
+        original = (self.root / name).read_bytes()
+        self.receipt['files'][name] = self.restage(name, original.decode() + '\n# edited\n')
+        with self.assertRaisesRegex(ValueError, 'pin'):
+            self.validate()
+        (self.root / name).unlink(); (self.root / name).write_bytes(original); (self.root / name).chmod(record['mode'])
+        self.receipt['files'][name] = record
+        forged = dict(self.receipt, runtime_lock_sha256='0' * 64)
+        with self.assertRaisesRegex(ValueError, 'wakeword-runtime.json'):
+            PREP.validate(self.root, forged, owner=self.owner)
         self.assertEqual(self.validate()['state'], 'installed-off')
 
     def test_relabelled_or_remoded_receipt_records_refused(self):
@@ -235,7 +256,7 @@ class StagedRootTests(unittest.TestCase):
             unit.write_text(text.replace('ConditionPathExists=/etc/lumenos/sensors/enable-wakeword\n', ''))
             with tempfile.TemporaryDirectory() as r, mock.patch.object(PREP, 'SRC', canonical):
                 root = Path(r)
-                receipt = PREP.install(root, WAKEWORD_ROOT, ('onnx',))
+                receipt = PREP.install(root, WAKEWORD_ROOT, ('onnx',), WAKEWORD_RUNTIME)
                 dropin = root / PREP.PRIVACY_DROPIN
                 dropin.parent.mkdir(parents=True)
                 dropin.write_text('[Unit]\nConditionPathExists=/etc/lumenos/privacy/microphone-allowed\n')

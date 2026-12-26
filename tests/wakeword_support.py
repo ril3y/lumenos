@@ -20,6 +20,10 @@ except ImportError:
 
 # Training tree on zeus with the models and the synthetic validation clips.
 WAKEWORD_ROOT = Path(os.environ.get('LUMENOS_WAKEWORD_ROOT', '/fast-pool/projects/lumenos-wakeword'))
+# The locked onnxruntime wheel (build/locks/wakeword-runtime.json), fetched with
+# image/prepare-wakeword.py --fetch-runtime DIR. Staging tests skip without it, like the models.
+WAKEWORD_RUNTIME = Path(os.environ.get('LUMENOS_WAKEWORD_RUNTIME', Path.home() / '.cache/lumenos/wakeword-runtime'))
+HAVE_RUNTIME = any(WAKEWORD_RUNTIME.glob('onnxruntime-*.whl')) if WAKEWORD_RUNTIME.is_dir() else False
 
 
 def load_tool(name, path):

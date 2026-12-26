@@ -116,21 +116,21 @@ Enabling fails closed until control's protected indicator adapter exists: with
 `required_for_listening` true (the code default and the example), the daemon exits 3 before
 the microphone is opened when no adapter answers (`tests/test_wakeword_image.py`).
 
-## Inference runtime: onnxruntime (Debian package), LiteRT as the fallback
+## Inference runtime: onnxruntime 1.23.2 (locked PyPI wheel), not the Debian package
 
-| Option | Debian trixie arm64 | Notes |
+| Option | On the Cortex-A53 | Notes |
 |---|---|---|
-| **`python3-onnxruntime` 1.21 + `python3-numpy`** | **yes** (main, arm64) | **Chosen.** Signed apt packages from the same pinned snapshot as the rest of the image, so it fits the reproducible image build. Uses the `.onnx` models. |
-| `ai-edge-litert` (LiteRT, the TFLite runtime's successor) | no | PyPI has aarch64 manylinux wheels for Python 3.13. It uses the `.tflite` models the handoff suggests for ARM. Would need a hash-pinned wheel lock (`pip --require-hashes`) in a venv. |
-| `tflite-runtime` 2.14 | no | Its last wheels stop at Python 3.11. Trixie ships 3.13, so it isn't an option. |
-| `openwakeword` package | no | Not needed. `engine.py` reimplements its streaming feature pipeline. Tests show the scores match openwakeword 0.6.0 to within 1e-4 (they are actually identical) for both runtimes. |
+| **PyPI `onnxruntime` 1.23.2 wheel + Debian `python3-numpy`** | **works** | **Chosen.** Pinned by sha256 in `build/locks/wakeword-runtime.json`, together with every file it unpacks to. `image/prepare-wakeword.py` unpacks it whole into `/opt/lumenos/wakeword/vendor`, and the launchers put that directory ahead of dist-packages. No pip, nothing executed at build time. It is the same version the zeus tests and the training venv run. |
+| Debian trixie `python3-onnxruntime` 1.21.0+dfsg-1 | **SIGILL at import** | A static initializer in `softmax_kernel_neon_fp16.cpp` executes `fmov v25.4h` (FEAT_FP16, ARMv8.2) before ORT's CPU dispatch, so every ARMv8.0 core (A53, A72) dies on `import onnxruntime`. Upstream microsoft/onnxruntime#23957 (cause #23597, fix #23978, released in 1.21.1). Debian has not backported it. `libonnxruntime.so.1.21` has the same constructor. Removed from the image. |
+| `ai-edge-litert` 2.5.0 | works | Also verified (same scores), but it needs the `.tflite` models, which the image does not ship. |
+| `tflite-runtime` 2.14 | n/a | Its last wheels stop at Python 3.11. |
 
-**Decision:** the target is the Debian trixie closure `python3-onnxruntime` 1.21 +
-NumPy 2 (`python3-numpy` 1:2.2.4), resolved and hash-pinned through the image's locked
-snapshot (`image/required-wakeword-packages.txt`). **The tests on zeus ran onnxruntime 1.23.2
-with NumPy 1.26.4** (the logic suites also ran on NumPy 2.3.5). That does not prove the target
-combination, so replaying the locked models in that exact package closure on the Mirror is
-mandatory before qualification.
+Qualification so far: under qemu-user `-cpu cortex-a53` (the Mirror's exact feature list
+minus `evtstrm`) on the 502aa21 rootfs, `lumenos-wakeword --check` from `vendor/` returns
+ok, and real held-out clips score identically to x86 ORT 1.23.2 (6 decimals). PyPI 1.21.0
+reproduces the SIGILL; 1.21.1, 1.22.0, 1.31.1 and 1.32.0 also pass. Still to do on the
+Mirror: `--check` and `lumenos-wakeword-bench` under the unit's sandbox (MemoryMax,
+SystemCallFilter, CPUQuota), and real-chip latency.
 
 LiteRT (`"runtime": "tflite"`) stays a separate option that must be selected explicitly and
 qualified on its own (hash-pinned, ABI-checked image component; never an ad-hoc pip install
