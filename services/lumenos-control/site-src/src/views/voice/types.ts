@@ -11,6 +11,7 @@ export type VoiceRunState = 'armed' | 'starting' | 'off' | 'error';
 
 export interface VoiceState {
   enabled: boolean;
+  runtime_check?: { state: 'failed'; reason: string } | null;
   state: VoiceRunState;
   service: { mode?: string; active?: string; error?: string };
   microphone_allowed: boolean;
@@ -31,6 +32,11 @@ export function isVoiceState(value: unknown): value is VoiceState {
     !!v &&
     typeof v.enabled === 'boolean' &&
     typeof v.state === 'string' &&
+    ['armed', 'starting', 'off', 'error'].includes(v.state) &&
+    !!v.service &&
+    typeof v.service === 'object' &&
+    typeof v.service.mode === 'string' &&
+    typeof v.service.active === 'string' &&
     typeof v.microphone_allowed === 'boolean' &&
     typeof v.token_set === 'boolean' &&
     !!v.settings &&

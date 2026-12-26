@@ -93,6 +93,19 @@ def load_registry(path='/usr/share/lumenos/services',*,owner=0,check_ancestors=T
     except OSError:raise ServiceError('service_registry_unavailable')from None
     finally:os.close(fd)
 
+def wakeword_check(live):
+    """Only negative evidence from the fixed --check command; never a portable pass claim."""
+    expected='/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check'
+    for block in re.findall(r'\{([^{}]*)\}',live.get('ExecStartPre','')):
+        args=re.search(r'(?:^|;)\s*argv\[\]=([^;]*);',block)
+        if not args or args[1].strip()!=expected:continue
+        result=re.search(r'(?:^|;)\s*code=(exited|killed|dumped)\s*;\s*status=([0-9]+)\s*(?:;|$)',block)
+        if not result:continue
+        code,status=result[1],int(result[2])
+        if code=='exited'and status==0:continue
+        return {'state':'failed','reason':'illegal-instruction'if code in ('killed','dumped')and status==4 else 'runtime-check-failed'}
+    return None
+
 class Systemd:
     def call(self,args):
         try:
@@ -101,15 +114,16 @@ class Systemd:
             require(result.returncode==0 and len(result.stdout)<=limit,'service_command_failed');return result.stdout.decode('utf-8','strict')
         except (OSError,ValueError,subprocess.TimeoutExpired):raise ServiceError('service_command_failed')from None
     def status(self,unit):
-        text=self.call(['show','--property=LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names','--',unit]);row={}
+        text=self.call(['show','--property=LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names,Result,ExecStartPre','--',unit]);row={}
         for line in text.splitlines():
-            if '='in line:k,v=line.split('=',1);row[k]=v[:256]
+            if '='in line:
+                k,v=line.split('=',1);require(k not in row and len(v)<=4096,'service_status_invalid');row[k]=v[:4096]if k=='ExecStartPre'else v[:256]
         aliases=row.get('Names',unit).split()
         require(unit in aliases and all(not n.endswith('.service')or n[:-8]not in DENIED for n in aliases),'service_unit_refused')
         return row
     def status_many(self,units):
         units=list(dict.fromkeys(units));require(0<len(units)<=128,'service_status_invalid')
-        text=self.call(['show','--property=Id,LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names','--',*units]);result={}
+        text=self.call(['show','--property=Id,LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names,Result,ExecStartPre','--',*units]);result={}
         for block in text.strip().split('\n\n'):
             row={}
             for line in block.splitlines():
@@ -118,7 +132,7 @@ class Systemd:
             unit=row.get('Id');require(unit in units and unit not in result,'service_unit_refused')
             aliases=row.get('Names','').split()
             require((unit in aliases or row.get('LoadState')=='not-found'and not aliases)and all(not n.endswith('.service')or n[:-8]not in DENIED for n in aliases),'service_unit_refused')
-            result[unit]={k:v[:256]for k,v in row.items()}
+            result[unit]={k:v[:4096]if k=='ExecStartPre'else v[:256]for k,v in row.items()}
         require(set(result)==set(units),'service_status_invalid');return result
     def command(self,op,unit):
         require(op in ('start','stop','restart','enable','disable'),'service_action_invalid');self.call([op,'--',unit])
@@ -207,6 +221,7 @@ class Manager:
         active=live.get('ActiveState','unknown');mode='automatic'if enabled=='enabled'and gate else 'manual'if gate else 'off'
         return {k:row[k]for k in ('id','name','description','uses','conflicts')}|{'mode':mode,'active':active,'sub':live.get('SubState','unknown'),'enabled':enabled,'since':live.get('ActiveEnterTimestamp',''),
             'exit_code':live.get('ExecMainStatus',''),'restarts':live.get('NRestarts',''),'requires_ok':gate,'available':live.get('LoadState')=='loaded',
+            'result':live.get('Result','unknown'),'runtime_check':wakeword_check(live)if id=='wakeword'else None,
             'privacy_blocked':self.privacy.blocked(row['uses']),'configured':self.configured(id),'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
     def snapshot(self):
         try:raw=self.backend.status_many([r['unit']for r in self.registry.values()])if hasattr(self.backend,'status_many')else {}
@@ -295,15 +310,18 @@ class Manager:
         try:
             s=os.fstat(lock);require(stat.S_ISREG(s.st_mode)and s.st_uid==self.owner and s.st_nlink==1 and stat.S_IMODE(s.st_mode)==0o600,'service_lock_untrusted')
             fcntl.flock(lock,fcntl.LOCK_EX);self.rate(fd);self.audit(fd,'service.intent',id,op,mode)
+            attempted=False
             try:
                 row=self.registry[id];before=self.status(id);require(before['available'],'service_unavailable')
                 turning_on=op in ('start','restart')or op=='mode'and mode=='automatic'
                 if turning_on or op=='mode'and mode=='manual':
                     require(not before['privacy_blocked'],'service_privacy_blocked');require(before['configured'],'service_not_configured')
                 if turning_on:
+                    require(id!='wakeword'or not before.get('runtime_check'),'service_runtime_check_failed')
                     for other in row['conflicts']:
                         conflict=self.status(other);require(conflict['mode']=='off'and conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')
                 if op in ('start','restart'):require(before['requires_ok'],'service_is_off')
+                if id=='wakeword'and turning_on:attempted=True
                 if op=='mode':
                     self.backend.command('enable'if mode=='automatic'else 'disable',row['unit'])
                     if mode=='off':
@@ -318,5 +336,23 @@ class Manager:
                 if op=='mode':require(result['mode']==mode and (result['enabled']=='enabled'if mode=='automatic'else result['enabled']=='disabled'),'service_mode_unconfirmed')
                 self.audit(fd,'service.result',id,op,mode);return result
             except (ServiceError,OSError)as exc:
-                code=str(exc)if isinstance(exc,ServiceError)else 'service_io_failed';self.audit(fd,'service.result',id,op,mode,code);raise ServiceError(code)from None
+                code=str(exc)if isinstance(exc,ServiceError)else 'service_io_failed'
+                if attempted:
+                    # Same root lock, no second rate budget. Deny restart first; keep config/token.
+                    clean=True
+                    try:self.set_gate(row,False)
+                    except (ServiceError,OSError):clean=False
+                    for action in ('disable','stop'):
+                        try:self.backend.command(action,row['unit'])
+                        except (ServiceError,OSError):clean=False
+                    try:
+                        after=self.status(id)
+                        clean=clean and after['available']and not after['requires_ok']and after['enabled']=='disabled'and after['active']in ('inactive','failed')
+                    except (ServiceError,OSError):clean=False
+                    code='service_enable_failed_off'if clean else 'service_enable_cleanup_unconfirmed'
+                if attempted:
+                    try:self.audit(fd,'service.result',id,op,mode,code)
+                    except (ServiceError,OSError):pass
+                else:self.audit(fd,'service.result',id,op,mode,code)
+                raise ServiceError(code)from None
         finally:os.close(lock);os.close(fd)

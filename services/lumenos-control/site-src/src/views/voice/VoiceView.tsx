@@ -57,6 +57,11 @@ interface FormProps {
 function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps) {
   const [threshold, setThreshold] = useState(value.settings.threshold);
   const blocked = !value.microphone_allowed;
+  const runtimeFailed = value.runtime_check?.state === 'failed';
+  const needsStop =
+    value.enabled ||
+    ['active', 'activating', 'reloading', 'deactivating'].includes(value.service.active ?? '') ||
+    value.service.mode === 'unknown';
   const [tLow, tHigh] = value.limits.threshold;
   const [sLow, sHigh] = value.limits.start_timeout_s;
   const [pLow, pHigh] = value.limits.silence_ms;
@@ -114,19 +119,36 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
             Hey Lumen.
           </p>
         ) : null}
-        {value.enabled ? (
+        {runtimeFailed ? (
+          <p className="voice-warning">
+            Voice unavailable on this build: the runtime failed its self-check
+            {value.runtime_check?.reason === 'illegal-instruction' ? ' (illegal instruction)' : ''}.
+            Your settings and token remain saved. <a href="#updates">Check for software updates</a>.
+            The runtime must be checked again after updating.
+          </p>
+        ) : null}
+        {value.state === 'error' && !runtimeFailed ? (
+          <p className="voice-warning">
+            Hey Lumen is not running correctly. Use Stop Hey Lumen, then check Services before
+            trying again.
+          </p>
+        ) : null}
+        {needsStop ? (
           <div className="actions">
-            <button
-              type="button"
-              className="secondary"
-              disabled={locked || !value.enabled}
-              onClick={onDisable}
-            >
-              {value.state === 'off' ? 'Disable automatic start' : 'Turn off'}
+            <button type="button" className="secondary" disabled={locked} onClick={onDisable}>
+              {value.state === 'error' || !value.enabled
+                ? 'Stop Hey Lumen'
+                : value.state === 'off'
+                  ? 'Disable automatic start'
+                  : 'Turn off'}
             </button>
           </div>
         ) : (
-          <p className="hint">Hey Lumen is off. Enter its settings below to turn it on.</p>
+          <p className="hint">
+            {runtimeFailed
+              ? 'Hey Lumen is off until its runtime is repaired.'
+              : 'Hey Lumen is off. Enter its settings below to turn it on.'}
+          </p>
         )}
       </article>
       <article className="voice-card">
@@ -212,7 +234,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
             </label>
           </div>
           <div className="actions">
-            <button className="primary" disabled={locked || blocked}>
+            <button className="primary" disabled={locked || blocked || runtimeFailed}>
               {value.enabled ? 'Save and restart' : 'Turn on Hey Lumen'}
             </button>
           </div>

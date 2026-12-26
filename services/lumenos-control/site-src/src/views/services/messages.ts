@@ -19,6 +19,12 @@ const ERRORS: Readonly<Record<string, string>> = {
     'The service registry is unavailable. Nothing was changed. Ask the owner to check the installation.',
   service_unavailable:
     'Service control is unavailable. Refresh to check its actual state before retrying.',
+  service_enable_failed_off:
+    'Wake word could not start and was turned off. Its settings and token are still saved.',
+  service_enable_cleanup_unconfirmed:
+    'Wake word could not start and stopping it was not confirmed. Choose Off, then check its status.',
+  service_runtime_check_failed:
+    'Wake word is unavailable on this build: its runtime failed the self-check. Check Voice for details.',
   service_command_failed:
     'The service did not confirm the change. Refresh to check what is running before retrying.',
   service_start_unconfirmed: 'The service did not start. Refresh to check its status.',

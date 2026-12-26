@@ -2,6 +2,12 @@
 import type { VoiceRunState, VoiceState } from './types';
 
 const ERRORS: Readonly<Record<string, string>> = {
+  service_enable_failed_off:
+    'Hey Lumen could not start and has been turned off. Its settings and token are still saved.',
+  service_enable_cleanup_unconfirmed:
+    'Hey Lumen could not start, and stopping it was not confirmed. Check its status and use Stop Hey Lumen or Off in Services.',
+  service_runtime_check_failed:
+    'Voice is unavailable on this build: its runtime failed the self-check. Update the voice software and re-run its runtime check before turning it on.',
   voice_microphone_blocked:
     'The microphone is blocked. Allow it in Camera & microphone, then turn Hey Lumen on.',
   voice_threshold_invalid: 'Choose a sensitivity between the limits shown.',

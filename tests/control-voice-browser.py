@@ -183,6 +183,32 @@ def main():
                     expect(page.get_by_role('button',name='Refresh voice status',exact=True)).to_be_enabled()
                     page.unroute('**/owner/voice');page.get_by_role('button',name='Refresh voice status',exact=True).click()
                     expect(view.locator('.voice-state')).to_contain_text('Off')
+                    # A partial status body must not crash the view or claim Off.
+                    def incomplete(route):
+                        response=route.fetch();value=response.json();value.pop('service',None);route.fulfill(response=response,json=value)
+                    page.route('**/owner/voice',incomplete);page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_contain_text('Not checked');expect(view.get_by_role('button',name='Turn on Hey Lumen',exact=True)).to_be_disabled()
+                    expect(page.get_by_role('button',name='Refresh voice status',exact=True)).to_be_enabled()
+                    page.unroute('**/owner/voice');page.get_by_role('button',name='Refresh voice status',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
+                    # A failed start that was cleaned up is never presented as enabled or successful.
+                    page.route('**/owner/voice/enable',lambda route:route.fulfill(status=503,json={'error':'service_enable_failed_off'}))
+                    view.get_by_role('button',name='Turn on Hey Lumen',exact=True).click()
+                    dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on Hey Lumen',exact=True).click()
+                    expect(page.locator('.voice-result')).to_contain_text('could not start and has been turned off')
+                    expect(view.locator('.voice-state')).to_contain_text('Off');expect(view.get_by_role('button',name='Turn off',exact=True)).to_have_count(0)
+                    page.unroute('**/owner/voice/enable')
+                    # A live restart loop is an error with a Stop path, not waiting for the glyph.
+                    services.row={'mode':'automatic','active':'activating','sub':'auto-restart','result':'signal','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_have_text('Not working')
+                    expect(view).to_contain_text('runtime failed its self-check (illegal instruction)')
+                    expect(view.get_by_role('button',name='Save and restart',exact=True)).to_be_disabled()
+                    page.screenshot(path=str(args.out / ('voice-runtime-failed-%s.png'%width)),full_page=True)
+                    view.get_by_role('button',name='Stop Hey Lumen',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
+                    services.row={'mode':'off','active':'inactive','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.get_by_role('button',name='Turn on Hey Lumen',exact=True)).to_be_disabled()
+                    expect(view.get_by_role('link',name='Check for software updates',exact=True)).to_have_attribute('href','#updates')
                     assert not js, js
                     page.close()
                 browser.close()

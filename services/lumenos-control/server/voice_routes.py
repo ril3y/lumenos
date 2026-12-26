@@ -28,7 +28,7 @@ SERVICE_ID = 'wakeword'
 FIELD_ERRORS = {'voice_fields_invalid', 'voice_threshold_invalid', 'voice_timing_invalid', 'voice_bridge_invalid', 'voice_bridge_required',
                 'voice_bridge_ip_required', 'voice_bridge_plaintext_lan_only', 'voice_token_invalid'}
 CONFLICTS = {'voice_microphone_blocked', 'service_conflict', 'service_is_off', 'service_mode_unconfirmed', 'service_start_unconfirmed',
-             'service_stop_unconfirmed', 'service_registry_changed', 'service_not_configured', 'service_privacy_blocked'}
+             'service_runtime_check_failed', 'service_stop_unconfirmed', 'service_registry_changed', 'service_not_configured', 'service_privacy_blocked'}
 
 
 class Client:
@@ -68,7 +68,9 @@ class Client:
 def state_of(service, store, indicator):
     """armed / starting / error / off from the unit, the config and the held indicator lease."""
     active, mode = service.get('active', 'unknown'), service.get('mode', 'unknown')
-    if active == 'failed' or store.get('config_error') or service.get('error'):
+    if (active == 'failed' or service.get('sub') == 'auto-restart' or service.get('runtime_check')
+        or service.get('result') not in (None, '', 'unknown', 'success') or service.get('inconsistent')
+        or mode == 'off' and active not in ('inactive','failed') or store.get('config_error') or service.get('error')):
         return 'error'
     if active in ('active', 'activating', 'reloading'):
         return 'armed' if store.get('microphone_allowed') is True and indicator.get('capture_authorized') is True else 'starting'
@@ -116,7 +118,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         live = indicator.status()
         settings = store.get('settings') or {k: v for k, v in V.DEFAULTS.items()}
         return {'enabled': unit.get('mode') == 'automatic', 'state': state_of(unit, store, live),
-                'service': {k: unit.get(k) for k in ('mode', 'active', 'sub', 'since', 'exit_code', 'restarts', 'error') if k in unit},
+                'service': {k: unit.get(k) for k in ('mode', 'active', 'sub', 'since', 'exit_code', 'restarts', 'error', 'result') if k in unit},
+                'runtime_check': unit.get('runtime_check'),
                 'microphone_allowed': store.get('microphone_allowed') is True, 'configured': store.get('configured') is True,
                 'config_error': store.get('config_error'), 'token_set': store.get('token_set') is True, 'settings': settings,
                 'defaults': V.DEFAULTS, 'limits': {k: list(v) for k, v in V.LIMITS.items()},
@@ -147,6 +150,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         store = await voice({'op': 'status'})
         need(store.get('microphone_allowed') is True, 409, 'voice_microphone_blocked')
         policy = await pin()
+        preflight = await service({'op':'status','id':SERVICE_ID})
+        need(not preflight.get('runtime_check'),409,'service_runtime_check_failed')
         need(control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
         # Durable intent before the privilege boundary; no password, token, URL or body is logged.
         subject = 'wakeword:enable@' + hashed(request.cookies.get(cookie, ''))[:16]

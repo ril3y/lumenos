@@ -919,3 +919,22 @@ may have committed even if the root write failed; the site explicitly reports th
 partial result and allows a later Save to retry. Applied means the root settings
 write was confirmed, not that the dimmer consumed it or the backlight changed.
 The dim service and fresh presence evidence remain prerequisites.
+
+
+### Failed wake-word start
+
+Wake-word enable/restart failure is cleaned up inside the same root service lock:
+remove its activation gate, disable boot, then stop. These cleanup attempts use no
+second rate budget and preserve the voice settings/token. A failed disable does
+not skip Stop. `service_enable_failed_off` means all three effects and the final
+unit state were confirmed; `service_enable_cleanup_unconfirmed` makes no Off claim.
+A killed helper or system failure can still interrupt cleanup; status remains
+observable and Off/Stop stays available to the owner.
+
+Voice reports systemd `auto-restart`, a failed Result, or an active unit with an
+Off gate as error. Negative evidence from the exact fixed wake-word ExecStartPre
+`--check` is exposed as `runtime_check` and refuses enable/start/restart in both
+Voice and generic Services. The site shows the failure and update path. This is
+not a positive runtime qualification: a new runtime needs its own target check,
+and replacing software does not turn an old failure into a pass. No model import,
+mic capture or runtime check is run by a status read.
