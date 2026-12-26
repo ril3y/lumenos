@@ -77,6 +77,16 @@ class Policy(unittest.TestCase):
         self.control.action(key['id'],'card','show',{'schema':1,'id':'card','type':'text','content':{'body':'An agent message'}})
         self.assertEqual(self.sample()['mode'],'off')
 
+    def test_unrelated_rule_edit_keeps_bounded_hold_while_source_is_unknown(self):
+        self.face['rules']['sleep']['wakeOnMotion']=True
+        self.presence.update(state='present',eventMonoS=100.)
+        self.assertEqual(self.sample()['mode'],'full')
+        self.mono=120.;self.presence['state']='unknown'
+        self.face['rules']['windows']=[{'page':'home','start':'12:00','end':'13:00','days':[1]}]
+        self.assertEqual(self.sample()['mode'],'full')
+        self.face['rules']['motion']['holdS']=5
+        self.assertEqual(self.sample()['mode'],'off')
+
     def test_current_hint_expires_without_a_successful_background_publish(self):
         value=self.sample()
         self.policy.published(value)

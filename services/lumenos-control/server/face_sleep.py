@@ -118,15 +118,19 @@ class FaceSleep:
         except OSError:self.boot_id=None
         self.reader=Presence(generation=control.generation)
         self.presence=presence or (lambda:self.reader.read(control._utc(),control.clock()))
-        self.latch=None;self.rules_key=None;self.seq=0;self.last=None
+        self.latch=None;self.hold=None;self.seq=0;self.last=None
     def local(self,t):
         return dict(self.face.local_time(t['epochS'],t['tz']),clockValid=t['clockValid'])
     def sample(self):
         mono=self.control.clock();_,face=self.control.stored_face();local=self.local(self.control.mirror_time())
-        # Edited hold settings apply immediately; an old latch cannot survive a
-        # shorter hold or a disabled wake policy merely because it was once valid.
-        key=json.dumps(face['rules'],sort_keys=True,separators=(',',':'))
-        if key!=self.rules_key:self.rules_key=key;self.latch=None
+        # Recompute an existing event's deadline on a hold edit, even if the
+        # source is now unknown. Unrelated page/window edits must not erase it.
+        hold=face['rules']['motion']['holdS']
+        if hold!=self.hold:
+            self.hold=hold
+            if self.latch:
+                self.latch=dict(self.latch,deadlineMonoS=self.latch['eventMonoS']+hold)
+                if self.latch['deadlineMonoS']<=mono:self.latch=None
         resolved=self.face.active_page(face,local,self.presence(),self.latch)
         self.latch=resolved['nextLatch'];sleep=face['rules']['sleep']
         active=bool(local['clockValid']and sleep['enabled']and self.face.contains(sleep,local['day'],local['minute']))
