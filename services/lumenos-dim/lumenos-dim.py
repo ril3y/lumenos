@@ -203,6 +203,7 @@ def quiet_reason(cfg, settings, state, window):
 # file can never extend itself; backwards seq, a changed body at the same seq or a retired
 # generation is refused.
 FACE_SLEEP_MAX_AGE_MS = 3000
+UI_OBS_MAX_MS = 5000  # 2s UI period + compute/publication/scheduling margin, not source freshness
 FACE_SLEEP_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms',
                                'active', 'asleep', 'page', 'why', 'wake', 'mode'})
 _BOOT_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -329,7 +330,7 @@ def _face_owners(cfg):
     return frozenset(owners)
 
 
-def face_sleep_decision(cfg, monotonic, *, boot_id=None, tracker=None, trust_root='/', owners=None):
+def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trust_root='/', owners=None):
     """{'mode': 'off'|'full'|'pass', 'status': 'fresh'|'missing'|'stale'|'invalid', 'why'}."""
     tracker = _FACE_TRACKER if tracker is None else tracker
     result = lambda status, mode='pass', why=None: {'mode': mode, 'status': status, 'why': why}
@@ -346,12 +347,13 @@ def face_sleep_decision(cfg, monotonic, *, boot_id=None, tracker=None, trust_roo
         return result('invalid')
     if not face_sleep_valid(value) or value['boot_id'] != current_boot:
         return result('invalid')
-    age = math.floor(monotonic * 1000) - value['mono_ms']
+    observed_ms = math.floor((time.monotonic() if monotonic is None else monotonic) * 1000)
+    age = observed_ms - value['mono_ms']
     if not 0 <= age <= FACE_SLEEP_MAX_AGE_MS:
         return result('stale')
     if not tracker.accept(value, raw):
         return result('invalid')
-    return dict(result('fresh', value['mode'], value['why']), frame=value)
+    return dict(result('fresh', value['mode'], value['why']), frame=value, observed_ms=observed_ms)
 
 
 def display_state(cfg, now=None, monotonic=None, local_now=None):
@@ -360,8 +362,9 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
     This is intended brightness/awake policy, not a receipt of a sysfs write.
     Importing/calling this function never opens a camera or a backlight device.
     """
+    live_mono = monotonic is None
     now = time.time() if now is None else now
-    monotonic = time.monotonic() if monotonic is None else monotonic
+    monotonic = time.monotonic() if live_mono else monotonic
     local_now = datetime.datetime.fromtimestamp(now) if local_now is None else local_now
     settings = load_settings(cfg['SETTINGS_FILE'])
     window = quiet_window(settings, local_now)
@@ -379,7 +382,7 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
         lit = reason != 'hours' or hours.get('nightClock') is True
         state['mode'] = 'full' if wake else ('quiet' if lit and state['mode'] != 'off' else 'off')
     # An active face Sleep window (owner page: Schedules, "Let the face sleep at night") wins.
-    face = face_sleep_decision(cfg, monotonic)
+    face = face_sleep_decision(cfg, None if live_mono else monotonic)
     state['faceSleep'] = face
     if face['mode'] == 'off':
         state.update(mode='off', quiet=True, quietReason='face-sleep')
@@ -392,7 +395,7 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
         state['boot_id'] = _boot_id()
     except OSError:
         state['boot_id'] = None
-    state['mono_ms'] = math.floor(monotonic * 1000)
+    state['mono_ms'] = face.get('observed_ms', math.floor(monotonic * 1000))
     return state
 
 
@@ -407,7 +410,7 @@ def face_replica(value, monotonic, boot_id):
     if value.get('policyStatus') != 'shared-policy' or value.get('boot_id') != boot_id:
         return None
     stamp = value.get('mono_ms')
-    if type(stamp) is not int or not 0 <= math.floor(monotonic * 1000) - stamp <= FACE_SLEEP_MAX_AGE_MS:
+    if type(stamp) is not int or not 0 <= math.floor(monotonic * 1000) - stamp <= UI_OBS_MAX_MS:
         return None
     face = value.get('faceSleep')
     if not isinstance(face, dict) or face.get('status') != 'fresh':
@@ -415,7 +418,7 @@ def face_replica(value, monotonic, boot_id):
     frame = face.get('frame')
     if not face_sleep_valid(frame) or frame['boot_id'] != boot_id:
         return None
-    if not 0 <= math.floor(monotonic * 1000) - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS:
+    if not 0 <= stamp - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS:
         return None
     if face.get('mode') != frame['mode'] or face.get('why') != frame['why']:
         return None
@@ -440,7 +443,8 @@ class FaceOffGate:
     """Keep the panel lit until the UI has continuously observed Off for capture-stop grace.
 
     New producer seqs may arrive every second while ui-state samples every two seconds;
-    a same-generation, earlier Off frame is acceptable only within its own 3s deadline.
+    a same-generation, earlier Off frame must have been fresh when UI observed it;
+    the UI observation has its own fixed 5s deadline, never refreshed by a reread.
     Missing/old/invalid evidence immediately restores light and restarts the grace.
     """
     def __init__(self):
@@ -472,10 +476,9 @@ class FaceOffGate:
 
 def backlight_state(cfg, *, gate, now=None, monotonic=None):
     """Root application seam, distinct from the replica's read-only desired policy."""
-    now = time.time() if now is None else now
-    monotonic = time.monotonic() if monotonic is None else monotonic
     state = display_state(cfg, now, monotonic)
     ui = read_ui_replica(cfg) if state.get('faceSleep', {}).get('mode') == 'off' else None
+    monotonic = time.monotonic() if monotonic is None else monotonic
     return gate.decide(state, ui, monotonic)
 
 

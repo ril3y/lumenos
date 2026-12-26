@@ -49,6 +49,7 @@ LEASE_ID = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
 UI_STATE = Path('/run/lumenos/ui/state.json')
 UI_STATE_FRESH_S = 10.0     # lumenos-ui-state rewrites it every 2 s
 UI_STATE_FUTURE_S = 2.0
+UI_OBS_MAX_MS = 5000  # copied source must be fresh at observation; observation fresh at consumer
 AWAKE_CACHE_S = 0.5
 AWAKE_MODES = ('full', 'quiet')
 _face_spec = importlib.util.spec_from_file_location('indicator_face_schema', Path(__file__).with_name('face_sleep.py'))
@@ -150,13 +151,13 @@ def known_awake(value, utc_now, *, monotonic=None, boot_id=None):
         monotonic = time.monotonic() if monotonic is None else monotonic
         mono_ms = math.floor(monotonic * 1000)
         stamp = value.get('mono_ms')
-        if value.get('boot_id') != boot_id or type(stamp) is not int or not 0 <= mono_ms - stamp <= _FACE.MAX_AGE_MS:
+        if value.get('boot_id') != boot_id or type(stamp) is not int or not 0 <= mono_ms - stamp <= UI_OBS_MAX_MS:
             return False
         face = value.get('faceSleep')
         if not isinstance(face, dict) or face.get('status') != 'fresh':
             return False
         frame = _FACE.validate(face.get('frame'))
-        return (frame['boot_id'] == boot_id and 0 <= mono_ms - frame['mono_ms'] <= _FACE.MAX_AGE_MS
+        return (frame['boot_id'] == boot_id and 0 <= stamp - frame['mono_ms'] <= _FACE.MAX_AGE_MS
                 and frame['mode'] in ('pass', 'full') and face.get('mode') == frame['mode']
                 and face.get('why') == frame['why'])
     except (OSError, ValueError, TypeError, OverflowError):
@@ -191,6 +192,9 @@ class DisplayState:
         if 0 <= now - self.cached_at < AWAKE_CACHE_S:
             return self.cached
         value = read_ui_state(self.path, owners=self.owners)
+        # A new observation may be published during the read. Comparing it with the
+        # pre-IO clock would spuriously classify a legitimate writer as future-dated.
+        now = self.clock()
         ts = value.get('ts') if isinstance(value, dict) else None
         if ts is not None and ts != self.last_ts:
             self.last_ts, self.changed_at = ts, now

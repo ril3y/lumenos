@@ -114,6 +114,7 @@ def scene_for_level(level):
 
 
 def compute(now=None, monotonic=None, policy=None, config=None):
+    live_wall, live_mono = now is None, monotonic is None
     now = time.time() if now is None else now
     monotonic = time.monotonic() if monotonic is None else monotonic
     # --- scene from ambient light, else clock ---
@@ -134,7 +135,9 @@ def compute(now=None, monotonic=None, policy=None, config=None):
         if getattr(policy, 'POLICY_API', None) != 2:
             raise ValueError('face-aware dim policy required')
         config = policy.load_conf(os.environ.get('LUMENOS_DIM_CONF', '/etc/lumenos/dim.conf')) if config is None else config
-        decision = policy.display_state(config, now, monotonic)
+        # Live policy timestamps its actual face-file observation, after config/IO work.
+        # Explicit clocks remain deterministic for offline fixtures.
+        decision = policy.display_state(config, None if live_wall else now, None if live_mono else monotonic)
         policy_status = 'shared-policy'
     except (OSError, ValueError, ImportError, SyntaxError, AttributeError, TypeError):
         pass  # No source/config/module may strand the GUI asleep.
