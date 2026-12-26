@@ -127,9 +127,11 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def file_record(root, name, elf=False):
+def file_record(root, name, elf=False, allow_empty=False):
+    """allow_empty only for files whose exact (possibly zero) length a component validator has
+    already bound to a lock, e.g. empty __init__.py members of the vendored onnxruntime wheel."""
     path = image_path(root, name)
-    if not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size == 0:
+    if not stat.S_ISREG(path.stat().st_mode) or (path.stat().st_size == 0 and not allow_empty):
         raise ValueError(f"missing/empty regular image component: {name}")
     if elf:
         with path.open("rb") as stream:
@@ -270,6 +272,15 @@ def wakeword_activation(root, receipt, owner=0):
     spec = importlib.util.spec_from_file_location('wakeword_image_policy', Path(__file__).with_name('prepare-wakeword.py'))
     policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)
     return policy.validate(root, receipt, owner=owner)
+
+
+def wakeword_files(root, receipt):
+    """Inventory records for the wakeword component, after wakeword_activation has bound every
+    receipt file to the trusted inventory (exact bytes, sha256, mode; whole app tree). The locked
+    onnxruntime wheel has genuinely empty package __init__.py files: only a file whose receipt
+    record also says 0 bytes may be empty."""
+    return [file_record(root, name, allow_empty=receipt['files'][name].get('bytes') == 0)
+            for name in sorted(receipt['files'])]
 
 
 def control_activation(root,owner=0,policy=None):
@@ -555,7 +566,7 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
     if wakeword_component is not None:
         wakeword_receipt = json.loads(Path(wakeword_component).read_text())
         wakeword = wakeword_activation(root, wakeword_receipt, owner)
-        files.extend(file_record(root, name) for name in sorted(wakeword_receipt['files']))
+        files.extend(wakeword_files(root, wakeword_receipt))
     return {"schema_version": 1, "scope": "offline staged files; runtime GPU/audio untested",
             "image_flavor": flavor, "source": {"commit": source_commit, "tree_clean": source_tree_clean},
             "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,

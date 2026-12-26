@@ -121,6 +121,23 @@ class StagedRootTests(unittest.TestCase):
         result = PROFILE.wakeword_activation(self.root, self.receipt, owner=self.owner)
         self.assertEqual(result['state'], 'installed-off')
 
+    def test_profile_inventory_accepts_the_locked_empty_wheel_files(self):
+        """build7 failed here: the real wheel has empty __init__.py members, which the image
+        inventory refused although the component validator had pinned them at 0 bytes."""
+        records = PROFILE.wakeword_files(self.root, self.receipt)
+        self.assertEqual({r['path'] for r in records}, set(self.receipt['files']))
+        empty = [r['path'] for r in records if r['bytes'] == 0]
+        self.assertTrue(empty)
+        self.assertTrue(all('/vendor/' in name for name in empty))
+        # A receipt that claims bytes for an empty file is still refused.
+        name = empty[0]
+        forged = dict(self.receipt, files=dict(self.receipt['files'], **{name: dict(self.receipt['files'][name], bytes=1)}))
+        with self.assertRaisesRegex(ValueError, 'missing/empty'):
+            PROFILE.wakeword_files(self.root, forged)
+        # Other components keep the non-empty rule.
+        with self.assertRaisesRegex(ValueError, 'missing/empty'):
+            PROFILE.file_record(self.root, name)
+
     def test_enabled_unit_refused(self):
         wants = self.root / 'etc/systemd/system/multi-user.target.wants'
         wants.mkdir(parents=True)
