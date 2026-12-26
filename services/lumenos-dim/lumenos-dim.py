@@ -24,11 +24,14 @@ import signal
 import math
 import datetime
 import json
+import pwd
+import re
 import stat
 
 FB_BLANK_UNBLANK = "0"
 FB_BLANK_POWERDOWN = "4"
-POLICY_API = 1
+POLICY_API = 2  # face-aware intent; old cached API1 modules never qualify microphone consent
+FACE_OFF_GRACE_S = 9.0  # awake cache + sweep + last lease grant + capture TERM/KILL/reap (8.25s)
 
 DEFAULTS = {
     "BACKLIGHT_PATH": "auto",                 # "auto" = first /sys/class/backlight/*
@@ -47,6 +50,12 @@ DEFAULTS = {
     "SETTINGS_FILE": "/etc/lumenos/settings.json",
     "MANUAL_WAKE_FILE": "/run/lumenos/manual-wake.json",
     "MANUAL_WAKE_HOLD_SEC": "30",
+    # Face Sleep time power feed published by lumenos-control (server/README.md "Face schedule
+    # and backlight"). Missing/stale/invalid = pass to the policy below, never forced dark/bright.
+    "FACE_SLEEP_FILE": "/run/lumenos-control/face-sleep.json",
+    "FACE_SLEEP_OWNER": "lumenos-control",
+    "UI_STATE_FILE": "/run/lumenos/ui/state.json",
+    "UI_STATE_OWNER": "mirror",
 }
 
 
@@ -187,14 +196,175 @@ def quiet_reason(cfg, settings, state, window):
     return 'idle' if idle > 0 and state['presenceAge'] >= idle else None
 
 
+# ---------------------------------------------------------------- face Sleep time feed
+# Schema 1, shared fixtures in tests/fixtures/face-sleep/. During an ACTIVE face Sleep window this
+# decision wins over quietHours/nightClock/manual wake/dark/idle; outside it, mode is 'pass' and
+# the policy above is unchanged. Freshness is the producer's kernel-monotonic stamp, so a repeated
+# file can never extend itself; backwards seq, a changed body at the same seq or a retired
+# generation is refused.
+FACE_SLEEP_MAX_AGE_MS = 3000
+UI_OBS_MAX_MS = 5000  # 2s UI period + compute/publication/scheduling margin, not source freshness
+FACE_SLEEP_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms',
+                               'active', 'asleep', 'page', 'why', 'wake', 'mode'})
+_BOOT_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+_GEN_RE = re.compile(r'[0-9a-f]{32}')
+_PAGE_RE = re.compile(r'[a-z][a-z0-9-]{0,23}')
+
+
+def face_sleep_valid(value):
+    """Exact schema-1 shape and consistency (mirrors control face_sleep.validate)."""
+    if not isinstance(value, dict) or set(value) != FACE_SLEEP_FIELDS:
+        return False
+    ints = (('schema', 1, 1), ('seq', 1, 2**53 - 1), ('mono_ms', 0, 2**53 - 1),
+            ('valid_for_ms', FACE_SLEEP_MAX_AGE_MS, FACE_SLEEP_MAX_AGE_MS))
+    if not all(type(value[k]) is int and lo <= value[k] <= hi for k, lo, hi in ints):
+        return False
+    if not (isinstance(value['boot_id'], str) and _BOOT_RE.fullmatch(value['boot_id'])
+            and isinstance(value['generation'], str) and _GEN_RE.fullmatch(value['generation'])
+            and isinstance(value['page'], str) and _PAGE_RE.fullmatch(value['page'])
+            and type(value['active']) is bool and type(value['asleep']) is bool
+            and value['why'] in ('sleep', 'motion', 'window', 'home', 'clock')
+            and value['wake'] in ('none', 'motion') and value['mode'] in ('pass', 'off', 'full')):
+        return False
+    if not value['active']:
+        return (not value['asleep'] and value['mode'] == 'pass' and value['wake'] == 'none'
+                and value['why'] != 'sleep')
+    if value['asleep']:
+        return value['mode'] == 'off' and value['why'] == 'sleep' and value['wake'] == 'none'
+    return value['mode'] == 'full' and value['wake'] == 'motion' and value['why'] not in ('clock', 'sleep')
+
+
+def _held_directory(path, trust_root, owners):
+    """No-follow walk from trust_root; every directory owned by `owners`, none group/other-writable."""
+    if not os.path.isabs(path) or '..' in path.split('/'):
+        raise ValueError('face sleep path untrusted')
+    rel = os.path.relpath(path, trust_root)
+    if rel.startswith('..'):
+        raise ValueError('face sleep path outside trust root')
+    fd = os.open(trust_root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for part in [None] + ([] if rel == '.' else rel.split('/')):
+            if part is not None:
+                child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            info = os.fstat(fd)
+            if info.st_uid not in owners or info.st_mode & 0o022:
+                raise ValueError('face sleep ancestor untrusted')
+        held, fd = fd, None
+        return held
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _trusted_feed_bytes(path, trust_root, owners, limit=4096):
+    parent = _held_directory(os.path.dirname(path), trust_root, owners)
+    try:
+        fd = os.open(os.path.basename(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid in owners and not info.st_mode & 0o022
+                and info.st_nlink == 1 and 0 < info.st_size <= limit):
+            raise ValueError('face sleep file untrusted')
+        raw = os.read(fd, limit + 1)
+        after = os.fstat(fd)
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if len(raw) != info.st_size or identity(info) != identity(after):
+            raise ValueError('face sleep file changed while read')
+        return raw
+    finally:
+        os.close(fd)
+
+
+def _strict_object(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError('duplicate key')
+    return dict(pairs)
+
+
+def _no_constant(name):
+    raise ValueError('non-finite number')
+
+
+class FaceSleepTracker:
+    """Replay guard across polls of one long-running consumer (dim daemon, ui-state)."""
+    RETIRED_MAX = 64
+
+    def __init__(self):
+        self.generation = None
+        self.seq = None
+        self.body = None
+        self.retired = []
+
+    def accept(self, value, raw):
+        generation, seq = value['generation'], value['seq']
+        if generation in self.retired:
+            return False
+        if generation == self.generation:
+            if seq < self.seq or (seq == self.seq and raw != self.body):
+                return False
+        elif self.generation is not None:
+            self.retired = (self.retired + [self.generation])[-self.RETIRED_MAX:]
+        self.generation, self.seq, self.body = generation, seq, raw
+        return True
+
+
+_FACE_TRACKER = FaceSleepTracker()
+
+
+def _boot_id():
+    with open('/proc/sys/kernel/random/boot_id') as f:
+        return f.read().strip()
+
+
+def _face_owners(cfg):
+    owners = {0}
+    try:
+        owners.add(pwd.getpwnam(cfg['FACE_SLEEP_OWNER']).pw_uid)
+    except (KeyError, TypeError):
+        pass
+    return frozenset(owners)
+
+
+def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trust_root='/', owners=None):
+    """{'mode': 'off'|'full'|'pass', 'status': 'fresh'|'missing'|'stale'|'invalid', 'why'}."""
+    tracker = _FACE_TRACKER if tracker is None else tracker
+    result = lambda status, mode='pass', why=None: {'mode': mode, 'status': status, 'why': why}
+    try:
+        raw = _trusted_feed_bytes(cfg['FACE_SLEEP_FILE'], trust_root, owners or _face_owners(cfg))
+    except FileNotFoundError:
+        return result('missing')
+    except (OSError, ValueError):
+        return result('invalid')
+    try:
+        value = json.loads(raw, object_pairs_hook=_strict_object, parse_constant=_no_constant)
+        current_boot = _boot_id() if boot_id is None else boot_id
+    except (OSError, ValueError, UnicodeError):
+        return result('invalid')
+    if not face_sleep_valid(value) or value['boot_id'] != current_boot:
+        return result('invalid')
+    observed_ms = math.floor((time.monotonic() if monotonic is None else monotonic) * 1000)
+    age = observed_ms - value['mono_ms']
+    if not 0 <= age <= FACE_SLEEP_MAX_AGE_MS:
+        return result('stale')
+    if not tracker.accept(value, raw):
+        return result('invalid')
+    return dict(result('fresh', value['mode'], value['why']), frame=value, observed_ms=observed_ms)
+
+
 def display_state(cfg, now=None, monotonic=None, local_now=None):
     """Read-only policy snapshot shared by the daemon and UI state bridge.
 
     This is intended brightness/awake policy, not a receipt of a sysfs write.
     Importing/calling this function never opens a camera or a backlight device.
     """
+    live_mono = monotonic is None
     now = time.time() if now is None else now
-    monotonic = time.monotonic() if monotonic is None else monotonic
+    monotonic = time.monotonic() if live_mono else monotonic
     local_now = datetime.datetime.fromtimestamp(now) if local_now is None else local_now
     settings = load_settings(cfg['SETTINGS_FILE'])
     window = quiet_window(settings, local_now)
@@ -211,12 +381,105 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
         # hours without nightClock are fully dark, whatever moves and even with a dead feeder.
         lit = reason != 'hours' or hours.get('nightClock') is True
         state['mode'] = 'full' if wake else ('quiet' if lit and state['mode'] != 'off' else 'off')
+    # An active face Sleep window (owner page: Schedules, "Let the face sleep at night") wins.
+    face = face_sleep_decision(cfg, None if live_mono else monotonic)
+    state['faceSleep'] = face
+    if face['mode'] == 'off':
+        state.update(mode='off', quiet=True, quietReason='face-sleep')
+    elif face['mode'] == 'full':
+        state.update(mode='full', quiet=False, quietReason=None)
     state['awake'] = state['mode'] != 'off'
+    # Kernel time/boot and the exact source frame bind the replica's evidence. This is
+    # intent only: root application waits for a compatible UI observation below.
+    try:
+        state['boot_id'] = _boot_id()
+    except OSError:
+        state['boot_id'] = None
+    state['mono_ms'] = face.get('observed_ms', math.floor(monotonic * 1000))
     return state
 
 
 def display_mode(cfg, now=None, monotonic=None, local_now=None):
     return display_state(cfg, now, monotonic, local_now)['mode']
+
+
+def face_replica(value, monotonic, boot_id):
+    """Fresh API2 replica and validated frame, or None. Fail-awake GUI is not consent."""
+    if not isinstance(value, dict) or type(value.get('policy_api')) is not int or value['policy_api'] != POLICY_API:
+        return None
+    if value.get('policyStatus') != 'shared-policy' or value.get('boot_id') != boot_id:
+        return None
+    stamp = value.get('mono_ms')
+    if type(stamp) is not int or not 0 <= math.floor(monotonic * 1000) - stamp <= UI_OBS_MAX_MS:
+        return None
+    face = value.get('faceSleep')
+    if not isinstance(face, dict) or face.get('status') != 'fresh':
+        return None
+    frame = face.get('frame')
+    if not face_sleep_valid(frame) or frame['boot_id'] != boot_id:
+        return None
+    if not 0 <= stamp - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS:
+        return None
+    if face.get('mode') != frame['mode'] or face.get('why') != frame['why']:
+        return None
+    return frame
+
+
+def read_ui_replica(cfg):
+    owners = {0}
+    try:
+        owners.add(pwd.getpwnam(cfg['UI_STATE_OWNER']).pw_uid)
+    except (KeyError, TypeError):
+        return None
+    try:
+        raw = _trusted_feed_bytes(cfg['UI_STATE_FILE'], '/', owners, limit=16384)
+        value = json.loads(raw, object_pairs_hook=_strict_object, parse_constant=_no_constant)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return None
+
+
+class FaceOffGate:
+    """Keep the panel lit until the UI has continuously observed Off for capture-stop grace.
+
+    New producer seqs may arrive every second while ui-state samples every two seconds;
+    a same-generation, earlier Off frame must have been fresh when UI observed it;
+    the UI observation has its own fixed 5s deadline, never refreshed by a reread.
+    Missing/old/invalid evidence immediately restores light and restarts the grace.
+    """
+    def __init__(self):
+        self.since = None
+        self.generation = None
+
+    def decide(self, state, ui, monotonic):
+        face = state.get('faceSleep', {})
+        if face.get('mode') != 'off':
+            self.since = self.generation = None
+            return state
+        frame = face.get('frame')
+        ack = face_replica(ui, monotonic, state.get('boot_id'))
+        confirmed = (face.get('status') == 'fresh' and face_sleep_valid(frame) and ack is not None
+                     and frame['boot_id'] == state.get('boot_id')
+                     and 0 <= math.floor(monotonic * 1000) - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS
+                     and ack['mode'] == 'off' and ui.get('awake') is False and ui.get('backlightMode') == 'off'
+                     and ack['generation'] == frame['generation'] and ack['seq'] <= frame['seq']
+                     and ack['mono_ms'] <= frame['mono_ms'])
+        if not confirmed:
+            self.since = self.generation = None
+        elif self.since is None or self.generation != frame['generation'] or monotonic < self.since:
+            self.since, self.generation = monotonic, frame['generation']
+        if confirmed and monotonic - self.since >= FACE_OFF_GRACE_S:
+            return dict(state, faceOffStatus='confirmed')
+        return dict(state, mode='full', awake=True, quiet=False, quietReason=None,
+                    faceOffStatus='waiting-for-ui' if not confirmed else 'capture-stop-grace')
+
+
+def backlight_state(cfg, *, gate, now=None, monotonic=None):
+    """Root application seam, distinct from the replica's read-only desired policy."""
+    state = display_state(cfg, now, monotonic)
+    ui = read_ui_replica(cfg) if state.get('faceSleep', {}).get('mode') == 'off' else None
+    monotonic = time.monotonic() if monotonic is None else monotonic
+    return gate.decide(state, ui, monotonic)
 
 
 def find_backlight(path):
@@ -342,7 +605,8 @@ def main():
 
     # Apply the policy before initial illumination; no full-bright startup flash
     # inside a quiet window. Administrative stop/--restore retains fail-bright.
-    initial = display_mode(cfg)
+    off_gate = FaceOffGate()
+    initial = backlight_state(cfg, gate=off_gate)['mode']
     cur = 0 if initial == 'off' else LEVEL[initial]
     if initial == 'off':
         wfile(bright_path, 0); set_power(False)
@@ -353,7 +617,7 @@ def main():
           f"off@{idle_to}s predim@{predim_at}s presence={pfile}", flush=True)
 
     while True:
-        mode = display_mode(cfg)
+        mode = backlight_state(cfg, gate=off_gate)['mode']
 
         if mode == "off":
             if powered:

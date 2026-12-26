@@ -21,6 +21,9 @@ The policy module is /opt/lumenos/dim/lumenos-dim.py (root-owned, no writable or
 symlink path components). Importing it never opens backlight/camera devices. Its
 display_state() is also used by the root dimmer, so GUI pixels and backlight use
 the same policy. backlightMode reports INTENT, not a confirmed hardware write.
+API2 includes same-boot monotonic evidence and the validated face frame. Root waits
+for an Off observation before applying schedule-Off; an unavailable/old replica
+keeps that application bright and cannot qualify microphone consent in control.
 
 --sim cycles the scenes every SIM_SECS with awake=True, so a host preview shows
 the transitions with no camera attached.
@@ -81,7 +84,7 @@ def load_policy(path=POLICY_PATH, owner=0, trust_root=Path('/')):
     spec = importlib.util.spec_from_file_location('lumenos_ui_dim_policy', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    if getattr(module, 'POLICY_API', None) != 1 or not callable(getattr(module, 'display_state', None)):
+    if getattr(module, 'POLICY_API', None) != 2 or not callable(getattr(module, 'display_state', None)):
         raise ValueError('unsupported dim policy API')
     return module
 
@@ -111,6 +114,7 @@ def scene_for_level(level):
 
 
 def compute(now=None, monotonic=None, policy=None, config=None):
+    live_wall, live_mono = now is None, monotonic is None
     now = time.time() if now is None else now
     monotonic = time.monotonic() if monotonic is None else monotonic
     # --- scene from ambient light, else clock ---
@@ -128,8 +132,12 @@ def compute(now=None, monotonic=None, policy=None, config=None):
     policy_status = 'unavailable'
     try:
         policy = get_policy() if policy is None else policy
+        if getattr(policy, 'POLICY_API', None) != 2:
+            raise ValueError('face-aware dim policy required')
         config = policy.load_conf(os.environ.get('LUMENOS_DIM_CONF', '/etc/lumenos/dim.conf')) if config is None else config
-        decision = policy.display_state(config, now, monotonic)
+        # Live policy timestamps its actual face-file observation, after config/IO work.
+        # Explicit clocks remain deterministic for offline fixtures.
+        decision = policy.display_state(config, None if live_wall else now, None if live_mono else monotonic)
         policy_status = 'shared-policy'
     except (OSError, ValueError, ImportError, SyntaxError, AttributeError, TypeError):
         pass  # No source/config/module may strand the GUI asleep.
@@ -140,13 +148,17 @@ def compute(now=None, monotonic=None, policy=None, config=None):
         "auto": True,
         "light": round(level, 3) if level is not None else None,
         "source": "light" if level is not None else "clock",
-        "policy_api": 1,
+        "policy_api": 2,
+        "boot_id": decision.get('boot_id'),
+        "mono_ms": decision.get('mono_ms'),
         "policyStatus": policy_status,
         "presenceStatus": decision['status'],
         "presenceAge": decision['presenceAge'],
         "backlightMode": decision['mode'],
         "quiet": decision['quiet'],
         "quietReason": decision.get('quietReason'),
+        # Face Sleep time power feed as the shared policy saw it: {mode, status, why} or None.
+        "faceSleep": decision.get('faceSleep'),
         "ts": round(now, 2),
     }
 

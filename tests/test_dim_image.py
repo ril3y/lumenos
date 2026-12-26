@@ -182,7 +182,7 @@ class DimImage(unittest.TestCase):
         for name,value in (('max_brightness','100'),('brightness','37'),('bl_power','0')):
             (self.root/name).write_text(value)
         cfg=dict(self.cfg,BACKLIGHT_PATH=str(self.root))
-        with patch.object(DIM,'load_conf',return_value=cfg),patch.object(DIM,'display_mode',return_value='off'), \
+        with patch.object(DIM,'load_conf',return_value=cfg),patch.object(DIM,'display_state',return_value={'mode':'off','faceSleep':{'mode':'pass'}}), \
              patch.object(DIM.signal,'signal'),patch.object(DIM.time,'sleep',side_effect=KeyboardInterrupt), \
              patch.object(sys,'argv',['dim']),self.assertRaises(KeyboardInterrupt):
             DIM.main()

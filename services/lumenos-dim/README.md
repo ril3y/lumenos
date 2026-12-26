@@ -54,6 +54,26 @@ motion again ............................ power on + ramp to FULL
 Set `PREDIM_LEAD=0` to cut straight to off with no dim cue. Defaults: off after
 60 s idle, 10 s dim cue before that.
 
+## Face Sleep time (owner page: Schedules, "Let the face sleep at night")
+
+The owner's face Sleep time is the one source of the night schedule. lumenos-control evaluates it and
+publishes `/run/lumenos-control/face-sleep.json` every second (schema 1, see the control server README
+"Face schedule and backlight" and `tests/fixtures/face-sleep/`). `display_state()` reads it through
+`face_sleep_decision()`, so the root dimmer and `lumenos-ui-state` act on the same decision:
+
+| feed | backlight |
+|---|---|
+| fresh `mode:off` (inside the Sleep window, nobody waking it) | **off** (brightness 0 + bl_power 4), `quietReason: face-sleep`; beats quietHours/nightClock/dark/idle |
+| fresh `mode:full` (inside the window, motion wake on and a live hold) | full |
+| `mode:pass`, missing, stale (>3000 ms by the producer's monotonic stamp), wrong boot, untrusted file/ancestor, bad shape, replayed/backwards seq, retired generation | the policy below, unchanged |
+
+The read is a held no-follow walk from `/`: every directory and the file must be owned by root or
+`FACE_SLEEP_OWNER` (default `lumenos-control`) and not group/other writable; the file must be a single-link
+regular file of at most 4096 bytes. `lumenos-ui-state` runs as `mirror`, which needs membership of the
+`lumenos-control` group to traverse the 0750 runtime directory. `state.json` carries `faceSleep`
+(`{mode, status, why}`) for diagnostics. The dimmer service itself must be running (Services → Backlight
+dimmer) for any of this to reach the panel.
+
 ## Settings and quiet hours (offline implementation, target test pending)
 
 The daemon re-reads `/etc/lumenos/settings.json` every poll, so validated Settings
