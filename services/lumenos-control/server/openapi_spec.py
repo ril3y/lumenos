@@ -78,9 +78,9 @@ def build(schema_path=None):
         'owner_signed_in':{'type':'boolean'},'show_setup':{'type':'boolean'},
         'status':{'enum':['ready','address_changed','unavailable']},'ts':{'type':'number'}}}
     schemas['OwnerSetup']=copy.deepcopy(schemas['SetupGuidance'])
-    schemas['OwnerSetup']['properties']['revision']={'type':'integer','minimum':0}
+    schemas['OwnerSetup']['properties']['revision']={'type':'integer','minimum':0,'maximum':2**63-2}
     schemas['OwnerSetup']['required'].append('revision')
-    schemas['SetupChange']={'type':'object','additionalProperties':False,'required':['revision','show_setup'],'properties':{'revision':{'type':'integer','minimum':0},'show_setup':{'type':'boolean'}}}
+    schemas['SetupChange']={'type':'object','additionalProperties':False,'required':['revision','show_setup'],'properties':{'revision':{'type':'integer','minimum':0,'maximum':2**63-2},'show_setup':{'type':'boolean'}}}
     add('/owner/setup','get','Read setup guidance and its display preference',result=ref('OwnerSetup'),security=owner,description='Same-origin owner session required, no-store. The first successful owner login hides guidance once; later logins preserve an explicit show-again choice. Existing owner.login audit evidence migrates to hidden. No agent authority. ready means this daemon is listening and its admitted IP origin is still locally assigned; it does not prove LAN reachability. Otherwise base_url and certificate_sha256 are null. No DNS lookup, remote fetch or automatic DHCP/certificate migration.')
     add('/owner/setup','put','Show or hide setup guidance on the face',schema=ref('SetupChange'),result=ref('OwnerSetup'),security=mutation,params=[origin],description='Independent compare-and-swap revision; 409 setup_revision_changed, 400 setup_fields. No password re-entry. Atomically audited; failure preserves the previous preference. Does not change face, settings or agent message revisions.')
     # Updates: root-owned status passthrough; the page sends fixed op routes only.

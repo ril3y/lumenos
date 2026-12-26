@@ -110,7 +110,7 @@ class SetupCard:
     def save(self, value):
         need = self.need
         need(isinstance(value, dict) and set(value) == {'revision', 'show_setup'}
-             and type(value['revision']) is int and value['revision'] >= 0
+             and type(value['revision']) is int and 0 <= value['revision'] < 2**63-1
              and type(value['show_setup']) is bool, 400, 'setup_fields')
         self.control.rate('owner-setup', 12, 60)
         utc = self.control.utc()  # Its high-water persistence must precede this transaction.

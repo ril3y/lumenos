@@ -99,7 +99,7 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 403)
         response, _ = await self.request('GET', '/owner/setup', headers={k: v for k, v in owner.items() if k != 'Origin'})
         self.assertEqual(response.status, 403)
-        for invalid in ({'revision': True, 'show_setup': True}, {'revision': 1, 'show_setup': 1}, {'revision': 1, 'show_setup': True, 'base_url': 'https://evil.test'}):
+        for invalid in ({'revision': True, 'show_setup': True}, {'revision': 10**100, 'show_setup': True}, {'revision': 1, 'show_setup': 1}, {'revision': 1, 'show_setup': True, 'base_url': 'https://evil.test'}):
             response, _ = await self.request('PUT', '/owner/setup', invalid, owner)
             self.assertEqual(response.status, 400)
         response, _ = await self.request('PUT', '/owner/setup', {'revision': 0, 'show_setup': True}, owner)
