@@ -32,8 +32,9 @@ atomically (temp + rename). Any source can feed it:
 Fail-safe: if the presence file is **missing/unreadable** (no source at all), the
 dimmer stays at **FULL** — it will never strand the panel dark because a feeder died.
 
-`lumenos-dim.py` exposes `POLICY_API=1` and a read-only `display_state()` snapshot:
-mode (`full|predim|off`), awake, presence health/age and quiet-hours state. The UI
+`lumenos-dim.py` exposes `POLICY_API=2` (face-aware: adds the kernel `boot_id`/`mono_ms`
+clock and the face Sleep-time `faceSleep` frame; API1 had neither) and a read-only
+`display_state()` snapshot: mode (`full|predim|quiet|off`), awake, presence health/age and quiet-hours state. The UI
 state worker loads this root-owned installed module at
 `/opt/lumenos/dim/lumenos-dim.py` and uses the same decision. Importing it does not
 run the daemon or open a camera/backlight. The UI worker must use the same
