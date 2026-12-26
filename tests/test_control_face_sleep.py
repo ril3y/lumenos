@@ -8,6 +8,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
+from types import SimpleNamespace
+import errno
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE=ROOT/'services/lumenos-control/server'
@@ -144,6 +147,20 @@ class TrustedPresence(unittest.TestCase):
 
 
 class Publish(unittest.IsolatedAsyncioTestCase):
+    async def test_failure_reason_is_bounded_and_consecutive_failures_log_once(self):
+        self.assertEqual(P.failure_reason(ValueError('face_sleep_invalid')),'face_sleep_invalid')
+        self.assertEqual(P.failure_reason(OSError(errno.ENOSPC,'private-path')),'io_enospc')
+        self.assertEqual(P.failure_reason(ValueError('/private/credential-value')),'unexpected')
+        writer=mock.Mock();state=SimpleNamespace(sample=mock.Mock(side_effect=ValueError('face_sleep_invalid')),last={})
+        control=SimpleNamespace(generation='a'*32,face_sleep=state);calls=0
+        async def pause(_):
+            nonlocal calls
+            calls+=1
+            if calls==2:raise asyncio.CancelledError
+        with mock.patch.object(P,'AtomicFeed',return_value=writer),mock.patch('builtins.print')as log:
+            with self.assertRaises(asyncio.CancelledError):await P.publish(control,sleep=pause)
+        log.assert_called_once();self.assertIn('sample/face_sleep_invalid',log.call_args.args[0]);self.assertIsNone(state.last)
+
     async def test_atomic_publication_cleanup_and_no_poll_dependency(self):
         with tempfile.TemporaryDirectory()as folder:
             root=Path(folder);control=R.Control(root,auth=object(),utc=lambda:2000000000.)
