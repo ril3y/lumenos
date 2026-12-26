@@ -102,7 +102,7 @@ class Vectors(unittest.TestCase):
         self.assertEqual(F.warnings(value),[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'},{'warning':'window_overlap','at':'rules.windows[1]'}])
         overnight=doc(THREE);overnight['rules']['windows']=[{'page':'hello','start':'23:00','end':'01:00','days':[5]},{'page':'morning','start':'00:30','end':'02:00','days':[6]}]
         self.assertEqual(F.warnings(overnight)[1:],[{'warning':'window_overlap','at':'rules.windows[1]'}]) # Friday's night runs into Saturday
-        self.assertEqual(F.warnings(DEFAULT),[{'warning':'keep_clear_crossed','at':'containers[2]'}]);self.assertEqual(F.warnings({'schema':2}),[])
+        self.assertEqual(F.warnings(DEFAULT),[]);self.assertEqual(F.warnings({'schema':2}),[])
     def test_rules_vectors(self):
         n=0
         for name,case,face,rules,c in rule_cases():

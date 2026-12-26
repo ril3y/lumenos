@@ -119,7 +119,7 @@ def main():
                     # Microphone blocked: the link to Camera & microphone, and no way to turn on.
                     expect(view.get_by_role('link', name='Allow it in Camera & microphone')).to_have_attribute('href', '#privacy')
                     expect(view.get_by_role('button', name='Turn on Hey Lumen', exact=True)).to_be_disabled()
-                    expect(view.get_by_role('button', name='Turn off', exact=True)).to_be_disabled()
+                    expect(view.get_by_role('button', name='Turn off', exact=True)).to_have_count(0)
                     page.screenshot(path=str(args.out / ('voice-blocked-%s-dpr%s.png' % (width, scale))), full_page=True)
                     voice.mic = True
                     page.get_by_role('button', name='Refresh voice status', exact=True).click()
@@ -148,7 +148,7 @@ def main():
                     expect(view.locator('.voice-state')).to_contain_text('Starting')
                     configure = [c for c in voice.calls if c['op'] == 'configure']
                     assert configure == [{'op': 'configure', 'settings': {'threshold': 0.3, 'bridge_url': 'http://192.168.1.50:8765/voice', 'start_timeout_s': 7, 'silence_ms': 1300}, 'token': TOKEN}], configure
-                    assert services.calls[-2]['op'] == 'mode' and services.calls[-2]['mode'] == 'automatic', services.calls
+                    assert [c for c in services.calls if c['op'] != 'status'][-1]['mode'] == 'automatic', services.calls
                     # The token is never put back into the page.
                     assert TOKEN not in page.content()
                     expect(view.get_by_label('Agent token')).to_have_value('')
@@ -175,7 +175,7 @@ def main():
                     view.get_by_role('button', name='Turn off', exact=True).click()
                     expect(page.locator('.voice-result')).to_have_text('Hey Lumen is off.')
                     expect(view.locator('.voice-state')).to_contain_text('Off')
-                    assert services.calls[-2]['mode'] == 'off'
+                    assert [c for c in services.calls if c['op'] != 'status'][-1]['mode'] == 'off'
                     page.route('**/owner/voice',lambda route:route.fulfill(status=503,json={'error':'voice_unavailable'}))
                     page.get_by_role('button',name='Refresh voice status',exact=True).click()
                     expect(view.locator('.voice-state')).to_contain_text('Not checked')

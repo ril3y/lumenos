@@ -60,6 +60,14 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         status,_=await self.req('GET','/owner/services',headers=bad);self.assertEqual(status,403)
         status,value=await self.req('GET','/owner/services',headers=headers);self.assertEqual(status,200)
         self.assertEqual({r['id']for r in value['services']},{'dim','lightsensor','presence-cam','wakeword'})
+    async def test_snapshot_route_uses_one_helper_request(self):
+        calls=[]
+        async def snapshot():calls.append('snapshot');return [{'id':'dim','active':'active','available':True}]
+        self.backend.snapshot=snapshot
+        headers=await self.login();status,value=await self.req('GET','/owner/services',headers=headers)
+        self.assertEqual(status,200);self.assertEqual(value['services'][0]['active'],'active')
+        self.assertEqual(calls,['snapshot']);self.assertEqual(self.backend.calls,[])
+
     async def test_available_static_files_and_service_routes_are_documented(self):
         status,value=await self.req('GET','/openapi.json');self.assertEqual(status,200)
         for path in ('/owner/services','/owner/services/{id}','/app.js','/app.css'):self.assertIn(path,value['paths'])

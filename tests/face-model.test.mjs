@@ -17,16 +17,16 @@ function patch(doc,ops){doc=structuredClone(doc);for(const op of ops){assert.ok(
 test('every valid fixture validates',()=>{for(const f of readdirSync(path.join(dir,'valid')))assert.equal(M.validate(json('valid/'+f),catalog),null,f);});
 test('every invalid vector gives exactly its expect',()=>{const files=readdirSync(path.join(dir,'invalid')).filter(f=>f.endsWith('.json'));assert.ok(files.length>=27,files.length);
   for(const f of files){const v=json('invalid/'+f);assert.deepEqual(M.validate(patch(base[v.base],v.patch),catalog),v.expect,f);}});
-test('default warns exactly once for the keep-clear guide; cycle-motion has no warnings',()=>{
-  assert.deepEqual(M.warnings(base.default,catalog),[{warning:'keep_clear_crossed',at:'containers[2]'}]);assert.deepEqual(M.warnings(json('valid/cycle-motion.json'),catalog),[]);});
+test('default and cycle-motion keep the reflection zone clear',()=>{
+  assert.deepEqual(M.warnings(base.default,catalog),[]);assert.deepEqual(M.warnings(json('valid/cycle-motion.json'),catalog),[]);});
 test('an invalid face has no warnings, like the server: the error is shown instead',()=>{
-  const d=patch(base.default,[{op:'replace',path:'/containers/3/x',value:529},{op:'replace',path:'/containers/3/w',value:304}]);assert.notEqual(M.validate(d,catalog),null);assert.deepEqual(M.warnings(d,catalog),[]);});
+  const d=patch(base.default,[{op:'replace',path:'/containers/3/x',value:469},{op:'replace',path:'/containers/3/w',value:304}]);assert.notEqual(M.validate(d,catalog),null);assert.deepEqual(M.warnings(d,catalog),[]);});
 test('no face-gap rule remains: an ordinary box over the old gap is valid when no guide is placed',()=>{
   const d=patch(base.default,[{op:'remove',path:'/containers/6'}]);assert.equal(M.validate(d,catalog),null);assert.deepEqual(M.warnings(d,catalog),[]);});
 test('slots and guides may overlap anything; shared edges are not overlap',()=>{
   const d=patch(base.default,[{op:'replace',path:'/containers/5/y',value:1500},{op:'replace',path:'/containers/6/x',value:700}]);assert.equal(M.validate(d,catalog),null);
-  const edge=patch(base.default,[{op:'replace',path:'/containers/3/x',value:530},{op:'replace',path:'/containers/3/w',value:304}]);assert.equal(M.validate(edge,catalog),null);
-  assert.deepEqual(M.validate(patch(base.default,[{op:'replace',path:'/containers/3/x',value:529},{op:'replace',path:'/containers/3/w',value:304}]),catalog),{error:'containers_overlap',at:'containers[3]'});});
+  const edge=patch(base.default,[{op:'replace',path:'/containers/3/x',value:470},{op:'replace',path:'/containers/3/w',value:304}]);assert.equal(M.validate(edge,catalog),null);
+  assert.deepEqual(M.validate(patch(base.default,[{op:'replace',path:'/containers/3/x',value:469},{op:'replace',path:'/containers/3/w',value:304}]),catalog),{error:'containers_overlap',at:'containers[3]'});});
 test('integers: booleans and fractions are refused; bounds are inclusive',()=>{
   for(const [p,v,ok] of [['/containers/2/x',60,true],['/containers/2/x',59,false],['/containers/2/x',60.5,false],['/containers/2/h',56,false],['/theme/clockWeight',true,false],['/containers/0/visibility/fadeOutMs',10000,true],['/containers/0/visibility/fadeOutMs',10100,false]]){
     const r=M.validate(patch(base.default,[{op:'replace',path:p,value:v}]),catalog);assert.equal(r===null,ok,p+'='+v+' '+JSON.stringify(r));}});
@@ -42,7 +42,7 @@ test('a palette drop makes a free, valid, minimum-size container',()=>{const d=s
   const c=M.newContainer(d,catalog,'clock',{x:540,y:1200});assert.ok(c);assert.equal(c.id,'c-1');assert.ok(c.w>=300&&c.h>=112);
   d.containers.push(c);d.containers[2].apps.shift();assert.equal(M.validate(d,catalog),null,JSON.stringify(M.validate(d,catalog)));
   assert.equal(M.overlapping(d,catalog,d.containers.length-1,c).length,0);});
-test('fit at each scale follows the drop order (I7)',()=>{const now=base.default.containers[2];
+test('fit at each scale follows the drop order (I7)',()=>{const now=structuredClone(base.default.containers[2]);now.w=470;now.apps[0].opts.size='display';
   assert.deepEqual(M.fit(now,catalog,1).dropped,[]);assert.deepEqual(M.fit(now,catalog,1.25).dropped.map(d=>d.app+':'+d.why),['brief:scale']);
   assert.deepEqual(M.fit(now,catalog,1.5).dropped.map(d=>d.app+':'+d.why),['greeting:scale','brief:scale']);
   const tight={...now,h:200};assert.deepEqual(M.fit(tight,catalog,1).dropped.map(d=>d.app+':'+d.why),['greeting:space','date:space','brief:space']);});

@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import json
+from unittest import mock
 BASE=Path(__file__).resolve().parents[1]/'services/lumenos-control/server'
 spec=importlib.util.spec_from_file_location('batch_policy',BASE/'service_policy.py');P=importlib.util.module_from_spec(spec);spec.loader.exec_module(P)
 class Batch(unittest.TestCase):
@@ -14,6 +16,17 @@ class Batch(unittest.TestCase):
         rows=backend.status_many(['lumenos-dim.service','lumenos-presence-cam.service'])
         self.assertEqual(set(rows),{'lumenos-dim.service','lumenos-presence-cam.service'})
         self.assertEqual(len(calls),1);self.assertEqual(calls[0][0],'show')
+    def test_registered_snapshot_batches_once_and_never_mutates(self):
+        registry={p.stem:json.loads(p.read_text())for p in (BASE/'services').glob('*.json')}
+        backend=mock.Mock(spec=P.Systemd)
+        backend.status_many.return_value={row['unit']:{'LoadState':'loaded','ActiveState':'inactive','UnitFileState':'disabled'}for row in registry.values()}
+        backend.command.side_effect=AssertionError('status cannot mutate')
+        manager=P.Manager(registry,backend=backend,privacy=mock.Mock(blocked=lambda _:[]))
+        manager.gate=lambda _:False;manager.configured=lambda _:True
+        rows=manager.dispatch({'op':'snapshot'})
+        self.assertEqual({r['id']for r in rows},set(registry));self.assertTrue(all(r['active']=='inactive'for r in rows))
+        backend.status_many.assert_called_once();backend.status.assert_not_called();backend.command.assert_not_called()
+
     def test_missing_duplicate_or_denied_alias_never_maps_to_requested_unit(self):
         backend=P.Systemd()
         for raw in ('Id=other.service\nNames=other.service',

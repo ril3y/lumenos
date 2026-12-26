@@ -14,6 +14,15 @@ sys.path.insert(0,str(ROOT/'services/lumenos-control/server'))
 import runtime as R
 class FakeAuth:
     async def check(self,password=None):return 'synthetic' if password in (None,'synthetic-password') else None
+
+class IdleBackend:
+    def __init__(self):self.idle=60;self.token='a'*64
+    def entries(self):return {}
+    async def request(self,v):
+        if v['op']=='set-idle':
+            self.idle=v['seconds'];self.token='b'*64
+        return {'idleSleepSec':self.idle,'token':self.token,'error':None,'service':{'id':'dim','active':'active','mode':'automatic','available':True}}
+
 with tempfile.TemporaryDirectory()as folder:
     base=Path(folder);key=base/'key.pem';cert=base/'cert.pem'
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -22,7 +31,7 @@ with tempfile.TemporaryDirectory()as folder:
     ready=threading.Event();stop=threading.Event();failures=[];shared={}
     async def serve():
         control=R.Control(base,auth=FakeAuth());control.certificate_sha256='synthetic-test-fingerprint';shared.update(core=control,loop=asyncio.get_running_loop())
-        runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8']),access_log=None)
+        runner=web.AppRunner(R.create_app(control,origin=origin,networks=['127.0.0.0/8'],service_client=IdleBackend()),access_log=None)
         await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
         try:
             while not stop.is_set():await asyncio.sleep(.05)
@@ -42,7 +51,7 @@ with tempfile.TemporaryDirectory()as folder:
         core.messages[('synthetic','new')]={'publisher':'synthetic','revision':1,'expires':core.clock()+120,'message':{'schema':1,'id':'new','type':'text','title':title,'placement':'card','content':{'body':'synthetic private body'}}}
     def face_gone(core):core.face_seen=None;core.messages.clear()
     def home_and_logout(page,first):
-        # Home re-reads only the face summary: on show, on return-to-visible and on Refresh; never on a timer.
+        # Home auto-refreshes its partial summary without overwriting Display drafts.
         page.get_by_role('link',name='Display',exact=True).click()
         page.get_by_label('Text size',exact=True).select_option('1');on_server(lambda c:face_live(c,'Shown on show'))
         page.get_by_role('link',name='Home',exact=True).click()
@@ -57,8 +66,9 @@ with tempfile.TemporaryDirectory()as folder:
         on_server(lambda c:face_live(c,'Shown on return'));page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(page.locator('#showing')).to_contain_text('Shown on return')
         reads=[];page.on('request',lambda r:reads.append(r.url) if r.url.endswith('/owner/state') else None)
-        on_server(face_gone);page.wait_for_timeout(3000 if first else 500);assert reads==[],reads # no background polling extends the session
-        expect(page.locator('#showing')).to_contain_text('Shown on return')
+        on_server(face_gone);expect(page.locator('#face-state')).to_have_text('Mirror display not reporting',timeout=7000)
+        assert reads, 'visible Home did not refresh automatically'
+        page.get_by_role('link',name='Display',exact=True).click();page.wait_for_timeout(150);n=len(reads);page.wait_for_timeout(5500);assert len(reads)==n,'hidden Home kept polling';page.get_by_role('link',name='Home',exact=True).click()
         page.route('**/owner/state',lambda r:r.fulfill(status=503,json={'error':'authentication_unavailable'}))
         page.get_by_role('button',name='Refresh',exact=True).click()
         expect(page.locator('#home-checked')).to_contain_text('Could not check the Mirror. Last checked ');expect(page.locator('#home-checked')).to_have_attribute('data-stale','true')
@@ -116,8 +126,10 @@ with tempfile.TemporaryDirectory()as folder:
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''
                 page.get_by_role('link',name='Display',exact=True).click()
+                expect(page.locator('.display-power')).to_contain_text('Backlight control is running.');expect(page.locator('#view-display')).not_to_contain_text('Saved now')
+                page.get_by_label('Screen off after no motion').fill('120')
                 page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
-                expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5')
+                expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5');expect(page.locator('.display-power')).to_contain_text('Idle timer saved for backlight control: 120 seconds.',timeout=7000)
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
                 page.evaluate('document.fonts.ready.then(()=>true)');assert page.evaluate("document.fonts.check('16px Manrope')")
                 for view in ['Home','Display','Agents','Connect']:
@@ -131,6 +143,6 @@ with tempfile.TemporaryDirectory()as folder:
                 assert not errors,errors
                 page.close()
             browser.close()
-        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, Home show/visibility/manual refresh without polling, failed+retried logout with reload, public skill, secret-free setup copy and reload/resume at 2 viewports')
+        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, Home visible polling/hidden cancellation and manual refresh, failed+retried logout with reload, public skill, secret-free setup copy and reload/resume at 2 viewports')
     finally:stop.set();worker.join(5)
     assert not failures,failures

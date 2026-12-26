@@ -20,11 +20,27 @@ class Auth:
         self.calls+=1
         return self.epoch if password is None or password=='synthetic-password' else None
 
+
+class IdleBackend:
+    def __init__(self):self.idle=60;self.token='a'*64
+    def entries(self):return {}
+    async def request(self,v):
+        if v['op']=='set-idle':
+            self.idle=v['seconds'];self.token='b'*64
+        return {'idleSleepSec':self.idle,'token':self.token,'error':None,'service':{'id':'dim','active':'active','mode':'automatic','available':True}}
+
 class Runtime(unittest.IsolatedAsyncioTestCase):
+    async def test_passive_status_does_not_extend_idle_session(self):
+        owner=await self.login();row=next(iter(self.service.sessions.values()));seen=row['seen'];self.now+=100
+        resp,_=await self.request('GET','/owner/state',headers=dict(owner,**{'X-Lumenos-Passive':'1'}))
+        self.assertEqual(resp.status,200);self.assertEqual(row['seen'],seen)
+        self.now=seen+R.OWNER_IDLE_SECONDS+1
+        resp,_=await self.request('GET','/owner/state',headers=dict(owner,**{'X-Lumenos-Passive':'1'}));self.assertEqual(resp.status,401)
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.now=1000.;self.auth=Auth()
         self.service=R.Control(Path(self.tmp.name),clock=lambda:self.now,utc=lambda:2000000000.,auth=self.auth)
-        self.client=TestClient(TestServer(R.create_app(self.service,origin=ORIGIN,networks=['127.0.0.0/8'])))
+        self.idle=IdleBackend()
+        self.client=TestClient(TestServer(R.create_app(self.service,origin=ORIGIN,networks=['127.0.0.0/8'],service_client=self.idle)))
         await self.client.start_server()
         self.host={'Host':'mirror.test:8443','Origin':ORIGIN}
     async def asyncTearDown(self):
@@ -102,10 +118,24 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('camera',state);self.assertNotIn('messages',state)
         resp,_=await self.request('POST','/v1/clear',{},dict(headers,**{'Idempotency-Key':'clear-request'}));self.assertEqual(resp.status,200)
         owner=await self.login()
-        resp,_=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'C','idleSleepSec':120}},owner)
-        self.assertEqual(resp.status,200)
+        resp,saved=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'C','idleSleepSec':120}},owner)
+        self.assertEqual(resp.status,200);self.assertEqual(saved['idle_apply'],{'state':'applied'});self.assertEqual(self.idle.idle,120)
+        resp,applied=await self.request('GET','/owner/display',headers=owner)
+        self.assertEqual(resp.status,200);self.assertEqual(applied['idleSleepSec'],120);self.assertEqual(applied['requested_idle'],120)
         resp,_=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'F','idleSleepSec':60}},owner)
         self.assertEqual(resp.status,409)
+
+    async def test_idle_write_failure_is_reported_without_claiming_applied(self):
+        owner=await self.login()
+        original=self.idle.request
+        async def fail(value):
+            if value['op']=='set-idle':raise OSError('synthetic unavailable')
+            return await original(value)
+        self.idle.request=fail
+        resp,result=await self.request('PUT','/owner/settings',{'revision':0,'settings':{'units':'C','idleSleepSec':120}},owner)
+        self.assertEqual(resp.status,200);self.assertEqual(result['idle_apply'],{'state':'unconfirmed'})
+        resp,value=await self.request('GET','/owner/display',headers=owner)
+        self.assertEqual(value['requested_idle'],120);self.assertEqual(value['idleSleepSec'],60)
 
     async def test_oversize_duplicate_json_proxy_origin_and_rate_are_refused(self):
         _,headers=await self.key()

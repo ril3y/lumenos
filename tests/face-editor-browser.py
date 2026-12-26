@@ -82,7 +82,7 @@ with sync_playwright() as p:
     page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
     expect(page.get_by_role('link',name='Face',exact=True)).to_have_attribute('aria-current','page')
     page.evaluate('document.fonts.ready.then(()=>true)');page.wait_for_timeout(300)
-    expect(page.locator('.fe-note[data-tone="warn"]')).to_contain_text('now crosses a keep-clear zone')
+    expect(page.locator('.fe-note[data-tone="warn"]')).to_have_count(0)
     assert page.locator('.fe-board').evaluate("b=>getComputedStyle(b).transform")!='none'
     assert abs(scale(page)-min(page.locator('.fe-stagewrap').evaluate('e=>e.clientWidth')/1080,(860-120)/1920))<0.01
     page.screenshot(path=str(OUT/'face-editor-default-1120x860.png'),full_page=True)
@@ -102,7 +102,7 @@ with sync_playwright() as p:
     expect(page.locator('.fe-sr')).to_contain_text('weather: x 716 y 150 w 296 h 372')
     box(page,'main').focus();page.keyboard.press('Delete');expect(page.locator('#status')).to_contain_text('system slot');expect(box(page,'main')).to_have_count(1)
     # Overlap refusal: dragging weather onto now stops at now's right edge.
-    drag(page,box(page,'weather'),-400,0,steps=20);r=rect(page,'weather');assert r['x']==530,r
+    drag(page,box(page,'weather'),-400,0,steps=20);r=rect(page,'weather');assert r['x']==470,r
     expect(page.locator('#status')).to_contain_text('can’t overlap')
     assert page.locator('.fe-note[data-tone="error"]').count()==0
     # The toast area moves over ordinary boxes; slots may overlap.
@@ -141,7 +141,7 @@ with sync_playwright() as p:
 
     # Keep-clear guide: placing one across the wordmark is a yellow warning, not a refusal.
     tab(page,'Widgets');page.locator('.fe-pal[data-app="keep-clear"]').click();expect(box(page,'c-2')).to_have_attribute('data-kind','guide')
-    expect(page.locator('.fe-note[data-tone="warn"]').filter(has_text='wordmark crosses a keep-clear zone')).to_have_count(1)
+    expect(page.locator('.fe-note[data-tone="warn"]').filter(has_text='The Wordmark box overlaps a keep-clear zone')).to_have_count(1)
     assert page.locator('.fe-note[data-tone="error"]').count()==0 and box(page,'wordmark').evaluate("b=>b.classList.contains('warn')")
 
     # Theme: a preset, then a too-dim custom ink is flagged and blocks saving; undo restores.

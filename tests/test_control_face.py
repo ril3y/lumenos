@@ -91,12 +91,12 @@ class Validator(unittest.TestCase):
     def test_valid_fixtures_and_keep_clear_warnings(self):
         for name in ('default','cycle-motion'):
             doc=fixture('valid/%s.json'%name);self.assertEqual(F.validate(doc),doc)
-        self.assertEqual(F.warnings(DEFAULT),[{'warning':'keep_clear_crossed','at':'containers[2]'}])
+        self.assertEqual(F.warnings(DEFAULT),[])
         self.assertEqual(F.warnings(fixture('valid/cycle-motion.json')),[])
         doc=default();doc['containers'][6].update(x=540,w=170);self.assertIsNone(outcome(doc));self.assertEqual(F.warnings(doc),[]) # guide between now and weather
         self.assertEqual(F.warnings({'schema':2}),[])
         doc=default();doc['containers'].append(guide(id='kc-main',x=100,y=500,w=200,h=200)) # slots crossing a guide warn; guides overlap anything
-        self.assertEqual(F.warnings(doc),[{'warning':'keep_clear_crossed','at':'containers[0]'},{'warning':'keep_clear_crossed','at':'containers[2]'}])
+        self.assertEqual(F.warnings(doc),[{'warning':'keep_clear_crossed','at':'containers[0]'}])
     def test_pinned_literals_equal_the_fixture_bytes(self):
         self.assertEqual(F.DEFAULT_FACE,DEFAULT);self.assertEqual(F.CATALOG,fixture('catalog.json'))
         self.assertEqual(F.SCHEMA,fixture('face.schema.json'));self.assertEqual(F.PRESETS,fixture('catalog.json')['presets'])
@@ -164,8 +164,8 @@ class Validator(unittest.TestCase):
         c.update(h=80,mode='cycle',cycle={'dwellS':5,'crossfadeMs':0});self.assertEqual(outcome(doc),{'error':'face_too_small','at':'containers[2].h'})
         c['h']=105;self.assertIsNone(outcome(doc))
     def test_overlap_rule_ignores_slots_and_guides(self):
-        doc=default();doc['containers'][3]['x']=530;self.assertIsNone(outcome(doc)) # shared edge with now (60+470)
-        doc['containers'][3]['x']=529;self.assertEqual(outcome(doc),{'error':'containers_overlap','at':'containers[3]'})
+        doc=default();doc['containers'][3]['x']=470;self.assertIsNone(outcome(doc)) # shared edge with now (60+470)
+        doc['containers'][3]['x']=469;self.assertEqual(outcome(doc),{'error':'containers_overlap','at':'containers[3]'})
         doc=default();doc['containers'].append(guide(x=60,y=60,w=960,h=1800));doc['containers'].append(guide(id='kc-b',x=60,y=60,w=960,h=1800))
         self.assertIsNone(outcome(doc)) # any number of guides, overlapping anything
         doc=default();doc['containers'][5].update(x=60,y=60,w=960,h=480);self.assertIsNone(outcome(doc)) # toasts may layer over containers
@@ -324,7 +324,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(body),{'revision','isDefault','face','default','catalog','history','preview','warnings','mirrorTime','nowShowing'})
         self.assertEqual((body['revision'],body['isDefault'],body['face'],body['default'],body['catalog'],body['history'],body['preview']),
                          (0,True,DEFAULT2,DEFAULT2,fixture('catalog.json'),[],{'active':False,'expiresInS':0}))
-        self.assertEqual(body['warnings'],[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}])
+        self.assertEqual(body['warnings'],[])
         self.assertEqual(body['mirrorTime'],{'epochS':2000000000,'tz':'UTC','clockValid':True})
         self.assertEqual(body['nowShowing'],{'source':'schedule-prediction','page':'home','asleep':False,'why':'home','nextBoundary':None,'motion':'not-applied'})
     async def test_mutations_need_cookie_origin_and_csrf(self):
@@ -353,7 +353,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
             resp,body=await self.call('PUT','/owner/face',{'revision':1,'face':vector},owner)
             self.assertEqual((resp.status,body),(400,expect),name)
         resp,body=await self.call('PUT','/owner/face',{'revision':1,'face':default()},owner)
-        self.assertEqual((resp.status,body),(200,{'revision':2,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}))
+        self.assertEqual((resp.status,body),(200,{'revision':2,'warnings':[]}))
         resp,body=await self.call('GET','/owner/face',headers=owner)
         self.assertEqual((body['revision'],body['isDefault'],[h['revision']for h in body['history']]),(2,False,[2,1]))
     async def test_reset_revert_preview_and_clear(self):
@@ -366,7 +366,7 @@ class Owner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.read_face(self.service.owner_principal),(3,two(doc)))
         resp,body=await self.call('POST','/owner/face/reset',{'revision':2},owner);self.assertEqual((resp.status,body),(409,{'error':'face_revision_changed'}))
         resp,body=await self.call('POST','/owner/face/preview',{'face':default()},owner)
-        self.assertEqual((resp.status,body),(200,{'expiresInS':120,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}))
+        self.assertEqual((resp.status,body),(200,{'expiresInS':120,'warnings':[]}))
         self.assertEqual(self.service.face_tag(),'p1')
         resp,body=await self.call('GET','/owner/face',headers=owner);self.assertEqual(body['preview'],{'active':True,'expiresInS':120})
         resp,body=await self.call('POST','/owner/face/preview',{'face':patched(default(),[{'op':'remove','path':'/containers/5'}])},owner)
