@@ -174,6 +174,20 @@ class Routes(unittest.IsolatedAsyncioTestCase):
             response=await self.client.get('/owner/voice',headers=h)
             self.assertEqual((await response.json())['state'],'starting')
 
+    async def test_auto_restart_and_known_check_failure_are_errors_not_starting(self):
+        h=await self.login()
+        self.services.row={'mode':'automatic','active':'activating','sub':'auto-restart','result':'signal'}
+        r=await self.client.get('/owner/voice',headers=h)
+        self.assertEqual((await r.json())['state'],'error')
+        self.services.row={'mode':'off','active':'inactive','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
+        r=await self.client.get('/owner/voice',headers=h);value=await r.json()
+        self.assertEqual(value['runtime_check'],{'state':'failed','reason':'illegal-instruction'})
+        self.assertEqual(value['state'],'error')
+        status,value=await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS,'token':TOKEN},h)
+        self.assertEqual((status,value['error']),(409,'service_runtime_check_failed'))
+        self.assertFalse(any(c['op']=='configure'for c in self.voice.calls))
+        self.assertFalse(any(c['op']in ('mode','restart')for c in self.services.calls))
+
     async def test_routes_documented(self):
         r = await self.client.get('/openapi.json', headers=self.headers)
         paths = (await r.json())['paths']

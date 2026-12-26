@@ -128,6 +128,34 @@ class Services(unittest.TestCase):
             self.assertIn('etc/systemd/system/lumenos-service-control.socket',rows)
             self.assertFalse((folder/'overlay/etc/lumenos/sensors').exists())
             self.assertFalse(any('multi-user.target.wants' in n for n in rows))
+    def test_wakeword_failed_enable_cleans_up_under_same_lock_without_rate_retry(self):
+        self.manager.configured=lambda _:True
+        self.backend.fail='start'
+        with self.assertRaisesRegex(P.ServiceError,'service_enable_failed_off'):
+            self.request('mode','wakeword',mode='automatic')
+        row=self.request('status','wakeword')
+        self.assertEqual((row['mode'],row['active'],row['enabled'],row['requires_ok']),('off','inactive','disabled',False))
+        self.assertEqual(self.backend.calls[-2:],[('disable','lumenos-wakeword.service'),('stop','lumenos-wakeword.service')])
+    def test_wakeword_failed_cleanup_never_claims_confirmed_off(self):
+        self.manager.configured=lambda _:True
+        original=self.backend.command
+        def broken(op,unit):
+            if op in ('start','stop'):raise P.ServiceError('service_command_failed')
+            return original(op,unit)
+        self.backend.command=broken
+        with self.assertRaisesRegex(P.ServiceError,'service_enable_cleanup_unconfirmed'):
+            self.request('mode','wakeword',mode='automatic')
+        self.assertFalse(self.manager.gate(self.registry['wakeword']))
+    def test_wakeword_self_check_sigill_blocks_generic_start_before_any_effect(self):
+        self.manager.configured=lambda _:True
+        self.backend.rows['lumenos-wakeword.service']={**self.backend.status('lumenos-wakeword.service'),
+          'ExecStartPre':'{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; code=killed ; status=4 }'}
+        row=self.request('status','wakeword')
+        self.assertEqual(row['runtime_check'],{'state':'failed','reason':'illegal-instruction'})
+        with self.assertRaisesRegex(P.ServiceError,'service_runtime_check_failed'):
+            self.request('mode','wakeword',mode='automatic')
+        self.assertEqual(self.backend.calls,[])
+
     def test_stop_timeout_cannot_remove_gate_or_be_reported_as_off(self):
         self.request('mode',mode='automatic');self.backend.fail='stop'
         with self.assertRaises(P.ServiceError):self.request('mode',mode='off')
