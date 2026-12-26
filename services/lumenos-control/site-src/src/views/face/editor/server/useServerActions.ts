@@ -60,7 +60,7 @@ export function useServerActions({
      * Re-read the face. A kept draft over a face saved elsewhere keeps its old base and raises
      * the conflict banner, so Save can never silently overwrite it.
      */
-    async function refresh(keepDraft = false): Promise<void> {
+    async function refresh(keepDraft = false, discardUnchanged?: FaceDoc | null): Promise<void> {
       const generation = ++readGeneration.current;
       const reply = await api<FaceReply>('/owner/face').catch((error: unknown) => {
         if (generation !== readGeneration.current) return null;
@@ -72,7 +72,9 @@ export function useServerActions({
       const before = server.get();
       let conflict = before.conflict;
       let base = before.base;
-      let doc: FaceDoc | null = keepDraft || isDirty() ? draft.get().doc : null;
+      const edited =
+        discardUnchanged === undefined ? isDirty() : !same(draft.get().doc, discardUnchanged);
+      let doc: FaceDoc | null = keepDraft || edited ? draft.get().doc : null;
       if (doc && base !== undefined && base !== reply.revision && !same(M.normalize(doc), saved)) {
         conflict = true;
         status(ERR.face_revision_changed!, 'error');
@@ -203,11 +205,11 @@ export function useServerActions({
         readGeneration.current++;
         server.patch({ saving: true });
         void run(async () => {
+          const before = draft.get().doc;
           await api(path, 'POST', body);
           server.patch({ conflict: false });
           clearStoredDraft();
-          const before = draft.get().doc;
-          await refresh();
+          await refresh(false, before);
           draft.dispatch({ type: 'keepUndoable', before });
           status(done);
         }).finally(() => {

@@ -38,6 +38,7 @@ class Mock:
         if not s.authed:return reply(401,{'error':'owner_session_expired'})
         if path=='/owner/state':return reply(200,{'csrf':CSRF,'keys':[],'revision':1,'settings':{'units':'F','idleSleepSec':300,'textScale':1},'api_url':ORIGIN+'/v1','certificate_sha256':'synthetic','capabilities':{},'face':{'connected':True,'showing':[]}})
         if path=='/owner/face' and m=='GET':return reply(200,s.view())
+        if path=='/owner/services/presence-cam/observations'and m=='GET':return reply(200,{'schema':1,'service':{'id':'presence-cam','mode':'automatic','active':'active','available':True,'requires_ok':True,'privacy_blocked':[]},'presence':{'status':'fresh','reading_age_s':.1,'motion_age_s':3},'observed_mono_ms':100000})
         if m in ('PUT','POST'):
             assert request.headers.get('x-csrf-token')==CSRF,request.headers;body=json.loads(request.post_data or '{}')
             if path=='/owner/face':
@@ -302,7 +303,7 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT/'face-editor-schedules-1120x860.png'),full_page=True)
     # Motion: one page, stay-for, fades; the sensor status links to Services and nothing turns it on.
     rail('Motion');page.locator('#fe-motion-page').select_option('morning');page.locator('#fe-motion-hold').fill('90');page.locator('#fe-motion-hold').press('Enter')
-    expect(page.locator('.fe-sensor')).to_contain_text('Motion sensor not reporting — turn it on in Services');expect(page.locator('.fe-sensor a')).to_have_attribute('href','#services')
+    expect(page.locator('.fe-sensor')).to_contain_text('Running · motion signal 3 s ago');expect(page.locator('.fe-motion-status').get_by_role('link',name='Services',exact=True)).to_have_attribute('href','#services')
     expect(page.locator('#fe-motion-page option')).to_have_count(4) # None + Home + the two other pages (spec 8.9: Home may be the motion page)
     assert page.locator('#fe-motion-page option').evaluate_all('o=>o.map(x=>x.value)')==['','home','mornings','morning']
     expect(page.locator('#fe-motion')).to_contain_text('Choosing Home brings Home back over a scheduled page while someone is in front of the Mirror.')
