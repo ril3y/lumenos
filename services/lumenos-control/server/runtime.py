@@ -65,10 +65,16 @@ def _contract_module():
 CORE=_contract_module()
 Refused,need,identifier,canonical,parse=CORE.Refused,CORE.need,CORE.identifier,CORE.canonical,CORE.display_parse
 
+def _setup_module():
+    spec=importlib.util.spec_from_file_location('control_setup_card',Path(__file__).with_name('setup_card.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+SETUP=_setup_module()
+
 class Control(CORE.DisplayCore):
     """HTTPS owner sessions and credential adapter; agent policy is inherited core."""
     def __init__(self,path,*,auth,sleep=asyncio.sleep,**kwargs):
         super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0;self.csrf_secret=secrets.token_bytes(32)
+        self.setup_card=SETUP.SetupCard(self,need=need)
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<OWNER_IDLE_SECONDS and now-v['created']<OWNER_MAX_SECONDS}
@@ -170,9 +176,11 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         candidates={k:v for k,v in control.sessions.items()if k!=previous_key}
         evicted=min(candidates,key=lambda k:(candidates[k]['seen'],candidates[k]['created'],k))if len(candidates)>=16 else None
         token=secrets.token_urlsafe(32);csrf=control.csrf_for(token);now=control.clock()
+        audit_utc=control.utc()
         with control.tokens.db:
-            if evicted:control.tokens.audit(control.utc(),'owner.session-evicted')
-            control.tokens.audit(control.utc(),'owner.login')
+            control.setup_card.first_login()
+            if evicted:control.tokens.audit(audit_utc,'owner.session-evicted')
+            control.tokens.audit(audit_utc,'owner.login')
         if previous_key:control.sessions.pop(previous_key,None)
         if evicted:control.sessions.pop(evicted,None)
         control.sessions[hashed(token)]={'epoch':epoch,'created':now,'seen':now,'auth_ticket':ticket}
@@ -211,6 +219,12 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         await control.owner(request,True);value=await body(request)
         need(set(value)=={'revision','settings'} and type(value['revision'])is int,400,'settings_fields')
         return web.json_response(control.save_settings(control.owner_principal,value['settings'],value['revision']))
+    async def setup_read(request):
+        same_origin(request);await control.owner(request)
+        return web.json_response(control.setup_card.snapshot(owner=True))
+    async def setup_change(request):
+        await control.owner(request,True)
+        return web.json_response(control.setup_card.save(await body(request)))
     FACE=CORE.FACE
     async def face_read(request):
         same_origin(request);await control.owner(request)
@@ -269,6 +283,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     for path in STATIC:app.router.add_get(path,static)
     app.router.add_post('/owner/login',login);app.router.add_post('/owner/logout',logout);app.router.add_get('/owner/state',owner_state)
     app.router.add_post('/owner/keys',create_key);app.router.add_delete('/owner/keys/{id}',revoke_key);app.router.add_put('/owner/settings',settings)
+    app.router.add_get('/owner/setup',setup_read);app.router.add_put('/owner/setup',setup_change)
     app.router.add_get('/owner/face',face_read);app.router.add_put('/owner/face',face_change)
     for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
     spec=importlib.util.spec_from_file_location('live_service_routes',Path(__file__).with_name('service_routes.py'))
@@ -319,7 +334,7 @@ def create_kiosk_app(control,*,uid):
         version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),**indicator.feed()},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):
         # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
         need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})
@@ -386,6 +401,7 @@ def main():
     control=Control(Path(cfg['state']),auth=PamClient(cfg['auth_socket']))
     cert=ssl.PEM_cert_to_DER_cert(trusted_file(cfg['cert']).decode('ascii'))
     control.certificate_sha256=hashlib.sha256(cert).hexdigest()
+    control.setup_card.configure(cfg['origin'],str(addr),control.certificate_sha256)
     async def run():
         mirror=pwd.getpwnam('mirror')
         app=create_app(control,origin=cfg['origin'],networks=cfg['networks'])
@@ -398,10 +414,12 @@ def main():
             await web.UnixSite(local,str(path)).start();os.chmod(path,0o660)
             indicator_server=await start_indicator(control,mirror)
             await web.TCPSite(runner,str(addr),cfg['port'],ssl_context=ctx,shutdown_timeout=5).start()
+            control.setup_card.listening=True
             stop=asyncio.Event()
             for sig in (signal.SIGTERM,signal.SIGINT):asyncio.get_running_loop().add_signal_handler(sig,stop.set)
             await stop.wait()
         finally:
+            control.setup_card.listening=False
             if indicator_server is not None:indicator_server.close()
             await runner.cleanup();await local.cleanup()
             if path.exists() and stat.S_ISSOCK(path.lstat().st_mode):path.unlink()

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from aiohttp import ClientSession, UnixConnector, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -77,6 +78,15 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(value['owner_signed_in'])
         self.assertFalse(value['show_setup'])
 
+    async def test_agent_activity_does_not_hide_setup_or_count_as_owner(self):
+        with self.control.tokens.db:
+            self.control.tokens.audit(self.control.utc(), 'display.show', 'synthetic-agent')
+        self.assertFalse(self.control.setup_card.snapshot()['owner_signed_in'])
+        self.assertTrue(self.control.setup_card.snapshot()['show_setup'])
+        self.control.close()
+        self.control = R.Control(self.root, auth=Auth(), utc=lambda: 2000000000.)
+        self.assertTrue(self.control.setup_card.snapshot()['show_setup'])
+
     async def test_owner_only_same_origin_csrf_and_independent_cas(self):
         response, _ = await self.request('GET', '/owner/setup')
         self.assertEqual(response.status, 401)
@@ -144,6 +154,39 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 404)
         finally:
             await runner.cleanup()
+
+
+class AddressRead(unittest.TestCase):
+    def test_actual_local_read_and_no_network_or_netlink_socket(self):
+        real_socket = R.SETUP.socket.socket
+        def socket_only_inet(family, kind):
+            self.assertEqual((family, kind), (R.SETUP.socket.AF_INET, R.SETUP.socket.SOCK_DGRAM))
+            return real_socket(family, kind)
+        with mock.patch.object(R.SETUP.socket, 'socket', side_effect=socket_only_inet):
+            assigned = R.SETUP.local_addresses()
+        self.assertIsNotNone(assigned)
+        self.assertIn('127.0.0.1', assigned)
+
+    def test_address_read_refusal_and_malformed_kernel_table_fail_closed(self):
+        with mock.patch.object(R.SETUP.os, 'listdir', side_effect=PermissionError):
+            self.assertIsNone(R.SETUP.local_addresses())
+        with mock.patch('builtins.open', mock.mock_open(read_data=b'not-a-kernel-address\n')):
+            self.assertIsNone(R.SETUP.local_addresses())
+
+    def test_announcement_refuses_unmatched_origin_and_invalid_fingerprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            control = R.Control(Path(folder), auth=Auth(), utc=lambda: 2000000000.)
+            try:
+                for origin, bind, fingerprint in (
+                        (ORIGIN, '192.168.1.197', 'a' * 64),
+                        ('https://mirror.test:8443', '192.168.1.196', 'a' * 64),
+                        (ORIGIN + '/untrusted', '192.168.1.196', 'a' * 64),
+                        (ORIGIN, '192.168.1.196', '<untrusted>')):
+                    control.setup_card.configure(origin, bind, fingerprint)
+                    control.setup_card.listening = True
+                    self.assertIsNone(control.setup_card.snapshot()['base_url'])
+            finally:
+                control.close()
 
 
 if __name__ == '__main__':

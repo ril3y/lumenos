@@ -20,6 +20,8 @@ class Stage(unittest.TestCase):
             d=Path(d);helper=d/'arm64';helper.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+(183).to_bytes(2,'little')+bytes(100))
             rows=load('stage-control').stage(d/'overlay',helper)
             self.assertIn('etc/pam.d/lumenos-control',rows)
+            self.assertIn('usr/local/lib/lumenos-control/setup_card.py',rows)
+            self.assertEqual((d/'overlay/usr/local/lib/lumenos-control/setup_card.py').read_bytes(),(BASE/'setup_card.py').read_bytes())
             self.assertEqual(rows['usr/local/libexec/lumenos-control-pam']['mode'],'0o755')
             self.assertFalse(any('.wants/'in x for x in rows))
             self.assertFalse(any('key.pem'in x or 'control.json'in x for x in rows))

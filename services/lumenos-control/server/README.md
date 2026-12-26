@@ -852,3 +852,21 @@ The optional TLS DNS name is checked label by label (1–63 alphanumeric/hyphen
 characters, no leading/trailing hyphen), with a 64-character total CN bound.
 Anything unsuitable falls back to `lumenos-mirror`; the explicit IP origin and
 certificate IP SAN remain unchanged.
+
+### New-owner setup guidance
+
+The peer-checked Unix `/display` feed (proxied as `/api/display`) includes `setup`:
+
+```json
+{"schema":1,"base_url":"https://192.168.1.196:8443","certificate_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","owner_signed_in":false,"show_setup":true,"status":"ready","ts":2000000000.0}
+```
+
+The address above is an example, never a renderer default. The running control daemon supplies its admitted HTTPS origin, actual bind address and loaded certificate fingerprint. It advertises them only after its HTTPS listener starts and while that address is assigned locally. An unassigned address gives `status:"address_changed"`; missing/unsupported configuration, an address-inspection failure or a stopped listener gives `status:"unavailable"`. Both suppress `base_url` and `certificate_sha256` to null. This is local address admission, not a LAN reachability or browser-trust test. The fingerprint is public; show the complete value for certificate comparison, not a prefix described as full verification.
+
+This does not implement DHCP migration. `control.json` and `control-info.json` retain the fixed-IP contract: reserve the address in DHCP. Changing it needs an administrator to update the explicit bind/origin, certificate and network allowlist together and restart control. There is no DNS lookup, remote fetch, automatic rebind or certificate rotation in setup guidance. IPv4 secondary-only addresses may safely suppress guidance because the unprivileged ioctl reads primary addresses; IPv6 uses the kernel's address table. The reader needs no NETLINK socket or new sandbox permission.
+
+The face displays “Set up this mirror” in Main only when `show_setup && status === "ready" && base_url` and no agent foreground occupies Main. It yields to foreground and protected overlays, respects screen sleep, and never enters, retires or evicts agent messages. Discard a previous address when the object is missing/unavailable or the feed is stale; do not continue showing a cached IP. Existing UI releases can ignore this additive object.
+
+The first successful `/owner/login` atomically marks `owner_signed_in:true` and `show_setup:false` in SQLite with its login audit. Failed logins, SSH, agent requests and password re-entry do not count. On upgrade, existing `owner.login` audit evidence initializes the preference to hidden. A later explicit “Show setup address on the Mirror” choice survives subsequent logins and restarts. The flag means “has signed in at least once”, not a current session or completion of every setup task.
+
+Owner UI integration uses `GET /owner/setup` (owner cookie and the existing same-origin read rules, no-store), which returns the feed object plus an independent integer `revision`. `PUT /owner/setup` takes exactly `{"revision":1,"show_setup":true}` with owner cookie, exact Origin and CSRF. It needs no password re-entry. A stale revision returns `409 setup_revision_changed`; invalid fields return `400 setup_fields`. Refresh before retrying a conflict. Changes are atomically audited as `owner.setup`; disk/audit failure preserves the previous choice. Face/settings revisions and agent grants do not change. This API never accepts an address, certificate, HTML or agent content.
