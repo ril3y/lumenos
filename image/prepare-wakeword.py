@@ -137,13 +137,16 @@ def fetch_runtime(directory, offline=False):
         if offline:
             raise PrepareError('offline: %s missing' % path)
         tmp = path.with_name(path.name + '.download')
-        with urllib.request.urlopen(wheel['url'], timeout=120) as src, tmp.open('xb') as dst:
-            while data := src.read(1 << 20):
-                dst.write(data)
-        if hashlib.sha256(tmp.read_bytes()).hexdigest() != wheel['sha256']:
-            tmp.unlink()
-            raise PrepareError('runtime wheel download hash mismatch')
-        tmp.replace(path)
+        tmp.unlink(missing_ok=True)  # a previous interrupted download
+        try:
+            with urllib.request.urlopen(wheel['url'], timeout=120) as src, tmp.open('xb') as dst:
+                while data := src.read(1 << 20):
+                    dst.write(data)
+            if hashlib.sha256(tmp.read_bytes()).hexdigest() != wheel['sha256']:
+                raise PrepareError('runtime wheel download hash mismatch')
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
     read_runtime(directory)
     return path
 
@@ -301,6 +304,35 @@ def _wants_links(root):
     return found
 
 
+def check_app_tree(root, inventory):
+    """The app directory holds exactly the component's files. The launcher puts its own
+    directory and vendor/ first on sys.path, so any extra file there (a stray numpy.py,
+    bytecode, a symlink) would be imported ahead of the pinned code: refuse it. Walks with
+    lstat and never follows symlinks; the receipt cannot authorize anything extra."""
+    expected = {name for name in inventory if name == APP or name.startswith(APP + '/')}
+    dirs = {str(Path(name).parent) for name in expected}
+    dirs |= {str(parent) for name in dirs for parent in Path(name).parents}
+    base = root / APP
+    info = os.lstat(base)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError('wakeword app directory is not a directory: ' + APP)
+    pending = [base]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                rel = str(Path(entry.path).relative_to(root))
+                mode = os.lstat(entry.path).st_mode
+                if stat.S_ISDIR(mode):
+                    if rel not in dirs:
+                        raise ValueError('wakeword app tree has an unexpected directory: ' + rel)
+                    pending.append(Path(entry.path))
+                elif not stat.S_ISREG(mode):
+                    raise ValueError('wakeword app tree has a non-regular entry: ' + rel)
+                elif rel not in expected:
+                    raise ValueError('wakeword app tree has an unexpected file: ' + rel)
+
+
 def validate(root, receipt, owner=0, require_privacy_dropin=True):
     """Offline check of a staged root against this component's receipt: installed but OFF.
     Every receipt file present as a regular, owner-owned, not group/other-writable file with
@@ -354,6 +386,7 @@ def validate(root, receipt, owner=0, require_privacy_dropin=True):
             if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != owner or pinfo.st_mode & 0o022:
                 raise ValueError('wakeword directory unsafe: ' + str(parent.relative_to(root)))
             parent = parent.parent
+    check_app_tree(root, inventory)
     # Staged bytes equal canonical source, so the canonical policy is the staged policy.
     try:
         listening_policy()

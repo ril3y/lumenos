@@ -3,7 +3,9 @@ on small fake wheels (no network, no real wheel needed)."""
 import hashlib
 import io
 import json
+import re
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -73,10 +75,78 @@ class RuntimeLockTests(unittest.TestCase):
             self.assertIn("sys.path.insert(1, os.path.join(", text)
             self.assertIn("'vendor')", text)
 
-    def test_build_fetches_and_stages_the_wheel(self):
+    def test_build_fetches_and_stages_the_same_cache(self):
         text = (REPO / 'image/build-image.sh').read_text()
-        self.assertIn('--fetch-runtime "$WORK/locked-inputs/wakeword-runtime"', text)
-        self.assertIn('--runtime-wheels "$WORK/locked-inputs/wakeword-runtime"', text)
+        fetch = re.search(r'--fetch-runtime "(\$\w+)"', text)
+        stage = re.search(r'--runtime-wheels "(\$\w+)"', text)
+        self.assertIsNotNone(fetch)
+        self.assertIsNotNone(stage)
+        self.assertEqual(fetch.group(1), '$WAKEWORD_RUNTIME')
+        self.assertEqual(stage.group(1), '$WAKEWORD_RUNTIME')
+        self.assertLess(text.index('--fetch-runtime'), text.index('rm -rf "$WORK"'))
+        self.assertLess(text.index('rm -rf "$WORK"'), text.index('--runtime-wheels'))
+
+
+def build_fragment(name):
+    """The exact lines of build-image.sh for one step, run for real in bash."""
+    text = (REPO / 'image/build-image.sh').read_text()
+    if name == 'cache':
+        start = text.index('WAKEWORD_RUNTIME=${WAKEWORD_RUNTIME:-')
+        end = text.index('python3 -I "$REPO/image/prepare-wakeword.py" --fetch-runtime')
+        return text[start:end] + 'echo "$WAKEWORD_RUNTIME"\n'
+    line = next(l for l in text.splitlines() if l.startswith('rm -rf "$WORK"'))
+    return line + '\n'
+
+
+def run_fragment(name, env):
+    return subprocess.run(['bash', '-euo', 'pipefail', '-c', build_fragment(name)], env=dict(env, PATH='/usr/bin:/bin'),
+                          capture_output=True, text=True)
+
+
+class BuildLifecycleTests(unittest.TestCase):
+    """The verified wheel must survive step 1's work-directory reset: fetch, run the script's
+    real cache guard and reset lines, then stage from what is left."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.base = Path(self.dir.name)
+
+    def env(self, work, cache=None):
+        env = {'REPO': str(REPO), 'WORK': str(work), 'ROOT': str(work / 'rootfs'), 'OUT': str(work / 'dist')}
+        if cache is not None:
+            env['LUMENOS_WAKEWORD_RUNTIME'] = str(cache)
+        return env
+
+    def test_wheel_survives_the_work_reset_and_stages(self):
+        work, cache = self.base / 'work', self.base / 'cache'
+        work.mkdir()
+        (work / 'stale').write_text('old build')
+        result = run_fragment('cache', self.env(work, cache))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        resolved = Path(result.stdout.strip())
+        self.assertEqual(resolved, cache.resolve())
+        cache.mkdir()
+        fake = FakeRuntime(cache)
+        with fake.patch():
+            PREP.fetch_runtime(resolved, offline=True)
+            reset = run_fragment('reset', self.env(work))
+            self.assertEqual(reset.returncode, 0, reset.stderr)
+            self.assertFalse((work / 'stale').exists())
+            self.assertIn(PREP.VENDOR + '/onnxruntime/__init__.py', PREP.read_runtime(resolved))
+
+    def test_cache_inside_work_or_repo_refused(self):
+        work = self.base / 'work'
+        for cache in (work, work / 'locked-inputs/wakeword-runtime', self.base, REPO, REPO / 'cache', Path('/')):
+            with self.subTest(cache=cache):
+                result = run_fragment('cache', self.env(work, cache))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('outside', result.stderr)
+
+    def test_default_cache_is_outside_work(self):
+        result = run_fragment('cache', self.env(self.base / 'work'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), '/var/cache/lumenos/wakeword-runtime')
 
 
 class ReadRuntimeTests(unittest.TestCase):
@@ -127,6 +197,29 @@ class ReadRuntimeTests(unittest.TestCase):
         (Path(self.dir.name) / 'onnxruntime-9.9-fake.whl').unlink()
         with fake.patch(), self.assertRaisesRegex(PREP.PrepareError, 'offline'):
             PREP.fetch_runtime(self.dir.name, offline=True)
+
+    def test_interrupted_download_does_not_block_or_leak(self):
+        fake = FakeRuntime(self.dir.name)
+        wheel = Path(self.dir.name) / 'onnxruntime-9.9-fake.whl'
+        raw = wheel.read_bytes()
+        wheel.unlink()
+        stale = Path(self.dir.name) / 'onnxruntime-9.9-fake.whl.download'
+        stale.write_bytes(b'partial')
+
+        class Body(io.BytesIO):
+            def __enter__(self):
+                return self
+
+        with fake.patch(), mock.patch.object(PREP.urllib.request, 'urlopen', return_value=Body(raw)):
+            PREP.fetch_runtime(self.dir.name)
+        self.assertEqual(wheel.read_bytes(), raw)
+        self.assertFalse(stale.exists())
+        wheel.unlink()
+        with fake.patch(), mock.patch.object(PREP.urllib.request, 'urlopen', return_value=Body(b'evil')), \
+                self.assertRaisesRegex(PREP.PrepareError, 'hash mismatch'):
+            PREP.fetch_runtime(self.dir.name)
+        self.assertFalse(stale.exists())
+        self.assertFalse(wheel.exists())
 
     def test_onnx_install_without_wheels_refused_before_writing(self):
         with tempfile.TemporaryDirectory() as root, \

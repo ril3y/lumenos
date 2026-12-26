@@ -228,6 +228,49 @@ class StagedRootTests(unittest.TestCase):
             PREP.validate(self.root, forged, owner=self.owner)
         self.assertEqual(self.validate()['state'], 'installed-off')
 
+    def test_extra_entries_in_the_app_tree_refused(self):
+        """The launcher's own directory and vendor/ precede dist-packages on sys.path: an
+        unpinned file there would be imported. Receipt edits cannot authorize it."""
+        app, vendor = self.root / PREP.APP, self.root / PREP.VENDOR
+        cases = (
+            ('file', vendor / 'numpy.py', 'unexpected file'),
+            ('file', app / 'numpy.py', 'unexpected file'),
+            ('file', vendor / 'onnxruntime/__pycache__/__init__.cpython-313.pyc', 'unexpected'),
+            ('file', app / 'lumenos_wakeword/__pycache__/engine.cpython-313.pyc', 'unexpected'),
+            ('dir', vendor / 'sitecustomize', 'unexpected directory'),
+            ('link', vendor / 'numpy', 'non-regular'),
+            ('link', app / 'lumenos_wakeword/extra.py', 'non-regular'),
+            ('fifo', vendor / 'pipe', 'non-regular'),
+        )
+        for kind, path, message in cases:
+            with self.subTest(path=str(path.relative_to(self.root)), kind=kind):
+                made = []
+                for parent in reversed(path.parents):
+                    if not parent.exists():
+                        parent.mkdir(); made.append(parent)
+                if kind == 'file':
+                    path.write_bytes(b'SENTINEL = 1\n'); path.chmod(0o644)
+                elif kind == 'dir':
+                    path.mkdir()
+                elif kind == 'link':
+                    path.symlink_to('/usr/lib/python3/dist-packages')
+                else:
+                    os.mkfifo(path)
+                rel = str(path.relative_to(self.root))
+                forged = dict(self.receipt, files=dict(self.receipt['files'], **{rel: {
+                    'source': 'wheel:x', 'mode': 0o644, 'bytes': 13,
+                    'sha256': hashlib.sha256(b'SENTINEL = 1\n').hexdigest()}}))
+                try:
+                    with self.assertRaisesRegex(ValueError, message):
+                        self.validate()
+                    with self.assertRaises(ValueError):
+                        PREP.validate(self.root, forged, owner=self.owner)
+                finally:
+                    path.rmdir() if kind == 'dir' else path.unlink()
+                    for parent in reversed(made):
+                        parent.rmdir()
+        self.assertEqual(self.validate()['state'], 'installed-off')
+
     def test_relabelled_or_remoded_receipt_records_refused(self):
         exe = 'opt/lumenos/wakeword/lumenos-wakeword'
         model = 'opt/lumenos/wakeword/models/hey_lumen.onnx'

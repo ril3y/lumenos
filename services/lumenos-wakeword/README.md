@@ -125,6 +125,13 @@ the microphone is opened when no adapter answers (`tests/test_wakeword_image.py`
 | `ai-edge-litert` 2.5.0 | works | Also verified (same scores), but it needs the `.tflite` models, which the image does not ship. |
 | `tflite-runtime` 2.14 | n/a | Its last wheels stop at Python 3.11. |
 
+`image/build-image.sh` fetches and hash-checks the wheel before any image work, into a cache
+outside the destructive work directory (`--wakeword-runtime DIR`, `LUMENOS_WAKEWORD_RUNTIME`,
+default `/var/cache/lumenos/wakeword-runtime`), and staging re-checks it byte for byte.
+Image validation binds the whole `/opt/lumenos/wakeword` tree to the locked file set: an
+extra module, bytecode, symlink or directory there is refused, because the launcher's own
+directory and `vendor/` come first on `sys.path`.
+
 Qualification so far: under qemu-user `-cpu cortex-a53` (the Mirror's exact feature list
 minus `evtstrm`) on the 502aa21 rootfs, `lumenos-wakeword --check` from `vendor/` returns
 ok, and real held-out clips score identically to x86 ORT 1.23.2 (6 decimals). PyPI 1.21.0
