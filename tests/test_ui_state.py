@@ -52,6 +52,18 @@ class NativeState(unittest.TestCase):
         self.assertTrue(self.state()['awake'])
         self.assertEqual(self.state()['presenceStatus'], 'unavailable')
 
+    def test_face_sleep_feed_reaches_ui_and_dimmer_identically(self):
+        (self.root / 'health').write_text('100')
+        (self.root / 'presence').write_text('999')                      # someone just moved
+        for face, mode, awake, reason in (({'mode': 'off', 'status': 'fresh', 'why': 'sleep'}, 'off', False, 'face-sleep'),
+                                          ({'mode': 'full', 'status': 'fresh', 'why': 'motion'}, 'full', True, None),
+                                          ({'mode': 'pass', 'status': 'missing', 'why': None}, 'full', True, None)):
+            with self.subTest(face=face['mode']), patch.object(DIM, 'face_sleep_decision', return_value=face):
+                state = self.state()
+                self.assertEqual(state['backlightMode'], DIM.display_mode(self.cfg, 1000, 100))
+                self.assertEqual((state['backlightMode'], state['awake'], state['quietReason']), (mode, awake, reason))
+                self.assertEqual(state['faceSleep'], face)
+
     def test_old_motion_alone_cannot_strand_pixels_asleep(self):
         (self.root / 'presence').write_text('1')
         self.assertTrue(self.state()['awake'])

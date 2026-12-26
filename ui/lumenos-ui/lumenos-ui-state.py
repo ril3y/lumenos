@@ -147,6 +147,8 @@ def compute(now=None, monotonic=None, policy=None, config=None):
         "backlightMode": decision['mode'],
         "quiet": decision['quiet'],
         "quietReason": decision.get('quietReason'),
+        # Face Sleep time power feed as the shared policy saw it: {mode, status, why} or None.
+        "faceSleep": decision.get('faceSleep'),
         "ts": round(now, 2),
     }
 
