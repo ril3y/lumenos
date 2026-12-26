@@ -8,6 +8,8 @@
 # Needs root, debootstrap, qemu-user-static, dosfstools, e2fsprogs, xz-utils, internet.
 # Usage: sudo image/build-image.sh [work-dir] --kernel-dist PATH --gc520-sdk PATH --control-dist PATH
 #            --wakeword-models PATH   (or LUMENOS_WAKEWORD_MODELS; see services/lumenos-wakeword/README.md)
+#            [--wakeword-runtime DIR] (or LUMENOS_WAKEWORD_RUNTIME; default /var/cache/lumenos/wakeword-runtime,
+#                                      must be outside WORK: the verified onnxruntime wheel cache)
 # The kernel is always the source-built set (--kernel-dist); there is no prebuilt input.
 set -euo pipefail
 
@@ -25,6 +27,7 @@ while (( $# )); do
         --control-dist) CONTROL_DIST="$(realpath -e "${2:?missing control helper dist}")"; shift 2 ;;
         --mesa-archive) MESA_ARCHIVE="$(realpath -e "${2:?missing Mesa archive}")"; shift 2 ;;
         --wakeword-models) WAKEWORD_MODELS="$(realpath -e "${2:?missing wakeword models}")"; shift 2 ;;  # wakeword
+        --wakeword-runtime) WAKEWORD_RUNTIME="$(realpath -m "${2:?missing wakeword runtime cache}")"; shift 2 ;;  # wakeword
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -78,6 +81,16 @@ WAKEWORD_MODELS="$(realpath -e "$WAKEWORD_MODELS")"
 [[ "$WAKEWORD_MODELS" != "$WORK" && "$WAKEWORD_MODELS" != "$WORK"/* ]] || { echo "wakeword models must be outside destructive image work" >&2; exit 2; }
 python3 -I "$REPO/image/prepare-wakeword.py" --verify-models --models-source "$WAKEWORD_MODELS" --runtime onnx \
     || { echo "wakeword models at $WAKEWORD_MODELS do not match models.lock.json" >&2; exit 2; }
+# The onnx runtime is the locked PyPI wheel (Debian's python3-onnxruntime SIGILLs on the A53).
+# Its cache lives OUTSIDE the destructive work directory: step 1 deletes $WORK, and staging
+# reads the wheel long after that. Staging re-checks the wheel against the lock byte for byte.
+WAKEWORD_RUNTIME=${WAKEWORD_RUNTIME:-${LUMENOS_WAKEWORD_RUNTIME:-/var/cache/lumenos/wakeword-runtime}}
+WAKEWORD_RUNTIME="$(realpath -m "$WAKEWORD_RUNTIME")"
+[[ "$WAKEWORD_RUNTIME" != / && "$WAKEWORD_RUNTIME" != "$WORK" && "$WAKEWORD_RUNTIME" != "$WORK"/* \
+   && "$WORK" != "$WAKEWORD_RUNTIME"/* && "$WAKEWORD_RUNTIME" != "$REPO" && "$WAKEWORD_RUNTIME" != "$REPO"/* ]] \
+    || { echo "wakeword runtime cache must be outside the image work directory and the repository" >&2; exit 2; }
+python3 -I "$REPO/image/prepare-wakeword.py" --fetch-runtime "$WAKEWORD_RUNTIME" \
+    || { echo "wakeword runtime wheel does not match build/locks/wakeword-runtime.json" >&2; exit 2; }
 # <<< wakeword inputs
 # Fail before debootstrap/image mutation on a missing/unpinned candidate input.
 python3 "$REPO/image/prepare-mesa.py" "${MESA_INPUT[@]}" --verify-only
@@ -280,7 +293,7 @@ in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it
 # without control's protected indicator adapter fails closed (daemon exits 3, mic unopened).
 python3 -I "$REPO/image/prepare-wakeword.py" --root "$ROOT" --models-source "$WAKEWORD_MODELS" --runtime onnx \
-    --receipt "$OUT/wakeword-component.json"
+    --runtime-wheels "$WAKEWORD_RUNTIME" --receipt "$OUT/wakeword-component.json"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-wakeword.conf
 python3 "$REPO/image/check-image-packages.py" verify \
     --required "$REPO/image/required-wakeword-packages.txt" \

@@ -9,6 +9,12 @@ no enable marker, no microphone allow gate and no boot link are created.
 
   python3 image/prepare-wakeword.py --root build/stage --receipt build/stage-wakeword.json
   python3 image/prepare-wakeword.py --verify-models --models-source DIR --runtime onnx
+  python3 image/prepare-wakeword.py --fetch-runtime DIR      # download + hash-check the ORT wheel
+
+The onnx runtime is NOT Debian's python3-onnxruntime (1.21.0+dfsg-1 dies with SIGILL at import
+on the Cortex-A53; see build/locks/wakeword-runtime.json). The locked PyPI wheel is unpacked
+whole into opt/lumenos/wakeword/vendor; every unpacked file is pinned in that lock, so the
+receipt and validate() need no wheel. Nothing is executed and pip is not used.
 """
 import argparse
 import hashlib
@@ -16,6 +22,8 @@ import importlib.util
 import json
 import os
 import stat
+import urllib.request
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,6 +44,8 @@ for module in sorted((SRC / 'lumenos_wakeword').glob('*.py')):
     FILES[APP + '/lumenos_wakeword/' + module.name] = ('lumenos_wakeword/' + module.name, 0o644)
 EXT = {'onnx': '.onnx', 'tflite': '.tflite'}
 REQUIRED = REPO / 'image/required-wakeword-packages.txt'
+RUNTIME_LOCK = REPO / 'build/locks/wakeword-runtime.json'
+VENDOR = APP + '/vendor'
 # Control owns usr/share/lumenos/services/wakeword.json (stage-control.py REGISTRY); this
 # component must not write or claim it in its receipt.
 FORBIDDEN = ('etc/lumenos/wakeword.json', 'etc/lumenos/sensors/enable-wakeword')
@@ -100,6 +110,76 @@ def listening_policy():
     return True
 
 
+def runtime_lock():
+    raw = RUNTIME_LOCK.read_bytes()
+    lock = json.loads(raw)
+    if lock.get('schema') != 1 or lock.get('target') != VENDOR or not isinstance(lock.get('files'), dict):
+        raise PrepareError('wakeword-runtime.json malformed')
+    for name in lock['files']:
+        parts = name.split('/')
+        if name.startswith('/') or '..' in parts or '' in parts or '.' in parts or '\\' in name:
+            raise PrepareError('unsafe path in wakeword-runtime.json: %r' % name)
+    return raw, lock
+
+
+def runtime_wheel_path(directory, lock):
+    return Path(directory) / lock['wheel']['filename']
+
+
+def fetch_runtime(directory, offline=False):
+    """Download the locked wheel once into DIR (outside the stage) and hash-check it."""
+    _, lock = runtime_lock()
+    wheel = lock['wheel']
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = runtime_wheel_path(directory, lock)
+    if not path.exists():
+        if offline:
+            raise PrepareError('offline: %s missing' % path)
+        tmp = path.with_name(path.name + '.download')
+        tmp.unlink(missing_ok=True)  # a previous interrupted download
+        try:
+            with urllib.request.urlopen(wheel['url'], timeout=120) as src, tmp.open('xb') as dst:
+                while data := src.read(1 << 20):
+                    dst.write(data)
+            if hashlib.sha256(tmp.read_bytes()).hexdigest() != wheel['sha256']:
+                raise PrepareError('runtime wheel download hash mismatch')
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    read_runtime(directory)
+    return path
+
+
+def read_runtime(directory):
+    """{vendor destination: bytes} from the locked wheel; the wheel and every member must
+    match the lock exactly (same member set, sizes, sha256; regular files only)."""
+    _, lock = runtime_lock()
+    path = runtime_wheel_path(directory, lock)
+    if path.is_symlink() or not path.is_file():
+        raise PrepareError('runtime wheel missing: %s' % path)
+    raw = path.read_bytes()
+    if len(raw) != lock['wheel']['bytes'] or hashlib.sha256(raw).hexdigest() != lock['wheel']['sha256']:
+        raise PrepareError('runtime wheel differs from wakeword-runtime.json')
+    import io
+    out = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        members = [i for i in archive.infolist() if not i.is_dir()]
+        names = [i.filename for i in members]
+        if len(set(names)) != len(names) or set(names) != set(lock['files']):
+            raise PrepareError('runtime wheel member set differs from wakeword-runtime.json')
+        for info in members:
+            kind = (info.external_attr >> 16) & 0o170000
+            if kind not in (0, stat.S_IFREG):
+                raise PrepareError('runtime wheel member is not a regular file: ' + info.filename)
+            data = archive.read(info)
+            pin = lock['files'][info.filename]
+            if len(data) != pin['bytes'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
+                raise PrepareError('runtime wheel member differs from lock: ' + info.filename)
+            out[VENDOR + '/' + info.filename] = data
+    return out
+
+
 def trusted_inventory(lock, runtimes):
     """{destination: (origin label, mode, bytes, sha256, canonical bytes or None)} from FILES,
     the canonical source tree and the models.lock.json pins -- never from a receipt."""
@@ -109,6 +189,10 @@ def trusted_inventory(lock, runtimes):
         out[name] = ('services/lumenos-wakeword/' + rel, mode, len(data), hashlib.sha256(data).hexdigest(), data)
     for filename, entry in model_plan(lock, runtimes).items():
         out[APP + '/models/' + filename] = ('models:' + entry['source'], 0o644, entry['bytes'], entry['sha256'], None)
+    if 'onnx' in runtimes:
+        _, rlock = runtime_lock()
+        for name, pin in rlock['files'].items():
+            out[VENDOR + '/' + name] = ('wheel:' + rlock['wheel']['filename'], 0o644, pin['bytes'], pin['sha256'], None)
     return out
 
 
@@ -158,7 +242,7 @@ def installed_packages(root):
     return {'checked': True, 'required': wanted, 'installed': found, 'missing': [p for p in wanted if p not in found]}
 
 
-def install(root, models_source=None, runtimes=('onnx', 'tflite')):
+def install(root, models_source=None, runtimes=('onnx', 'tflite'), runtime_wheels=None):
     """Preflight everything (sources, model bytes, forbidden/existing paths) before the first
     write; then create every file exclusively; on any failure remove what was written."""
     root = Path(root).resolve(strict=True)
@@ -173,6 +257,13 @@ def install(root, models_source=None, runtimes=('onnx', 'tflite')):
         planned[name] = ((SRC / rel).read_bytes(), mode, 'services/lumenos-wakeword/' + rel)
     for filename, (data, entry) in verify_models(source, runtimes, lock).items():
         planned[APP + '/models/' + filename] = (data, 0o644, 'models:' + entry['source'])
+    raw_runtime_lock = None
+    if 'onnx' in runtimes:
+        if runtime_wheels is None:
+            raise PrepareError('the onnx runtime needs --runtime-wheels (see --fetch-runtime)')
+        raw_runtime_lock, rlock = runtime_lock()
+        for name, data in read_runtime(runtime_wheels).items():
+            planned[name] = (data, 0o644, 'wheel:' + rlock['wheel']['filename'])
     for forbidden in FORBIDDEN + (MIC_GATE,):
         if os.path.lexists(root / forbidden):
             raise PrepareError('%s must not be staged: the service ships off' % forbidden)
@@ -196,6 +287,7 @@ def install(root, models_source=None, runtimes=('onnx', 'tflite')):
             'hardware_qualified': False, 'default_activation': 'off (needs /etc/lumenos/wakeword.json and the wakeword marker)',
             'models_present': True, 'models_lock_sha256': hashlib.sha256(raw_lock).hexdigest(),
             'runtimes': list(runtimes),
+            'runtime_lock_sha256': hashlib.sha256(raw_runtime_lock).hexdigest() if raw_runtime_lock else None,
             'listening_requires_indicator': requires_indicator,
             'microphone_default': 'deny', 'unit_enabled': False,
             'runtime_packages': installed_packages(root), 'runtime_packages_list': 'image/required-wakeword-packages.txt',
@@ -210,6 +302,35 @@ def _wants_links(root):
             found.extend(str(p.relative_to(root)) for p in folder.glob('*.wants/' + UNIT_NAME))
             found.extend(str(p.relative_to(root)) for p in folder.glob('*.requires/' + UNIT_NAME))
     return found
+
+
+def check_app_tree(root, inventory):
+    """The app directory holds exactly the component's files. The launcher puts its own
+    directory and vendor/ first on sys.path, so any extra file there (a stray numpy.py,
+    bytecode, a symlink) would be imported ahead of the pinned code: refuse it. Walks with
+    lstat and never follows symlinks; the receipt cannot authorize anything extra."""
+    expected = {name for name in inventory if name == APP or name.startswith(APP + '/')}
+    dirs = {str(Path(name).parent) for name in expected}
+    dirs |= {str(parent) for name in dirs for parent in Path(name).parents}
+    base = root / APP
+    info = os.lstat(base)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError('wakeword app directory is not a directory: ' + APP)
+    pending = [base]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                rel = str(Path(entry.path).relative_to(root))
+                mode = os.lstat(entry.path).st_mode
+                if stat.S_ISDIR(mode):
+                    if rel not in dirs:
+                        raise ValueError('wakeword app tree has an unexpected directory: ' + rel)
+                    pending.append(Path(entry.path))
+                elif not stat.S_ISREG(mode):
+                    raise ValueError('wakeword app tree has a non-regular entry: ' + rel)
+                elif rel not in expected:
+                    raise ValueError('wakeword app tree has an unexpected file: ' + rel)
 
 
 def validate(root, receipt, owner=0, require_privacy_dropin=True):
@@ -232,6 +353,9 @@ def validate(root, receipt, owner=0, require_privacy_dropin=True):
     runtimes = receipt.get('runtimes') or []
     if not runtimes or any(r not in EXT for r in runtimes):
         raise ValueError('wakeword receipt runtimes invalid')
+    want_runtime = hashlib.sha256(runtime_lock()[0]).hexdigest() if 'onnx' in runtimes else None
+    if receipt.get('runtime_lock_sha256') != want_runtime:
+        raise ValueError('wakeword-runtime.json differs from the receipt')
     # The receipt is a record, never an authority: what each destination must hold (origin
     # label, mode, exact bytes) comes from FILES / model_plan and the canonical source tree.
     inventory = trusted_inventory(lock, runtimes)
@@ -262,6 +386,7 @@ def validate(root, receipt, owner=0, require_privacy_dropin=True):
             if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != owner or pinfo.st_mode & 0o022:
                 raise ValueError('wakeword directory unsafe: ' + str(parent.relative_to(root)))
             parent = parent.parent
+    check_app_tree(root, inventory)
     # Staged bytes equal canonical source, so the canonical policy is the staged policy.
     try:
         listening_policy()
@@ -292,11 +417,16 @@ if __name__ == '__main__':
     p.add_argument('--receipt', type=Path)
     p.add_argument('--models-source', type=Path)
     p.add_argument('--runtime', action='append', choices=('onnx', 'tflite'))
+    p.add_argument('--runtime-wheels', type=Path, help='directory holding the locked onnxruntime wheel')
+    p.add_argument('--fetch-runtime', type=Path, metavar='DIR', help='download and hash-check the locked wheel into DIR, then exit')
     p.add_argument('--verify-models', action='store_true',
                    help='only hash-check --models-source against models.lock.json (no root, no writes)')
     args = p.parse_args()
     runtimes = tuple(args.runtime or ('onnx', 'tflite'))
     try:
+        if args.fetch_runtime:
+            print('wakeword runtime wheel verified: %s' % fetch_runtime(args.fetch_runtime))
+            raise SystemExit(0)
         if args.verify_models:
             if args.models_source is None:
                 p.error('--verify-models needs an explicit --models-source')
@@ -305,7 +435,7 @@ if __name__ == '__main__':
             raise SystemExit(0)
         if args.root is None or args.receipt is None:
             p.error('--root and --receipt are required')
-        receipt = install(args.root, args.models_source, runtimes)
+        receipt = install(args.root, args.models_source, runtimes, args.runtime_wheels)
     except (PrepareError, OSError) as exc:
         raise SystemExit('prepare-wakeword FAILED: %s' % exc)
     args.receipt.write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')

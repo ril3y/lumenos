@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wakeword_support import REPO, SERVICE, WAKEWORD_ROOT, load_tool
+from wakeword_support import HAVE_RUNTIME, REPO, SERVICE, WAKEWORD_ROOT, WAKEWORD_RUNTIME, load_tool
 
 UNIT = SERVICE / 'lumenos-wakeword.service'
 
@@ -118,10 +118,12 @@ class StagingTests(unittest.TestCase):
         self.lock = json.loads((SERVICE / 'models.lock.json').read_text())
         if not (WAKEWORD_ROOT / self.lock['wakeword_models']['hey_lumen']['onnx']['source']).is_file():
             self.skipTest('model sources not found under %s' % WAKEWORD_ROOT)
+        if not HAVE_RUNTIME:
+            self.skipTest('runtime wheel not found under %s' % WAKEWORD_RUNTIME)
 
     def test_stage_checks_hashes_and_ships_off(self):
         with tempfile.TemporaryDirectory() as d:
-            receipt = self.prep.install(d, WAKEWORD_ROOT)
+            receipt = self.prep.install(d, WAKEWORD_ROOT, runtime_wheels=WAKEWORD_RUNTIME)
             root = Path(d)
             self.assertEqual(receipt['state'], 'installed-off')
             self.assertFalse((root / 'etc/lumenos/wakeword.json').exists())
@@ -145,7 +147,7 @@ class StagingTests(unittest.TestCase):
             data[100] ^= 0xff
             victim.write_bytes(bytes(data))
             with self.assertRaises(self.prep.PrepareError):
-                self.prep.install(root, src)
+                self.prep.install(root, src, runtime_wheels=WAKEWORD_RUNTIME)
 
 
 class PullSamplesTests(unittest.TestCase):

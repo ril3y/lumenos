@@ -6,7 +6,7 @@ This reproduces openwakeword 0.6.0 AudioFeatures/Model.predict for fixed 80 ms f
 dependencies. tests/test_wakeword_engine.py checks score parity against openwakeword.
 
 Backends:
-  onnx   - onnxruntime (Debian trixie: python3-onnxruntime 1.21, arm64 available)
+  onnx   - onnxruntime 1.23.2, the locked PyPI wheel in vendor/ (Debian's 1.21.0 SIGILLs on the A53)
   tflite - ai_edge_litert.interpreter, or tflite_runtime.interpreter (not in Debian; PyPI)
 """
 import hashlib

@@ -156,7 +156,6 @@ libdecor-0-plugin-1-gtk
 libdeflate0
 libdevmapper1.02.1
 libdisplay-info2
-libdnnl3.6
 libdrm-amdgpu1
 libdrm-common
 libdrm-etnaviv1
@@ -304,8 +303,6 @@ libnspr4
 libnss3
 libnuma1
 libogg0
-libonnx1t64
-libonnxruntime1.21
 libopenal-data
 libopenal1
 libopencore-amrnb0
@@ -493,7 +490,6 @@ libxkbcommon-x11-0
 libxkbcommon0
 libxml++2.6-2v5
 libxml2
-libxnnpack0.20241108
 libxpresent1
 libxrandr2
 libxrender1

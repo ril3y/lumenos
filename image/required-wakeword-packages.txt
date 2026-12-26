@@ -1,10 +1,10 @@
 # lumenos-wakeword runtime (Debian trixie arm64, Python 3.13). Resolve exact versions and
 # hashes through the image's locked snapshot; never pip-install on the device.
 # Expected per packages.debian.org (availability only, not the locked closure):
-#   python3-numpy 1:2.2.4+ds-1, python3-onnxruntime 1.21.0+dfsg-1
-# Tests on zeus ran onnxruntime 1.23.2 / NumPy 1.26.4 (and NumPy 2.3.5 for the logic
-# suites): a replay of the locked models in this exact package closure on the Mirror is
-# mandatory before qualification. LiteRT is NOT part of this list: it would be a separate,
-# explicitly selected, hash-pinned and ABI-qualified option.
+#   python3-numpy 1:2.2.4+ds-1
+# onnxruntime is NOT a Debian package here: trixie's python3-onnxruntime 1.21.0+dfsg-1 dies
+# with SIGILL at import on the Cortex-A53 (FEAT_FP16 in a static initializer, upstream
+# microsoft/onnxruntime#23957, fixed in 1.21.1). The image unpacks the locked PyPI wheel
+# from build/locks/wakeword-runtime.json into /opt/lumenos/wakeword/vendor instead
+# (image/prepare-wakeword.py). LiteRT is not shipped.
 python3-numpy
-python3-onnxruntime
