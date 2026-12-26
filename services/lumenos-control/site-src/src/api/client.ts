@@ -54,11 +54,13 @@ export async function api<T = unknown>(
   path: string,
   method: Method = 'GET',
   body?: unknown,
+  options?: { signal?: AbortSignal },
 ): Promise<T> {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
+    signal: options?.signal,
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

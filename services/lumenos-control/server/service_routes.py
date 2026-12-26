@@ -28,8 +28,11 @@ class Client:
             P.require(set(reply)=={'ok','service'}and isinstance(reply['service'],dict),'service_reply_invalid');return reply['service']
     async def request(self,value):return await asyncio.to_thread(self._request,value)
 
-def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,hashed):
+def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,hashed,motion_reader=None):
     client=client or Client()
+    if motion_reader is None:
+        spec=importlib.util.spec_from_file_location('owner_motion_status',Path(__file__).with_name('motion_status.py'));motion=importlib.util.module_from_spec(spec);spec.loader.exec_module(motion)
+        source=motion.Source();motion_reader=lambda:source.sample(control._utc(),control.clock())
     async def entries():
         try:return await asyncio.to_thread(client.entries)
         except (P.ServiceError,OSError):raise Refused(503,'service_registry_unavailable')from None
@@ -68,4 +71,11 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
             raise
         with control.tokens.db:control.tokens.audit(control.utc(),'service.changed',subject)
         return web.json_response({'service':result})
+    async def observations(request):
+        same_origin(request);await control.owner(request)
+        rows=await entries();need('presence-cam'in rows,503,'service_registry_unavailable')
+        service=await call({'op':'status','id':'presence-cam'})
+        evidence=motion_reader()
+        return web.json_response({'schema':1,'service':service,'presence':evidence,'observed_mono_ms':int(control.clock()*1000)},headers={'Cache-Control':'no-store'})
     app.router.add_get('/owner/services',read);app.router.add_post('/owner/services/{id}',change)
+    app.router.add_get('/owner/services/presence-cam/observations',observations)

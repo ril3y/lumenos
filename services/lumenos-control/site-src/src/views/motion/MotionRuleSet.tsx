@@ -5,6 +5,7 @@ import type { MotionRule } from '../face/editor/model';
 import { clamp, ints, secs } from '../face/editor/numbers';
 import { useEditorActions, useLoadedEditor } from '../face/editor/useFaceEditor';
 import { useField } from '../face/editor/useField';
+import { MotionSensorStatus } from './MotionSensorStatus';
 
 export function MotionRuleSet() {
   const { doc } = useLoadedEditor();
@@ -93,10 +94,7 @@ export function MotionRuleSet() {
           </p>
         </>
       ) : null}
-      <p className="fe-sensor" role="status">
-        <i className="fe-dot" data-state="unknown" />
-        Motion sensor not reporting — <a href="#services">turn it on in Services</a>.
-      </p>
+      <MotionSensorStatus />
       <p className="fe-help">
         Turning the sensor on is a separate step; saving the face never does. Mirrors on older
         display software show the scheduled page only.

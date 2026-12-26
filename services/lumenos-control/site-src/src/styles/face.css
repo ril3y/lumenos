@@ -1625,6 +1625,15 @@ li[aria-invalid='true'] {
   background: var(--warn);
   box-shadow: 0 0 0 4px rgba(240, 197, 107, 0.14);
 }
+.fe-sensor:has(.fe-dot[data-state='fresh']) {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-dim);
+}
+.fe-sensor .fe-dot[data-state='fresh'] {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-dim);
+}
 
 /* Face view takes the full content width */
 .content:has(> :is(#view-face, #view-schedules):not([hidden])) {

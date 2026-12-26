@@ -147,7 +147,7 @@ def validate_networks(values):
 # The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
 # agent.html; face-model.js stays served because it is the shared face model (spec I4).
 STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/face-model.js':'face-model.js'}
-def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None):
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
     @web.middleware
@@ -293,7 +293,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
     spec=importlib.util.spec_from_file_location('live_service_routes',Path(__file__).with_name('service_routes.py'))
     routes=importlib.util.module_from_spec(spec);spec.loader.exec_module(routes)
-    routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed)
+    routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed,motion_reader=motion_reader)
     spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
     updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
     updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client,cookie=COOKIE,hashed=hashed)
