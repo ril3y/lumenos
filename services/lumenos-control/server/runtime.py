@@ -69,12 +69,17 @@ def _setup_module():
     spec=importlib.util.spec_from_file_location('control_setup_card',Path(__file__).with_name('setup_card.py'))
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 SETUP=_setup_module()
+def _face_sleep_module():
+    spec=importlib.util.spec_from_file_location('control_face_sleep',Path(__file__).with_name('face_sleep.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+FACE_SLEEP=_face_sleep_module()
 
 class Control(CORE.DisplayCore):
     """HTTPS owner sessions and credential adapter; agent policy is inherited core."""
     def __init__(self,path,*,auth,sleep=asyncio.sleep,**kwargs):
         super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0;self.csrf_secret=secrets.token_bytes(32)
         self.setup_card=SETUP.SetupCard(self,need=need)
+        self.face_sleep=FACE_SLEEP.FaceSleep(self,face=CORE.FACE)
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<OWNER_IDLE_SECONDS and now-v['created']<OWNER_MAX_SECONDS}
@@ -334,7 +339,7 @@ def create_kiosk_app(control,*,uid):
         version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),**indicator.feed()},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):
         # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
         need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})
@@ -408,18 +413,23 @@ def main():
         runner=web.AppRunner(app,access_log=None,max_line_size=2048,max_field_size=4096,max_headers=32,keepalive_timeout=10)
         local=web.AppRunner(create_kiosk_app(control,uid=mirror.pw_uid),access_log=None)
         await runner.setup();await local.setup()
-        path=Path(cfg['kiosk_socket']);indicator_server=None
+        path=Path(cfg['kiosk_socket']);indicator_server=None;face_sleep_task=None
         need(not path.exists() and not path.is_symlink(),503,'kiosk_socket_already_exists')
         try:
             await web.UnixSite(local,str(path)).start();os.chmod(path,0o660)
             indicator_server=await start_indicator(control,mirror)
             await web.TCPSite(runner,str(addr),cfg['port'],ssl_context=ctx,shutdown_timeout=5).start()
             control.setup_card.listening=True
+            face_sleep_task=asyncio.create_task(FACE_SLEEP.publish(control))
             stop=asyncio.Event()
             for sig in (signal.SIGTERM,signal.SIGINT):asyncio.get_running_loop().add_signal_handler(sig,stop.set)
             await stop.wait()
         finally:
             control.setup_card.listening=False
+            if face_sleep_task is not None:
+                face_sleep_task.cancel()
+                try:await face_sleep_task
+                except asyncio.CancelledError:pass
             if indicator_server is not None:indicator_server.close()
             await runner.cleanup();await local.cleanup()
             if path.exists() and stat.S_ISSOCK(path.lstat().st_mode):path.unlink()

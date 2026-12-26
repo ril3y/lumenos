@@ -1,0 +1,14 @@
+{
+  "active": true,
+  "asleep": true,
+  "boot_id": "11111111-2222-4333-8444-555555555555",
+  "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mode": "off",
+  "mono_ms": 100000,
+  "page": "home",
+  "schema": 1,
+  "seq": true,
+  "valid_for_ms": 3000,
+  "wake": "none",
+  "why": "sleep"
+}

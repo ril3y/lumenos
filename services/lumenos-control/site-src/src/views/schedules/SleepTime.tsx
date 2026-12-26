@@ -1,4 +1,4 @@
-// Sleep time: when the face sleeps (agent cards and notifications still show).
+// Sleep time: the face schedule controls the backlight through the shared power policy.
 import { DayPicker } from '../face/editor/fields/DayPicker';
 import { TickField } from '../face/editor/fields/TickField';
 import { TimeField } from '../face/editor/fields/TimeField';
@@ -25,8 +25,9 @@ export function SleepTime() {
         }
       />
       <p className="fe-help">
-        While asleep the glass shows only agent cards and notifications. The page that would show
-        underneath stays chosen.
+        Sleep time turns off the backlight. If “Wake when someone is in front” is enabled, motion
+        wakes the display for the motion hold, then it sleeps again. The page underneath stays
+        chosen.
       </p>
       {sleep.enabled ? (
         <>

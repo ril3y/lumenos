@@ -84,6 +84,21 @@ class Policy(unittest.TestCase):
         self.mono+=3.001
         self.assertIsNone(self.policy.current())
 
+    def test_shared_valid_invalid_fixtures_and_manifest(self):
+        import hashlib
+        root=ROOT/'tests/fixtures/face-sleep'
+        listed={}
+        for line in (root/'MANIFEST.sha256').read_text().splitlines():
+            digest,name=line.split('  ');listed[name]=digest
+        self.assertEqual(set(listed),{p.name for p in root.glob('*.json')})
+        for name,digest in listed.items():
+            raw=(root/name).read_bytes();self.assertEqual(hashlib.sha256(raw).hexdigest(),digest)
+            with self.subTest(name=name):
+                if name.startswith('valid-'):self.assertEqual(P.validate(json.loads(raw)),json.loads(raw))
+                else:
+                    with self.assertRaises(ValueError):P.validate(json.loads(raw))
+        self.assertEqual(set(P.SCHEMA['required']),P.FIELDS)
+
 
 class TrustedPresence(unittest.TestCase):
     def setUp(self):
@@ -95,6 +110,7 @@ class TrustedPresence(unittest.TestCase):
 
     def write(self,last=990.,health=100.):
         self.presence.write_text(f'{last:.3f}\n');self.health.write_text(f'{health:.3f}\n')
+        self.presence.chmod(0o644);self.health.chmod(0o644)
 
     def test_same_wall_event_keeps_monotonic_anchor_across_clock_steps(self):
         self.write()
@@ -131,6 +147,16 @@ class Publish(unittest.IsolatedAsyncioTestCase):
                 value=json.loads(path.read_bytes());self.assertEqual(value['mode'],'pass')
                 self.assertEqual(path.stat().st_mode&0o777,0o644)
                 self.assertEqual(control.face_sleep.current(),value)
+                from aiohttp import ClientSession,UnixConnector,web
+                runner=web.AppRunner(R.create_kiosk_app(control,uid=os.getuid()))
+                await runner.setup();socket=root/'kiosk.sock'
+                try:
+                    await web.UnixSite(runner,str(socket)).start()
+                    async with ClientSession(connector=UnixConnector(path=str(socket)))as client:
+                        async with client.get('http://localhost/display')as response:
+                            self.assertEqual(response.status,200)
+                            self.assertEqual((await response.json())['face_sleep'],value)
+                finally:await runner.cleanup()
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):await task
                 self.assertFalse(path.exists());self.assertIsNone(control.face_sleep.current())
@@ -142,6 +168,22 @@ class Publish(unittest.IsolatedAsyncioTestCase):
             writer=P.AtomicFeed(link/'face-sleep.json',trust_root=root,generation='a'*32)
             with self.assertRaises((OSError,ValueError)):writer.write({'generation':'a'*32})
             self.assertEqual(list(outside.iterdir()),[])
+
+    async def test_writer_refuses_fifo_link_and_writable_ancestor(self):
+        with tempfile.TemporaryDirectory()as folder:
+            root=Path(folder);target=root/'feed';other=root/'other';other.write_text('unchanged')
+            writer=P.AtomicFeed(target,trust_root=root,generation='a'*32)
+            for kind in ('fifo','symlink','writable-parent'):
+                with self.subTest(kind=kind):
+                    if kind=='fifo':os.mkfifo(target)
+                    elif kind=='symlink':target.symlink_to(other)
+                    else:root.chmod(0o777)
+                    try:
+                        with self.assertRaises((OSError,ValueError)):writer.write({'generation':'a'*32})
+                        self.assertEqual(other.read_text(),'unchanged')
+                    finally:
+                        root.chmod(0o700)
+                        if target.exists()or target.is_symlink():target.unlink()
 
 
 if __name__=='__main__':unittest.main()

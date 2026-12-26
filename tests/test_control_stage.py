@@ -21,6 +21,7 @@ class Stage(unittest.TestCase):
             rows=load('stage-control').stage(d/'overlay',helper)
             self.assertIn('etc/pam.d/lumenos-control',rows)
             self.assertIn('usr/local/lib/lumenos-control/setup_card.py',rows)
+            self.assertIn('usr/local/lib/lumenos-control/face_sleep.py',rows)
             self.assertEqual((d/'overlay/usr/local/lib/lumenos-control/setup_card.py').read_bytes(),(BASE/'setup_card.py').read_bytes())
             self.assertEqual(rows['usr/local/libexec/lumenos-control-pam']['mode'],'0o755')
             self.assertFalse(any('.wants/'in x for x in rows))
