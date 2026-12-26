@@ -47,6 +47,8 @@ export function useServerActions({
   show,
 }: ServerDeps): ServerActions {
   const pending = useRef<(() => void) | null>(null);
+  const readGeneration = useRef(0);
+  const mutating = useRef(false);
   return useMemo(() => {
     const isDirty = () => {
       const { doc } = draft.get();
@@ -59,12 +61,18 @@ export function useServerActions({
      * the conflict banner, so Save can never silently overwrite it.
      */
     async function refresh(keepDraft = false): Promise<void> {
-      const reply = await api<FaceReply>('/owner/face');
+      const generation = ++readGeneration.current;
+      const reply = await api<FaceReply>('/owner/face').catch((error: unknown) => {
+        if (generation !== readGeneration.current) return null;
+        throw error;
+      });
+      if (!reply) return;
+      if (generation !== readGeneration.current) return;
       const saved = M.normalize(reply.face);
       const before = server.get();
       let conflict = before.conflict;
       let base = before.base;
-      let doc: FaceDoc | null = keepDraft ? draft.get().doc : null;
+      let doc: FaceDoc | null = keepDraft || isDirty() ? draft.get().doc : null;
       if (doc && base !== undefined && base !== reply.revision && !same(M.normalize(doc), saved)) {
         conflict = true;
         status(ERR.face_revision_changed!, 'error');
@@ -94,7 +102,7 @@ export function useServerActions({
             : before.preview,
         conflict,
         base,
-        saving: false,
+        saving: mutating.current,
       });
       draft.dispatch({ type: 'load', doc: M.normalize(doc || saved) });
     }
@@ -139,7 +147,9 @@ export function useServerActions({
     }
 
     function save(revision?: number): Promise<void> | undefined {
-      if (refused()) return;
+      if (mutating.current || refused()) return;
+      mutating.current = true;
+      readGeneration.current++;
       server.patch({ saving: true });
       return run(async () => {
         const body = { revision: revision ?? server.get().base, face: draft.get().doc };
@@ -147,8 +157,11 @@ export function useServerActions({
         server.patch({ conflict: false, revision: reply.revision, base: reply.revision });
         clearStoredDraft();
         await refresh(true);
-        status('Saved. The Mirror shows it within a few seconds.');
-      }).finally(() => server.patch({ saving: false }));
+        if (!server.get().conflict) status('Saved to the Mirror.');
+      }).finally(() => {
+        mutating.current = false;
+        server.patch({ saving: false });
+      });
     }
 
     return {
@@ -184,7 +197,11 @@ export function useServerActions({
           await save(reply.revision);
         }),
 
-      post: (path, body, done) =>
+      post: (path, body, done) => {
+        if (mutating.current) return;
+        mutating.current = true;
+        readGeneration.current++;
+        server.patch({ saving: true });
         void run(async () => {
           await api(path, 'POST', body);
           server.patch({ conflict: false });
@@ -193,7 +210,11 @@ export function useServerActions({
           await refresh();
           draft.dispatch({ type: 'keepUndoable', before });
           status(done);
-        }),
+        }).finally(() => {
+          mutating.current = false;
+          server.patch({ saving: false });
+        });
+      },
 
       showOnMirror() {
         if (refused()) return;

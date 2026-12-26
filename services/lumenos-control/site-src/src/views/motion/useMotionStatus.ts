@@ -6,6 +6,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { useSession } from '../../hooks/useSession';
 import { useView } from '../../hooks/useView';
 import type { ServiceRow } from '../services/types';
+import { serviceErrorMessage } from '../services/messages';
 
 export interface MotionStatus {
   schema: 1;
@@ -104,7 +105,9 @@ export function useMotionStatus() {
       if (!current()) return;
       setValue(null);
       setError(
-        controller.signal.aborted ? 'The motion status check timed out.' : errorText(caught),
+        controller.signal.aborted
+          ? 'The motion status check timed out.'
+          : serviceErrorMessage(caught),
       );
       if (hasStatus(caught, 401)) signin(errorText(caught));
     } finally {

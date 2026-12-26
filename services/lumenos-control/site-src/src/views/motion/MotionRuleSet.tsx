@@ -88,9 +88,9 @@ export function MotionRuleSet() {
             />
           </div>
           <p className="fe-help">
-            It shows for the stay time after the motion that started it; more motion during that
-            time doesn’t extend it. Motion beats page times; it wakes a sleeping face only if “Wake
-            when someone is in front” is on in Schedules.
+            Each new motion signal restarts the stay time. Reading the same signal again doesn’t
+            extend it. Motion beats page times; it wakes a sleeping face only if “Wake when someone
+            is in front” is on in Schedules.
           </p>
         </>
       ) : null}

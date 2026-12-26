@@ -17,9 +17,11 @@ def main():
   @web.middleware
   async def delay(request,handler):
    hold=state['delay']if request.method=='GET'and request.path=='/owner/face'else 0
+   old_error=bool(state.pop('error',False))if hold else False
    if hold:state['delay']=0.
    response=await handler(request)
    if hold:entered.set();await asyncio.sleep(hold)
+   if old_error:return web.json_response({'error':'owner_session_expired'},status=401)
    return response
   async def serve():
    control=R.Control(root,auth=Auth(),utc=lambda:2000000000.)
@@ -49,11 +51,14 @@ def main():
      return page.evaluate('''async text=>{const s=await(await fetch('/owner/state')).json();const f=await(await fetch('/owner/face')).json();f.face.pages[0].name=text;const r=await fetch('/owner/face',{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({revision:f.revision,face:f.face})});if(!r.ok)throw Error(await r.text());return r.json();}''',text)
     held();page.evaluate("location.hash='#schedules'");wait_entered();remote_save('New home')
     page.evaluate("location.hash='#face'");expect(name).to_have_value('New home');page.wait_for_timeout(1800);expect(name).to_have_value('New home')
+    held();state['error']=True;page.evaluate("location.hash='#schedules'");wait_entered()
+    page.evaluate("location.hash='#face'");expect(name).to_have_value('New home');page.wait_for_timeout(1800)
+    expect(page.locator('#owner')).to_be_visible();expect(name).to_have_value('New home')
     page.evaluate("location.hash='#schedules'");page.wait_for_timeout(100)
     held();page.evaluate("location.hash='#face'");wait_entered();name.fill('Unsaved local');name.press('Tab')
     page.wait_for_timeout(1800);expect(name).to_have_value('Unsaved local')
     remote_save('Other window');page.get_by_role('button',name='Save',exact=True).first.click()
-    expect(page.locator('.status-line')).to_contain_text('changed in another window')
+    expect(page.locator('#status')).to_contain_text('changed in another window')
     expect(name).to_have_value('Unsaved local');assert not js,js
     page.screenshot(path=str(args.out/'face-conflict.png'),full_page=True);browser.close()
   finally:stop.set();worker.join(10)
