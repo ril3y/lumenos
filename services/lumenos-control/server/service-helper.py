@@ -15,7 +15,7 @@ def peer_allowed(actual,expected):return actual==expected
 
 def decode(raw):
     P.require(raw.endswith(b'\n')and raw.count(b'\n')==1,'service_json_invalid');value=P.parse(raw)
-    P.require(isinstance(value,dict)and set(value)in ({'op','id'},{'op','id','policy'},{'op','id','mode','policy'}),'service_fields_invalid');return value
+    P.require(isinstance(value,dict)and (value in ({'op':'snapshot'},{'op':'display-settings'})or set(value)=={'op','seconds','expected'}and value['op']=='set-idle'or set(value)in ({'op','id'},{'op','id','policy'},{'op','id','mode','policy'})),'service_fields_invalid');return value
 
 def main():
     signal.alarm(45)
@@ -27,7 +27,7 @@ def main():
             chunk=conn.recv(4097-len(raw))
             if not chunk:break
             raw+=chunk
-        value=decode(raw);registry=P.load_registry();result=P.Manager(registry).dispatch(value);reply={'ok':True,'service':result}
+        value=decode(raw);registry=P.load_registry();result=P.Manager(registry).dispatch(value);reply={'ok':True,('services'if value['op']=='snapshot'else 'display'if value['op']in ('display-settings','set-idle')else 'service'):result}
     except (P.ServiceError,OSError,KeyError,TimeoutError)as exc:
         reply={'ok':False,'error':str(exc)if isinstance(exc,P.ServiceError)else 'service_unavailable'}
     try:conn.sendall((json.dumps(reply,separators=(',',':'))+'\n').encode())

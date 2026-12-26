@@ -2,6 +2,7 @@
 import type { LoadedFaceEditor } from './editorTypes';
 import { pageAt, pathOf, windowNumber } from './messages';
 import type { Warning } from './model';
+import { M } from './model';
 import { useEditorActions, useLoadedEditor } from './useFaceEditor';
 
 interface Note {
@@ -21,9 +22,13 @@ function warningText(editor: LoadedFaceEditor, warning: Warning): string | null 
   const page = path ? pages[path.p] : undefined;
   const box = path && page ? page.containers[path.i] : undefined;
   if (!box || !page) return null;
-  const where = editor.nameOf(box) + (pages.length > 1 ? ' on ' + page.name : '');
+  const where =
+    'The ' +
+    (M.TITLES[box.apps[0]?.app ?? ''] || 'Widget') +
+    ' box' +
+    (pages.length > 1 ? ' on ' + page.name : '');
   return warning.warning === 'keep_clear_crossed'
-    ? where + ' crosses a keep-clear zone.'
+    ? where + ' overlaps a keep-clear zone.'
     : where + ' stays hidden until a presence sensor is enabled.';
 }
 

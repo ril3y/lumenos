@@ -68,7 +68,7 @@ export function useMotionStatus() {
     window.clearTimeout(r.expiry);
   }
 
-  async function read(): Promise<void> {
+  async function read(passive = false): Promise<void> {
     const r = refs.current;
     if (r.busy || !shown.current || document.visibilityState !== 'visible') return;
     window.clearTimeout(r.timer);
@@ -87,7 +87,7 @@ export function useMotionStatus() {
         '/owner/services/presence-cam/observations',
         'GET',
         undefined,
-        { signal: controller.signal },
+        { signal: controller.signal, passive },
       );
       if (!current()) return;
       if (!valid(next)) throw new Error('The motion status reply was incomplete.');
@@ -116,7 +116,7 @@ export function useMotionStatus() {
         r.busy = false;
         r.abort = null;
         setBusy(false);
-        r.timer = window.setTimeout(() => void read(), 2000);
+        r.timer = window.setTimeout(() => void read(true), 2000);
       }
     }
   }
@@ -128,9 +128,17 @@ export function useMotionStatus() {
   });
   const latestRead = useLatest(read);
   useEffect(() => {
-    if (visible) refs.current.timer = window.setTimeout(() => void latestRead.current(), 0);
+    const changed = () => {
+      cancel();
+      void latestRead.current(true);
+    };
+    window.addEventListener('lumenos:owner-change', changed);
+    if (visible) refs.current.timer = window.setTimeout(() => void latestRead.current(true), 0);
     else cancel();
-    return cancel;
+    return () => {
+      window.removeEventListener('lumenos:owner-change', changed);
+      cancel();
+    };
   }, [visible, latestRead]);
   return { value, busy, expired, error, checked, read };
 }

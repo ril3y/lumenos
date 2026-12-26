@@ -43,7 +43,7 @@ export function useDisplaySettings() {
 
   const save = () =>
     run(async () => {
-      await api('/owner/settings', 'PUT', {
+      const result = await api<{ idle_apply?: { state: string } }>('/owner/settings', 'PUT', {
         revision: state.revision,
         settings: {
           units: fields.units,
@@ -52,6 +52,10 @@ export function useDisplaySettings() {
         },
       });
       await refresh();
+      if (result.idle_apply?.state !== 'applied')
+        throw new Error(
+          'Display settings saved, but the idle timer was not confirmed. Check backlight status and save again.',
+        );
     });
 
   return { fields, change, save, busy };

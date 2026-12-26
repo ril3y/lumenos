@@ -5,6 +5,7 @@ export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
   disabled?: boolean;
+  ariaLabel?: string;
 }
 
 interface Props<T extends string> {
@@ -33,6 +34,7 @@ export function Segmented<T extends string>({
           type="button"
           className={optionClassName}
           aria-pressed={selected === option.value}
+          aria-label={option.ariaLabel}
           disabled={option.disabled}
           onClick={() => onSelect(option.value)}
         >

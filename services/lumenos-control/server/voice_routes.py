@@ -109,11 +109,10 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         return SR.P.policy_pin(rows[SERVICE_ID])
 
     async def compose():
-        store = await voice({'op': 'status'})
-        try:
-            unit = await service({'op': 'status', 'id': SERVICE_ID})
-        except Refused as exc:
-            unit = {'mode': 'unknown', 'active': 'unknown', 'error': exc.code}
+        store,unit = await asyncio.gather(voice({'op':'status'}),service({'op':'status','id':SERVICE_ID}),return_exceptions=True)
+        if isinstance(store,BaseException):raise store
+        if isinstance(unit,Refused):unit={'mode':'unknown','active':'unknown','error':unit.code}
+        elif isinstance(unit,BaseException):raise unit
         live = indicator.status()
         settings = store.get('settings') or {k: v for k, v in V.DEFAULTS.items()}
         return {'enabled': unit.get('mode') == 'automatic', 'state': state_of(unit, store, live),

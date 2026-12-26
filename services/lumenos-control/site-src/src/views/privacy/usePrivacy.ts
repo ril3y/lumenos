@@ -1,5 +1,5 @@
 // State and server calls for the Camera & microphone view (ported from privacy.js).
-// Reads happen only on show and on Refresh. One request runs at a time: while a read runs the
+// Visible status refreshes are passive. One manual operation runs at a time: while a read runs the
 // card controls are disabled; while a change runs every control, Refresh included, is disabled.
 import { useRef, useState } from 'react';
 import { api, errorText, hasStatus } from '../../api/client';
@@ -7,6 +7,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
 import { privacyErrorMessage } from './messages';
 import { isPrivacyState, type PrivacyState } from './types';
@@ -41,8 +42,28 @@ export function usePrivacy() {
   const [ariaBusy, setAriaBusy] = useState(false);
   const [result, setResult] = useState<PrivacyResult>({ text: '', tone: undefined });
   const [checked, setChecked] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
 
   const busy = useRef(false);
+
+  const live = useLiveStatus<PrivacyState>({
+    path: '/owner/privacy',
+    accept: isPrivacyState,
+    canRead: () => !busy.current,
+    apply: (next) => {
+      setValue(next);
+      setConfirmed(true);
+      setListLocked(false);
+      setChecked('Checked ' + new Date().toLocaleTimeString() + '.');
+    },
+    fail: (error) => {
+      setConfirmed(false);
+      setListLocked(true);
+      setChecked(UNCONFIRMED);
+      if (hasStatus(error, 401)) signin(errorText(error));
+      else report(privacyErrorMessage(error), true);
+    },
+  });
 
   /** Shows text in the view's result line and in the status toast. */
   function report(text: string, bad = false): void {
@@ -53,6 +74,7 @@ export function usePrivacy() {
 
   /** Shows a confirmed state and unlocks every control. */
   function render(next: PrivacyState): void {
+    setConfirmed(true);
     setValue(next);
     setGeneration((g) => g + 1);
     setListLocked(false);
@@ -64,6 +86,7 @@ export function usePrivacy() {
   async function read(): Promise<boolean> {
     if (busy.current) return false;
     busy.current = true;
+    live.cancel();
     setAriaBusy(true);
     setListLocked(true);
     try {
@@ -72,6 +95,7 @@ export function usePrivacy() {
       render(next);
       return true;
     } catch (error) {
+      setConfirmed(false);
       setChecked(UNCONFIRMED);
       if (hasStatus(error, 401)) {
         signin(errorText(error));
@@ -98,6 +122,7 @@ export function usePrivacy() {
 
     const run = async (password?: string): Promise<unknown> => {
       busy.current = true;
+      live.cancel();
       setListLocked(true);
       setRefreshLocked(true);
       setAriaBusy(true);
@@ -164,5 +189,16 @@ export function usePrivacy() {
   // The old mount(): every show of this view re-reads the state.
   useOnShow(() => void read());
 
-  return { value, generation, listLocked, refreshLocked, ariaBusy, result, checked, read, change };
+  return {
+    value,
+    confirmed,
+    generation,
+    listLocked,
+    refreshLocked,
+    ariaBusy,
+    result,
+    checked,
+    read,
+    change,
+  };
 }

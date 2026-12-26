@@ -6,8 +6,18 @@ import { SENSORS } from './types';
 import { usePrivacy } from './usePrivacy';
 
 export function PrivacyView() {
-  const { value, generation, listLocked, refreshLocked, ariaBusy, result, checked, read, change } =
-    usePrivacy();
+  const {
+    value,
+    confirmed,
+    generation,
+    listLocked,
+    refreshLocked,
+    ariaBusy,
+    result,
+    checked,
+    read,
+    change,
+  } = usePrivacy();
   return (
     <ViewSection aria-label="Camera & microphone" aria-busy={ariaBusy || undefined}>
       <header className="view-head">
@@ -30,17 +40,20 @@ export function PrivacyView() {
       </p>
       <p className="privacy-checked">{checked}</p>
       <div className="privacy-list">
-        {value
-          ? SENSORS.map((sensor) => (
-              <SensorCard
-                key={sensor + generation}
-                sensor={sensor}
-                row={value[sensor]}
-                locked={listLocked}
-                onChange={(path, body) => void change(path, body)}
-              />
-            ))
-          : null}
+        {value ? (
+          SENSORS.map((sensor) => (
+            <SensorCard
+              key={sensor + generation}
+              sensor={sensor}
+              row={value[sensor]}
+              confirmed={confirmed}
+              locked={listLocked}
+              onChange={(path, body) => void change(path, body)}
+            />
+          ))
+        ) : (
+          <p role="status">Checking camera and microphone…</p>
+        )}
       </div>
     </ViewSection>
   );

@@ -11,6 +11,7 @@ import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
 import { useView } from '../../hooks/useView';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
 import { expectsRestart, updateErrorMessage, updatesRunning } from './messages';
 import type { UpdateOp, UpdatesStatus } from './types';
@@ -55,24 +56,45 @@ export function useUpdates() {
   const timer = useRef<number | undefined>(undefined);
   const last = useRef<UpdatesStatus | null>(null);
 
+  const live = useLiveStatus<UpdatesStatus>({
+    path: '/owner/updates',
+    accept: (v): v is UpdatesStatus =>
+      !!v && !!(v as UpdatesStatus).ui && !!(v as UpdatesStatus).os,
+    canRead: () =>
+      !busy.current && (!last.current || !updatesRunning(last.current.ui, last.current.os)),
+    apply: (next) => {
+      last.current = next;
+      setValue(next);
+      setBodyLocked(false);
+      if (updatesRunning(next.ui, next.os))
+        timer.current = window.setTimeout(() => void read(true, true), POLL_MS);
+    },
+    fail: (error) => {
+      setBodyLocked(true);
+      if (hasStatus(error, 401)) signin(errorText(error));
+      else setFeedback({ text: updateErrorMessage(error), tone: 'error' });
+    },
+  });
+
   // Plain functions, not memoized: timers and listeners reach them through useLatest-backed
   // hooks, and the busy/timer refs carry the state that must survive between renders.
   function isVisible(): boolean {
     return shownAndSignedIn.current && document.visibilityState === 'visible';
   }
 
-  async function read(keepFeedback = false): Promise<boolean> {
+  async function read(keepFeedback = false, passive = false): Promise<boolean> {
     window.clearTimeout(timer.current);
     if (busy.current || !isVisible()) return false;
     busy.current = true;
+    live.cancel();
     try {
-      const next = await api<UpdatesStatus>('/owner/updates');
+      const next = await api<UpdatesStatus>('/owner/updates', 'GET', undefined, { passive });
       last.current = next;
       setValue(next);
       setBodyLocked(false);
       if (!keepFeedback) setFeedback({ text: '', tone: 'info' });
       if (updatesRunning(next.ui, next.os)) {
-        timer.current = window.setTimeout(() => void read(), POLL_MS);
+        timer.current = window.setTimeout(() => void read(false, true), POLL_MS);
       }
       return true;
     } catch (error) {
@@ -85,7 +107,7 @@ export function useUpdates() {
           tone: 'info',
         });
         setBodyLocked(true);
-        timer.current = window.setTimeout(() => void read(true), RECONNECT_MS);
+        timer.current = window.setTimeout(() => void read(true, true), RECONNECT_MS);
       } else {
         setFeedback({ text: updateErrorMessage(error), tone: 'error' });
         setBodyLocked(true);
@@ -104,6 +126,7 @@ export function useUpdates() {
   async function request(op: UpdateOp): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    live.cancel();
     window.clearTimeout(timer.current);
     setBodyLocked(true);
     setRefreshLocked(true);

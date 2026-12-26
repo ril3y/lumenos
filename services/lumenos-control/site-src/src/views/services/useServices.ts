@@ -1,5 +1,5 @@
 // State and server calls for the Services view (ported from services.js).
-// Reads happen on show and on Refresh only. While a read or change runs, every control is
+// Status refreshes passively while visible, as well as on show and Refresh. While a read or change runs, every control is
 // disabled; row controls come back only with a freshly read list, Refresh after every read.
 import { useRef, useState } from 'react';
 import { api, errorCode, errorText, hasStatus } from '../../api/client';
@@ -7,6 +7,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
 import { blockersOf, conflictMessage, sensorOf, serviceErrorMessage, turnsOn } from './messages';
 import type { ServiceChange, ServiceRow, ServicesReply } from './types';
@@ -49,8 +50,32 @@ export function useServices() {
   const busyRef = useRef(false);
   const rowsRef = useRef<ServiceRow[]>([]);
 
+  const live = useLiveStatus<ServicesReply>({
+    path: '/owner/services',
+    accept: (v): v is ServicesReply => !!v && Array.isArray((v as ServicesReply).services),
+    canRead: () => !busyRef.current,
+    apply: (v) => {
+      rowsRef.current = v.services;
+      setRows(v.services);
+      setLocked(false);
+      setUnchecked(false);
+      setResult((old) =>
+        old.tone === 'error'
+          ? old
+          : { text: 'Checked ' + checkedTime() + '.', tone: 'info', fixes: [] },
+      );
+    },
+    fail: (e) => {
+      setLocked(true);
+      setUnchecked(true);
+      if (hasStatus(e, 401)) signin(errorText(e));
+      else showResult(serviceErrorMessage(e) + ' Refresh to check its status.', 'error');
+    },
+  });
+
   function lock(): void {
     busyRef.current = true;
+    live.cancel();
     setBusy(true);
     setLocked(true);
     setRefreshLocked(true);

@@ -4,12 +4,14 @@ import { MicrophoneControls } from './MicrophoneControls';
 import { SENSOR_TITLES } from './messages';
 import type { PrivacyChange } from './usePrivacy';
 import type { Sensor, SensorState } from './types';
+import { Segmented } from '../../components/Segmented';
 
 interface Props {
   sensor: Sensor;
   row: SensorState;
   /** Every control is disabled while a request runs or after a failed read. */
   locked: boolean;
+  confirmed: boolean;
   onChange: (path: string, body: PrivacyChange) => void;
 }
 
@@ -30,16 +32,10 @@ function usageText(sensor: Sensor, row: SensorState, blockedRunning: boolean): s
   return 'No registered consumer is active.';
 }
 
-export function SensorCard({ sensor, row, locked, onChange }: Props) {
+export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) {
   const path = '/owner/privacy/' + sensor;
   const blockedRunning = !row.allowed && row.in_use_now;
   const unknown = !!row.activity_unknown;
-  // The primary button is the one the owner most likely needs next.
-  const allowPrimary = !row.allowed && !blockedRunning && !unknown;
-  const blockPrimary = row.allowed || blockedRunning || unknown;
-  const blockLabel =
-    !row.allowed && (row.in_use_now || unknown) ? 'Stop ' + sensor + ' users' : 'Block ' + sensor;
-  const blockDisabled = !row.allowed && !row.in_use_now && !unknown;
 
   return (
     <article
@@ -48,11 +44,15 @@ export function SensorCard({ sensor, row, locked, onChange }: Props) {
     >
       <h2>{SENSOR_TITLES[sensor]}</h2>
       <p className="privacy-state">
-        {row.allowed
-          ? 'Access allowed — registered services can be enabled.'
-          : 'Access blocked — new registered service starts are refused.'}
+        {!confirmed
+          ? 'Access status not confirmed.'
+          : row.allowed
+            ? 'Access allowed — registered services can be enabled.'
+            : 'Access blocked — new registered service starts are refused.'}
       </p>
-      <p className="privacy-usage">{usageText(sensor, row, blockedRunning)}</p>
+      <p className="privacy-usage">
+        {confirmed ? usageText(sensor, row, blockedRunning) : 'Current use is not confirmed.'}
+      </p>
       <p className="hint">
         This reports registered services and fixed brokers. Other processes and a physical hardware
         mute are not verified.
@@ -63,24 +63,39 @@ export function SensorCard({ sensor, row, locked, onChange }: Props) {
           available.
         </p>
       ) : null}
-      <ConsumerList sensor={sensor} row={row} />
+      {confirmed ? <ConsumerList sensor={sensor} row={row} /> : null}
       <div className="actions">
-        <button
-          type="button"
-          className={allowPrimary ? 'primary' : 'secondary'}
-          disabled={locked || row.allowed}
-          onClick={() => onChange(path, { allowed: true })}
-        >
-          {'Allow ' + sensor}
-        </button>
-        <button
-          type="button"
-          className={blockPrimary ? 'primary' : 'secondary'}
-          disabled={locked || blockDisabled}
-          onClick={() => onChange(path, { allowed: false })}
-        >
-          {blockLabel}
-        </button>
+        <Segmented
+          label={SENSOR_TITLES[sensor] + ' access'}
+          selected={confirmed ? (row.allowed ? 'allowed' : 'blocked') : null}
+          options={[
+            {
+              value: 'allowed',
+              label: 'Allowed',
+              ariaLabel: 'Allow ' + sensor,
+              disabled: locked || row.allowed,
+            },
+            {
+              value: 'blocked',
+              label: 'Blocked',
+              ariaLabel: 'Block ' + sensor,
+              disabled: locked || !row.allowed,
+            },
+          ]}
+          onSelect={(next) => onChange(path, { allowed: next === 'allowed' })}
+          className="privacy-modes"
+          optionClassName="secondary privacy-mode"
+        />
+        {!row.allowed && (blockedRunning || unknown) ? (
+          <button
+            type="button"
+            className="secondary"
+            disabled={locked}
+            onClick={() => onChange(path, { allowed: false })}
+          >
+            {'Stop ' + sensor + ' users'}
+          </button>
+        ) : null}
       </div>
       <p className="hint">
         Allowing access does not start anything. Choose Automatic or Manual in Services to enable a

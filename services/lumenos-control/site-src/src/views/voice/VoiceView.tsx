@@ -39,7 +39,9 @@ export function VoiceView() {
           onEnable={(body) => void enable(body)}
           onDisable={() => void disable()}
         />
-      ) : null}
+      ) : (
+        <p role="status">Checking voice status…</p>
+      )}
     </ViewSection>
   );
 }
@@ -85,7 +87,11 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
         <h2>Hey Lumen</h2>
         <p className="voice-state">
           <Chip state={unchecked ? 'unknown' : value.state}>
-            {unchecked ? 'Not checked' : STATE_TEXT[value.state]}
+            {unchecked
+              ? 'Not checked'
+              : value.state === 'off' && value.enabled
+                ? 'Stopped · enabled at startup'
+                : STATE_TEXT[value.state]}
           </Chip>
         </p>
         <p className="hint">
@@ -108,16 +114,20 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
             Hey Lumen.
           </p>
         ) : null}
-        <div className="actions">
-          <button
-            type="button"
-            className="secondary"
-            disabled={locked || !value.enabled}
-            onClick={onDisable}
-          >
-            Turn off
-          </button>
-        </div>
+        {value.enabled ? (
+          <div className="actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={locked || !value.enabled}
+              onClick={onDisable}
+            >
+              {value.state === 'off' ? 'Disable automatic start' : 'Turn off'}
+            </button>
+          </div>
+        ) : (
+          <p className="hint">Hey Lumen is off. Enter its settings below to turn it on.</p>
+        )}
       </article>
       <article className="voice-card">
         <h2>Settings</h2>

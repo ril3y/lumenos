@@ -1,8 +1,6 @@
 // Home's view of the Mirror (ported from owner.js renderHome/refreshHome).
-// Every full /owner/state renders it; besides that Home re-reads /owner/state only when it is
-// shown after another view, when the tab becomes visible again while Home is shown, or on
-// Refresh. No timer polling: each read counts as owner activity and would extend the session.
-// The partial re-read keeps its result here, so it never resets the Display form's edits.
+// Visible, passive refreshes keep the summary current without extending the idle session.
+// Partial replies stay here so they never reset the Display form's edits.
 import { useRef, useState } from 'react';
 import { api, errorText, hasStatus } from '../../api/client';
 import type { FaceSummary, OwnerState } from '../../api/types';
@@ -12,6 +10,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { useOwnerState } from '../../hooks/useOwnerState';
 import { useSession } from '../../hooks/useSession';
 import { useView } from '../../hooks/useView';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 
 export interface HomeSummary {
   face: FaceSummary;
@@ -66,9 +65,22 @@ export function useHomeSummary() {
     setSummary(checkedNow(state));
   }
 
+  const live = useLiveStatus<OwnerState>({
+    path: '/owner/state',
+    accept: (v): v is OwnerState =>
+      !!v && Array.isArray((v as OwnerState).keys) && !!(v as OwnerState).face,
+    canRead: () => !reading.current,
+    apply: (next) => setSummary(checkedNow(next)),
+    fail: (e) => {
+      if (hasStatus(e, 401)) signin(errorText(e));
+      else setSummary(couldNotCheck);
+    },
+  });
+
   async function refresh(): Promise<void> {
     if (!isVisible.current || reading.current) return;
     reading.current = true;
+    live.cancel();
     setBusy(true);
     try {
       const next = await api<OwnerState>('/owner/state');

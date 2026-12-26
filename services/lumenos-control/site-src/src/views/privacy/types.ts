@@ -50,5 +50,14 @@ export type PrivacyState = Record<Sensor, SensorState>;
 /** True when a reply carries a full privacy state (both sensors). */
 export function isPrivacyState(value: unknown): value is PrivacyState {
   const v = value as Partial<PrivacyState> | null;
-  return !!v && typeof v === 'object' && !!v.camera && !!v.microphone;
+  return (
+    !!v &&
+    typeof v === 'object' &&
+    SENSORS.every(
+      (sensor) =>
+        !!v[sensor] &&
+        typeof v[sensor].allowed === 'boolean' &&
+        typeof v[sensor].in_use_now === 'boolean',
+    )
+  );
 }

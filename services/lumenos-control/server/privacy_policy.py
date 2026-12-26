@@ -46,16 +46,21 @@ class Controller:
  def __init__(self,registry,*,backend=None,policy=None,state=Path('/var/lib/lumenos-service-control'),markers=Path('/etc/lumenos/sensors'),owner=0):
   self.registry=registry;self.backend=backend or Backend();self.policy=policy or S.PrivacyPolicy();self.manager=S.Manager(registry,backend=self.backend,state=state,markers=markers,owner=owner,privacy=self.policy)
  def status(self):
-  rows=[self.manager.status(id)for id in self.registry];result={}
+  discovery_failed=False
+  try:camera_units=self.backend.camera_units()
+  except (S.ServiceError,OSError):camera_units=list(LEGACY_CAMERA);discovery_failed=True
+  units=list(dict.fromkeys([r['unit']for r in self.registry.values()]+[u for group in BROKERS.values()for u in group]+camera_units))
+  try:snapshot=self.backend.status_many(units)if hasattr(self.backend,'status_many')else {}
+  except S.ServiceError:snapshot={}
+  rows=[self.manager.status(id,snapshot.get(r['unit']))for id,r in self.registry.items()];result={}
   for sensor in SENSORS:
    consumers=[row for row in rows if sensor in row['uses']];brokers=[]
    units=list(BROKERS[sensor])
    if sensor=='camera':
-    try:units+=self.backend.camera_units()
-    except (S.ServiceError,OSError):
-     units+=list(LEGACY_CAMERA);brokers.append({'unit':'camhttp@*.service','active':'unknown','available':False})
+    units+=camera_units
+    if discovery_failed:brokers.append({'unit':'camhttp@*.service','active':'unknown','available':False})
    for unit in dict.fromkeys(units):
-    try:live=self.backend.status(unit);brokers.append({'unit':unit,'active':live.get('ActiveState','unknown'),'available':live.get('LoadState')=='loaded'})
+    try:live=snapshot[unit]if unit in snapshot else self.backend.status(unit);brokers.append({'unit':unit,'active':live.get('ActiveState','unknown'),'available':live.get('LoadState')=='loaded'})
     except S.ServiceError:brokers.append({'unit':unit,'active':'unknown','available':False})
    result[sensor]={'allowed':self.policy.allowed(sensor),'services':consumers,'brokers':brokers,
     'in_use_now':any(row['active']in ('active','activating','deactivating')for row in consumers+brokers),

@@ -54,17 +54,23 @@ export async function api<T = unknown>(
   path: string,
   method: Method = 'GET',
   body?: unknown,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; passive?: boolean },
 ): Promise<T> {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
     signal: options?.signal,
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrf,
+      ...(options?.passive ? { 'X-Lumenos-Passive': '1' } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const value = (await response.json()) as Record<string, unknown>;
+  if (method !== 'GET' && path.startsWith('/owner/'))
+    window.dispatchEvent(new Event('lumenos:owner-change'));
   if (!response.ok) {
     const code = typeof value.error === 'string' ? value.error : undefined;
     const message = (code && MESSAGES[code]) || code || 'Request failed';

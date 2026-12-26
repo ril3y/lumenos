@@ -245,7 +245,7 @@ class Backend:
   except OSError:return True # cannot tell: report busy, start nothing
   return any(key in line.split()for line in text.splitlines())
  def activity(self):
-  rows={op:S.Systemd().status(unit)for op,unit in UNITS.items()}
+  raw=S.Systemd().status_many(list(UNITS.values()));rows={op:raw[unit]for op,unit in UNITS.items()}
   loaded=lambda ops:all(rows[op].get('LoadState')=='loaded'for op in ops)
   return {'available':loaded(UI_OPS),'os_available':loaded(OS_OPS),'active':any(r.get('ActiveState')in ('active','activating','deactivating')for r in rows.values()),
    'updater_busy':self.lock_held(self.ui_lock),'os_busy':self.lock_held(self.os_lock),'mutation_busy':self.lock_held(self.mutation_lock)}

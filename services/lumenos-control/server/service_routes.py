@@ -13,20 +13,26 @@ class Client:
         self.path=path;self.registry=registry
     def entries(self):return P.load_registry(self.registry)
     def _request(self,value):
+        limit=131072 if value.get('op')=='snapshot'else 32768
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)as conn:
             conn.settimeout(40);conn.connect(self.path)
             _,uid,_=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12));P.require(uid==0,'service_peer_refused')
             conn.sendall((json.dumps(value)+'\n').encode());raw=b''
-            while b'\n'not in raw and len(raw)<=32768:
-                chunk=conn.recv(32769-len(raw))
+            while b'\n'not in raw and len(raw)<=limit:
+                chunk=conn.recv(limit+1-len(raw))
                 if not chunk:break
                 raw+=chunk
-            P.require(raw.endswith(b'\n')and raw.count(b'\n')==1,'service_reply_invalid');reply=P.parse(raw,32768)
+            P.require(raw.endswith(b'\n')and raw.count(b'\n')==1,'service_reply_invalid');reply=P.parse(raw,limit)
             P.require(isinstance(reply,dict)and type(reply.get('ok'))is bool,'service_reply_invalid')
             if not reply['ok']:
                 code=reply.get('error');raise P.ServiceError(code if isinstance(code,str)and code.startswith('service_')and len(code)<80 else 'service_unavailable')
+            if value.get('op')=='snapshot':
+                P.require(set(reply)=={'ok','services'}and isinstance(reply['services'],list)and len(reply['services'])<=32 and all(isinstance(x,dict)for x in reply['services']),'service_reply_invalid');return reply['services']
+            if value.get('op')in ('display-settings','set-idle'):
+                P.require(set(reply)=={'ok','display'}and isinstance(reply['display'],dict),'service_reply_invalid');return reply['display']
             P.require(set(reply)=={'ok','service'}and isinstance(reply['service'],dict),'service_reply_invalid');return reply['service']
     async def request(self,value):return await asyncio.to_thread(self._request,value)
+    async def snapshot(self):return await self.request({'op':'snapshot'})
 
 def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,hashed,motion_reader=None):
     client=client or Client()
@@ -44,6 +50,10 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
         except (OSError,TimeoutError):raise Refused(503,'service_unavailable')from None
     async def read(request):
         same_origin(request);await control.owner(request)
+        if hasattr(client,'snapshot'):
+            try:result=await client.snapshot()
+            except (P.ServiceError,OSError,TimeoutError):raise Refused(503,'service_unavailable')from None
+            return web.json_response({'services':result})
         rows=await entries();result=[]
         for id,row in rows.items():
             try:result.append(await call({'op':'status','id':id}))
@@ -78,5 +88,13 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
         service=await call({'op':'status','id':'presence-cam'})
         evidence=motion_reader()
         return web.json_response({'schema':1,'service':service,'presence':evidence,'observed_mono_ms':int(control.clock()*1000)},headers={'Cache-Control':'no-store'})
+    async def display(request):
+        same_origin(request);await control.owner(request)
+        result=await call({'op':'display-settings'});_,settings=control.read_settings(control.owner_principal)
+        return web.json_response({**result,'requested_idle':settings['idleSleepSec']})
+    async def read_idle():return await call({'op':'display-settings'})
+    async def apply_idle(seconds,expected):return await call({'op':'set-idle','seconds':seconds,'expected':expected})
     app.router.add_get('/owner/services',read);app.router.add_post('/owner/services/{id}',change)
     app.router.add_get('/owner/services/presence-cam/observations',observations)
+    app.router.add_get('/owner/display',display)
+    return {'apply_idle':apply_idle,'read_idle':read_idle}

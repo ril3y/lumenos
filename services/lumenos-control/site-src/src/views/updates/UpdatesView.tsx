@@ -34,7 +34,9 @@ export function UpdatesView() {
             <OsPanel os={value.os} locked={bodyLocked} onRequest={(op) => void request(op)} />
             <AppsPanel />
           </>
-        ) : null}
+        ) : (
+          <p role="status">Checking update status…</p>
+        )}
       </div>
     </ViewSection>
   );

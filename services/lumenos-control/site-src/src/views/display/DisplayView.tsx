@@ -4,6 +4,7 @@ import { ViewSection } from '../../shell/ViewSection';
 import { DisplayPreview } from './DisplayPreview';
 import { TEXT_SIZES } from './textSizes';
 import { useDisplaySettings } from './useDisplaySettings';
+import { BacklightStatus } from './BacklightStatus';
 
 export function DisplayView() {
   const { fields, change, save, busy } = useDisplaySettings();
@@ -50,7 +51,7 @@ export function DisplayView() {
         </div>
         <DisplayPreview scale={fields.scale} units={fields.units} />
         <label className="field">
-          Requested idle timeout
+          Screen off after no motion
           <span className="suffix">
             <input
               name="sleep"
@@ -64,9 +65,11 @@ export function DisplayView() {
             <span>seconds</span>
           </span>
           <small className="hint">
-            Saved now. The Mirror will use it once backlight control is connected.
+            Requires Backlight dimmer and a reporting Motion &amp; presence service. Sleep time is
+            configured separately in Schedules.
           </small>
         </label>
+        <BacklightStatus />
         <div className="actions">
           <button className="primary" disabled={busy}>
             Save settings

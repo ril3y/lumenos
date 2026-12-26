@@ -5,6 +5,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
 import { voiceErrorMessage } from './messages';
 import { isVoiceState, type VoiceSettings, type VoiceState } from './types';
@@ -36,6 +37,23 @@ export function useVoice() {
   const [result, setResult] = useState<VoiceResult>({ text: '', tone: undefined });
   const busy = useRef(false);
 
+  const live = useLiveStatus<VoiceState>({
+    path: '/owner/voice',
+    accept: isVoiceState,
+    canRead: () => !busy.current,
+    apply: (next) => {
+      setValue(next);
+      setUnchecked(false);
+      setLocked(false);
+    },
+    fail: (error) => {
+      setUnchecked(true);
+      setLocked(true);
+      if (hasStatus(error, 401)) signin(errorText(error));
+      else report(voiceErrorMessage(error), true);
+    },
+  });
+
   function report(text: string, bad = false): void {
     const tone: Tone = bad ? 'error' : 'info';
     setResult({ text, tone });
@@ -52,6 +70,7 @@ export function useVoice() {
   async function read(): Promise<boolean> {
     if (busy.current) return false;
     busy.current = true;
+    live.cancel();
     setLocked(true);
     setRefreshLocked(true);
     try {
@@ -73,6 +92,7 @@ export function useVoice() {
   async function send(run: () => Promise<unknown>, done: string): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    live.cancel();
     setLocked(true);
     setRefreshLocked(true);
     let reply: unknown;
@@ -134,5 +154,6 @@ export function useVoice() {
   }
 
   useOnShow(() => void read());
+
   return { value, generation, locked, refreshLocked, unchecked, result, read, enable, disable };
 }

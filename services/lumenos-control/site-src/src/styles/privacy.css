@@ -19,6 +19,16 @@
 .privacy-state {
   font-weight: 650;
 }
+.privacy-modes {
+  display: flex;
+  gap: 4px;
+}
+.privacy-mode[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  opacity: 1;
+}
 .privacy-usage {
   color: var(--ink, #edf1f3);
 }

@@ -890,3 +890,32 @@ The dimmer and `lumenos-ui-state` must call the same shared `display_state` cons
 Presence reads only `/run/lumenos/presence` and `/run/lumenos/presence-health` from root-owned non-writable paths. Unknown/stale/invalid input never creates or refreshes a hold. A distinct epoch activity event is anchored to monotonic time once: polling and wall-clock steps do not extend it. Rule edits recompute the hold. This installed provisional activity source also seeds at startup and counts ambient transitions; it is not proof a person is present. No camera opens, raw frames, diagnostic score-file authority or new permission is introduced here.
 
 Agent cards/toasts, setup guidance and voice do not acquire wake authority through this feed. They cannot change the sleep mode or extend a motion hold. Whether agents should be allowed to wake a sleeping screen is a separate owner-policy decision. OS-side delivery of the dim/shared-policy consumer and a renderer supporting this field are required; an ordinary UI OTA alone cannot install it. Hardware acceptance must confirm brightness and bl_power, motion hold expiry, stale/control-death fallback, legacy-policy precedence and voice refusal while actually asleep, with the owner authorizing any camera or device action.
+
+
+### Live owner status and the idle timer
+
+Visible owner status views refresh every five seconds (Motion every two seconds).
+Automatic reads send `X-Lumenos-Passive: 1`: they authenticate normally, but do not
+extend the owner's idle session. Hidden views cancel passive requests. Mutations
+invalidate visible status; passive replies never replace form drafts. A failed read
+leaves state unconfirmed and controls locked until a successful read.
+
+The service helper's fixed `snapshot` operation batches read-only systemd properties
+for the registered units, with exact unit/alias identity checks. Privacy and Updates
+also batch their unit reads; no start/stop result is cached.
+
+`GET /owner/display` reports the root settings file's idle timer and the dim service
+state, separately from `requested_idle` in the owner settings revision. A running
+service is not proof of a hardware backlight write. `PUT /owner/settings` persists
+that revision, then uses fixed helper operations `display-settings` and `set-idle`
+(`seconds`, `expected` token) to update only `idleSleepSec` in
+`/etc/lumenos/settings.json`. The write preserves other policy, uses the shared root
+lock and a canonical-document CAS token, audits before writing, and atomically
+publishes a root-owned 0644 file. Untrusted paths or private/malformed files are
+refused. No service is started and camera/microphone access is unchanged.
+
+The response includes `idle_apply.state: applied|unconfirmed`. Text/units/settings
+may have committed even if the root write failed; the site explicitly reports that
+partial result and allows a later Save to retry. Applied means the root settings
+write was confirmed, not that the dimmer consumed it or the backlight changed.
+The dim service and fresh presence evidence remain prerequisites.

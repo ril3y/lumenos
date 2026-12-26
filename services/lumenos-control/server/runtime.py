@@ -80,6 +80,7 @@ class Control(CORE.DisplayCore):
         super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0;self.csrf_secret=secrets.token_bytes(32)
         self.setup_card=SETUP.SetupCard(self,need=need)
         self.face_sleep=FACE_SLEEP.FaceSleep(self,face=CORE.FACE)
+        self.settings_lock=asyncio.Lock()
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<OWNER_IDLE_SECONDS and now-v['created']<OWNER_MAX_SECONDS}
@@ -126,7 +127,8 @@ class Control(CORE.DisplayCore):
         if epoch is None or epoch!=row['epoch']:
             self.sessions.pop(hashed(token),None);raise Refused(401,'owner_session_expired')
         if mutation:need(request.headers.get('Origin')==request.app[ORIGIN] and secrets.compare_digest(hashed(request.headers.get('X-CSRF-Token','')),hashed(self.csrf_for(token))),403,'csrf_required')
-        row['seen']=self.clock();return row
+        if mutation or getattr(request,'method',None)!='GET' or request.headers.get('X-Lumenos-Passive')!='1':row['seen']=self.clock()
+        return row
     def agent(self,request):
         need(not request.headers.get('Origin') and not request.headers.get('Cookie'),403,'agent_credentials_only')
         token=request.headers.get('Authorization','');need(token.startswith('Bearer '),401,'key_required')
@@ -221,9 +223,19 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         control.revoke(control.owner_principal,key)
         return web.json_response({'status':'revoked'})
     async def settings(request):
-        await control.owner(request,True);value=await body(request)
+        owner=await control.owner(request,True);value=await body(request)
         need(set(value)=={'revision','settings'} and type(value['revision'])is int,400,'settings_fields')
-        return web.json_response(control.save_settings(control.owner_principal,value['settings'],value['revision']))
+        async with control.settings_lock:
+            control.expire();need(control.sessions.get(hashed(request.cookies.get(COOKIE,'')))is owner,401,'owner_session_expired')
+            try:before=await service_adapters['read_idle']()
+            except Exception:before={}
+            control.expire();need(control.sessions.get(hashed(request.cookies.get(COOKIE,'')))is owner,401,'owner_session_expired')
+            result=control.save_settings(control.owner_principal,value['settings'],value['revision'])
+            try:
+                applied=await service_adapters['apply_idle'](value['settings']['idleSleepSec'],before.get('token'))
+                result['idle_apply']={'state':'applied'if applied.get('idleSleepSec')==value['settings']['idleSleepSec']else 'unconfirmed'}
+            except Exception:result['idle_apply']={'state':'unconfirmed'}
+            return web.json_response(result)
     async def setup_read(request):
         same_origin(request);await control.owner(request)
         return web.json_response(control.setup_card.snapshot(owner=True))
@@ -293,7 +305,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
     spec=importlib.util.spec_from_file_location('live_service_routes',Path(__file__).with_name('service_routes.py'))
     routes=importlib.util.module_from_spec(spec);spec.loader.exec_module(routes)
-    routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed,motion_reader=motion_reader)
+    service_adapters=routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed,motion_reader=motion_reader)
     spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
     updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
     updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client,cookie=COOKIE,hashed=hashed)

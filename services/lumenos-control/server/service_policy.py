@@ -73,10 +73,10 @@ def directory(path,owner=0,create=False):
         return fd
     except BaseException:os.close(fd);raise
 
-def read_at(fd,name,owner,limit=4096,*,empty=False):
+def read_at(fd,name,owner,limit=4096,*,empty=False,mode=None):
     file=os.open(name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=fd)
     try:
-        s=os.fstat(file);require(stat.S_ISREG(s.st_mode)and s.st_uid==owner and s.st_nlink==1 and not s.st_mode&0o022 and (0<=s.st_size<=limit if empty else 0<s.st_size<=limit),'service_file_untrusted')
+        s=os.fstat(file);require(stat.S_ISREG(s.st_mode)and s.st_uid==owner and s.st_nlink==1 and not s.st_mode&0o022 and (mode is None or stat.S_IMODE(s.st_mode)==mode)and (0<=s.st_size<=limit if empty else 0<s.st_size<=limit),'service_file_untrusted')
         raw=os.read(file,limit+1);after=os.fstat(file)
         require(len(raw)==s.st_size and (s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)==(after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns),'service_file_changed');return raw
     finally:os.close(file)
@@ -97,7 +97,8 @@ class Systemd:
     def call(self,args):
         try:
             result=subprocess.run(['/usr/bin/systemctl','--no-pager','--no-ask-password',*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={'PATH':'/usr/bin','LANG':'C','SYSTEMD_COLORS':'0'},timeout=5,check=False)
-            require(result.returncode==0 and len(result.stdout)<=16384,'service_command_failed');return result.stdout.decode('utf-8','strict')
+            limit=131072 if len(args)>1 and args[0]=='show'and args[1].startswith('--property=Id,')else 16384
+            require(result.returncode==0 and len(result.stdout)<=limit,'service_command_failed');return result.stdout.decode('utf-8','strict')
         except (OSError,ValueError,subprocess.TimeoutExpired):raise ServiceError('service_command_failed')from None
     def status(self,unit):
         text=self.call(['show','--property=LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names','--',unit]);row={}
@@ -106,6 +107,19 @@ class Systemd:
         aliases=row.get('Names',unit).split()
         require(unit in aliases and all(not n.endswith('.service')or n[:-8]not in DENIED for n in aliases),'service_unit_refused')
         return row
+    def status_many(self,units):
+        units=list(dict.fromkeys(units));require(0<len(units)<=128,'service_status_invalid')
+        text=self.call(['show','--property=Id,LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,ExecMainStatus,NRestarts,Names','--',*units]);result={}
+        for block in text.strip().split('\n\n'):
+            row={}
+            for line in block.splitlines():
+                if '='not in line:continue
+                key,value=line.split('=',1);require(key not in row and len(value)<=4096,'service_status_invalid');row[key]=value
+            unit=row.get('Id');require(unit in units and unit not in result,'service_unit_refused')
+            aliases=row.get('Names','').split()
+            require((unit in aliases or row.get('LoadState')=='not-found'and not aliases)and all(not n.endswith('.service')or n[:-8]not in DENIED for n in aliases),'service_unit_refused')
+            result[unit]={k:v[:256]for k,v in row.items()}
+        require(set(result)==set(units),'service_status_invalid');return result
     def command(self,op,unit):
         require(op in ('start','stop','restart','enable','disable'),'service_action_invalid');self.call([op,'--',unit])
 
@@ -145,8 +159,9 @@ class PrivacyPolicy:
         finally:os.close(fd)
 
 class Manager:
-    def __init__(self,registry,*,backend=None,markers=Path('/etc/lumenos/sensors'),state=Path('/var/lib/lumenos-service-control'),owner=0,privacy=None):
+    def __init__(self,registry,*,backend=None,markers=Path('/etc/lumenos/sensors'),state=Path('/var/lib/lumenos-service-control'),owner=0,privacy=None,settings=Path('/etc/lumenos/settings.json')):
         self.registry=registry;self.backend=backend or Systemd();self.markers=Path(markers);self.state=Path(state);self.owner=owner;self.privacy=privacy or PrivacyPolicy(owner=owner)
+        self.settings=Path(settings)
     def _directories(self):
         # The packaged state dir exists via StateDirectory; sensors may be absent on a fresh image.
         for path in (self.markers,self.state):
@@ -187,12 +202,59 @@ class Manager:
             finally:os.close(fd)
             return True
         except (OSError,ServiceError):return False
-    def status(self,id):
-        row=self.registry[id];live=self.backend.status(row['unit']);gate=self.gate(row);enabled=live.get('UnitFileState','unknown')
+    def status(self,id,live=None):
+        row=self.registry[id];live=self.backend.status(row['unit'])if live is None else live;gate=self.gate(row);enabled=live.get('UnitFileState','unknown')
         active=live.get('ActiveState','unknown');mode='automatic'if enabled=='enabled'and gate else 'manual'if gate else 'off'
         return {k:row[k]for k in ('id','name','description','uses','conflicts')}|{'mode':mode,'active':active,'sub':live.get('SubState','unknown'),'enabled':enabled,'since':live.get('ActiveEnterTimestamp',''),
             'exit_code':live.get('ExecMainStatus',''),'restarts':live.get('NRestarts',''),'requires_ok':gate,'available':live.get('LoadState')=='loaded',
             'privacy_blocked':self.privacy.blocked(row['uses']),'configured':self.configured(id),'inconsistent':(active not in ('inactive','failed')and not gate)or(enabled=='enabled'and not gate)}
+    def snapshot(self):
+        try:raw=self.backend.status_many([r['unit']for r in self.registry.values()])if hasattr(self.backend,'status_many')else {}
+        except ServiceError:raw={}
+        result=[]
+        for id,row in self.registry.items():
+            try:result.append(self.status(id,raw.get(row['unit'])))
+            except (ServiceError,OSError):result.append({k:row[k]for k in ('id','name','description','uses','conflicts')}|{'available':False,'mode':'unknown','active':'unknown','requires_ok':False,'error':'service_unavailable'})
+        return result
+    def _settings(self):
+        fd=directory(self.settings.parent,self.owner)
+        try:
+            try:value=parse(read_at(fd,self.settings.name,self.owner,16384,mode=0o644),16384)
+            except FileNotFoundError:value={}
+            require(isinstance(value,dict),'service_settings_invalid');return value
+        finally:os.close(fd)
+    def display_status(self):
+        error=None;token=None
+        try:
+            settings=self._settings();value=settings.get('idleSleepSec')
+            token=hashlib.sha256(json.dumps(settings,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+            require(value is None or type(value)is int and 1<=value<=86400,'service_settings_invalid')
+        except (OSError,ServiceError,ValueError):value=None;error='service_settings_invalid'
+        return {'idleSleepSec':value,'error':error,'token':token,'service':self.status('dim')}
+    def set_idle(self,seconds,expected):
+        require(type(seconds)is int and 10<=seconds<=3600,'service_settings_invalid')
+        require(isinstance(expected,str)and re.fullmatch('[0-9a-f]{64}',expected),'service_settings_invalid')
+        self._directories();state=directory(self.state,self.owner)
+        lock=os.open('lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=state)
+        try:
+            info=os.fstat(lock);require(stat.S_ISREG(info.st_mode)and info.st_uid==self.owner and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600,'service_lock_untrusted')
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            value=self._settings();token=hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest();require(token==expected,'service_settings_changed')
+            if type(value.get('idleSleepSec'))is int and value['idleSleepSec']==seconds:return self.display_status()
+            self.rate(state);self.audit(state,'display.intent','dim','set-idle',str(seconds))
+            value['idleSleepSec']=seconds;raw=(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode();require(len(raw)<=16384,'service_settings_invalid')
+            fd=directory(self.settings.parent,self.owner);tmp='.idle-'+os.urandom(8).hex()+'.tmp'
+            try:
+                file=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=fd)
+                try:write_all(file,raw);os.fchmod(file,0o644);os.fsync(file)
+                finally:os.close(file)
+                os.rename(tmp,self.settings.name,src_dir_fd=fd,dst_dir_fd=fd);os.fsync(fd)
+            finally:
+                try:os.unlink(tmp,dir_fd=fd)
+                except FileNotFoundError:pass
+                finally:os.close(fd)
+            self.audit(state,'display.result','dim','set-idle',str(seconds));return self.display_status()
+        finally:os.close(lock);os.close(state)
     def audit(self,fd,event,id,op,mode=None,error=None):
         raw=(json.dumps({'ts':int(time.time()),'event':event,'id':id,'op':op,'mode':mode,'error':error},sort_keys=True)+'\n').encode()
         f=os.open('audit.jsonl',os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=fd)
@@ -219,6 +281,9 @@ class Manager:
             try:os.unlink(tmp,dir_fd=fd)
             except FileNotFoundError:pass
     def dispatch(self,value):
+        if isinstance(value,dict)and value=={'op':'snapshot'}:return self.snapshot()
+        if isinstance(value,dict)and value=={'op':'display-settings'}:return self.display_status()
+        if isinstance(value,dict)and set(value)=={'op','seconds','expected'}and value['op']=='set-idle':return self.set_idle(value['seconds'],value['expected'])
         require(isinstance(value,dict)and set(value)in ({'op','id'},{'op','id','policy'},{'op','id','mode','policy'}),'service_fields_invalid')
         op=value['op'];id=value['id'];mode=value.get('mode')
         require(isinstance(id,str)and id in self.registry,'service_unknown')
