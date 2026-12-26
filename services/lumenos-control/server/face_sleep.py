@@ -5,6 +5,7 @@ means the dimmer's existing policy applies. Only stored face rules affect power.
 """
 import asyncio
 import copy
+import errno
 import json
 import math
 import os
@@ -27,7 +28,7 @@ SCHEMA={'type':'object','additionalProperties':False,'required':sorted(FIELDS),'
         {'properties':{'active':{'const':False},'asleep':{'const':False},'mode':{'const':'pass'},'wake':{'const':'none'},'why':{'enum':['motion','window','home','clock']}}},
         {'properties':{'active':{'const':True},'asleep':{'const':True},'mode':{'const':'off'},'wake':{'const':'none'},'why':{'const':'sleep'}}},
         {'properties':{'active':{'const':True},'asleep':{'const':False},'mode':{'const':'full'},'wake':{'const':'motion'},'why':{'enum':['motion','window','home']}}}],
-    'description':'Control-owned intended face power policy, never a hardware-write receipt. Exact fields; root/control-owned non-writable ancestors, no symlinks, current kernel boot_id and kernel monotonic age 0..3000ms required by consumers. Missing/stale/invalid => existing dim policy (mode pass). Same generation/seq never extends freshness. See server/README.md Face schedule and backlight.'}
+    'description':'Control-owned intended face power policy, never a hardware-write receipt. Exact fields; root/control-owned non-writable ancestors, no symlinks, current kernel boot_id and kernel monotonic age 0..3000ms required by consumers. Missing/stale/invalid => existing dim policy (mode pass). Same generation/seq never extends freshness; refuse already retired generations after a generation change. See server/README.md Face schedule and backlight.'}
 
 
 def validate(value):
@@ -183,16 +184,25 @@ class AtomicFeed:
         except (OSError,ValueError,AttributeError):pass # old/invalid files expire, never broaden cleanup
 
 
+def failure_reason(error):
+    """Stable journal codes only; never log a path, document or credential value."""
+    known={'face_sleep_invalid','feed_path_untrusted','feed_ancestor_untrusted','feed_file_untrusted','feed_changed','face_sleep_too_large','face_sleep_target_untrusted'}
+    if isinstance(error,ValueError)and str(error)in known:return str(error)
+    if isinstance(error,OSError):return 'io_'+errno.errorcode.get(error.errno,'failed').lower()
+    return 'unexpected'
+
+
 async def publish(control,*,path=PATH,trust_root=Path('/'),sleep=asyncio.sleep):
     """Independent one-second tmpfs heartbeat; producer loss expires in three seconds."""
     output=AtomicFeed(path,trust_root=trust_root,generation=control.generation);failed=False
     try:
         while True:
+            phase='sample'
             try:
-                value=control.face_sleep.sample();output.write(value);control.face_sleep.published(value);failed=False
+                value=control.face_sleep.sample();phase='write';output.write(value);phase='record';control.face_sleep.published(value);failed=False
             except Exception as error:
                 control.face_sleep.last=None;output.clear()
-                if not failed:print('lumenos-control: face sleep feed unavailable: '+type(error).__name__,flush=True)
+                if not failed:print('lumenos-control: face sleep feed unavailable: '+phase+'/'+failure_reason(error)+' ('+type(error).__name__+')',flush=True)
                 failed=True
             await sleep(1)
     finally:control.face_sleep.last=None;output.clear()

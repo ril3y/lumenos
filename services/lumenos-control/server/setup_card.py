@@ -3,6 +3,7 @@
 No URL comes from an agent, browser or mutable control-info cache. The daemon supplies
 its actual TLS origin, bind address and loaded-certificate fingerprint after admission.
 """
+import errno
 import fcntl
 import ipaddress
 import os
@@ -33,7 +34,6 @@ def local_addresses():
                     raw = fcntl.ioctl(sock.fileno(), 0x8915, struct.pack('256s', encoded))
                 except OSError as error:
                     # An interface without IPv4 is normal. Other errors fail closed.
-                    import errno
                     if error.errno in (errno.EADDRNOTAVAIL, errno.ENODEV):
                         continue
                     raise
