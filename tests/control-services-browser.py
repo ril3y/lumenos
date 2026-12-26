@@ -113,16 +113,22 @@ def main():
                     import json as _json;posted=[]
                     def inject(route):
                         resp=route.fetch(headers={**route.request.headers,'origin':origin});data=resp.json();assert 'services' in data,(resp.status,data);me=[r for r in data['services'] if r['id']=='presence-cam'][0]
-                        me['conflicts']=['app-test-feeder'];data['services'].append({**me,'id':'app-test-feeder','name':'Test feeder','unit':'lumenos-app-test-feeder.service','mode':'manual','active':'inactive','enabled':'disabled','conflicts':['presence-cam'],'inconsistent':False,'requires_ok':True})
+                        rival={1120:{'mode':'manual','active':'inactive','enabled':'disabled'},540:{'mode':'off','active':'activating','enabled':'disabled'},390:{'mode':'off','active':'inactive','enabled':'enabled-runtime'}}[width]
+                        me['conflicts']=['app-test-feeder'];data['services'].append({**me,'id':'app-test-feeder','name':'Test feeder','unit':'lumenos-app-test-feeder.service',**rival,'conflicts':['presence-cam'],'inconsistent':False,'requires_ok':True})
                         route.fulfill(json=data)
                     backend.blocked=[];page.route('**/owner/services',inject);page.get_by_role('button',name='Refresh services',exact=True).click();expect(page.locator('.svc-result')).to_contain_text('Checked')
                     page.route('**/owner/services/presence-cam',lambda route:route.fulfill(status=409,json={'error':'service_conflict'}))
                     page.route('**/owner/services/app-test-feeder',lambda route:(posted.append(_json.loads(route.request.post_data)),route.fulfill(json={}))[-1])
                     modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click()
-                    expect(page.locator('.svc-result')).to_contain_text('Test feeder is set to manual. Turn it off first, then try again.')
+                    expect(page.locator('.svc-result')).to_contain_text('Test feeder')
+                    expect(page.locator('.svc-result').get_by_role('button',name='Turn off Test feeder',exact=True)).to_be_visible()
                     page.locator('.svc-result').get_by_role('button',name='Turn off Test feeder',exact=True).click();expect(dialog).to_be_hidden()
                     expect.poll(lambda:posted) if hasattr(expect,'poll') else page.wait_for_timeout(800)
                     assert posted==[{'mode':'off'}],posted
+                    page.route('**/owner/services',lambda route:route.fulfill(status=503,json={'error':'service_unavailable'}))
+                    modes.get_by_role('button',name='Automatic',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click()
+                    expect(page.locator('.svc-result')).to_contain_text('Status could not be refreshed')
+                    expect(page.locator('.svc-result').get_by_role('button',name='Turn off Test feeder',exact=True)).to_have_count(0)
                     page.unroute('**/owner/services/presence-cam');page.unroute('**/owner/services/app-test-feeder');page.unroute('**/owner/services')
                     assert not js,js;page.close()
                 browser.close()

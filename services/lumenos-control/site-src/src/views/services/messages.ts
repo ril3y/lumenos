@@ -103,15 +103,19 @@ export function blockersOf(row: ServiceRow, rows: readonly ServiceRow[]): Servic
   return rows.filter(
     (x) =>
       row.conflicts.includes(x.id) &&
-      (x.active === 'active' ||
-        x.mode === 'manual' ||
-        x.mode === 'automatic' ||
-        x.enabled === 'enabled'),
+      !(
+        x.mode === 'off' &&
+        ['inactive', 'failed'].includes(x.active) &&
+        !['enabled', 'enabled-runtime'].includes(x.enabled)
+      ),
   );
 }
 
 function blockerReason(row: ServiceRow): string {
   if (row.active === 'active') return ' is running';
+  if (row.active === 'activating') return ' is starting';
+  if (row.active === 'deactivating') return ' is stopping';
+  if (!['inactive', 'failed'].includes(row.active)) return ' has not confirmed it is stopped';
   if (row.mode !== 'off') return ' is set to ' + row.mode;
   return ' is still set to start at boot';
 }

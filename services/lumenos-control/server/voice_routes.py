@@ -71,7 +71,7 @@ def state_of(service, store, indicator):
     if active == 'failed' or store.get('config_error') or service.get('error'):
         return 'error'
     if active in ('active', 'activating', 'reloading'):
-        return 'armed' if indicator['indicator'] in ('mic-listening', 'mic-recording') else 'starting'
+        return 'armed' if store.get('microphone_allowed') is True and indicator.get('capture_authorized') is True else 'starting'
     return 'off' if mode in ('off', 'manual', 'automatic') else 'error'
 
 
@@ -148,6 +148,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         store = await voice({'op': 'status'})
         need(store.get('microphone_allowed') is True, 409, 'voice_microphone_blocked')
         policy = await pin()
+        need(control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
         # Durable intent before the privilege boundary; no password, token, URL or body is logged.
         subject = 'wakeword:enable@' + hashed(request.cookies.get(cookie, ''))[:16]
         audit('voice.requested', subject)

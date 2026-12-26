@@ -62,6 +62,7 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
             epoch=await control.password(value['password'],peer=request.remote or 'unknown',priority=owner.get('auth_ticket'),owner=True)
             need(epoch==owner['epoch']and control.sessions.get(hashed(request.cookies.get(cookie,'')))is owner,401,'owner_session_expired')
         # Audit durable intent before the privilege boundary; no password, cookie, body or token is logged.
+        need(control.sessions.get(hashed(request.cookies.get(cookie,'')))is owner,401,'owner_session_expired')
         subject=id+':'+(mode or action)+'@'+hashed(request.cookies.get(cookie,''))[:16]
         with control.tokens.db:control.tokens.audit(control.utc(),'service.requested',subject)
         try:

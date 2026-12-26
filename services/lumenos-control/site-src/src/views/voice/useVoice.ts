@@ -17,6 +17,7 @@ export interface VoiceEnable {
 }
 
 const CANCELLED = Symbol('cancelled');
+const CANCELLED_RETRIED = Symbol('cancelled-after-refused-password');
 
 export interface VoiceResult {
   text: string;
@@ -30,6 +31,8 @@ export function useVoice() {
   const [value, setValue] = useState<VoiceState | null>(null);
   const [generation, setGeneration] = useState(0);
   const [locked, setLocked] = useState(false);
+  const [refreshLocked, setRefreshLocked] = useState(false);
+  const [unchecked, setUnchecked] = useState(true);
   const [result, setResult] = useState<VoiceResult>({ text: '', tone: undefined });
   const busy = useRef(false);
 
@@ -42,24 +45,28 @@ export function useVoice() {
   function render(next: VoiceState): void {
     setValue(next);
     setGeneration((g) => g + 1);
+    setLocked(false);
+    setUnchecked(false);
   }
 
   async function read(): Promise<boolean> {
     if (busy.current) return false;
     busy.current = true;
     setLocked(true);
+    setRefreshLocked(true);
     try {
       const next = await api<unknown>('/owner/voice');
       if (!isVoiceState(next)) throw new Error('The voice status reply was incomplete.');
       render(next);
       return true;
     } catch (error) {
+      setUnchecked(true);
       if (hasStatus(error, 401)) signin(errorText(error));
       else report(voiceErrorMessage(error), true);
       return false;
     } finally {
       busy.current = false;
-      setLocked(false);
+      setRefreshLocked(false);
     }
   }
 
@@ -67,6 +74,7 @@ export function useVoice() {
     if (busy.current) return;
     busy.current = true;
     setLocked(true);
+    setRefreshLocked(true);
     let reply: unknown;
     let error: unknown;
     try {
@@ -77,14 +85,28 @@ export function useVoice() {
       if (hasStatus(caught, 401) && code !== 'login_failed') signin(errorText(caught));
     } finally {
       busy.current = false;
-      setLocked(false);
+      setRefreshLocked(false);
     }
     if (reply === CANCELLED) {
+      setLocked(false);
       report('Cancelled. Nothing was changed.');
       return;
     }
+    if (reply === CANCELLED_RETRIED) {
+      if (await read()) report('Cancelled. Nothing was changed.');
+      return;
+    }
+    let checked = true;
     if (isVoiceState(reply)) render(reply);
-    else await read();
+    else checked = await read();
+    if (!checked) {
+      report(
+        (error ? voiceErrorMessage(error) : 'Request returned.') +
+          ' Status could not be confirmed. Refresh before another change.',
+        true,
+      );
+      return;
+    }
     report(error ? voiceErrorMessage(error) : done, !!error);
   }
 
@@ -101,7 +123,7 @@ export function useVoice() {
           },
           (password) => api('/owner/voice/enable', 'POST', { ...body, password }),
         );
-        return outcome.ok ? outcome.value : CANCELLED;
+        return outcome.ok ? outcome.value : outcome.retried ? CANCELLED_RETRIED : CANCELLED;
       },
       on ? 'Hey Lumen settings saved.' : 'Hey Lumen is on.',
     );
@@ -112,5 +134,5 @@ export function useVoice() {
   }
 
   useOnShow(() => void read());
-  return { value, generation, locked, result, read, enable, disable };
+  return { value, generation, locked, refreshLocked, unchecked, result, read, enable, disable };
 }

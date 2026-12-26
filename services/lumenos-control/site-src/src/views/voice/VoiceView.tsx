@@ -8,7 +8,8 @@ import type { VoiceState } from './types';
 import { useVoice, type VoiceEnable } from './useVoice';
 
 export function VoiceView() {
-  const { value, generation, locked, result, read, enable, disable } = useVoice();
+  const { value, generation, locked, refreshLocked, unchecked, result, read, enable, disable } =
+    useVoice();
   return (
     <ViewSection aria-label="Voice" aria-busy={locked || undefined}>
       <header className="view-head">
@@ -17,7 +18,12 @@ export function VoiceView() {
           Say “Hey Lumen” and ask. The Mirror shows a listening card, sends what you said to your
           agent, and the agent answers on the Mirror.
         </p>
-        <button type="button" className="secondary" disabled={locked} onClick={() => void read()}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={refreshLocked}
+          onClick={() => void read()}
+        >
           Refresh voice status
         </button>
       </header>
@@ -29,6 +35,7 @@ export function VoiceView() {
           key={generation}
           value={value}
           locked={locked}
+          unchecked={unchecked}
           onEnable={(body) => void enable(body)}
           onDisable={() => void disable()}
         />
@@ -40,11 +47,12 @@ export function VoiceView() {
 interface FormProps {
   value: VoiceState;
   locked: boolean;
+  unchecked: boolean;
   onEnable: (body: VoiceEnable) => void;
   onDisable: () => void;
 }
 
-function VoiceForm({ value, locked, onEnable, onDisable }: FormProps) {
+function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps) {
   const [threshold, setThreshold] = useState(value.settings.threshold);
   const blocked = !value.microphone_allowed;
   const [tLow, tHigh] = value.limits.threshold;
@@ -76,9 +84,13 @@ function VoiceForm({ value, locked, onEnable, onDisable }: FormProps) {
       <article className="voice-card" data-state={value.state}>
         <h2>Hey Lumen</h2>
         <p className="voice-state">
-          <Chip state={value.state}>{STATE_TEXT[value.state]}</Chip>
+          <Chip state={unchecked ? 'unknown' : value.state}>
+            {unchecked ? 'Not checked' : STATE_TEXT[value.state]}
+          </Chip>
         </p>
-        <p className="hint">{resultText(value)}</p>
+        <p className="hint">
+          {unchecked ? 'Refresh to check the current voice state.' : resultText(value)}
+        </p>
         {value.state === 'starting' && !value.renderer_ack_fresh ? (
           <p className="hint">
             The Mirror face is not confirming the microphone sign, so the wake word waits. Check

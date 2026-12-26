@@ -155,7 +155,9 @@ def main():
                     expect(view.get_by_label('Agent token')).to_have_attribute('placeholder', 'Stored — leave blank to keep it')
                     # The Mirror confirms the glyph: armed, then a wake shows in the status.
                     indicator = R.indicator_for(holder['control'])
-                    indicator.leases['walk'] = {'kind': 'mic-listening', 'expires': 10 ** 12}
+                    indicator.awake=lambda:True
+                    indicator.leases['walk'] = {'kind': 'mic-listening', 'created':0, 'expires':10**12, 'hold':10**12, 'confirmed':True, 'revoked':False}
+                    indicator._refresh_kind();indicator.acknowledge(indicator.indicator_seq,indicator.voice_seq,'shown','cleared')
                     indicator.last_wake_utc, indicator.last_result = 2000000000, 'answered'
                     page.get_by_role('button', name='Refresh voice status', exact=True).click()
                     expect(view.locator('.voice-state')).to_contain_text('Listening for')
@@ -174,6 +176,13 @@ def main():
                     expect(page.locator('.voice-result')).to_have_text('Hey Lumen is off.')
                     expect(view.locator('.voice-state')).to_contain_text('Off')
                     assert services.calls[-2]['mode'] == 'off'
+                    page.route('**/owner/voice',lambda route:route.fulfill(status=503,json={'error':'voice_unavailable'}))
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_contain_text('Not checked')
+                    expect(view.get_by_role('button',name='Turn on Hey Lumen',exact=True)).to_be_disabled()
+                    expect(page.get_by_role('button',name='Refresh voice status',exact=True)).to_be_enabled()
+                    page.unroute('**/owner/voice');page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_contain_text('Off')
                     assert not js, js
                     page.close()
                 browser.close()

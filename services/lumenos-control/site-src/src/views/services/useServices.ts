@@ -166,7 +166,7 @@ export function useServices() {
       message += ' Status could not be refreshed. Refresh before another change.';
     }
     const tone: Tone = failed ? 'error' : 'info';
-    showResult(message, tone, conflicted ? blockersOf(row, rowsRef.current) : []);
+    showResult(message, tone, checked && conflicted ? blockersOf(row, rowsRef.current) : []);
     status(message, tone);
     if (failed) setRowFeedback(row.id, message);
   }

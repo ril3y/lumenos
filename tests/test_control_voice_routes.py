@@ -158,13 +158,21 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         await self.post('/owner/voice/enable', {'password': 'right', 'settings': SETTINGS}, h)
         ind = R.indicator_for(self.control)
         ind.awake = lambda: True
-        ind.leases['x'] = {'kind': 'mic-listening', 'created': 0, 'expires': 10 ** 9, 'hold': 10 ** 9, 'confirmed': False, 'revoked': False}
+        ind.leases['x'] = {'kind': 'mic-listening', 'created': 0, 'expires': 10 ** 9, 'hold': 10 ** 9, 'confirmed': True, 'revoked': False}
+        ind._refresh_kind();ind.acknowledge(ind.indicator_seq,ind.voice_seq,'shown','cleared')
         ind.last_wake_utc, ind.last_result = 1999999990, 'answered'
         ind.voice = {'state': 'thinking', 'request_id': '0' * 16, 'text': 'secret words', 'level': None, 'expires': 10 ** 9}
         r = await self.client.get('/owner/voice', headers=h)
         value = await r.json()
         self.assertEqual((value['state'], value['last_wake_utc'], value['last_result']), ('armed', 1999999990, 'answered'))
         self.assertNotIn('secret words', json.dumps(value))
+    async def test_unconfirmed_or_revoked_glyph_is_not_reported_as_listening(self):
+        h=await self.login();await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS},h)
+        ind=R.indicator_for(self.control);ind.awake=lambda:True
+        for revoked in (False,True):
+            ind.leases['x']={'kind':'mic-listening','created':0,'expires':10**9,'hold':10**9,'confirmed':False,'revoked':revoked}
+            response=await self.client.get('/owner/voice',headers=h)
+            self.assertEqual((await response.json())['state'],'starting')
 
     async def test_routes_documented(self):
         r = await self.client.get('/openapi.json', headers=self.headers)
