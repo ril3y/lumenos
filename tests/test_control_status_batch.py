@@ -7,6 +7,13 @@ from unittest import mock
 BASE=Path(__file__).resolve().parents[1]/'services/lumenos-control/server'
 spec=importlib.util.spec_from_file_location('batch_policy',BASE/'service_policy.py');P=importlib.util.module_from_spec(spec);spec.loader.exec_module(P)
 class Batch(unittest.TestCase):
+    def test_real_systemd_signal_and_exit_status_forms(self):
+        cmd='/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check'
+        for code,status,reason in (('killed','4/ILL','illegal-instruction'),('dumped','4/ILL','illegal-instruction'),
+                                  ('killed','9/KILL','runtime-check-failed'),('exited','2','configuration-invalid')):
+            with self.subTest(code=code,status=status):
+                value=P.wakeword_check({'ExecStartPre':'{ argv[]='+cmd+' ; code='+code+' ; status='+status+' }'})
+                self.assertEqual(value,{'state':'failed','reason':reason})
     def test_many_units_use_one_read_command_and_keep_identity(self):
         backend=P.Systemd();calls=[]
         def call(args):
@@ -17,10 +24,10 @@ class Batch(unittest.TestCase):
         self.assertEqual(set(rows),{'lumenos-dim.service','lumenos-presence-cam.service'})
         self.assertEqual(len(calls),1);self.assertEqual(calls[0][0],'show')
     def test_fixed_check_negative_evidence_is_not_truncated_or_inferred_for_other_commands(self):
-        command='{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; start_time='+('x'*300)+' ; code=killed ; status=4 }'
+        command='{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; start_time='+('x'*300)+' ; code=killed ; status=4/ILL }'
         backend=P.Systemd();backend.call=lambda _: 'Names=lumenos-wakeword.service\nExecStartPre='+command
         self.assertEqual(P.wakeword_check(backend.status('lumenos-wakeword.service')),{'state':'failed','reason':'illegal-instruction'})
-        for text in (command.replace(' --check',' --other'),command.replace('code=killed ; status=4','code=exited ; status=0'),command.replace('/opt/lumenos/wakeword/lumenos-wakeword','/some/other-command')):
+        for text in (command.replace(' --check',' --other'),command.replace('code=killed ; status=4/ILL','code=exited ; status=0'),command.replace('/opt/lumenos/wakeword/lumenos-wakeword','/some/other-command')):
             self.assertIsNone(P.wakeword_check({'ExecStartPre':text}))
 
     def test_registered_snapshot_batches_once_and_never_mutates(self):

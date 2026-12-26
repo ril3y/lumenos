@@ -53,6 +53,30 @@ class Services:
 
 
 class Routes(unittest.IsolatedAsyncioTestCase):
+    async def test_logout_during_post_configure_status_never_starts_microphone(self):
+        headers=await self.login()
+        original=self.services.request
+        async def request(value):
+            result=await original(value)
+            if value['op']=='status' and any(v['op']=='configure'for v in self.voice.calls):
+                self.control.sessions.clear()
+            return result
+        self.services.request=request
+        status,value=await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS},headers)
+        self.assertEqual((status,value['error']),(401,'owner_session_expired'))
+        self.assertFalse(any(v['op']in ('mode','restart','start')for v in self.services.calls))
+
+    async def test_known_off_failed_unit_is_off_with_history_not_a_missing_stop_action(self):
+        headers=await self.login();self.services.row={'mode':'off','active':'failed','result':'signal'}
+        response=await self.client.get('/owner/voice',headers=headers);value=await response.json()
+        self.assertEqual(value['state'],'off');self.assertFalse(value['enabled'])
+
+    async def test_configuration_check_failure_allows_corrected_settings(self):
+        headers=await self.login()
+        self.services.row={'mode':'off','active':'failed','runtime_check':{'state':'failed','reason':'configuration-invalid'}}
+        status,value=await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS},headers)
+        self.assertEqual(status,200)
+        self.assertTrue(any(v['op']=='configure'for v in self.voice.calls))
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.voice, self.services = Voice(), Services()

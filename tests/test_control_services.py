@@ -149,7 +149,7 @@ class Services(unittest.TestCase):
     def test_wakeword_self_check_sigill_blocks_generic_start_before_any_effect(self):
         self.manager.configured=lambda _:True
         self.backend.rows['lumenos-wakeword.service']={**self.backend.status('lumenos-wakeword.service'),
-          'ExecStartPre':'{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; code=killed ; status=4 }'}
+          'ExecStartPre':'{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; code=killed ; status=4/ILL }'}
         row=self.request('status','wakeword')
         self.assertEqual(row['runtime_check'],{'state':'failed','reason':'illegal-instruction'})
         with self.assertRaisesRegex(P.ServiceError,'service_runtime_check_failed'):
