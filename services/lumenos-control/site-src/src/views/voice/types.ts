@@ -7,12 +7,14 @@ export interface VoiceSettings {
   silence_ms: number;
 }
 
-export type VoiceRunState = 'armed' | 'starting' | 'off' | 'error';
+export type VoiceRunState = 'armed' | 'starting' | 'paused' | 'off' | 'error';
 
 export interface VoiceState {
   enabled: boolean;
   runtime_check?: { state: 'failed'; reason: string } | null;
   state: VoiceRunState;
+  display_awake?: boolean;
+  pause_reason?: 'microphone_blocked' | 'display_not_known_awake' | null;
   service: { mode?: string; active?: string; error?: string };
   microphone_allowed: boolean;
   configured: boolean;
@@ -32,7 +34,7 @@ export function isVoiceState(value: unknown): value is VoiceState {
     !!v &&
     typeof v.enabled === 'boolean' &&
     typeof v.state === 'string' &&
-    ['armed', 'starting', 'off', 'error'].includes(v.state) &&
+    ['armed', 'starting', 'paused', 'off', 'error'].includes(v.state) &&
     !!v.service &&
     typeof v.service === 'object' &&
     typeof v.service.mode === 'string' &&

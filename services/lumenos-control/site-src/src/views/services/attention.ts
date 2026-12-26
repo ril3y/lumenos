@@ -15,7 +15,12 @@ const RUNNING_STATES = ['active', 'activating', 'deactivating'];
 
 export function attention(row: ServiceRow, rows: readonly ServiceRow[]): Attention | null {
   const blocked = row.privacy_blocked?.length ? row.privacy_blocked.join(' and ') : '';
-  if (!row.available) return { text: 'Not installed on this Mirror.' };
+  if (!row.available)
+    return {
+      text: row.error
+        ? 'Status is unavailable. Refresh before changing this service.'
+        : 'Not installed on this Mirror.',
+    };
   if (row.inconsistent) {
     const bootOff =
       row.enabled === 'enabled' && !row.requires_ok && ['inactive', 'failed'].includes(row.active);
@@ -43,6 +48,23 @@ export function attention(row: ServiceRow, rows: readonly ServiceRow[]): Attenti
       text: blocked.charAt(0).toUpperCase() + blocked.slice(1) + ' access is off.',
       link: { label: 'Allow in Camera & microphone', href: '#privacy' },
     };
+  }
+  if (row.id === 'dim' && row.active === 'active') {
+    const presence = rows.find((x) => x.id === 'presence-cam');
+    if (presence?.privacy_blocked?.includes('camera'))
+      return {
+        text: 'Camera access is blocked, so motion-based screen sleep cannot work.',
+        link: { label: 'Allow camera access', href: '#privacy' },
+      };
+    if (!presence || presence.active !== 'active' || presence.mode === 'off')
+      return {
+        text: 'Without Motion & presence running, the screen stays lit. Turn on Motion & presence above.',
+      };
+    if (row.presence_status !== 'fresh')
+      return {
+        text: 'No fresh presence readings. The screen stays lit as a safety fallback.',
+        link: { label: 'Check motion readings', href: '#motion' },
+      };
   }
   if (row.configured === false) return { text: 'Needs local setup before it can turn on.' };
   const rival = rows.find(

@@ -200,7 +200,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
-                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':True,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal)})
+                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':True,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal),'presence':service_adapters['presence'](),'display_awake':bool(indicator_for(control).awake())})
     async def logout(request):
         # Dropping authority needs only the live cookie + exact Origin + CSRF; it must not depend on PAM being available.
         control.expire();token=request.cookies.get(COOKIE,'');row=control.sessions.get(hashed(token))if len(token)==43 else None
@@ -305,7 +305,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     for path in ('reset','revert','preview','preview/clear'):app.router.add_post('/owner/face/'+path,face_change)
     spec=importlib.util.spec_from_file_location('live_service_routes',Path(__file__).with_name('service_routes.py'))
     routes=importlib.util.module_from_spec(spec);spec.loader.exec_module(routes)
-    service_adapters=routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed,motion_reader=motion_reader)
+    service_adapters=routes.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=service_client,cookie=COOKIE,hashed=hashed,motion_reader=motion_reader,display_state=lambda:indicator_for(control).awake())
     spec=importlib.util.spec_from_file_location('live_update_routes',Path(__file__).with_name('updates_routes.py'))
     updates=importlib.util.module_from_spec(spec);spec.loader.exec_module(updates)
     updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client,cookie=COOKIE,hashed=hashed)

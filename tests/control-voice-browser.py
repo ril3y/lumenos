@@ -80,6 +80,7 @@ def main():
         async def serve():
             control = R.Control(base, auth=Auth(), clock=lambda: clock[0])
             holder['control'] = control
+            R.indicator_for(control).awake=lambda:True
             runner = web.AppRunner(R.create_app(control, origin=origin, networks=['127.0.0.0/8'], voice_client=voice, service_client=services), access_log=None)
             await runner.setup()
             await web.SockSite(runner, sock, ssl_context=ctx).start()
@@ -145,7 +146,7 @@ def main():
                     dialog.get_by_role('button', name='Turn on Hey Lumen', exact=True).click()
                     expect(dialog).to_be_hidden()
                     expect(page.locator('.voice-result')).to_have_text('Hey Lumen is on.')
-                    expect(view.locator('.voice-state')).to_contain_text('Starting')
+                    expect(view.locator('.voice-state')).to_contain_text('Waiting for the Mirror’s microphone sign')
                     configure = [c for c in voice.calls if c['op'] == 'configure']
                     assert configure == [{'op': 'configure', 'settings': {'threshold': 0.3, 'bridge_url': 'http://192.168.1.50:8765/voice', 'start_timeout_s': 7, 'silence_ms': 1300}, 'token': TOKEN}], configure
                     assert [c for c in services.calls if c['op'] != 'status'][-1]['mode'] == 'automatic', services.calls
@@ -159,8 +160,7 @@ def main():
                     indicator.leases['walk'] = {'kind': 'mic-listening', 'created':0, 'expires':10**12, 'hold':10**12, 'confirmed':True, 'revoked':False}
                     indicator._refresh_kind();indicator.acknowledge(indicator.indicator_seq,indicator.voice_seq,'shown','cleared')
                     indicator.last_wake_utc, indicator.last_result = 2000000000, 'answered'
-                    page.get_by_role('button', name='Refresh voice status', exact=True).click()
-                    expect(view.locator('.voice-state')).to_contain_text('Listening for')
+                    expect(view.locator('.voice-state')).to_contain_text('Listening for',timeout=7000)  # passive refresh, no manual click
                     expect(view).to_contain_text('the agent answered')
                     # An agent address with a host name is refused with owner text.
                     view.get_by_label('Agent address (voice bridge)').fill('https://zeus.example/voice')
@@ -183,6 +183,20 @@ def main():
                     expect(page.get_by_role('button',name='Refresh voice status',exact=True)).to_be_enabled()
                     page.unroute('**/owner/voice');page.get_by_role('button',name='Refresh voice status',exact=True).click()
                     expect(view.locator('.voice-state')).to_contain_text('Off')
+                    # A running Manual service can stop, pauses when dark, and Save really restarts it.
+                    services.row={'mode':'manual','active':'active'};indicator.awake=lambda:False
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_have_text('Paused');expect(view).to_contain_text('display is asleep or is not reporting')
+                    expect(view.get_by_role('button',name='Stop Hey Lumen',exact=True)).to_be_enabled()
+                    page.screenshot(path=str(args.out/('voice-paused-%s.png'%width)),full_page=True)
+                    indicator.awake=lambda:True
+                    expect(view.locator('.voice-state')).to_contain_text('Waiting for',timeout=7000)
+                    view.get_by_label('Agent address (voice bridge)').fill('http://192.168.1.60:8790/utterance')
+                    view.get_by_role('button',name='Save and restart',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Save and restart',exact=True).click()
+                    expect(dialog).to_be_hidden();expect(page.locator('.voice-result')).to_have_text('Hey Lumen settings saved.')
+                    assert [c for c in services.calls if c['op']!='status'][-1]['op']=='restart',services.calls
+                    assert services.row['mode']=='manual'
+                    view.get_by_role('button',name='Stop Hey Lumen',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
                     # A partial status body must not crash the view or claim Off.
                     def incomplete(route):
                         response=route.fetch();value=response.json();value.pop('service',None);route.fulfill(response=response,json=value)

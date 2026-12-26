@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { Chip } from '../../components/Chip';
 import { ViewSection } from '../../shell/ViewSection';
-import { STATE_TEXT, resultText } from './messages';
+import { STATE_TEXT, resultText, voiceMayBeOn } from './messages';
 import type { VoiceState } from './types';
 import { useVoice, type VoiceEnable } from './useVoice';
 
@@ -58,10 +58,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
   const [threshold, setThreshold] = useState(value.settings.threshold);
   const blocked = !value.microphone_allowed;
   const runtimeFailed = value.runtime_check?.state === 'failed';
-  const needsStop =
-    value.enabled ||
-    ['active', 'activating', 'reloading', 'deactivating'].includes(value.service.active ?? '') ||
-    value.service.mode === 'unknown';
+  const needsStop = voiceMayBeOn(value);
   const [tLow, tHigh] = value.limits.threshold;
   const [sLow, sHigh] = value.limits.start_timeout_s;
   const [pLow, pHigh] = value.limits.silence_ms;
@@ -102,6 +99,13 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
         <p className="hint">
           {unchecked ? 'Refresh to check the current voice state.' : resultText(value)}
         </p>
+        {value.state === 'paused' ? (
+          <p className="voice-warning">
+            {value.pause_reason === 'microphone_blocked'
+              ? 'Hey Lumen is paused because microphone access is blocked.'
+              : 'Hey Lumen is paused because the display is asleep or is not reporting that it is lit. It only listens while the display is confirmed lit; saying the wake word does not wake a dark screen.'}
+          </p>
+        ) : null}
         {value.state === 'starting' && !value.renderer_ack_fresh ? (
           <p className="hint">
             The Mirror face is not confirming the microphone sign, so the wake word waits. Check
@@ -235,7 +239,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           </div>
           <div className="actions">
             <button className="primary" disabled={locked || blocked || runtimeFailed}>
-              {value.enabled ? 'Save and restart' : 'Turn on Hey Lumen'}
+              {needsStop ? 'Save and restart' : 'Turn on Hey Lumen'}
             </button>
           </div>
         </form>

@@ -7,7 +7,7 @@ import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
 import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
-import { voiceErrorMessage } from './messages';
+import { voiceErrorMessage, voiceMayBeOn } from './messages';
 import { isVoiceState, type VoiceSettings, type VoiceState } from './types';
 
 export interface VoiceEnable {
@@ -131,7 +131,7 @@ export function useVoice() {
   }
 
   async function enable(body: VoiceEnable): Promise<void> {
-    const on = value?.enabled === true;
+    const on = value ? voiceMayBeOn(value) : false;
     await send(
       async () => {
         const outcome = await withPassword(

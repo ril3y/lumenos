@@ -43,7 +43,8 @@ export function voiceErrorMessage(error: unknown): string {
 
 export const STATE_TEXT: Readonly<Record<VoiceRunState, string>> = {
   armed: 'Listening for “Hey Lumen”',
-  starting: 'Starting — waiting for the Mirror to show the microphone sign',
+  starting: 'Waiting for the Mirror’s microphone sign',
+  paused: 'Paused',
   off: 'Off',
   error: 'Not working',
 };
@@ -60,4 +61,13 @@ export function resultText(value: VoiceState): string {
           ? 'it timed out'
           : 'in progress';
   return 'Last woken ' + when + ' — ' + outcome + '.';
+}
+
+/** Offer Stop (and apply settings to the running unit) independently of boot mode. */
+export function voiceMayBeOn(value: VoiceState): boolean {
+  return (
+    value.enabled ||
+    ['active', 'activating', 'reloading', 'deactivating'].includes(value.service.active ?? '') ||
+    value.service.mode === 'unknown'
+  );
 }

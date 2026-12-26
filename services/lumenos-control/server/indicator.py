@@ -298,7 +298,7 @@ class Indicator:
         """Owner status: no transcript or bridge text, ever."""
         self.sweep()
         authorized=self.indicator_visible()and any(row['confirmed']and not row['revoked']and row['expires']>self.clock()for row in self.leases.values())
-        return {'indicator': self.kind, 'capture_authorized':authorized, 'voice': self.voice['state'] if self.voice else 'idle',
+        return {'indicator': self.kind, 'capture_authorized':authorized, 'display_awake':bool(self.awake()), 'voice': self.voice['state'] if self.voice else 'idle',
                 'renderer_ack_fresh': self._fresh(), 'last_wake_utc': self.last_wake_utc, 'last_result': self.last_result}
 
     # ---- renderer ACK ----

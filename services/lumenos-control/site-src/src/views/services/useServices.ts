@@ -25,6 +25,12 @@ function checkedTime(): string {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+function evidenceRows(value: ServicesReply) {
+  return value.services.map((row) =>
+    row.id === 'dim' ? { ...row, presence_status: value.presence?.status ?? 'unavailable' } : row,
+  );
+}
+
 export function useServices() {
   const status = useStatus();
   const { signin } = useSession();
@@ -55,8 +61,9 @@ export function useServices() {
     accept: (v): v is ServicesReply => !!v && Array.isArray((v as ServicesReply).services),
     canRead: () => !busyRef.current,
     apply: (v) => {
-      rowsRef.current = v.services;
-      setRows(v.services);
+      const next = evidenceRows(v);
+      rowsRef.current = next;
+      setRows(next);
       setLocked(false);
       setUnchecked(false);
       setResult((old) =>
@@ -103,8 +110,9 @@ export function useServices() {
       if (!Array.isArray(value.services)) {
         throw new Error('The service list was not received. Refresh to try again.');
       }
-      rowsRef.current = value.services;
-      setRows(value.services);
+      const next = evidenceRows(value);
+      rowsRef.current = next;
+      setRows(next);
       setLocked(false);
       setUnchecked(false);
       setFeedback({});

@@ -73,6 +73,7 @@ def state_of(service, store, indicator):
         or mode == 'off' and active not in ('inactive','failed') or store.get('config_error') or service.get('error')):
         return 'error'
     if active in ('active', 'activating', 'reloading'):
+        if store.get('microphone_allowed')is not True or indicator.get('display_awake')is not True:return 'paused'
         return 'armed' if store.get('microphone_allowed') is True and indicator.get('capture_authorized') is True else 'starting'
     return 'off' if mode in ('off', 'manual', 'automatic') else 'error'
 
@@ -119,7 +120,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         settings = store.get('settings') or {k: v for k, v in V.DEFAULTS.items()}
         return {'enabled': unit.get('mode') == 'automatic', 'state': state_of(unit, store, live),
                 'service': {k: unit.get(k) for k in ('mode', 'active', 'sub', 'since', 'exit_code', 'restarts', 'error', 'result') if k in unit},
-                'runtime_check': unit.get('runtime_check'),
+                'runtime_check': unit.get('runtime_check'), 'display_awake':live['display_awake'],
+                'pause_reason':('microphone_blocked'if store.get('microphone_allowed')is not True else 'display_not_known_awake')if state_of(unit,store,live)=='paused'else None,
                 'microphone_allowed': store.get('microphone_allowed') is True, 'configured': store.get('configured') is True,
                 'config_error': store.get('config_error'), 'token_set': store.get('token_set') is True, 'settings': settings,
                 'defaults': V.DEFAULTS, 'limits': {k: list(v) for k, v in V.LIMITS.items()},
@@ -164,7 +166,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                 request_value['clear_token'] = True
             await voice(request_value)
             unit = await service({'op': 'status', 'id': SERVICE_ID})
-            if unit.get('mode') == 'automatic' and unit.get('active') in ('active', 'activating'):
+            if unit.get('mode') in ('automatic','manual') and unit.get('active') in ('active', 'activating','reloading'):
                 await service({'op': 'restart', 'id': SERVICE_ID, 'policy': policy})
             else:
                 await service({'op': 'mode', 'id': SERVICE_ID, 'mode': 'automatic', 'policy': policy})

@@ -34,7 +34,7 @@ class Client:
     async def request(self,value):return await asyncio.to_thread(self._request,value)
     async def snapshot(self):return await self.request({'op':'snapshot'})
 
-def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,hashed,motion_reader=None):
+def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,hashed,motion_reader=None,display_state=lambda:False):
     client=client or Client()
     if motion_reader is None:
         spec=importlib.util.spec_from_file_location('owner_motion_status',Path(__file__).with_name('motion_status.py'));motion=importlib.util.module_from_spec(spec);spec.loader.exec_module(motion)
@@ -53,12 +53,12 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
         if hasattr(client,'snapshot'):
             try:result=await client.snapshot()
             except (P.ServiceError,OSError,TimeoutError):raise Refused(503,'service_unavailable')from None
-            return web.json_response({'services':result})
+            return web.json_response({'services':result,'presence':motion_reader()})
         rows=await entries();result=[]
         for id,row in rows.items():
             try:result.append(await call({'op':'status','id':id}))
             except Refused as exc:result.append({k:row[k]for k in ('id','name','description','uses','conflicts')}|{'available':False,'error':exc.code,'mode':'unknown','active':'unknown','sub':'unknown','requires_ok':False})
-        return web.json_response({'services':result})
+        return web.json_response({'services':result,'presence':motion_reader()})
     async def change(request):
         owner=await control.owner(request,True);value=await body(request);id=request.match_info['id'];rows=await entries()
         need(id in rows,404,'service_unknown')
@@ -91,10 +91,10 @@ def install(app,control,*,web,need,Refused,body,same_origin,client=None,cookie,h
     async def display(request):
         same_origin(request);await control.owner(request)
         result=await call({'op':'display-settings'});_,settings=control.read_settings(control.owner_principal)
-        return web.json_response({**result,'requested_idle':settings['idleSleepSec']})
+        return web.json_response({**result,'requested_idle':settings['idleSleepSec'],'presence':motion_reader(),'display_awake':bool(display_state())})
     async def read_idle():return await call({'op':'display-settings'})
     async def apply_idle(seconds,expected):return await call({'op':'set-idle','seconds':seconds,'expected':expected})
     app.router.add_get('/owner/services',read);app.router.add_post('/owner/services/{id}',change)
     app.router.add_get('/owner/services/presence-cam/observations',observations)
     app.router.add_get('/owner/display',display)
-    return {'apply_idle':apply_idle,'read_idle':read_idle}
+    return {'apply_idle':apply_idle,'read_idle':read_idle,'presence':motion_reader}

@@ -938,3 +938,30 @@ Voice and generic Services. The site shows the failure and update path. This is
 not a positive runtime qualification: a new runtime needs its own target check,
 and replacing software does not turn an old failure into a pass. No model import,
 mic capture or runtime check is run by a status read.
+
+
+### Power prerequisites and paused voice
+
+Owner state/display reads expose shared root presence evidence and `display_awake`,
+the exact known-awake predicate used for microphone consent. False means asleep OR
+untrusted/stale/unknown; it is not a physical-panel readback. Voice reports `paused`
+with a reason while the running service cannot listen for that reason, and passive
+refreshes can move it to armed without a manual Refresh. A running Manual service
+has a Stop path; saving its settings restarts it and retains Manual startup mode.
+
+Display/Schedules report the live dim unit and presence prerequisites. Sleep time
+never silently enables a service: the owner may explicitly choose Turn on backlight
+control through the existing fixed dim helper. Its actual result is checked. Missing
+fresh presence warns about the idle policy's fail-bright fallback; camera-blocked
+links to Privacy. No prompt starts a camera or alters the privacy master. The separate
+face-sleep dim consumer remains an OS delivery prerequisite for schedule power-off.
+
+
+The shared owner API client bounds all requests to 60 seconds and forwards caller cancellation (visible
+status hooks retain their shorter abort/generation limits).
+Timeouts and malformed/network replies are unconfirmed, never retried automatically:
+a mutation may already have reached the helper. Unknown server codes remain available
+as machine codes for typed handling but are not displayed raw to the owner. The power
+browser regression stalls a mutation, advances its timer, verifies the uncertainty
+message and no replay, then checks explicit recovery and a separate unknown-code reply.
+CSRF recovery and remaining P2/P3 usability work remain separate follow-ups.

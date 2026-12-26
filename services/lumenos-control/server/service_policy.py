@@ -245,7 +245,14 @@ class Manager:
             token=hashlib.sha256(json.dumps(settings,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
             require(value is None or type(value)is int and 1<=value<=86400,'service_settings_invalid')
         except (OSError,ServiceError,ValueError):value=None;error='service_settings_invalid'
-        return {'idleSleepSec':value,'error':error,'token':token,'service':self.status('dim')}
+        raw={}
+        if hasattr(self.backend,'status_many'):
+            try:raw=self.backend.status_many([self.registry[id]['unit']for id in ('dim','presence-cam')])
+            except ServiceError:pass
+        def status(id):
+            try:return self.status(id,raw.get(self.registry[id]['unit']))
+            except (ServiceError,OSError):return {'id':id,'mode':'unknown','active':'unknown','available':False,'error':'service_unavailable'}
+        return {'idleSleepSec':value,'error':error,'token':token,'service':status('dim'),'presence_service':status('presence-cam')}
     def set_idle(self,seconds,expected):
         require(type(seconds)is int and 10<=seconds<=3600,'service_settings_invalid')
         require(isinstance(expected,str)and re.fullmatch('[0-9a-f]{64}',expected),'service_settings_invalid')

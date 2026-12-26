@@ -25,10 +25,13 @@ export interface ServiceRow {
   inconsistent: boolean;
   privacy_blocked?: string[];
   configured?: boolean;
+  error?: string;
+  presence_status?: string;
 }
 
 export interface ServicesReply {
   services: ServiceRow[];
+  presence?: { status: string };
 }
 
 export type ServiceAction = 'start' | 'stop' | 'restart';

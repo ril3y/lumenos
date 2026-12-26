@@ -1,4 +1,5 @@
 // Sleep time: the face schedule controls the backlight through the shared power policy.
+import { BacklightStatus } from '../display/BacklightStatus';
 import { DayPicker } from '../face/editor/fields/DayPicker';
 import { TickField } from '../face/editor/fields/TickField';
 import { TimeField } from '../face/editor/fields/TimeField';
@@ -29,6 +30,7 @@ export function SleepTime() {
         wakes the display for the motion hold, then it sleeps again. The page underneath stays
         chosen.
       </p>
+      {sleep.enabled ? <BacklightStatus sleep /> : null}
       {sleep.enabled ? (
         <>
           <div className="fe-row2">

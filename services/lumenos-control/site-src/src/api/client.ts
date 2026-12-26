@@ -56,27 +56,50 @@ export async function api<T = unknown>(
   body?: unknown,
   options?: { signal?: AbortSignal; passive?: boolean },
 ): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal: options?.signal,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRF-Token': csrf,
-      ...(options?.passive ? { 'X-Lumenos-Passive': '1' } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const value = (await response.json()) as Record<string, unknown>;
-  if (method !== 'GET' && path.startsWith('/owner/'))
-    window.dispatchEvent(new Event('lumenos:owner-change'));
-  if (!response.ok) {
-    const code = typeof value.error === 'string' ? value.error : undefined;
-    const message = (code && MESSAGES[code]) || code || 'Request failed';
-    throw new ApiError(message, response.status, code, value.at);
+  const controller = new AbortController();
+  // A timeout never retries a mutation: it may already have reached the root helper.
+  const timer = window.setTimeout(() => controller.abort(), 60000);
+  const cancel = () => controller.abort();
+  if (options?.signal?.aborted) controller.abort();
+  else options?.signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrf,
+        ...(options?.passive ? { 'X-Lumenos-Passive': '1' } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const value = (await response.json()) as Record<string, unknown>;
+    if (method !== 'GET' && path.startsWith('/owner/'))
+      window.dispatchEvent(new Event('lumenos:owner-change'));
+    if (!response.ok) {
+      const code = typeof value.error === 'string' ? value.error : undefined;
+      const message =
+        (code && MESSAGES[code]) ||
+        'The Mirror did not confirm this request. Check its current status before retrying.';
+      throw new ApiError(message, response.status, code, value.at);
+    }
+    return value as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(
+      controller.signal.aborted
+        ? 'The Mirror took too long to reply. The change may have reached it; check its current status before retrying.'
+        : 'The Mirror could not be reached or returned incomplete data. Check its current status before retrying.',
+      0,
+      controller.signal.aborted ? 'request_timeout' : 'request_unconfirmed',
+      undefined,
+    );
+  } finally {
+    window.clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', cancel);
   }
-  return value as T;
 }
 
 /** True for an ApiError (or any error) the server sent with this HTTP status. */
