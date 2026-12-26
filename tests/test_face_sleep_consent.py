@@ -194,5 +194,73 @@ class TrustedReads(unittest.TestCase):
                 D._trusted_feed_bytes(str(feed), str(root), {os.getuid()})
 
 
+class ObservationCadence(unittest.TestCase):
+    def test_frame_age_is_measured_at_ui_observation_then_observation_at_reader(self):
+        value = record('pass')
+        value['faceSleep']['frame']['mono_ms'] = 97000
+        self.assertTrue(I.known_awake(value, 1005, monotonic=105, boot_id=BOOT))
+        self.assertIsNotNone(D.face_replica(value, 105, BOOT))
+        self.assertFalse(I.known_awake(value, 1005.001, monotonic=105.001, boot_id=BOOT))
+        self.assertIsNone(D.face_replica(value, 105.001, BOOT))
+        for bad_frame_ms in (96999, 100001):
+            value['faceSleep']['frame']['mono_ms'] = bad_frame_ms
+            self.assertFalse(I.known_awake(value, 1000, monotonic=100, boot_id=BOOT))
+            self.assertIsNone(D.face_replica(value, 100, BOOT))
+
+    def test_hour_of_nonzero_compute_has_no_night_relights_or_awake_consent_drops(self):
+        # Producer period 1.002s, UI sleeps 2s AFTER compute, root polls every .5s.
+        # Source timestamps stay immutable; publication/observation are separate events.
+        base = 100000
+        for compute_ms in (20, 50, 150):
+            gate, latest, next_start, off_at, relights, drops = D.FaceOffGate(), None, base, None, 0, 0
+
+            def snapshot(mode, observation_ms):
+                seq = (observation_ms - base) // 1002 + 1
+                source_ms = base + (seq - 1) * 1002
+                value = record(mode, mono=observation_ms / 1000, seq=seq)
+                value['faceSleep']['frame']['mono_ms'] = source_ms
+                value['ts'] = 1000 + (observation_ms - base) / 1000
+                return value
+
+            for consumer_ms in range(base, base + 3600000, 500):
+                while next_start + compute_ms <= consumer_ms:
+                    latest = (snapshot('off', next_start), snapshot('pass', next_start))
+                    next_start += 2000 + compute_ms
+                current = snapshot('off', consumer_ms)
+                intent = {'mode': 'off', 'awake': False, 'quiet': True, 'quietReason': 'face-sleep',
+                          'boot_id': BOOT, 'faceSleep': current['faceSleep']}
+                mode = gate.decide(intent, latest[0] if latest else None, consumer_ms / 1000)['mode']
+                if mode == 'off' and off_at is None:
+                    off_at = consumer_ms
+                if off_at is not None and mode != 'off':
+                    relights += 1
+                if latest and not I.known_awake(latest[1], 1000 + (consumer_ms-base)/1000,
+                                                monotonic=consumer_ms/1000, boot_id=BOOT):
+                    drops += 1
+            with self.subTest(compute_ms=compute_ms):
+                self.assertIsNotNone(off_at)
+                self.assertEqual(relights, 0)
+                self.assertEqual(drops, 0)
+
+    def test_live_read_uses_read_time_not_before_policy_io(self):
+        clock = [100.0]
+
+        def read(*args):
+            # A newer producer publication arrives during 150ms of local policy work.
+            clock[0] += .150
+            return json.dumps(dict(FRAME, mono_ms=100100)).encode()
+
+        with patch.object(D.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(D, '_trusted_feed_bytes', side_effect=read), \
+                patch.object(D, '_boot_id', return_value=BOOT), \
+                patch.object(D, 'load_settings', return_value={}), \
+                patch.object(D, 'presence_state', return_value={'mode': 'full', 'status': 'fresh', 'presenceAge': 0}), \
+                patch.object(D, 'quiet_reason', return_value=None):
+            decision = D.display_state(D.DEFAULTS, now=1000)
+        self.assertEqual(decision['faceSleep']['status'], 'fresh')
+        self.assertEqual(decision['mode'], 'off')
+        self.assertEqual(decision['mono_ms'], 100150)
+
+
 if __name__ == '__main__':
     unittest.main()
