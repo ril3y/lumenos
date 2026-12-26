@@ -57,6 +57,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.voice, self.services = Voice(), Services()
         self.control = R.Control(Path(self.tmp.name), auth=Auth(), clock=lambda: 1000., utc=lambda: 2000000000.)
+        R.indicator_for(self.control).awake=lambda:True
         self.origin = 'https://mirror.test:8443'
         self.headers = {'Host': 'mirror.test:8443', 'Origin': self.origin}
         app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'], voice_client=self.voice, service_client=self.services)
@@ -187,6 +188,20 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status,value['error']),(409,'service_runtime_check_failed'))
         self.assertFalse(any(c['op']=='configure'for c in self.voice.calls))
         self.assertFalse(any(c['op']in ('mode','restart')for c in self.services.calls))
+
+    async def test_manual_running_save_restarts_without_changing_startup_mode(self):
+        h=await self.login();self.services.row={'mode':'manual','active':'active'}
+        status,value=await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS},h)
+        self.assertEqual(status,200,value);self.assertEqual(value['service']['mode'],'manual')
+        self.assertTrue(any(c['op']=='restart'for c in self.services.calls))
+        self.assertFalse(any(c['op']=='mode'for c in self.services.calls))
+    async def test_running_voice_pauses_when_display_not_known_awake(self):
+        h=await self.login();self.services.row={'mode':'automatic','active':'active'}
+        ind=R.indicator_for(self.control);ind.awake=lambda:False
+        r=await self.client.get('/owner/voice',headers=h);value=await r.json()
+        self.assertEqual((value['state'],value['display_awake'],value['pause_reason']),('paused',False,'display_not_known_awake'))
+        ind.awake=lambda:True
+        r=await self.client.get('/owner/voice',headers=h);self.assertEqual((await r.json())['state'],'starting')
 
     async def test_routes_documented(self):
         r = await self.client.get('/openapi.json', headers=self.headers)

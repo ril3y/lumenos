@@ -137,6 +137,15 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         resp,value=await self.request('GET','/owner/display',headers=owner)
         self.assertEqual(value['requested_idle'],120);self.assertEqual(value['idleSleepSec'],60)
 
+    async def test_owner_observations_are_shared_evidence_not_settings(self):
+        owner=await self.login();R.indicator_for(self.service).awake=lambda:False
+        resp,value=await self.request('GET','/owner/state',headers=owner)
+        self.assertEqual(resp.status,200);self.assertIs(value['display_awake'],False)
+        self.assertIn(value['presence']['status'],('fresh','stale','unavailable'))
+        R.indicator_for(self.service).awake=lambda:True
+        resp,value=await self.request('GET','/owner/display',headers=owner)
+        self.assertIs(value['display_awake'],True);self.assertIn('presence',value)
+
     async def test_oversize_duplicate_json_proxy_origin_and_rate_are_refused(self):
         _,headers=await self.key()
         for extra in ({'Origin':'https://evil.test'},{'X-Forwarded-For':'127.0.0.1'}):
