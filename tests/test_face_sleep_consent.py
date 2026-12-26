@@ -261,6 +261,20 @@ class ObservationCadence(unittest.TestCase):
         self.assertEqual(decision['mode'], 'off')
         self.assertEqual(decision['mono_ms'], 100150)
 
+    def test_control_clock_is_sampled_after_ui_file_io(self):
+        clock = [100.0]
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+        def read(*args, **kwargs):
+            clock[0] += .150
+            value = record('pass', mono=clock[0])
+            value['boot_id'] = value['faceSleep']['frame']['boot_id'] = boot
+            return value
+
+        state = I.DisplayState(clock=lambda: clock[0], utc=lambda: 1000)
+        with patch.object(I, 'read_ui_state', side_effect=read):
+            self.assertTrue(state())
+
 
 if __name__ == '__main__':
     unittest.main()
