@@ -63,5 +63,16 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     async def test_available_static_files_and_service_routes_are_documented(self):
         status,value=await self.req('GET','/openapi.json');self.assertEqual(status,200)
         for path in ('/owner/services','/owner/services/{id}','/app.js','/app.css'):self.assertIn(path,value['paths'])
+    async def test_logout_during_registry_read_cannot_start_an_unprotected_service(self):
+        import asyncio,threading
+        headers=await self.login();entered=threading.Event();release=threading.Event();original=self.backend.entries
+        def held():entered.set();release.wait(3);return original()
+        self.backend.entries=held
+        pending=asyncio.create_task(self.req('POST','/owner/services/dim',{'mode':'automatic'},headers))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,2))
+            self.assertEqual((await self.req('POST','/owner/logout',{},headers))[0],200)
+        finally:release.set()
+        self.assertEqual((await pending)[0],401);self.assertEqual(self.backend.calls,[])
 
 if __name__=='__main__':unittest.main()

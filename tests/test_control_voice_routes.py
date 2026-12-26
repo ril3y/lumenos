@@ -171,6 +171,19 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         paths = (await r.json())['paths']
         for path in ('/owner/voice', '/owner/voice/enable', '/owner/voice/disable'):
             self.assertIn(path, paths)
+    async def test_logout_during_voice_preflight_prevents_late_configuration(self):
+        import asyncio
+        h=await self.login();entered=asyncio.Event();release=asyncio.Event();original=self.voice.request
+        async def held(value):
+            if value['op']=='status':entered.set();await release.wait()
+            return await original(value)
+        self.voice.request=held
+        pending=asyncio.create_task(self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS},h))
+        await asyncio.wait_for(entered.wait(),2)
+        self.assertEqual((await self.post('/owner/logout',{},h))[0],200);release.set()
+        self.assertEqual((await pending)[0],401)
+        self.assertFalse(any(x['op']=='configure'for x in self.voice.calls))
+        self.assertFalse(any(x['op']in ('mode','restart')for x in self.services.calls))
 
 
 if __name__ == '__main__':
