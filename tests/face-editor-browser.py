@@ -356,6 +356,45 @@ with sync_playwright() as p:
     print('footer 960x264: artboard keeps the tide curve at Compact (level 4) and Default (level 7), drops tides only at 1.25/1.5;',OUT/'face-editor-footer-264-1-1120x860.png',flush=True)
     assert page.evaluate('window.__csp')==[],page.evaluate('window.__csp');assert not errors,errors;ctx.close()
 
+    # Own Save/Reset/Revert: confirmation controls lock during writes, and concurrent local
+    # edits are kept on the returned revision, never diagnosed as another window's edit.
+    mock=Mock();mock.bump(DEFAULT);mock.bump(amber)
+    ctx=browser.new_context(viewport={'width':1120,'height':860})
+    page=ctx.new_page();page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
+    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
+    held=[]
+    def hold_write(route,request):
+        if request.method=='PUT':held.append((route,request))
+        else:mock.handle(route,request)
+    page.route(ORIGIN+'/owner/face',hold_write)
+    box(page,'weather').focus();page.keyboard.press('ArrowDown');page.get_by_role('button',name='Save',exact=True).click()
+    tab(page,'History');expect(page.get_by_role('button',name='Reset to default')).to_be_disabled()
+    expect(page.get_by_role('button',name='Revert to this').first).to_be_disabled()
+    expect(page.get_by_role('button',name='Revert to saved',exact=True)).to_be_disabled()
+    assert len(held)==1;mock.handle(*held.pop());expect(page.locator('.fe-state')).to_contain_text('Saved · revision 3')
+    page.unroute(ORIGIN+'/owner/face',hold_write)
+    for path,label,confirm in (('/owner/face/reset','Reset to default','Confirm reset'),('/owner/face/revert','Revert to this','Confirm revert')):
+        held=[]
+        page.route(ORIGIN+path,lambda route,request:held.append((route,request)))
+        tab(page,'History');page.get_by_role('button',name=label,exact=True).first.click();page.get_by_role('button',name=confirm,exact=True).click()
+        expect(page.get_by_role('button',name=label,exact=True).first).to_be_disabled()
+        box(page,'weather').focus();page.keyboard.press('ArrowDown');edited=rect(page,'weather')['y']
+        assert len(held)==1;mock.handle(*held.pop());page.unroute(ORIGIN+path)
+        expect(page.locator('.fe-banner')).to_be_hidden();expect(page.locator('.fe-state')).to_contain_text('Unsaved changes')
+        assert rect(page,'weather')['y']==edited
+        own_revision=mock.revision
+        page.get_by_role('button',name='Save',exact=True).click();expect(page.locator('.fe-state')).to_contain_text('Saved · revision '+str(own_revision+1))
+        assert mock.puts[-1]['revision']==own_revision
+    def changed_after_reset(route,request):
+        mock.handle(route,request)
+        mock.bump(amber)
+    page.route(ORIGIN+'/owner/face/reset',changed_after_reset)
+    tab(page,'History');page.get_by_role('button',name='Reset to default').click();page.get_by_role('button',name='Confirm reset').click()
+    expect(page.locator('#status')).to_contain_text('then the face changed again')
+    expect(page.locator('.fe-state')).to_contain_text('Saved · revision '+str(mock.revision))
+    expect(page.locator('.fe-banner')).to_be_hidden()
+    ctx.close()
+
     # Phone: artboard on top, panel below; tap selects, numeric fields edit, drag still works, no horizontal overflow.
     mock=Mock();ctx=browser.new_context(viewport={'width':540,'height':960},device_scale_factor=2,has_touch=True,is_mobile=True)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)

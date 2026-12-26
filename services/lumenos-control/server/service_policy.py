@@ -99,11 +99,11 @@ def wakeword_check(live):
     for block in re.findall(r'\{([^{}]*)\}',live.get('ExecStartPre','')):
         args=re.search(r'(?:^|;)\s*argv\[\]=([^;]*);',block)
         if not args or args[1].strip()!=expected:continue
-        result=re.search(r'(?:^|;)\s*code=(exited|killed|dumped)\s*;\s*status=([0-9]+)\s*(?:;|$)',block)
+        result=re.search(r'(?:^|;)\s*code=(exited|killed|dumped)\s*;\s*status=([0-9]+)(?:/[A-Z][A-Z0-9_]*)?\s*(?:;|$)',block)
         if not result:continue
         code,status=result[1],int(result[2])
         if code=='exited'and status==0:continue
-        return {'state':'failed','reason':'illegal-instruction'if code in ('killed','dumped')and status==4 else 'runtime-check-failed'}
+        return {'state':'failed','reason':'illegal-instruction'if code in ('killed','dumped')and status==4 else 'configuration-invalid'if code=='exited'and status==2 else 'runtime-check-failed'}
     return None
 
 class Systemd:
@@ -324,7 +324,7 @@ class Manager:
                 if turning_on or op=='mode'and mode=='manual':
                     require(not before['privacy_blocked'],'service_privacy_blocked');require(before['configured'],'service_not_configured')
                 if turning_on:
-                    require(id!='wakeword'or not before.get('runtime_check'),'service_runtime_check_failed')
+                    require(id!='wakeword'or not before.get('runtime_check')or before['runtime_check'].get('reason')=='configuration-invalid','service_runtime_check_failed')
                     for other in row['conflicts']:
                         conflict=self.status(other);require(conflict['mode']=='off'and conflict['active']in ('inactive','failed')and conflict['enabled']not in ('enabled','enabled-runtime'),'service_conflict')
                 if op in ('start','restart'):require(before['requires_ok'],'service_is_off')

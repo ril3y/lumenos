@@ -28,6 +28,7 @@ export function SetupCardSetting() {
     [busy, setBusy] = useState(false),
     [result, setResult] = useState('');
   const sending = useRef(false);
+  const readError = useRef(false);
   const live = useLiveStatus<Setup>({
     path: '/owner/setup',
     accept: valid,
@@ -35,9 +36,12 @@ export function SetupCardSetting() {
     apply: (next) => {
       setValue(next);
       setConfirmed(true);
+      if (readError.current) setResult('');
+      readError.current = false;
     },
     fail: (e) => {
       setConfirmed(false);
+      readError.current = true;
       if (hasStatus(e, 401)) signin(errorText(e));
       else setResult(errorText(e));
     },
@@ -47,6 +51,7 @@ export function SetupCardSetting() {
     sending.current = true;
     live.cancel();
     setBusy(true);
+    readError.current = false;
     setResult('Saving setup-card preference…');
     try {
       const next = await api<unknown>('/owner/setup', 'PUT', {
@@ -110,7 +115,7 @@ export function SetupCardSetting() {
       </p>
       {result ? (
         <p className="setup-setting-result" role="status">
-          Last request: {result}
+          {result}
         </p>
       ) : null}
     </section>

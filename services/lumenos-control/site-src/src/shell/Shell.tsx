@@ -26,6 +26,7 @@ export function Shell() {
   const scrollToShown = useCallback(
     (view: ViewId) => {
       scrollTo(0, 0);
+      document.querySelector('.content')?.scrollTo(0, 0);
       if (!ownerVisibleRef.current) return;
       requestAnimationFrame(() => {
         links.current.get(view)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });

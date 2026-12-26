@@ -68,6 +68,8 @@ class Client:
 def state_of(service, store, indicator):
     """armed / starting / error / off from the unit, the config and the held indicator lease."""
     active, mode = service.get('active', 'unknown'), service.get('mode', 'unknown')
+    if mode=='off'and active in ('inactive','failed')and not service.get('inconsistent')and not service.get('error'):
+        return 'off'  # a failed last attempt does not mean a disabled, stopped unit is still on
     if (active == 'failed' or service.get('sub') == 'auto-restart' or service.get('runtime_check')
         or service.get('result') not in (None, '', 'unknown', 'success') or service.get('inconsistent')
         or mode == 'off' and active not in ('inactive','failed') or store.get('config_error') or service.get('error')):
@@ -81,6 +83,7 @@ def state_of(service, store, indicator):
 def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, indicator, client=None, service_client=None):
     client = client or Client()
     services = service_client or SR.Client()
+    diagnostics=SR.diagnostic_cache(control)
 
     def refused(exc):
         code = str(exc)
@@ -111,8 +114,12 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         need(SERVICE_ID in rows, 503, 'voice_service_unavailable')
         return SR.P.policy_pin(rows[SERVICE_ID])
 
-    async def compose():
-        store,unit = await asyncio.gather(voice({'op':'status'}),service({'op':'status','id':SERVICE_ID}),return_exceptions=True)
+    async def compose(*,diagnostic=False,passive=False):
+        async def checked(target,value,run):
+            if not diagnostic:return await run()
+            result,_=await diagnostics.read(SR.diagnostic_key(target,value),run,passive)
+            return result
+        store,unit = await asyncio.gather(checked(client,{'op':'status'},lambda:voice({'op':'status'})),checked(services,{'op':'status','id':SERVICE_ID},lambda:service({'op':'status','id':SERVICE_ID})),return_exceptions=True)
         if isinstance(store,BaseException):raise store
         if isinstance(unit,Refused):unit={'mode':'unknown','active':'unknown','error':unit.code}
         elif isinstance(unit,BaseException):raise unit
@@ -134,7 +141,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
     async def read(request):
         same_origin(request)
         await control.owner(request)
-        return web.json_response(await compose(), headers={'Cache-Control': 'no-store'})
+        return web.json_response(await compose(diagnostic=True,passive=request.headers.get('X-Lumenos-Passive')=='1'), headers={'Cache-Control': 'no-store'})
 
     async def enable(request):
         owner = await control.owner(request, True)
@@ -153,7 +160,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         need(store.get('microphone_allowed') is True, 409, 'voice_microphone_blocked')
         policy = await pin()
         preflight = await service({'op':'status','id':SERVICE_ID})
-        need(not preflight.get('runtime_check'),409,'service_runtime_check_failed')
+        need(not preflight.get('runtime_check')or preflight['runtime_check'].get('reason')=='configuration-invalid',409,'service_runtime_check_failed')
         need(control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
         # Durable intent before the privilege boundary; no password, token, URL or body is logged.
         subject = 'wakeword:enable@' + hashed(request.cookies.get(cookie, ''))[:16]
@@ -164,8 +171,10 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                 request_value['token'] = value['token']
             if value.get('clear_token'):
                 request_value['clear_token'] = True
+            diagnostics.invalidate()
             await voice(request_value)
             unit = await service({'op': 'status', 'id': SERVICE_ID})
+            need(control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
             if unit.get('mode') in ('automatic','manual') and unit.get('active') in ('active', 'activating','reloading'):
                 await service({'op': 'restart', 'id': SERVICE_ID, 'policy': policy})
             else:
@@ -173,6 +182,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         except Refused:
             audit('voice.failed', subject)
             raise
+        finally:diagnostics.invalidate()
         audit('voice.changed', subject)
         return web.json_response(await compose())
 
@@ -186,6 +196,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             audit('voice.requested', subject)
         except Exception:
             pass
+        diagnostics.invalidate()
         try:
             await service({'op': 'mode', 'id': SERVICE_ID, 'mode': 'off', 'policy': await pin()})
         except Refused:
@@ -194,6 +205,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             except Exception:
                 pass
             raise
+        finally:diagnostics.invalidate()
         try:
             audit('voice.changed', subject)
         except Exception:

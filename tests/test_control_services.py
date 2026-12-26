@@ -156,6 +156,14 @@ class Services(unittest.TestCase):
             self.request('mode','wakeword',mode='automatic')
         self.assertEqual(self.backend.calls,[])
 
+    def test_wakeword_config_check_does_not_lock_out_corrected_configuration(self):
+        self.manager.configured=lambda _:True
+        self.backend.rows['lumenos-wakeword.service']={**self.backend.status('lumenos-wakeword.service'),
+          'ExecStartPre':'{ argv[]=/usr/bin/python3 -I /opt/lumenos/wakeword/lumenos-wakeword --check ; code=exited ; status=2 }'}
+        self.assertEqual(self.request('status','wakeword')['runtime_check']['reason'],'configuration-invalid')
+        self.request('mode','wakeword',mode='automatic')
+        self.assertIn(('start','lumenos-wakeword.service'),self.backend.calls)
+
     def test_stop_timeout_cannot_remove_gate_or_be_reported_as_off(self):
         self.request('mode',mode='automatic');self.backend.fail='stop'
         with self.assertRaises(P.ServiceError):self.request('mode',mode='off')

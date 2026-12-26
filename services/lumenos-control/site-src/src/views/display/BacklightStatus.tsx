@@ -102,7 +102,10 @@ export function BacklightStatus({ sleep = false }: { sleep?: boolean }) {
   }
   const blocked = presence?.privacy_blocked?.includes('camera');
   const missing =
-    presence?.active !== 'active' || presence.mode === 'off' || value.presence?.status !== 'fresh';
+    blocked ||
+    presence?.active !== 'active' ||
+    presence.mode === 'off' ||
+    value.presence?.status !== 'fresh';
   return (
     <div className="display-power" role="status">
       <p className="hint">
@@ -124,12 +127,14 @@ export function BacklightStatus({ sleep = false }: { sleep?: boolean }) {
           </button>
         </>
       ) : null}
-      {running && missing ? (
+      {(running || sleep) && missing ? (
         <p className="power-warning">
           {blocked
             ? 'Camera access is blocked.'
             : 'Fresh Motion & presence readings are unavailable.'}{' '}
-          Without fresh readings, the idle timer keeps the screen lit.{' '}
+          {sleep
+            ? 'Wake on motion needs fresh Motion & presence readings, even when backlight control is off.'
+            : 'Without fresh readings, the idle timer keeps the screen lit.'}{' '}
           <a href={blocked ? '#privacy' : '#services'}>
             {blocked ? 'Allow camera access' : 'Turn on Motion & presence'}
           </a>

@@ -16,14 +16,16 @@ class Client:
     code=r.get('error');raise P.ServiceError(code if type(code)is str and code.startswith(('privacy_','service_'))and len(code)<80 else 'privacy_unavailable')
    P.require(set(r)=={'ok','privacy'}and type(r['privacy'])is dict,'privacy_reply_invalid');return r['privacy']
  async def request(self,value):return await asyncio.to_thread(self._request,value)
-def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client=None):
+def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client=None,diagnostic=None,invalidate=lambda:None):
  client=client or Client()
  async def call(value):
   try:return await client.request(value)
   except P.ServiceError as e:raise Refused(429 if str(e)=='service_rate_limited'else 409 if str(e)in ('privacy_stop_incomplete','privacy_microphone_blocked')else 503,str(e))from None
   except (OSError,TimeoutError):raise Refused(503,'privacy_unavailable')from None
  async def read(request):
-  same_origin(request);await control.owner(request);return web.json_response(await call({'op':'status'}),headers={'Cache-Control':'no-store'})
+  same_origin(request);await control.owner(request)
+  value=await call({'op':'status'})if diagnostic is None else await diagnostic(client,{'op':'status'},lambda:call({'op':'status'}),request.headers.get('X-Lumenos-Passive')=='1')
+  return web.json_response(value,headers={'Cache-Control':'no-store'})
  async def change(request):
   owner=control.local_owner(request,True);v=await body(request);sensor=request.match_info['sensor'];need(sensor in ('camera','microphone'),404,'privacy_sensor_invalid');need(type(v)is dict and set(v)in ({'allowed'},{'allowed','password'})and type(v.get('allowed'))is bool,400,'privacy_fields_invalid')
   if v['allowed']:
@@ -40,9 +42,11 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
    except Exception:return False
   recorded=audit('privacy.requested')
   need(recorded or blocking,503,'privacy_audit_unavailable')
+  invalidate()
   try:r=await call(v)
   except Refused:
    audit('privacy.failed');raise
+  finally:invalidate()
   need(audit('privacy.changed')and recorded,503,'privacy_audit_unavailable')
   return r
  async def gain(request):

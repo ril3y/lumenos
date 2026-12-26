@@ -6,6 +6,8 @@ const CONFLICT =
   'Another motion detector is running or set to Automatic. Turn it Off before using this one.';
 
 const ERRORS: Readonly<Record<string, string>> = {
+  service_runtime_check_failed:
+    'The wake word runtime could not start. Open Voice for its status and recovery options.',
   service_privacy_blocked:
     'Camera or microphone access is blocked. Allow it in Camera & microphone before starting this service.',
   service_not_configured: 'Complete this service’s local setup before turning it on.',
@@ -23,8 +25,6 @@ const ERRORS: Readonly<Record<string, string>> = {
     'Wake word could not start and was turned off. Its settings and token are still saved.',
   service_enable_cleanup_unconfirmed:
     'Wake word could not start and stopping it was not confirmed. Choose Off, then check its status.',
-  service_runtime_check_failed:
-    'Wake word is unavailable on this build: its runtime failed the self-check. Check Voice for details.',
   service_command_failed:
     'The service did not confirm the change. Refresh to check what is running before retrying.',
   service_start_unconfirmed: 'The service did not start. Refresh to check its status.',

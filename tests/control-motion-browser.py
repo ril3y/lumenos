@@ -65,8 +65,16 @@ def main():
                     refresh.click();expect(status).to_contain_text('Status not confirmed.')
                     expect(refresh).to_be_enabled();page.unroute('**/owner/services/presence-cam/observations')
                     # A late old running reply must not overwrite the new Off after navigation.
-                    evidence.update(status='fresh',reading_age_s=.05,motion_age_s=3.);backend.delay=1.5
-                    refresh.click();page.evaluate("location.hash='#display'");backend.active=False
+                    evidence.update(status='fresh',reading_age_s=.05,motion_age_s=3.)
+                    # Hold the already-received HTTP result, rather than the shared root
+                    # read: concurrent tabs intentionally coalesce root status work.
+                    page.evaluate("""() => {const fetch=window.fetch;window.__heldMotion=false;
+                      window.fetch=async(...args)=>{const reply=await fetch(...args);
+                        if(String(args[0]).includes('/observations')&&!window.__heldMotion){
+                          window.__heldMotion=true;await new Promise(r=>setTimeout(r,4500));}
+                        return reply;};}""")
+                    refresh.click();page.wait_for_function('window.__heldMotion')
+                    page.evaluate("location.hash='#display'");page.wait_for_timeout(3100);backend.active=False
                     page.evaluate("location.hash='#motion'");expect(status).to_have_text('Off — turn it on in Services.')
                     page.wait_for_timeout(1800);expect(status).to_have_text('Off — turn it on in Services.')
                     page.evaluate("location.hash='#display'");page.wait_for_timeout(200);calls=backend.calls
@@ -75,7 +83,7 @@ def main():
                     page.evaluate("location.hash='#motion'");backend.active=True;refresh.click()
                     expect(status).to_contain_text('Running · motion signal')
                     backend.delay=7.
-                    expect(status).to_contain_text('Status is out of date.',timeout=7000)
+                    expect(status).to_contain_text('Status is out of date.',timeout=11000)
                     page.evaluate("location.hash='#display'")
                     assert not js,js
                     page.close()

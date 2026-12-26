@@ -145,7 +145,7 @@ def main():
                     dialog.get_by_label('Mirror password', exact=True).fill('synthetic-password')
                     dialog.get_by_role('button', name='Turn on Hey Lumen', exact=True).click()
                     expect(dialog).to_be_hidden()
-                    expect(page.locator('.voice-result')).to_have_text('Hey Lumen is on.')
+                    expect(page.locator('.voice-result')).to_have_text('Hey Lumen is waiting for the Mirror’s microphone sign.')
                     expect(view.locator('.voice-state')).to_contain_text('Waiting for the Mirror’s microphone sign')
                     configure = [c for c in voice.calls if c['op'] == 'configure']
                     assert configure == [{'op': 'configure', 'settings': {'threshold': 0.3, 'bridge_url': 'http://192.168.1.50:8765/voice', 'start_timeout_s': 7, 'silence_ms': 1300}, 'token': TOKEN}], configure
@@ -193,7 +193,7 @@ def main():
                     expect(view.locator('.voice-state')).to_contain_text('Waiting for',timeout=7000)
                     view.get_by_label('Agent address (voice bridge)').fill('http://192.168.1.60:8790/utterance')
                     view.get_by_role('button',name='Save and restart',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Save and restart',exact=True).click()
-                    expect(dialog).to_be_hidden();expect(page.locator('.voice-result')).to_have_text('Hey Lumen settings saved.')
+                    expect(dialog).to_be_hidden();expect(page.locator('.voice-result')).to_contain_text('Hey Lumen settings saved.')
                     assert [c for c in services.calls if c['op']!='status'][-1]['op']=='restart',services.calls
                     assert services.row['mode']=='manual'
                     view.get_by_role('button',name='Stop Hey Lumen',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
@@ -215,14 +215,29 @@ def main():
                     services.row={'mode':'automatic','active':'activating','sub':'auto-restart','result':'signal','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
                     page.get_by_role('button',name='Refresh voice status',exact=True).click()
                     expect(view.locator('.voice-state')).to_have_text('Not working')
+                    expect(page.locator('.voice-result')).to_have_text('')
                     expect(view).to_contain_text('runtime failed its self-check (illegal instruction)')
                     expect(view.get_by_role('button',name='Save and restart',exact=True)).to_be_disabled()
+                    assert view.locator('.voice-warning').filter(has_text='runtime failed its self-check').count()==1
+                    expect(page.locator('#status')).not_to_contain_text('runtime')
+                    assert view.locator('.voice-state .chip').evaluate("e=>getComputedStyle(e).color")=='rgb(244, 176, 165)'
                     page.screenshot(path=str(args.out / ('voice-runtime-failed-%s.png'%width)),full_page=True)
                     view.get_by_role('button',name='Stop Hey Lumen',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
                     services.row={'mode':'off','active':'inactive','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
                     page.get_by_role('button',name='Refresh voice status',exact=True).click()
                     expect(view.get_by_role('button',name='Turn on Hey Lumen',exact=True)).to_be_disabled()
                     expect(view.get_by_role('link',name='Check for software updates',exact=True)).to_have_attribute('href','#updates')
+                    services.row={'mode':'off','active':'failed','result':'signal'}
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.locator('.voice-state')).to_contain_text('Off · last start failed')
+                    expect(view).not_to_contain_text('Use Stop Hey Lumen')
+                    expect(view.get_by_role('button',name='Stop Hey Lumen',exact=True)).to_have_count(0)
+                    services.row={'mode':'off','active':'failed','runtime_check':{'state':'failed','reason':'configuration-invalid'}}
+                    page.get_by_role('button',name='Refresh voice status',exact=True).click()
+                    expect(view.get_by_role('button',name='Turn on Hey Lumen',exact=True)).to_be_enabled()
+                    expect(view).to_contain_text('saved wake word settings are invalid')
+                    expect(view).not_to_contain_text('software updates')
+                    page.screenshot(path=str(args.out / ('voice-off-failed-%s.png'%width)),full_page=True)
                     assert not js, js
                     page.close()
                 browser.close()

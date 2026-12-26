@@ -146,6 +146,12 @@ with tempfile.TemporaryDirectory()as folder:
                 expect(page.locator('.setup-setting-result')).not_to_contain_text('opaque_internal_failure')
                 page.unroute('**/owner/setup');expect(setting).to_be_enabled(timeout=7000);expect(setting).to_be_checked()
                 setting.click();expect(setting).not_to_be_checked()
+                # A passive failure is a status error, not a claimed last mutation.
+                page.route('**/owner/setup',lambda r:r.fulfill(status=503,json={'error':'service_unavailable'}) if r.request.method=='GET' and r.request.headers.get('x-lumenos-passive')=='1' else r.continue_())
+                expect(setting).to_be_disabled(timeout=7000)
+                expect(page.locator('.setup-setting-result')).not_to_contain_text('Last request:')
+                page.unroute('**/owner/setup');expect(setting).to_be_enabled(timeout=7000)
+                expect(page.locator('.setup-setting-result')).to_have_count(0)
                 page.get_by_label('Screen off after no motion').fill('120');page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
                 expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5');expect(page.locator('.display-power')).to_contain_text('Idle timer saved for backlight control: 120 seconds.',timeout=7000)
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')

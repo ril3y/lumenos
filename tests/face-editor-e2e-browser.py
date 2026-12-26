@@ -64,10 +64,10 @@ def editor(origin,base,sock,web_port):
         page.goto(origin);page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
         page.wait_for_selector('#owner:not([hidden])');page.get_by_role('link',name='Face',exact=True).click()
         expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.evaluate('document.fonts.ready.then(()=>true)')
-        expect(page.locator('.fe-note[data-tone="warn"]')).to_contain_text('now crosses a keep-clear zone')
+        expect(page.locator('.fe-note[data-tone="warn"]')).to_have_count(0)
         # Move the clock box (now) down two columns' worth of rhythm with Shift+Arrow (82 px each).
         box(page,'now').focus();page.keyboard.press('Shift+ArrowDown');page.keyboard.press('Shift+ArrowDown')
-        assert rect(page,'now')=={'x':60,'y':224,'w':470,'h':380},rect(page,'now')
+        assert rect(page,'now')=={'x':60,'y':224,'w':410,'h':380},rect(page,'now')
         # A new box with two apps: free forecast and tides (delete footer), drop forecast on the glass, tides onto it.
         box(page,'footer').focus();page.keyboard.press('Delete');expect(box(page,'footer')).to_have_count(0)
         tab(page,'Widgets');s=scale(page);page.locator('.fe-pal[data-app="forecast"]').drag_to(page.locator('.fe-board'),target_position={'x':540*s,'y':1660*s})
@@ -85,8 +85,8 @@ def editor(origin,base,sock,web_port):
         page.screenshot(path=str(A.out/'editor-draft-1120x860.png'),full_page=True)
         page.get_by_role('button',name='Save',exact=True).click();expect(page.locator('.fe-state')).to_contain_text('Saved · revision 1')
         sent=json.loads(puts[-1].post_data);assert set(sent)=={'revision','face'} and sent['revision']==0,sent.keys()
-        doc=sent['face'];assert doc['schema']==2 and replies[-1]==(200,{'revision':1,'warnings':[{'warning':'keep_clear_crossed','at':'pages[0].containers[2]'}]}),replies[-1]
-        assert C(doc,'now')=={**C(doc,'now'),'x':60,'y':224,'w':470,'h':380} and C(doc,'toasts')['y']==1196
+        doc=sent['face'];assert doc['schema']==2 and replies[-1]==(200,{'revision':1,'warnings':[]}),replies[-1]
+        assert C(doc,'now')=={**C(doc,'now'),'x':60,'y':224,'w':410,'h':380} and C(doc,'toasts')['y']==1196
         c1=C(doc,'c-1');assert c1['mode']=='cycle' and c1['cycle']['dwellS']==5 and [a['app']for a in c1['apps']]==['forecast','tides'],c1
         assert c1['visibility']=={'when':'presence','holdS':30,'fadeInMs':1500,'fadeOutMs':1500,'onUnknown':'show'},c1
         # Stored exactly: the sqlite row, the owner read and the kiosk path, with a new tag.
@@ -109,7 +109,7 @@ def editor(origin,base,sock,web_port):
         # Overlap refusal from the real server. The editor's own validator never lets an overlap reach Save, so the wire body
         # is altered in flight (weather slid onto the now box); the refusal and its `at` are the server's, rendered by the editor.
         def overlap(route,request):
-            body=json.loads(request.post_data);C(body['face'],'weather')['x']=500;route.continue_(post_data=json.dumps(body))
+            body=json.loads(request.post_data);C(body['face'],'weather')['x']=400;route.continue_(post_data=json.dumps(body))
         page.route(origin+'/owner/face',lambda route,request:overlap(route,request)if request.method=='PUT'else route.continue_())
         box(page,'wordmark').focus();page.keyboard.press('ArrowUp');page.get_by_role('button',name='Save',exact=True).click()
         expect(page.locator('#status')).to_contain_text('weather: Boxes can’t overlap');assert replies[-1]==(400,{'error':'containers_overlap','at':'pages[0].containers[3]'}),replies[-1]

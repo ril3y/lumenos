@@ -17,19 +17,17 @@ interface Props {
 
 function usageText(sensor: Sensor, row: SensorState, blockedRunning: boolean): string {
   if (blockedRunning) {
+    const names = (row.services ?? []).filter((s) => s.active === 'active').map((s) => s.name);
     return (
-      SENSOR_TITLES[sensor] +
-      ' access is blocked, but a ' +
-      sensor +
-      ' user is still running. Stop ' +
+      (names.length ? names.join(', ') : SENSOR_TITLES[sensor] + ' software') +
+      ' is still running. Use Stop ' +
       sensor +
       ' users below.'
     );
   }
-  if (row.activity_unknown)
-    return 'Consumer activity could not be confirmed. Refresh or retry Off.';
-  if (row.in_use_now) return 'In use now by a registered consumer.';
-  return 'No registered consumer is active.';
+  if (row.activity_unknown) return 'Current use is not confirmed. Refresh to check.';
+  if (row.in_use_now) return 'In use now.';
+  return 'No ' + sensor + ' service is running.';
 }
 
 export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) {
@@ -47,15 +45,15 @@ export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) 
         {!confirmed
           ? 'Access status not confirmed.'
           : row.allowed
-            ? 'Access allowed — registered services can be enabled.'
-            : 'Access blocked — new registered service starts are refused.'}
+            ? SENSOR_TITLES[sensor] + ' is allowed. Turn on a service when you need it.'
+            : SENSOR_TITLES[sensor] + ' is off for Mirror services.'}
       </p>
       <p className="privacy-usage">
         {confirmed ? usageText(sensor, row, blockedRunning) : 'Current use is not confirmed.'}
       </p>
       <p className="hint">
-        This reports registered services and fixed brokers. Other processes and a physical hardware
-        mute are not verified.
+        This covers the Mirror services listed below. Other software and a physical mute switch have
+        not been checked.
       </p>
       {sensor === 'camera' ? (
         <p className="hint">
@@ -98,8 +96,8 @@ export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) 
         ) : null}
       </div>
       <p className="hint">
-        Allowing access does not start anything. Choose Automatic or Manual in Services to enable a
-        consumer. Blocking access stops and disables every registered consumer.
+        Allowing access does not start anything. Choose Automatic or Manual in Services to use it.
+        Blocking access asks all listed services to stop and prevents them from starting.
       </p>
       {sensor === 'microphone' ? (
         <MicrophoneControls row={row} locked={locked} onChange={onChange} />

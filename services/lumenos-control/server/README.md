@@ -932,12 +932,30 @@ A killed helper or system failure can still interrupt cleanup; status remains
 observable and Off/Stop stays available to the owner.
 
 Voice reports systemd `auto-restart`, a failed Result, or an active unit with an
-Off gate as error. Negative evidence from the exact fixed wake-word ExecStartPre
-`--check` is exposed as `runtime_check` and refuses enable/start/restart in both
-Voice and generic Services. The site shows the failure and update path. This is
+Off gate as error. A confirmed Off/inactive-or-failed unit stays Off, retaining
+last-start diagnostics instead of offering a nonexistent Stop action. Negative
+evidence from the exact fixed wake-word ExecStartPre `--check` accepts systemd's
+numeric and signal forms (`status=4/ILL`, `status=9/KILL`). Runtime/signal failure
+refuses enable/start/restart in both Voice and generic Services. Exit2 means invalid
+configuration: corrected validated settings may be saved and checked by a new
+start, rather than being locked out as a software failure. The site shows runtime
+failure once, with Updates/administrator guidance; it has no runtime repair or
+re-check control. This is
 not a positive runtime qualification: a new runtime needs its own target check,
 and replacing software does not turn an old failure into a pass. No model import,
 mic capture or runtime check is run by a status read.
+
+Background Services, Display, Motion, Privacy and Voice reads share a per-control
+two-read budget, leaving helper capacity for owner mutations. Concurrent identical
+reads coalesce; passive reads may reuse a completed sample for three seconds.
+Updates reads use the same budget and coalescing without completed-cache reuse.
+Presence is sampled afresh on every response. `service_observed_mono_ms` labels the cached status separately from the
+response's `observed_mono_ms`. Manual reads bypass completed cache entries, and
+service, privacy, voice and update mutations invalidate them before and after the
+root call. Mutations bypass the background read budget and completed cache. The
+cache never authorizes mutations: root privacy/flock/registry checks stay fresh. The browser
+retains its two-second evidence poll so the five-second sensor deadline does not
+produce routine false stale claims. Hidden views stop polling.
 
 
 ### Power prerequisites and paused voice

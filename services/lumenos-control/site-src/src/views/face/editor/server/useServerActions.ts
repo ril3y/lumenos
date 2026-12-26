@@ -60,7 +60,11 @@ export function useServerActions({
      * Re-read the face. A kept draft over a face saved elsewhere keeps its old base and raises
      * the conflict banner, so Save can never silently overwrite it.
      */
-    async function refresh(keepDraft = false, discardUnchanged?: FaceDoc | null): Promise<void> {
+    async function refresh(
+      keepDraft = false,
+      discardUnchanged?: FaceDoc | null,
+      ownRevision?: number,
+    ): Promise<void> {
       const generation = ++readGeneration.current;
       const reply = await api<FaceReply>('/owner/face').catch((error: unknown) => {
         if (generation !== readGeneration.current) return null;
@@ -71,7 +75,9 @@ export function useServerActions({
       const saved = M.normalize(reply.face);
       const before = server.get();
       let conflict = before.conflict;
-      let base = before.base;
+      // Adopt an acknowledged Reset/Revert only as part of this refresh. Publishing
+      // its base earlier would persist the old draft under the new revision.
+      let base = ownRevision ?? before.base;
       const edited =
         discardUnchanged === undefined ? isDirty() : !same(draft.get().doc, discardUnchanged);
       let doc: FaceDoc | null = keepDraft || edited ? draft.get().doc : null;
@@ -206,12 +212,22 @@ export function useServerActions({
         server.patch({ saving: true });
         void run(async () => {
           const before = draft.get().doc;
-          await api(path, 'POST', body);
+          const reply = await api<{ revision: number }>(path, 'POST', body);
+          if (!Number.isSafeInteger(reply.revision) || reply.revision < 0)
+            throw new Error('The saved revision was not confirmed. Refresh before another change.');
           server.patch({ conflict: false });
           clearStoredDraft();
-          await refresh(false, before);
+          await refresh(false, before, reply.revision);
           draft.dispatch({ type: 'keepUndoable', before });
-          status(done);
+          if (!server.get().conflict)
+            status(
+              server.get().revision !== reply.revision
+                ? 'Your request was saved, then the face changed again. The latest saved face is shown.'
+                : done +
+                    (!same(draft.get().doc, server.get().saved)
+                      ? ' Your unsaved edits are kept.'
+                      : ''),
+            );
         }).finally(() => {
           mutating.current = false;
           server.patch({ saving: false });
@@ -247,6 +263,7 @@ export function useServerActions({
         }),
 
       revertToSaved() {
+        if (mutating.current) return;
         const { saved } = server.get();
         if (!saved) return;
         draft.dispatch({

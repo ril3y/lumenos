@@ -106,7 +106,9 @@ def main():
                     expect(motion.locator('.svc-state')).to_have_text('Not checked')
                     assert all(b.is_disabled()for b in page.locator('.svc-row button').all())
                     expect(page.get_by_role('button',name='Refresh services',exact=True)).to_be_enabled()
-                    page.unroute('**/owner/services');page.get_by_role('button',name='Refresh services',exact=True).click()
+                    page.unroute('**/owner/services')
+                    expect(page.locator('.svc-result')).to_contain_text('Checked',timeout=7000)
+                    expect(page.locator('.svc-result')).not_to_contain_text('unavailable')
                     expect(motion.locator('.svc-state')).to_have_text('Stopped')
                     # No shipped service conflicts today (lumenos-motion retired). The client's one-detector rule is still
                     # exercised by injecting a rival row into the real status response and answering the enable with 409.

@@ -63,6 +63,13 @@ def main():
                     page.goto(origin+'/#schedules');page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
                     page.locator('#fe-sleep-on').check();power=page.locator('#view-schedules .display-power')
                     expect(power).to_contain_text('Backlight control is off, so the screen stays lit while the face sleeps.')
+                    expect(power).to_contain_text('Wake on motion needs fresh Motion & presence readings, even when backlight control is off.')
+                    backend.blocked=True
+                    page.get_by_label('Wake when someone is in front',exact=True).check()
+                    expect(power.get_by_role('link',name='Allow camera access',exact=True)).to_have_attribute('href','#privacy',timeout=7000)
+                    page.screenshot(path=str(args.out/f'sleep-dim-off-camera-blocked-{width}.png'),full_page=True)
+                    backend.blocked=False
+
                     expect(power.get_by_role('button',name='Turn on backlight control',exact=True)).to_be_enabled();assert backend.calls==[]
                     page.screenshot(path=str(args.out/f'sleep-dim-off-{width}.png'),full_page=True)
                     if width==1120:

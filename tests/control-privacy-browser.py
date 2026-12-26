@@ -56,13 +56,14 @@ def main():
                     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
                     camera=page.locator('[data-sensor="camera"]');mic=page.locator('[data-sensor="microphone"]')
                     expect(camera.get_by_role('button',name='Stop camera users',exact=True)).to_be_enabled()
-                    expect(camera.locator('.privacy-usage')).to_contain_text('Camera access is blocked')
+                    expect(camera.locator('.privacy-usage')).to_contain_text('Camera software is still running')
                     expect(camera.get_by_role('button',name='Block camera',exact=True)).to_have_attribute('aria-pressed','true')
                     expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','false')
                     page.screenshot(path=str(args.out/('privacy-camera-users-%s-dpr%s.png'%(width,scale))),full_page=True)
                     camera.get_by_role('button',name='Stop camera users',exact=True).click()
-                    expect(camera.locator('.privacy-usage')).to_contain_text('No registered consumer is active');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
-                    expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
+                    expect(camera.locator('.privacy-usage')).to_contain_text('No camera service is running');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
+                    expect(camera.locator('.privacy-state')).to_contain_text('is off for Mirror services')
+                    assert page.locator('#status').evaluate("e=>e.getBoundingClientRect().top >= document.querySelector('.content').getBoundingClientRect().bottom"), 'status overlaps controls'
                     if width==1120:
                         # A change by another owner arrives without Refresh. Selection is state, not the next action.
                         backend.allowed['camera']=True
@@ -76,7 +77,7 @@ def main():
                         expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_enabled()
                         page.wait_for_timeout(5500);assert any(r.get('x-lumenos-passive')=='1'for r in reads),'automatic status read extended owner idle'
                     dialog=page.locator('dialog.pw-confirm');assert page.locator('#view-privacy input[type=password]').count()==0
-                    camera.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_visible();dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked')
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_visible();dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('is off for Mirror services')
                     camera.get_by_role('button',name='Allow camera',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_contain_text('Password not confirmed')
                     page.keyboard.press('Escape');expect(dialog).to_be_hidden();expect(page.locator('.privacy-result')).to_contain_text('Change cancelled');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_enabled()
                     refresh=page.get_by_role('button',name='Refresh privacy status',exact=True)
@@ -88,21 +89,21 @@ def main():
                         expect(dialog).to_be_hidden();expect(refresh).to_be_enabled();expect(page.locator('.privacy-result')).to_have_text('Privacy controls are unavailable. Refresh to check the actual state before retrying.');expect(page.locator('.privacy-result')).not_to_contain_text('Change cancelled')
                         expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_disabled();expect(camera.locator('[aria-pressed=true]')).to_have_count(0);expect(page.locator('.privacy-checked')).to_contain_text('Status not confirmed')
                         page.unroute('**/owner/privacy');refresh.click();expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_enabled()
-                    camera.get_by_role('button',name='Allow camera',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','true')
+                    camera.get_by_role('button',name='Allow camera',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Allow camera',exact=True).click();expect(dialog).to_be_hidden();expect(camera.locator('.privacy-state')).to_contain_text('is allowed');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','true')
                     # a mutation whose reply lacks state, followed by an unavailable status read
                     page.route('**/owner/privacy/camera',lambda route:route.fulfill(status=200,json={}));page.route('**/owner/privacy',lambda route:route.fulfill(status=503,json={'error':'privacy_unavailable'}))
                     camera.get_by_role('button',name='Block camera',exact=True).click();expect(page.locator('.privacy-result')).to_contain_text('Status could not be refreshed');expect(refresh).to_be_enabled();expect(camera.get_by_role('button',name='Block camera',exact=True)).to_be_disabled()
-                    page.unroute('**/owner/privacy/camera');page.unroute('**/owner/privacy');refresh.click();expect(camera.locator('.privacy-state')).to_contain_text('Access allowed');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','true')
-                    camera.get_by_role('button',name='Block camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('Access blocked');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
+                    page.unroute('**/owner/privacy/camera');page.unroute('**/owner/privacy');refresh.click();expect(camera.locator('.privacy-state')).to_contain_text('is allowed');expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','true')
+                    camera.get_by_role('button',name='Block camera',exact=True).click();expect(camera.locator('.privacy-state')).to_contain_text('is off for Mirror services');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
                     # Live regression: after several prior dialog uses, microphone Allow must
                     # either send the exact request or show a persistent failure; never silently return.
                     clock[0]+=301
                     page.route('**/owner/privacy/microphone',lambda route:route.fulfill(status=503,json={'error':'privacy_unavailable'}))
                     mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_label('Mirror password',exact=True).press('Enter')
-                    expect(dialog).to_be_hidden();expect(page.locator('.privacy-result')).to_contain_text('Privacy controls are unavailable');expect(mic.locator('.privacy-state')).to_contain_text('Access blocked')
+                    expect(dialog).to_be_hidden();expect(page.locator('.privacy-result')).to_contain_text('Privacy controls are unavailable');expect(mic.locator('.privacy-state')).to_contain_text('is off for Mirror services')
                     page.unroute('**/owner/privacy/microphone')
                     before=len([v for v in backend.calls if v.get('op')=='set'and v.get('sensor')=='microphone'and v.get('allowed')is True])
-                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_label('Mirror password',exact=True).press('Enter');expect(dialog).to_be_hidden();expect(mic.locator('.privacy-state')).to_contain_text('Access allowed');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
+                    mic.get_by_role('button',name='Allow microphone',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_label('Mirror password',exact=True).press('Enter');expect(dialog).to_be_hidden();expect(mic.locator('.privacy-state')).to_contain_text('is allowed');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
                     assert len([v for v in backend.calls if v.get('op')=='set'and v.get('sensor')=='microphone'and v.get('allowed')is True])==before+1
                     expect(page.locator('.privacy-result')).to_have_text('Change confirmed.')
                     expect(mic.get_by_role('button',name='Test microphone for 5 seconds')).to_be_disabled()
@@ -117,7 +118,7 @@ def main():
                     tab=page.locator('[data-view=privacy]');# Browser scroll offsets round to device pixels; allow the subpixel border.
                     expect(tab).to_be_in_viewport(ratio=.99)
                     page.screenshot(path=str(args.out/('privacy-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('Access blocked')
+                    mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('is off for Mirror services')
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)

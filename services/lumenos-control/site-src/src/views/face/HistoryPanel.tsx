@@ -6,7 +6,7 @@ const when = (ts: number) =>
   new Date(ts * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 export function HistoryPanel() {
-  const { history, revision, dirty } = useFaceEditor();
+  const { history, revision, dirty, saving } = useFaceEditor();
   const { post, revertToSaved } = useEditorActions();
   const rows = [...history].sort((a, b) => b.revision - a.revision);
   return (
@@ -43,7 +43,12 @@ export function HistoryPanel() {
         )}
       </ul>
       <div className="actions">
-        <button type="button" className="secondary" disabled={!dirty} onClick={revertToSaved}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={!dirty || saving}
+          onClick={revertToSaved}
+        >
           Revert to saved
         </button>
         <ConfirmButton

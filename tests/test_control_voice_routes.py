@@ -207,7 +207,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.services.row={'mode':'off','active':'inactive','runtime_check':{'state':'failed','reason':'illegal-instruction'}}
         r=await self.client.get('/owner/voice',headers=h);value=await r.json()
         self.assertEqual(value['runtime_check'],{'state':'failed','reason':'illegal-instruction'})
-        self.assertEqual(value['state'],'error')
+        self.assertEqual(value['state'],'off')
         status,value=await self.post('/owner/voice/enable',{'password':'right','settings':SETTINGS,'token':TOKEN},h)
         self.assertEqual((status,value['error']),(409,'service_runtime_check_failed'))
         self.assertFalse(any(c['op']=='configure'for c in self.voice.calls))

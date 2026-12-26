@@ -57,7 +57,8 @@ interface FormProps {
 function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps) {
   const [threshold, setThreshold] = useState(value.settings.threshold);
   const blocked = !value.microphone_allowed;
-  const runtimeFailed = value.runtime_check?.state === 'failed';
+  const configurationFailed = value.runtime_check?.reason === 'configuration-invalid';
+  const runtimeFailed = value.runtime_check?.state === 'failed' && !configurationFailed;
   const needsStop = voiceMayBeOn(value);
   const [tLow, tHigh] = value.limits.threshold;
   const [sLow, sHigh] = value.limits.start_timeout_s;
@@ -91,9 +92,11 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           <Chip state={unchecked ? 'unknown' : value.state}>
             {unchecked
               ? 'Not checked'
-              : value.state === 'off' && value.enabled
-                ? 'Stopped · enabled at startup'
-                : STATE_TEXT[value.state]}
+              : value.state === 'off' && value.service.active === 'failed'
+                ? 'Off · last start failed'
+                : value.state === 'off' && value.enabled
+                  ? 'Stopped · enabled at startup'
+                  : STATE_TEXT[value.state]}
           </Chip>
         </p>
         <p className="hint">
@@ -112,7 +115,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
             that the Mirror is showing its face.
           </p>
         ) : null}
-        {value.config_error ? (
+        {value.config_error || configurationFailed ? (
           <p className="voice-warning">
             The saved wake word settings are invalid. Save them again.
           </p>
@@ -124,17 +127,19 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           </p>
         ) : null}
         {runtimeFailed ? (
-          <p className="voice-warning">
+          <p className="voice-warning" role="alert">
             Voice unavailable on this build: the runtime failed its self-check
             {value.runtime_check?.reason === 'illegal-instruction' ? ' (illegal instruction)' : ''}.
-            Your settings and token remain saved. <a href="#updates">Check for software updates</a>.
-            The runtime must be checked again after updating.
+            Your settings and token remain saved. <a href="#updates">Check for software updates</a>,
+            or ask the administrator to check the installed voice component. This page cannot repair
+            or re-check the runtime.
           </p>
         ) : null}
-        {value.state === 'error' && !runtimeFailed ? (
+        {value.state === 'error' && !runtimeFailed && !configurationFailed ? (
           <p className="voice-warning">
-            Hey Lumen is not running correctly. Use Stop Hey Lumen, then check Services before
-            trying again.
+            {needsStop
+              ? 'Hey Lumen is not running correctly. Use Stop Hey Lumen, then check Services before trying again.'
+              : 'Hey Lumen is off. The last start failed. Check Services before trying again.'}
           </p>
         ) : null}
         {needsStop ? (
@@ -151,7 +156,9 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           <p className="hint">
             {runtimeFailed
               ? 'Hey Lumen is off until its runtime is repaired.'
-              : 'Hey Lumen is off. Enter its settings below to turn it on.'}
+              : value.service.active === 'failed'
+                ? 'Hey Lumen is off. Its last start failed; your settings are kept below.'
+                : 'Hey Lumen is off. Enter its settings below to turn it on.'}
           </p>
         )}
       </article>

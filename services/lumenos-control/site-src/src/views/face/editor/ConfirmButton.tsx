@@ -9,7 +9,7 @@ interface Props {
 }
 
 export function ConfirmButton({ id, label, sure, onConfirm }: Props) {
-  const { armed } = useFaceEditor();
+  const { armed, saving } = useFaceEditor();
   const { arm } = useEditorActions();
   const isArmed = armed === id;
   return (
@@ -17,7 +17,9 @@ export function ConfirmButton({ id, label, sure, onConfirm }: Props) {
       type="button"
       className={isArmed ? 'danger' : 'secondary'}
       data-confirm={id}
+      disabled={saving}
       onClick={(event) => {
+        if (saving) return;
         if (!isArmed) {
           event.currentTarget.focus();
           arm(id);

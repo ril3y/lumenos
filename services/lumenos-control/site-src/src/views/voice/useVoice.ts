@@ -4,10 +4,9 @@ import { api, errorText, hasStatus } from '../../api/client';
 import { useOnShow } from '../../hooks/useOnShow';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
-import { useStatus } from '../../hooks/useStatus';
 import { useLiveStatus } from '../../hooks/useLiveStatus';
 import type { Tone } from '../../status/StatusContext';
-import { voiceErrorMessage, voiceMayBeOn } from './messages';
+import { confirmedVoiceText, voiceErrorMessage, voiceMayBeOn } from './messages';
 import { isVoiceState, type VoiceSettings, type VoiceState } from './types';
 
 export interface VoiceEnable {
@@ -26,7 +25,6 @@ export interface VoiceResult {
 }
 
 export function useVoice() {
-  const status = useStatus();
   const { signin } = useSession();
   const { withPassword } = usePassword();
   const [value, setValue] = useState<VoiceState | null>(null);
@@ -36,12 +34,23 @@ export function useVoice() {
   const [unchecked, setUnchecked] = useState(true);
   const [result, setResult] = useState<VoiceResult>({ text: '', tone: undefined });
   const busy = useRef(false);
+  const current = useRef<VoiceState | null>(null);
 
   const live = useLiveStatus<VoiceState>({
     path: '/owner/voice',
     accept: isVoiceState,
     canRead: () => !busy.current,
     apply: (next) => {
+      const previous = current.current;
+      if (
+        previous &&
+        (previous.state !== next.state ||
+          previous.enabled !== next.enabled ||
+          JSON.stringify(previous.runtime_check) !== JSON.stringify(next.runtime_check))
+      ) {
+        setResult({ text: '', tone: undefined });
+      }
+      current.current = next;
       setValue(next);
       setUnchecked(false);
       setLocked(false);
@@ -57,10 +66,12 @@ export function useVoice() {
   function report(text: string, bad = false): void {
     const tone: Tone = bad ? 'error' : 'info';
     setResult({ text, tone });
-    status(text, tone);
+    // Voice owns an inline live result. Do not duplicate it in the shared toast,
+    // or clear another action's sticky error/retry there.
   }
 
   function render(next: VoiceState): void {
+    current.current = next;
     setValue(next);
     setGeneration((g) => g + 1);
     setLocked(false);
@@ -77,6 +88,7 @@ export function useVoice() {
       const next = await api<unknown>('/owner/voice');
       if (!isVoiceState(next)) throw new Error('The voice status reply was incomplete.');
       render(next);
+      setResult({ text: '', tone: undefined });
       return true;
     } catch (error) {
       setUnchecked(true);
@@ -89,7 +101,10 @@ export function useVoice() {
     }
   }
 
-  async function send(run: () => Promise<unknown>, done: string): Promise<void> {
+  async function send(
+    run: () => Promise<unknown>,
+    done: string | ((value: VoiceState) => string),
+  ): Promise<void> {
     if (busy.current) return;
     busy.current = true;
     live.cancel();
@@ -127,7 +142,17 @@ export function useVoice() {
       );
       return;
     }
-    report(error ? voiceErrorMessage(error) : done, !!error);
+    if ((error as { code?: string } | undefined)?.code === 'service_runtime_check_failed') {
+      report(''); // the persistent runtime card is the one explanation and recovery path
+    } else
+      report(
+        error
+          ? voiceErrorMessage(error)
+          : typeof done === 'function'
+            ? done(current.current!)
+            : done,
+        !!error,
+      );
   }
 
   async function enable(body: VoiceEnable): Promise<void> {
@@ -145,7 +170,7 @@ export function useVoice() {
         );
         return outcome.ok ? outcome.value : outcome.retried ? CANCELLED_RETRIED : CANCELLED;
       },
-      on ? 'Hey Lumen settings saved.' : 'Hey Lumen is on.',
+      (next) => (on ? 'Hey Lumen settings saved. ' : '') + confirmedVoiceText(next),
     );
   }
 

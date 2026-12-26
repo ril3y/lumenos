@@ -25,7 +25,7 @@ class Client:
    if set(reply)!={'ok','result'}or not isinstance(reply['result'],dict):raise ValueError('update_reply_invalid')
    return reply['result']
  async def request(self,op):return await asyncio.to_thread(self._call,op)
-def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client=None):
+def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client=None,diagnostic=None,invalidate=lambda:None):
  client=client or Client()
  async def call(op):
   try:return await client.request(op)
@@ -34,7 +34,10 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
    raise Refused(409 if code in ('update_busy','update_not_available','update_layout_not_admitted')else 429 if code=='update_rate_limited'else 503,code)from None
   except (OSError,TimeoutError):raise Refused(503,'update_unavailable')from None
  async def read(request):
-  same_origin(request);await control.owner(request);return web.json_response(await call('status'))
+  same_origin(request);await control.owner(request)
+  # Progress stays live: coalesce concurrent reads, but do not reuse a completed status.
+  result=await call('status')if diagnostic is None else await diagnostic(client,'status',lambda:call('status'),False)
+  return web.json_response(result)
  ROUTES={'/owner/updates/check-now':'check','/owner/updates/install-now':'install','/owner/updates/os/check-now':'os-check','/owner/updates/os/install-now':'os-install'}
  async def change(request):
   op=ROUTES[request.path];owner=await control.owner(request,True);value=await body(request);need(isinstance(value,dict),400,'update_fields_invalid')
@@ -46,10 +49,12 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
   else:need(not value,400,'update_fields_invalid')
   control.rate('update-requests',6,60);subject='os-update'if op.startswith('os-')else 'ui-update'
   with control.tokens.db:control.tokens.audit(control.utc(),subject+'.requested',op)
+  invalidate()
   try:result=await call(op)
   except Refused:
    with control.tokens.db:control.tokens.audit(control.utc(),subject+'.refused',op)
    raise
+  finally:invalidate()
   return web.json_response(result,status=202)
  async def read_no_store(request):
   response=await read(request);response.headers['Cache-Control']='no-store';return response

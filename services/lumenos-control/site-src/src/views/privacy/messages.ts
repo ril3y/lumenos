@@ -3,13 +3,12 @@
 const ERRORS: Readonly<Record<string, string>> = {
   privacy_lock_untrusted:
     'Service control state could not be trusted. Access was blocked if possible; stopping ' +
-    'consumers is not confirmed. Refresh and ask the administrator to repair the control state.',
+    'services is not confirmed. Refresh and ask the administrator to repair the control state.',
   privacy_audit_unavailable:
     'The change could not be recorded. Blocking was still attempted if requested. Refresh to ' +
     'check the actual state before retrying.',
   privacy_stop_incomplete:
-    'Access is blocked for future starts, but stopping every consumer was not confirmed. Keep ' +
-    'this page open, refresh, then retry Off.',
+    'Access is off, but some services may still be running. Refresh, then use Stop users.',
   privacy_password_required: 'Enter your Mirror password to allow access.',
   privacy_microphone_blocked: 'Allow microphone access before changing its gain or testing it.',
   privacy_meter_unavailable:

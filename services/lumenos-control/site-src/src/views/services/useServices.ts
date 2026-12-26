@@ -66,11 +66,8 @@ export function useServices() {
       setRows(next);
       setLocked(false);
       setUnchecked(false);
-      setResult((old) =>
-        old.tone === 'error'
-          ? old
-          : { text: 'Checked ' + checkedTime() + '.', tone: 'info', fixes: [] },
-      );
+      setFeedback({});
+      setResult({ text: 'Checked ' + checkedTime() + '.', tone: 'info', fixes: [] });
     },
     fail: (e) => {
       setLocked(true);
