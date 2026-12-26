@@ -30,7 +30,8 @@ import stat
 
 FB_BLANK_UNBLANK = "0"
 FB_BLANK_POWERDOWN = "4"
-POLICY_API = 1
+POLICY_API = 2  # face-aware intent; old cached API1 modules never qualify microphone consent
+FACE_OFF_GRACE_S = 9.0  # awake cache + sweep + last lease grant + capture TERM/KILL/reap (8.25s)
 
 DEFAULTS = {
     "BACKLIGHT_PATH": "auto",                 # "auto" = first /sys/class/backlight/*
@@ -53,6 +54,8 @@ DEFAULTS = {
     # and backlight"). Missing/stale/invalid = pass to the policy below, never forced dark/bright.
     "FACE_SLEEP_FILE": "/run/lumenos-control/face-sleep.json",
     "FACE_SLEEP_OWNER": "lumenos-control",
+    "UI_STATE_FILE": "/run/lumenos/ui/state.json",
+    "UI_STATE_OWNER": "mirror",
 }
 
 
@@ -266,7 +269,9 @@ def _trusted_feed_bytes(path, trust_root, owners, limit=4096):
                 and info.st_nlink == 1 and 0 < info.st_size <= limit):
             raise ValueError('face sleep file untrusted')
         raw = os.read(fd, limit + 1)
-        if len(raw) != info.st_size:
+        after = os.fstat(fd)
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if len(raw) != info.st_size or identity(info) != identity(after):
             raise ValueError('face sleep file changed while read')
         return raw
     finally:
@@ -346,7 +351,7 @@ def face_sleep_decision(cfg, monotonic, *, boot_id=None, tracker=None, trust_roo
         return result('stale')
     if not tracker.accept(value, raw):
         return result('invalid')
-    return result('fresh', value['mode'], value['why'])
+    return dict(result('fresh', value['mode'], value['why']), frame=value)
 
 
 def display_state(cfg, now=None, monotonic=None, local_now=None):
@@ -381,11 +386,97 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
     elif face['mode'] == 'full':
         state.update(mode='full', quiet=False, quietReason=None)
     state['awake'] = state['mode'] != 'off'
+    # Kernel time/boot and the exact source frame bind the replica's evidence. This is
+    # intent only: root application waits for a compatible UI observation below.
+    try:
+        state['boot_id'] = _boot_id()
+    except OSError:
+        state['boot_id'] = None
+    state['mono_ms'] = math.floor(monotonic * 1000)
     return state
 
 
 def display_mode(cfg, now=None, monotonic=None, local_now=None):
     return display_state(cfg, now, monotonic, local_now)['mode']
+
+
+def face_replica(value, monotonic, boot_id):
+    """Fresh API2 replica and validated frame, or None. Fail-awake GUI is not consent."""
+    if not isinstance(value, dict) or type(value.get('policy_api')) is not int or value['policy_api'] != POLICY_API:
+        return None
+    if value.get('policyStatus') != 'shared-policy' or value.get('boot_id') != boot_id:
+        return None
+    stamp = value.get('mono_ms')
+    if type(stamp) is not int or not 0 <= math.floor(monotonic * 1000) - stamp <= FACE_SLEEP_MAX_AGE_MS:
+        return None
+    face = value.get('faceSleep')
+    if not isinstance(face, dict) or face.get('status') != 'fresh':
+        return None
+    frame = face.get('frame')
+    if not face_sleep_valid(frame) or frame['boot_id'] != boot_id:
+        return None
+    if not 0 <= math.floor(monotonic * 1000) - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS:
+        return None
+    if face.get('mode') != frame['mode'] or face.get('why') != frame['why']:
+        return None
+    return frame
+
+
+def read_ui_replica(cfg):
+    owners = {0}
+    try:
+        owners.add(pwd.getpwnam(cfg['UI_STATE_OWNER']).pw_uid)
+    except (KeyError, TypeError):
+        return None
+    try:
+        raw = _trusted_feed_bytes(cfg['UI_STATE_FILE'], '/', owners, limit=16384)
+        value = json.loads(raw, object_pairs_hook=_strict_object, parse_constant=_no_constant)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return None
+
+
+class FaceOffGate:
+    """Keep the panel lit until the UI has continuously observed Off for capture-stop grace.
+
+    New producer seqs may arrive every second while ui-state samples every two seconds;
+    a same-generation, earlier Off frame is acceptable only within its own 3s deadline.
+    Missing/old/invalid evidence immediately restores light and restarts the grace.
+    """
+    def __init__(self):
+        self.since = None
+        self.generation = None
+
+    def decide(self, state, ui, monotonic):
+        face = state.get('faceSleep', {})
+        if face.get('mode') != 'off':
+            self.since = self.generation = None
+            return state
+        frame = face.get('frame')
+        ack = face_replica(ui, monotonic, state.get('boot_id'))
+        confirmed = (face.get('status') == 'fresh' and face_sleep_valid(frame) and ack is not None
+                     and frame['boot_id'] == state.get('boot_id')
+                     and 0 <= math.floor(monotonic * 1000) - frame['mono_ms'] <= FACE_SLEEP_MAX_AGE_MS
+                     and ack['mode'] == 'off' and ui.get('awake') is False and ui.get('backlightMode') == 'off'
+                     and ack['generation'] == frame['generation'] and ack['seq'] <= frame['seq']
+                     and ack['mono_ms'] <= frame['mono_ms'])
+        if not confirmed:
+            self.since = self.generation = None
+        elif self.since is None or self.generation != frame['generation'] or monotonic < self.since:
+            self.since, self.generation = monotonic, frame['generation']
+        if confirmed and monotonic - self.since >= FACE_OFF_GRACE_S:
+            return dict(state, faceOffStatus='confirmed')
+        return dict(state, mode='full', awake=True, quiet=False, quietReason=None,
+                    faceOffStatus='waiting-for-ui' if not confirmed else 'capture-stop-grace')
+
+
+def backlight_state(cfg, *, gate, now=None, monotonic=None):
+    """Root application seam, distinct from the replica's read-only desired policy."""
+    now = time.time() if now is None else now
+    monotonic = time.monotonic() if monotonic is None else monotonic
+    state = display_state(cfg, now, monotonic)
+    ui = read_ui_replica(cfg) if state.get('faceSleep', {}).get('mode') == 'off' else None
+    return gate.decide(state, ui, monotonic)
 
 
 def find_backlight(path):
@@ -511,7 +602,8 @@ def main():
 
     # Apply the policy before initial illumination; no full-bright startup flash
     # inside a quiet window. Administrative stop/--restore retains fail-bright.
-    initial = display_mode(cfg)
+    off_gate = FaceOffGate()
+    initial = backlight_state(cfg, gate=off_gate)['mode']
     cur = 0 if initial == 'off' else LEVEL[initial]
     if initial == 'off':
         wfile(bright_path, 0); set_power(False)
@@ -522,7 +614,7 @@ def main():
           f"off@{idle_to}s predim@{predim_at}s presence={pfile}", flush=True)
 
     while True:
-        mode = display_mode(cfg)
+        mode = backlight_state(cfg, gate=off_gate)['mode']
 
         if mode == "off":
             if powered:

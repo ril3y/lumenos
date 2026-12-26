@@ -66,7 +66,14 @@ class Renderer:
 
 
 def ui_state(path, **fields):
-    value = {'scene': 'day', 'awake': True, 'policyStatus': 'shared-policy', 'backlightMode': 'full', 'ts': time.time()}
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    mono = fields.get('mono_ms', int(time.monotonic() * 1000))
+    frame = {'schema': 1, 'boot_id': boot, 'generation': 'a' * 32, 'seq': 1, 'mono_ms': mono,
+             'valid_for_ms': 3000, 'active': False, 'asleep': False, 'page': 'home',
+             'why': 'home', 'wake': 'none', 'mode': 'pass'}
+    value = {'scene': 'day', 'awake': True, 'policyStatus': 'shared-policy', 'backlightMode': 'full',
+             'ts': time.time(), 'policy_api': 2, 'boot_id': boot, 'mono_ms': mono,
+             'faceSleep': {'status': 'fresh', 'mode': 'pass', 'why': 'home', 'frame': frame}}
     value.update(fields)
     path.write_text(json.dumps(value))
     os.chmod(path, 0o644)
@@ -119,13 +126,13 @@ class Parsing(unittest.TestCase):
             path = Path(folder) / 'state.json'
             mono = [100.0]
             wall = [2000000000.0]
-            ui_state(path, ts=wall[0])
+            ui_state(path, ts=wall[0], mono_ms=int(mono[0]*1000))
             state = I.DisplayState(path, utc=lambda: wall[0], clock=lambda: mono[0])
             self.assertTrue(state())
             mono[0] += 11
             wall[0] += 1                       # wall clock stepped back: ts still looks 1 s old
             self.assertFalse(state(), 'ts unchanged for 11 s of monotonic time')
-            ui_state(path, ts=wall[0])
+            ui_state(path, ts=wall[0], mono_ms=int(mono[0]*1000))
             mono[0] += 1
             self.assertTrue(state(), 'the writer moved again')
             wall[0] += 3600                    # clock step forward

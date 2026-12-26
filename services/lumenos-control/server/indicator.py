@@ -14,6 +14,7 @@ Two halves:
 """
 import asyncio
 import collections
+import importlib.util
 import json
 import math
 import os
@@ -50,6 +51,9 @@ UI_STATE_FRESH_S = 10.0     # lumenos-ui-state rewrites it every 2 s
 UI_STATE_FUTURE_S = 2.0
 AWAKE_CACHE_S = 0.5
 AWAKE_MODES = ('full', 'quiet')
+_face_spec = importlib.util.spec_from_file_location('indicator_face_schema', Path(__file__).with_name('face_sleep.py'))
+_FACE = importlib.util.module_from_spec(_face_spec)
+_face_spec.loader.exec_module(_FACE)
 SHAPES = {
     'lease': ({'schema', 'op', 'kind', 'ttl_s'}, set()),
     'renew': ({'schema', 'op', 'lease_id', 'ttl_s'}, set()),
@@ -126,7 +130,7 @@ def read_ui_state(path=UI_STATE, *, owners=None):
         os.close(fd)
 
 
-def known_awake(value, utc_now):
+def known_awake(value, utc_now, *, monotonic=None, boot_id=None):
     """Microphone consent rule (contract 7.2): the record is wall-clock fresh and says the shared
     lumenos-dim policy (the one the root dimmer runs) has the panel lit. The display's own
     fail-awake rule (no policy, no presence feed) is availability, not consent: it is NOT awake
@@ -136,8 +140,27 @@ def known_awake(value, utc_now):
     ts = value.get('ts')
     if type(ts) not in (int, float) or not math.isfinite(ts) or not -UI_STATE_FUTURE_S <= utc_now - ts <= UI_STATE_FRESH_S:
         return False
-    return (value.get('awake') is True and value.get('policyStatus') == 'shared-policy'
-            and value.get('backlightMode') in AWAKE_MODES)
+    if not (value.get('awake') is True and value.get('policyStatus') == 'shared-policy'
+            and value.get('backlightMode') in AWAKE_MODES
+            and type(value.get('policy_api')) is int and value['policy_api'] == 2):
+        return False
+    try:
+        if boot_id is None:
+            boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        monotonic = time.monotonic() if monotonic is None else monotonic
+        mono_ms = math.floor(monotonic * 1000)
+        stamp = value.get('mono_ms')
+        if value.get('boot_id') != boot_id or type(stamp) is not int or not 0 <= mono_ms - stamp <= _FACE.MAX_AGE_MS:
+            return False
+        face = value.get('faceSleep')
+        if not isinstance(face, dict) or face.get('status') != 'fresh':
+            return False
+        frame = _FACE.validate(face.get('frame'))
+        return (frame['boot_id'] == boot_id and 0 <= mono_ms - frame['mono_ms'] <= _FACE.MAX_AGE_MS
+                and frame['mode'] in ('pass', 'full') and face.get('mode') == frame['mode']
+                and face.get('why') == frame['why'])
+    except (OSError, ValueError, TypeError, OverflowError):
+        return False
 
 
 def display_awake(path=UI_STATE, *, owners=None, utc=time.time):
@@ -172,7 +195,7 @@ class DisplayState:
         if ts is not None and ts != self.last_ts:
             self.last_ts, self.changed_at = ts, now
         alive = self.changed_at is not None and 0 <= now - self.changed_at <= UI_STATE_FRESH_S
-        self.cached, self.cached_at = bool(alive and known_awake(value, self.utc())), now
+        self.cached, self.cached_at = bool(alive and known_awake(value, self.utc(), monotonic=now)), now
         return self.cached
 
 

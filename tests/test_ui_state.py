@@ -116,7 +116,7 @@ class NativeState(unittest.TestCase):
         source.write_bytes((REPO / 'services/lumenos-dim/lumenos-dim.py').read_bytes())
         source.chmod(0o644)
         loaded = BRIDGE.load_policy(source,owner=os.getuid(),trust_root=self.root)
-        self.assertEqual(loaded.POLICY_API,1)
+        self.assertEqual(loaded.POLICY_API,2)
         self.assertTrue(callable(loaded.display_state))
         source.chmod(0o666)
         with self.assertRaisesRegex(ValueError,'trusted'):BRIDGE.load_policy(source,owner=os.getuid(),trust_root=self.root)

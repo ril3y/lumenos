@@ -44,6 +44,10 @@ if [[ "$MODE" == checks ]]; then
     for suite in test_overlay_copy.py test_source_identity.py test_stage_apt_trust.py test_release_slot.py test_make_candidate.py test_boot_slot.py test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_managed_media.py test_web_kiosk.py test_gc520_image.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
+    # Paired face-power/voice consent and hostile feed reads, including the dim application seam.
+    for suite in test_dim_face_sleep.py test_face_sleep_consent.py; do
+        python3 -I -m unittest discover -s tests -p "$suite"
+    done
     # Owner site: pinned toolchain, typecheck/lint/format, committed output == fresh build. Required here.
     export LUMENOS_REQUIRE_OWNER_BUILD=1
     bash scripts/check-owner-site-build.sh
