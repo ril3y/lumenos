@@ -38,6 +38,7 @@ every file in the image is owned by root.
 """
 import argparse
 import errno
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -53,13 +54,112 @@ import tempfile
 import uuid as uuidlib
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parents[2]
-_loader = importlib.machinery.SourceFileLoader('abctl', str(ROOT / 'services/lumenos-ab/lumenos-abctl'))
-A = importlib.util.module_from_spec(importlib.util.spec_from_loader('abctl', _loader))
-_loader.exec_module(A)
-_spec = importlib.util.spec_from_file_location('mkboot', ROOT / 'image/ab/make-boot-script.py')
-B = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(B)
+# Where the fixed sibling files come from.
+#
+# Installer mode: LUMENOS_AB_TOOL_ROOT_FD names an inherited, held directory descriptor for the
+# authenticated closure root. It must be strict decimal 3..1023, with no sign, whitespace or leading
+# zero, an open, readable (not O_PATH) directory. Every sibling is then read through a private
+# duplicate of that descriptor by fixed relative names, walked component by component with
+# O_NOFOLLOW. The two Python siblings are compiled from those bounded bytes (no bytecode cache),
+# init.c is read the same way, and mkfs receives the pinned profile as an inherited descriptor of the
+# held mke2fs.conf. Nothing is resolved through the tree's pathname, and a present but unusable value
+# refuses before anything is loaded: there is no fallback.
+#
+# Legacy mode, when the variable is absent: siblings come from this file's resolved path. This is for
+# standalone and test use only, not the installer path.
+TOOL_ROOT_FD_ENV = 'LUMENOS_AB_TOOL_ROOT_FD'
+SIBLING_MAX = 1 << 20
+ROOT_FD = None
+
+
+def _refuse_early(message):
+    print(json.dumps({'error': message}), file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _held_root(raw):
+    """Validate the inherited root descriptor; return a private (close-on-exec) duplicate."""
+    if not re.fullmatch(r'[1-9][0-9]{0,3}', raw) or not 3 <= int(raw) <= 1023:
+        _refuse_early('%s must be a decimal descriptor 3..1023' % TOOL_ROOT_FD_ENV)
+    fd = int(raw)
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        info = os.fstat(fd)
+    except OSError:
+        _refuse_early('%s is not an open descriptor' % TOOL_ROOT_FD_ENV)
+    if not stat.S_ISDIR(info.st_mode) or flags & getattr(os, 'O_PATH', 0) or flags & os.O_ACCMODE != os.O_RDONLY:
+        _refuse_early('%s must be a readable directory descriptor' % TOOL_ROOT_FD_ENV)
+    own = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    try:
+        os.listdir(own)                                  # readable as a directory, not just open
+    except OSError:
+        os.close(own)
+        _refuse_early('%s must be a readable directory descriptor' % TOOL_ROOT_FD_ENV)
+    return own
+
+
+def open_sibling(rel):
+    """Open a fixed closure-relative regular file under the held root, no link at any component."""
+    parts = rel.split('/')
+    cur = ROOT_FD
+    opened = []
+    try:
+        for part in parts[:-1]:
+            cur = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=cur)
+            opened.append(cur)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=cur)
+    finally:
+        for d in opened:
+            os.close(d)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise PrepareError('%s in the tool closure is not a regular file' % rel)
+    return fd
+
+
+def read_sibling(rel):
+    fd = open_sibling(rel)
+    try:
+        data = b''
+        while len(data) <= SIBLING_MAX:
+            chunk = os.read(fd, SIBLING_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    if len(data) > SIBLING_MAX:
+        raise PrepareError('%s in the tool closure is too large' % rel)
+    return data
+
+
+def _load_sibling(name, rel):
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader=None))
+    module.__file__ = '<tool-root>/' + rel
+    exec(compile(read_sibling(rel), module.__file__, 'exec', dont_inherit=True), module.__dict__)
+    return module
+
+
+class PrepareError(Exception):
+    pass
+
+
+if TOOL_ROOT_FD_ENV in os.environ:
+    ROOT_FD = _held_root(os.environ[TOOL_ROOT_FD_ENV])
+    ROOT = None
+    try:
+        A = _load_sibling('abctl', 'services/lumenos-ab/lumenos-abctl')
+        B = _load_sibling('mkboot', 'image/ab/make-boot-script.py')
+    except (OSError, PrepareError) as e:
+        _refuse_early('tool closure sibling unavailable: %s' % e)
+else:                                                       # legacy (standalone/test) path mode
+    ROOT = Path(__file__).resolve().parents[2]
+    _loader = importlib.machinery.SourceFileLoader('abctl', str(ROOT / 'services/lumenos-ab/lumenos-abctl'))
+    A = importlib.util.module_from_spec(importlib.util.spec_from_loader('abctl', _loader))
+    _loader.exec_module(A)
+    _spec = importlib.util.spec_from_file_location('mkboot', ROOT / 'image/ab/make-boot-script.py')
+    B = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(B)
 
 LAYOUT = 'ab-1'
 TOOL = 'image/ab/prepare-userdata.py'
@@ -80,15 +180,12 @@ E2FSCK = os.environ.get('LUMENOS_E2FSCK', '/usr/sbin/e2fsck')
 DEBUGFS = os.environ.get('LUMENOS_DEBUGFS', '/usr/sbin/debugfs')
 DUMPE2FS = os.environ.get('LUMENOS_DUMPE2FS', '/usr/sbin/dumpe2fs')
 # The pinned creation profile and the exact superblock feature set it must produce (U-Boot 2020.04 verified).
-MKE2FS_CONF = ROOT / 'image/ab/mke2fs.conf'
+MKE2FS_CONF_REL = 'image/ab/mke2fs.conf'
+MKE2FS_CONF = None if ROOT is None else ROOT / MKE2FS_CONF_REL
 EXT4_FEATURES = frozenset(('has_journal', 'ext_attr', 'resize_inode', 'dir_index', 'orphan_file', 'filetype',
                            'extent', '64bit', 'flex_bg', 'metadata_csum_seed', 'sparse_super', 'large_file',
                            'huge_file', 'dir_nlink', 'extra_isize', 'metadata_csum'))
 INODE_SIZE = 256
-
-
-class PrepareError(Exception):
-    pass
 
 
 def sha256_file(path):
@@ -101,7 +198,8 @@ def sha256_file(path):
 
 def check_init_matches_persist():
     """The persisted-directory list must be the initramfs's, or files land where nothing reads them."""
-    text = (ROOT / 'image/ab/initramfs/init.c').read_text()
+    rel = 'image/ab/initramfs/init.c'
+    text = read_sibling(rel).decode() if ROOT is None else (ROOT / rel).read_text()
     body = text[text.index('PERSIST[] = {'):]
     body = body[:body.index('};')]
     if tuple(re.findall(r'"([^"]+)"', body)) != PERSIST:
@@ -216,17 +314,35 @@ def make_filesystem(tree, image, fs_bytes, fs_uuid):
     """mkfs.ext4 -d over exactly fs_bytes of the image, every staged file owned 0:0."""
     mkfs = [MKFS, '-q', '-F', '-b', str(BLOCK), '-I', str(INODE_SIZE), '-L', 'LUMENOS', '-U', fs_uuid,
             '-d', str(tree), str(image), str(fs_bytes // BLOCK)]
-    if not MKE2FS_CONF.is_file():
+    conf_fd = None
+    pass_fds = ()
+    if ROOT is None:
+        # The held profile itself goes to mkfs as an inherited descriptor (same number through
+        # fakeroot, sh and exec), so mkfs reads that inode and no tree pathname.
+        try:
+            conf_fd = open_sibling(MKE2FS_CONF_REL)
+        except OSError:
+            raise PrepareError('pinned image/ab/mke2fs.conf is missing')
+        config = '/proc/self/fd/%d' % conf_fd
+        pass_fds = (conf_fd,)
+    elif not MKE2FS_CONF.is_file():
         raise PrepareError('pinned image/ab/mke2fs.conf is missing')
-    env = {**os.environ, 'MKE2FS_CONFIG': str(MKE2FS_CONF), 'LC_ALL': 'C'}
-    if os.geteuid() == 0:
-        subprocess.run(['chown', '-R', '0:0', str(tree)], check=True)
-        subprocess.run(mkfs, check=True, capture_output=True, env=env)
     else:
-        if not shutil.which('fakeroot'):
-            raise PrepareError('not root and no fakeroot: files would keep the caller\'s uid')
-        subprocess.run(['fakeroot', 'sh', '-ec', 'chown -R 0:0 "$1"; shift; exec "$@"', 'sh', str(tree), *mkfs],
-                       check=True, capture_output=True, env=env)
+        config = str(MKE2FS_CONF)
+    env = {**os.environ, 'MKE2FS_CONFIG': config, 'LC_ALL': 'C'}
+    env.pop(TOOL_ROOT_FD_ENV, None)                   # meaningless (and closed) in the children
+    try:
+        if os.geteuid() == 0:
+            subprocess.run(['chown', '-R', '0:0', str(tree)], check=True)
+            subprocess.run(mkfs, check=True, capture_output=True, env=env, pass_fds=pass_fds)
+        else:
+            if not shutil.which('fakeroot'):
+                raise PrepareError('not root and no fakeroot: files would keep the caller\'s uid')
+            subprocess.run(['fakeroot', 'sh', '-ec', 'chown -R 0:0 "$1"; shift; exec "$@"', 'sh', str(tree), *mkfs],
+                           check=True, capture_output=True, env=env, pass_fds=pass_fds)
+    finally:
+        if conf_fd is not None:
+            os.close(conf_fd)
     check_features(image)
 
 
