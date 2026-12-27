@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 SLOT_DIR = 'image/ab-slot'
 SLOT_RECEIPT = 'image/ab-slot-build.json'
+AB_TOOLS = 'tools/ab-1'   # image/ab/host-tools.py closure: prepare-userdata + its pinned inputs
 
 
 def digest(path):
@@ -128,9 +129,14 @@ def package(kernel, image, output, slot=None, slot_receipt=None):
         for name in ('slot.json', *SLOT_FILES):
             shutil.copyfile(Path(slot) / name, output / SLOT_DIR / name)
         shutil.copyfile(slot_receipt, output / SLOT_RECEIPT)
+        # The ab-1 installer's executable host tools travel with the slot, pinned by this archive's manifest.
+        spec = importlib.util.spec_from_file_location('ab_host_tools', REPO / 'image/ab/host-tools.py')
+        host_tools = importlib.util.module_from_spec(spec); spec.loader.exec_module(host_tools)
+        host_tools.build(output / AB_TOOLS)
+        host_tools.verify(output / AB_TOOLS)
     # Public source/install tools only. Never include SDP/stock signed binaries,
     # real captures, extracted payloads, .git, prebuilt/ or operator work dirs.
-    tools = output / 'tools'; tools.mkdir()
+    tools = output / 'tools'; tools.mkdir(exist_ok=True)   # tools/ab-1 may already be there
     for name in ('image/flash-mirror.py', 'image/flash-mirror.sh', 'scripts/amp/install-amp-firmware.py',
                  'scripts/amp/extract-amp-profile.py', 'scripts/amp/aarch64_dsp_consumer.py', 'scripts/amp/vendor/vmlinux_to_elf_kallsyms.py',
                  'scripts/amp/vendor/PROVENANCE.txt', 'profiles/mirror-v1.1-tas5806.json'):

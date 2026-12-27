@@ -245,6 +245,33 @@ class SystemContracts(unittest.TestCase):
             self.assertFalse(result['per_unit_firmware_shipped'])
             self.assertFalse(any('prebuilt/' in p or p.endswith('boot_a-snapshot.img') for p in result['files']))
 
+    def test_a_slot_bundle_carries_the_pinned_ab1_host_tool_closure(self):
+        import hashlib, importlib.util
+        spec = importlib.util.spec_from_file_location('ab_host_tools', REPO / 'image/ab/host-tools.py')
+        tools = importlib.util.module_from_spec(spec); spec.loader.exec_module(tools)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); kernel, image = self.fixture(root)
+            slot = root / 'slot'; slot.mkdir()
+            files = {}
+            for name in pkg.SLOT_FILES:
+                (slot / name).write_bytes(name.encode() * 10)
+                files[name] = {'bytes': (slot / name).stat().st_size, 'sha256': pkg.digest(slot / name)}
+            raw = json.dumps({'schema': 1, 'layout': 'ab-1', 'files': files}).encode()
+            (slot / 'slot.json').write_bytes(raw)
+            layout = json.loads((image / 'rootfs-layout.json').read_text())
+            receipt = root / 'ab-slot-build.json'
+            receipt.write_text(json.dumps({'slot_json': {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()},
+                                           'rootfs': {'sha256': layout.get('sha256')}}))
+            result = pkg.package(kernel, image, root / 'dist', slot, receipt)
+            for name in tools.FILES + ('closure.json',):
+                self.assertIn('tools/ab-1/' + name, result['files'])
+            closure = tools.verify(root / 'dist/tools/ab-1')
+            for name, digest in closure['files'].items():
+                self.assertEqual(result['files']['tools/ab-1/' + name], digest)
+            self.assertIn('tools/image/flash-mirror.py', result['files'])           # single-root tools unchanged
+            plain = pkg.package(kernel, image, root / 'dist-plain')
+            self.assertFalse(any(p.startswith('tools/ab-1/') for p in plain['files']))   # only with a slot
+
     def test_bundle_refuses_missing_changed_or_duplicate_corpus_after_rehash(self):
         for change in ('missing', 'changed', 'duplicate'):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
