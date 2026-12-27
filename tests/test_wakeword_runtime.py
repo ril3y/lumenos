@@ -32,6 +32,16 @@ def wheel_bytes(members, symlink=None):
     return buf.getvalue()
 
 
+
+def outside_repo_tmp():
+    """A temporary-directory parent outside the checkout (the system temp dir unless it is
+    inside the repository, as in CI, then /tmp, then /var/tmp)."""
+    for candidate in (tempfile.gettempdir(), '/tmp', '/var/tmp'):
+        path = Path(candidate).resolve()
+        if path.is_dir() and path != REPO.resolve() and REPO.resolve() not in path.parents:
+            return str(path)
+    raise unittest.SkipTest('no temporary directory outside the repository')
+
 class FakeRuntime:
     def __init__(self, folder, members=None, lock_members=None, symlink=None, raw=None):
         self.folder = Path(folder)
@@ -108,7 +118,9 @@ class BuildLifecycleTests(unittest.TestCase):
     real cache guard and reset lines, then stage from what is left."""
 
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
+        # build-image.sh refuses a runtime cache inside the repository, and CI points TMPDIR at
+        # build/out/test-tmp inside it: these fixtures must live outside the checkout.
+        self.dir = tempfile.TemporaryDirectory(dir=outside_repo_tmp())
         self.addCleanup(self.dir.cleanup)
         self.base = Path(self.dir.name)
 
