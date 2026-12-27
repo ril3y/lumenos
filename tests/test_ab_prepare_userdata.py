@@ -269,6 +269,36 @@ class PrepareUserdata(unittest.TestCase):
                 with self.assertRaises(P.PrepareError):
                     P.check_extents(bad, PART_BYTES)
 
+    def test_ext4_features_are_pinned_not_the_hosts(self):
+        """A host mke2fs.conf that adds or drops a feature cannot change the U-Boot-verified volume."""
+        self.assertEqual(self.run_tool(), 0)                # a full build passes the read-back feature check
+        tmp = self.tmp
+        img = tmp / 'probe.img'
+        with open(img, 'wb') as f:
+            f.truncate(64 * 1024 * 1024)
+        hostile = tmp / 'hostile.conf'                      # the host's own profile gains/loses features
+        hostile.write_text((P.ROOT / 'image/ab/mke2fs.conf').read_text().replace(',orphan_file', ',orphan_file,verity'))
+        old = os.environ.get('MKE2FS_CONFIG')
+        os.environ['MKE2FS_CONFIG'] = str(hostile)          # ignored: prepare-userdata pins its own profile
+        try:
+            tree = tmp / 'tree'
+            tree.mkdir()
+            P.make_filesystem(tree, img, 64 * 1024 * 1024, str(uuid.uuid4()))
+        finally:
+            if old is None:
+                os.environ.pop('MKE2FS_CONFIG')
+            else:
+                os.environ['MKE2FS_CONFIG'] = old
+        P.check_features(img)                               # exactly the pinned set
+        subprocess.run([P.MKFS, '-q', '-F', '-O', '^metadata_csum_seed', str(img)], check=True,
+                       env={**os.environ, 'MKE2FS_CONFIG': str(P.ROOT / 'image/ab/mke2fs.conf')})
+        with self.assertRaisesRegex(P.PrepareError, 'missing'):
+            P.check_features(img)
+        subprocess.run([P.MKFS, '-q', '-F', '-O', 'verity', str(img)], check=True,
+                       env={**os.environ, 'MKE2FS_CONFIG': str(P.ROOT / 'image/ab/mke2fs.conf')})
+        with self.assertRaisesRegex(P.PrepareError, 'extra'):
+            P.check_features(img)
+
     def test_persisted_directories_match_the_initramfs(self):
         P.check_init_matches_persist()
 
