@@ -79,6 +79,12 @@ MKFS = os.environ.get('LUMENOS_MKFS', '/usr/sbin/mkfs.ext4')
 E2FSCK = os.environ.get('LUMENOS_E2FSCK', '/usr/sbin/e2fsck')
 DEBUGFS = os.environ.get('LUMENOS_DEBUGFS', '/usr/sbin/debugfs')
 DUMPE2FS = os.environ.get('LUMENOS_DUMPE2FS', '/usr/sbin/dumpe2fs')
+# The pinned creation profile and the exact superblock feature set it must produce (U-Boot 2020.04 verified).
+MKE2FS_CONF = ROOT / 'image/ab/mke2fs.conf'
+EXT4_FEATURES = frozenset(('has_journal', 'ext_attr', 'resize_inode', 'dir_index', 'orphan_file', 'filetype',
+                           'extent', '64bit', 'flex_bg', 'metadata_csum_seed', 'sparse_super', 'large_file',
+                           'huge_file', 'dir_nlink', 'extra_isize', 'metadata_csum'))
+INODE_SIZE = 256
 
 
 class PrepareError(Exception):
@@ -208,16 +214,33 @@ def freeze_inputs(tree, slot_dir, unit_specs):
 
 def make_filesystem(tree, image, fs_bytes, fs_uuid):
     """mkfs.ext4 -d over exactly fs_bytes of the image, every staged file owned 0:0."""
-    mkfs = [MKFS, '-q', '-F', '-b', str(BLOCK), '-L', 'LUMENOS', '-U', fs_uuid, '-d', str(tree),
-            str(image), str(fs_bytes // BLOCK)]
+    mkfs = [MKFS, '-q', '-F', '-b', str(BLOCK), '-I', str(INODE_SIZE), '-L', 'LUMENOS', '-U', fs_uuid,
+            '-d', str(tree), str(image), str(fs_bytes // BLOCK)]
+    if not MKE2FS_CONF.is_file():
+        raise PrepareError('pinned image/ab/mke2fs.conf is missing')
+    env = {**os.environ, 'MKE2FS_CONFIG': str(MKE2FS_CONF), 'LC_ALL': 'C'}
     if os.geteuid() == 0:
         subprocess.run(['chown', '-R', '0:0', str(tree)], check=True)
-        subprocess.run(mkfs, check=True, capture_output=True)
+        subprocess.run(mkfs, check=True, capture_output=True, env=env)
     else:
         if not shutil.which('fakeroot'):
             raise PrepareError('not root and no fakeroot: files would keep the caller\'s uid')
         subprocess.run(['fakeroot', 'sh', '-ec', 'chown -R 0:0 "$1"; shift; exec "$@"', 'sh', str(tree), *mkfs],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, env=env)
+    check_features(image)
+
+
+def check_features(image):
+    """The created superblock must carry exactly the pinned, U-Boot-verified features and inode size."""
+    out = subprocess.run([DUMPE2FS, '-h', str(image)], capture_output=True, text=True, check=True,
+                         env={**os.environ, 'LC_ALL': 'C'}).stdout
+    fields = dict(line.split(':', 1) for line in out.splitlines() if ':' in line)
+    features = frozenset(fields.get('Filesystem features', '').split())
+    if features != EXT4_FEATURES:
+        raise PrepareError('ext4 features %s differ from the pinned U-Boot-verified set (extra %s, missing %s)'
+                           % (sorted(features), sorted(features - EXT4_FEATURES), sorted(EXT4_FEATURES - features)))
+    if fields.get('Inode size', '').strip() != str(INODE_SIZE):
+        raise PrepareError('ext4 inode size differs from %d' % INODE_SIZE)
 
 
 def used_extents(image, fs_bytes):
