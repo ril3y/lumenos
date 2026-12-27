@@ -53,6 +53,13 @@ static const char *const PERSIST[] = {
 	"usr/lib/firmware",    /* per-unit Wi-Fi/BT firmware composed at install */
 	"var/log", "var/lib/lumenos", "var/lib/NetworkManager", "var/lib/bluetooth",
 	"var/lib/systemd",
+	/* Owner state: keys, sign-in, TLS identity, settings and updater records. Losing any of
+	 * these on an OS update would sign the owner out, change the HTTPS certificate, reset
+	 * service choices or desynchronise the UI updater from /opt/lumenos. Every StateDirectory
+	 * in the image must be listed here or in tests/test_ab_persistence.py's PER_SLOT. */
+	"var/lib/lumenos-control", "var/lib/lumenos-control-bootstrap", "var/lib/lumenos-control-tls",
+	"var/lib/lumenos-control-updates", "var/lib/lumenos-service-control", "var/lib/lumenos-update",
+	"var/lib/lumenos-wakeword", "var/lib/lumenos-kiosk", "var/lib/mirror-firstboot",
 };
 
 static void fail(const char *fmt, ...)

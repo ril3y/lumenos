@@ -68,7 +68,10 @@ SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 FILE_MODE = 0o644
 # Directories the initramfs overlays from /data/<dir>/ (image/ab/initramfs/init.c PERSIST).
 PERSIST = ('etc', 'home', 'root', 'opt/lumenos', 'usr/lib/firmware', 'var/log', 'var/lib/lumenos',
-           'var/lib/NetworkManager', 'var/lib/bluetooth', 'var/lib/systemd')
+           'var/lib/NetworkManager', 'var/lib/bluetooth', 'var/lib/systemd',
+           'var/lib/lumenos-control', 'var/lib/lumenos-control-bootstrap', 'var/lib/lumenos-control-tls',
+           'var/lib/lumenos-control-updates', 'var/lib/lumenos-service-control', 'var/lib/lumenos-update',
+           'var/lib/lumenos-wakeword', 'var/lib/lumenos-kiosk', 'var/lib/mirror-firstboot')
 BLOCK = 4096
 UPDATE_MARGIN = 256 << 20           # lumenos-os-update's free-space margin for staging slot b
 MAX_LBA = (1 << 32) - 1             # the stock U-Boot's mmc read/write take 32-bit block numbers
