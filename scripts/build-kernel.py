@@ -198,7 +198,7 @@ def main():
     mapped = f'-fdebug-prefix-map={work}=/build -ffile-prefix-map={work}=/build'
     env.update(ARCH='arm64', CROSS_COMPILE=prefix, LOCALVERSION='', LC_ALL='C', TZ='UTC',
                SOURCE_DATE_EPOCH=str(epoch), KBUILD_BUILD_USER='lumenos',
-               KBUILD_BUILD_HOST='builder', KBUILD_BUILD_VERSION='1',
+               KBUILD_BUILD_HOST='builder', KBUILD_BUILD_VERSION='2',
                KBUILD_BUILD_TIMESTAMP=datetime.fromtimestamp(epoch, timezone.utc).strftime('%a %b %d %H:%M:%S UTC %Y'),
                KCFLAGS=mapped, KAFLAGS=mapped)
     make = ['make', '-C', source, f'O={out}']
