@@ -38,6 +38,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DEBUGFS = '/usr/sbin/debugfs'
 LAYOUT = 'ab-1'
+# lumenos-update's VERSION_RE: the OS release version a slot records.
+VERSION = re.compile(r'^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.]+))?$')
 AB = 'services/lumenos-ab/'
 # The A/B runtime: control-block tool, system updater, its units and the watchdog setting.
 AB_FILES = ((AB + 'lumenos-abctl', 'usr/local/sbin/lumenos-abctl', 0o755),
@@ -198,7 +200,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ('rootfs', 'rootfs-sha256', 'kernel-dist', 'tag', 'out'):
         ap.add_argument('--' + name, required=True)
+    ap.add_argument('--version', help='OS release version (semver) recorded in slot.json; the factory '
+                                      'slot\'s identity for the first update\'s downgrade guard')
     a = ap.parse_args(argv)
+    if a.version is not None and not VERSION.fullmatch(a.version):
+        raise SystemExit('--version must be MAJOR.MINOR.PATCH[-PRERELEASE]: %r' % a.version)
     out = Path(a.out)
     out.mkdir()   # must be new
     work = out / '.work'
@@ -249,7 +255,7 @@ def main(argv=None):
              for name in ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')}
     slot = {'schema': 1, 'layout': LAYOUT, 'tag': a.tag, 'kernel_release': kver,
             'source_rootfs_sha256': a.rootfs_sha256, 'files': files,
-            'root_paths': len(tree), 'xattrs': xattrs,
+            'root_paths': len(tree), 'xattrs': xattrs, **({'version': a.version} if a.version else {}),
             'source_commit': run('git', '-C', REPO, 'rev-parse', 'HEAD', capture_output=True,
                                  text=True).stdout.strip()}
     (out / 'slot.json').write_text(json.dumps(slot, indent=2, sort_keys=True) + '\n')

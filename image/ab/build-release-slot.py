@@ -34,6 +34,7 @@ REPO = Path(__file__).resolve().parents[2]
 BUILD_SLOT = REPO / 'image/ab/build-slot.py'
 CHECK_KERNEL = REPO / 'scripts/check-kernel-build.py'
 LAYOUT = 'ab-1'
+VERSION = re.compile(r'^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.]+))?$')   # lumenos-update's VERSION_RE
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 AB_SUFFIX = '-ab1'
 _spec = importlib.util.spec_from_file_location('build_slot', BUILD_SLOT)
@@ -57,10 +58,20 @@ def check_kernel(kernel_dist, profile):
                     '--profile', profile], check=True, stdout=subprocess.DEVNULL)
 
 
-def run_build_slot(rootfs, rootfs_sha256, kernel_dist, tag, out):
+def run_build_slot(rootfs, rootfs_sha256, kernel_dist, tag, out, version):
     subprocess.run([sys.executable, '-I', str(BUILD_SLOT), '--rootfs', str(rootfs),
                     '--rootfs-sha256', rootfs_sha256, '--kernel-dist', str(kernel_dist),
-                    '--tag', tag, '--out', str(out)], check=True)
+                    '--tag', tag, '--version', version, '--out', str(out)], check=True)
+
+
+def slot_version(version, commit):
+    """The OS release version the slot records: the given semver, else 0.0.0-dev.<commit12>, a
+    prerelease that sorts below every release, so a dev install accepts any real release and a
+    release install never "updates" back to a dev build."""
+    version = version or '0.0.0-dev.' + commit[:12]
+    if not VERSION.fullmatch(version):
+        raise ValueError('slot version must be MAJOR.MINOR.PATCH[-PRERELEASE]: %r' % version)
+    return version
 
 
 def inputs(image_dist, kernel_dist, tag, expect_commit):
@@ -115,12 +126,14 @@ def check_control_pins(root_img):
         raise ValueError('slot root files differ from the control backend os pins: %s' % ', '.join(bad))
 
 
-def verify_slot(out, tag, release, layout, commit):
+def verify_slot(out, tag, release, layout, commit, version=None):
     out = Path(out)
     raw = (out / 'slot.json').read_bytes()
     slot = json.loads(raw)
     if slot.get('schema') != 1 or slot.get('layout') != LAYOUT or slot.get('tag') != tag:
         raise ValueError('slot.json is not a schema-1 %s slot for tag %s' % (LAYOUT, tag))
+    if version is not None and slot.get('version') != version:
+        raise ValueError('slot.json version %r is not %s' % (slot.get('version'), version))
     if slot.get('kernel_release') != release:
         raise ValueError('slot kernel %r is not the ab1 kernel %s' % (slot.get('kernel_release'), release))
     if slot.get('source_rootfs_sha256') != layout['sha256']:
@@ -140,16 +153,17 @@ def verify_slot(out, tag, release, layout, commit):
     return slot, raw
 
 
-def build(image_dist, kernel_dist, tag, out, receipt, expect_commit=None):
+def build(image_dist, kernel_dist, tag, out, receipt, expect_commit=None, version=None):
     image_dist, kernel_dist, out, receipt = map(Path, (image_dist, kernel_dist, out, receipt))
     if out.exists() or receipt.exists():
         raise ValueError('slot output and receipt must be new')
     components, layout, kernel, release, commit, rootfs = inputs(image_dist, kernel_dist, tag, expect_commit)
     check_kernel(kernel_dist, kernel['profile'])
-    run_build_slot(rootfs, layout['sha256'], kernel_dist, tag, out)
-    slot, raw = verify_slot(out, tag, release, layout, commit)
+    version = slot_version(version, commit)
+    run_build_slot(rootfs, layout['sha256'], kernel_dist, tag, out, version)
+    slot, raw = verify_slot(out, tag, release, layout, commit, version)
     data = {
-        'schema': 1, 'kind': 'lumenos-ab-slot-build', 'layout': LAYOUT, 'tag': tag,
+        'schema': 1, 'kind': 'lumenos-ab-slot-build', 'layout': LAYOUT, 'tag': tag, 'version': version,
         'image_flavor': components['image_flavor'], 'source_commit': commit,
         'rootfs': {'bytes': layout['bytes'], 'sha256': layout['sha256'],
                    'xz_bytes': rootfs.stat().st_size, 'xz_sha256': sha(rootfs)},
@@ -170,9 +184,10 @@ def main(argv=None):
     for name in ('image-dist', 'kernel-dist', 'tag', 'out', 'receipt'):
         ap.add_argument('--' + name, required=True)
     ap.add_argument('--expect-commit')
+    ap.add_argument('--version', help='OS release version (semver); default 0.0.0-dev.<commit12>')
     a = ap.parse_args(argv)
     try:
-        data = build(a.image_dist, a.kernel_dist, a.tag, a.out, a.receipt, a.expect_commit)
+        data = build(a.image_dist, a.kernel_dist, a.tag, a.out, a.receipt, a.expect_commit, a.version)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print('release slot REFUSED: %s' % error, file=sys.stderr)
         return 1

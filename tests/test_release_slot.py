@@ -23,7 +23,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_slot(out, slot_tag, kver, rootfs_sha256, commit, **override):
+def write_slot(out, slot_tag, kver, rootfs_sha256, commit, version=None, **override):
     """What image/ab/build-slot.py leaves in OUT (contents are fixtures)."""
     out.mkdir()
     files = {}
@@ -33,7 +33,7 @@ def write_slot(out, slot_tag, kver, rootfs_sha256, commit, **override):
         files[name] = {'bytes': len(data), 'sha256': digest(data)}
     slot = {'schema': 1, 'layout': 'ab-1', 'tag': slot_tag, 'kernel_release': kver,
             'source_rootfs_sha256': rootfs_sha256, 'files': files, 'root_paths': 3, 'xattrs': {},
-            'source_commit': commit, **override}
+            'source_commit': commit, **({'version': version} if version else {}), **override}
     (out / 'slot.json').write_text(json.dumps(slot, indent=2, sort_keys=True) + '\n')
 
 
@@ -68,9 +68,9 @@ class ReleaseSlot(unittest.TestCase):
         self.calls = []
 
     def fake_build_slot(self, **override):
-        def run(rootfs, rootfs_sha256, kernel_dist, tag, out):
+        def run(rootfs, rootfs_sha256, kernel_dist, tag, out, version):
             self.calls.append((Path(rootfs).name, rootfs_sha256, Path(kernel_dist), tag))
-            write_slot(Path(out), tag, KVER, rootfs_sha256, COMMIT, **override)
+            write_slot(Path(out), tag, KVER, rootfs_sha256, COMMIT, version, **override)
         return run
 
     def build(self, run=None, **kw):
@@ -92,6 +92,31 @@ class ReleaseSlot(unittest.TestCase):
         self.assertEqual(data['slot_json'], {'bytes': len(raw), 'sha256': digest(raw)})
         self.assertEqual(sorted(data['files']), sorted(R.SLOT_FILES))
         self.assertEqual(json.loads((self.work / 'ab-slot-build.json').read_text()), data)
+
+    def test_the_slot_records_its_os_version(self):
+        captured = []
+        fake = self.fake_build_slot()
+
+        def run(rootfs, rootfs_sha256, kernel_dist, tag, out, version):
+            captured.append(version)
+            fake(rootfs, rootfs_sha256, kernel_dist, tag, out, version)
+        data = self.build(run=run, expect_commit=COMMIT)
+        dev = '0.0.0-dev.' + COMMIT[:12]                     # default: below every release
+        self.assertEqual((captured, data['version']), ([dev], dev))
+        self.assertEqual(json.loads((self.work / 'ab-slot/slot.json').read_text())['version'], dev)
+        shutil.rmtree(self.work / 'ab-slot'); (self.work / 'ab-slot-build.json').unlink()
+        self.assertEqual(self.build(expect_commit=COMMIT, version='1.4.0')['version'], '1.4.0')
+
+    def test_a_bad_or_unrecorded_version_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'MAJOR.MINOR.PATCH'):
+            self.build(version='latest')
+        self.assertFalse((self.work / 'ab-slot').exists())   # refused before building
+
+        def ignores(rootfs, rootfs_sha256, kernel_dist, tag, out, version):
+            write_slot(Path(out), tag, KVER, rootfs_sha256, COMMIT, '9.9.9')
+        with self.assertRaisesRegex(ValueError, "version '9.9.9' is not 1.4.0"):
+            self.build(run=ignores, version='1.4.0')
+        self.assertFalse((self.work / 'ab-slot-build.json').exists())
 
     def test_refuses_non_ab1_kernel_before_building(self):
         kernel_fixture(self.work / 'plain', '6.18.60-lumenos-cma256')
@@ -132,8 +157,8 @@ class ReleaseSlot(unittest.TestCase):
                 self.assertFalse((self.work / 'ab-slot-build.json').exists())
 
     def test_refuses_slot_file_changed_after_slot_json(self):
-        def run(rootfs, rootfs_sha256, kernel_dist, tag, out):
-            write_slot(Path(out), tag, KVER, rootfs_sha256, COMMIT)
+        def run(rootfs, rootfs_sha256, kernel_dist, tag, out, version):
+            write_slot(Path(out), tag, KVER, rootfs_sha256, COMMIT, version)
             (Path(out) / 'root.img').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'root.img does not match'):
             self.build(run=run)

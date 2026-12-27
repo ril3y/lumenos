@@ -36,6 +36,15 @@ import test_system_build as TSB  # noqa: E402  (its package-system fixture)
 import test_release_slot as TRS  # noqa: E402  (slot fixtures)
 COMMIT = TRS.COMMIT
 TAG = 'lumenos-candidate-test'
+REAL_COMMITTED_BLOB = MC.committed_blob
+
+
+def fixture_blob(commit, name):
+    """The fixture source commit (not a real object) stands for this working tree."""
+    return (REPO / name).read_bytes() if commit == COMMIT else None
+
+
+MC.committed_blob = fixture_blob   # every fixture candidate; the real lookup is tested below
 
 
 def ext4_image(blocks=4, block=4096, fill=b'release root '):
@@ -66,7 +75,7 @@ def repackage(work, slot=True):
         PKG.package(work / 'kernel/dist', work / 'image/dist', work / 'dist')
 
 
-def build_work(work, flavor='release', raw=None, commit=COMMIT, clean=True, slot=True):
+def build_work(work, flavor='release', raw=None, commit=COMMIT, clean=True, slot=True, version=None):
     """A fresh build-system.sh --work: image/dist, kernel/dist, ab-slot, then dist (real
     package-system, carrying the slot under image/)."""
     raw = ext4_image() if raw is None else raw
@@ -92,12 +101,12 @@ def build_work(work, flavor='release', raw=None, commit=COMMIT, clean=True, slot
     if slot:
         TRS.kernel_fixture(work / 'ab-kernel/dist')
 
-        def run(rootfs, rootfs_sha256, kernel_dist, tag, out):
-            TRS.write_slot(Path(out), tag, TRS.KVER, rootfs_sha256, commit)
+        def run(rootfs, rootfs_sha256, kernel_dist, tag, out, slot_version):
+            TRS.write_slot(Path(out), tag, TRS.KVER, rootfs_sha256, commit, slot_version)
         with mock.patch.object(TRS.R, 'check_kernel'), mock.patch.object(TRS.R, 'check_control_pins'), \
                 mock.patch.object(TRS.R, 'run_build_slot', side_effect=run):
             TRS.R.build(work / 'image/dist', work / 'ab-kernel/dist', TAG, work / 'ab-slot',
-                        work / 'ab-slot-build.json', expect_commit=commit)
+                        work / 'ab-slot-build.json', expect_commit=commit, version=version)
     repackage(work, slot)
     return work
 
@@ -231,6 +240,67 @@ class MakeCandidate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'mixed or stale bundle'):
             self.make()
         self.assertFalse(self.out.exists())
+
+    def reissue(self, change):
+        """Apply CHANGE(bundle) to dist/, then rewrite release-manifest.json (and closure.json when
+        CHANGE leaves a closure) so the bundle is self-consistent: only source binding can catch it."""
+        bundle = self.work / 'dist'
+        change(bundle)
+        closure = bundle / 'tools/ab-1/closure.json'
+        if closure.exists():
+            doc = json.loads(closure.read_text())
+            doc['files'] = {n: PKG.digest(bundle / 'tools/ab-1' / n) for n in doc['files']
+                            if (bundle / 'tools/ab-1' / n).is_file()}
+            closure.write_text(json.dumps(doc, sort_keys=True, indent=2) + '\n')
+        manifest = json.loads((bundle / 'release-manifest.json').read_text())
+        manifest['files'] = {str(p.relative_to(bundle)): PKG.digest(p) for p in sorted(bundle.rglob('*'))
+                             if p.is_file() and p.name not in ('release-manifest.json', 'SHA256SUMS')}
+        (bundle / 'release-manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+
+    def test_the_ab1_host_tools_must_be_the_reviewed_closure(self):
+        tools = 'tools/ab-1/'
+        cases = {
+            'changed': lambda b: (b / tools / 'image/ab/prepare-userdata.py').write_text('# not reviewed\n'),
+            'changed-profile': lambda b: (b / tools / 'image/ab/mke2fs.conf').write_text('[defaults]\n'),
+            'missing-member': lambda b: (b / tools / 'services/lumenos-ab/lumenos-abctl').unlink(),
+            'extra-member': lambda b: (b / tools / 'image/ab/helper.py').write_text('import os\n'),
+            'all-removed': lambda b: shutil.rmtree(b / tools),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.tearDown_work()
+                self.reissue(change)
+                with self.assertRaisesRegex(ValueError, 'reviewed ab-1 host-tool closure'):
+                    self.make()
+                self.assertFalse(self.out.exists())
+
+    def tearDown_work(self):
+        if self.work.exists():
+            shutil.rmtree(self.work)
+            shutil.rmtree(Path(str(self.work) + '-parts'), ignore_errors=True)
+        self.work = build_work(self.tmp / 'work')
+
+    def test_a_candidate_without_a_slot_carries_no_host_tools(self):
+        self.work = build_work(self.tmp / 'bare', slot=False)
+        self.reissue(lambda b: (b / 'tools/ab-1').mkdir(parents=True) or
+                     (b / 'tools/ab-1/closure.json').write_text('{"files": {}}'))
+        with self.assertRaisesRegex(ValueError, 'reviewed ab-1 host-tool closure'):
+            self.make(with_slot=False, tag=TAG)
+
+    def test_the_closure_source_must_be_the_named_commit(self):
+        with mock.patch.object(MC, 'committed_blob', side_effect=lambda c, n: (
+                b'older' if n == 'image/ab/prepare-userdata.py' else fixture_blob(c, n))):
+            with self.assertRaisesRegex(ValueError, "prepare-userdata.py in this tree is not --source-commit"):
+                self.make()
+        self.assertFalse(self.out.exists())
+
+    def test_the_real_commit_lookup_reads_the_git_object_store(self):
+        head = subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+        if head.returncode != 0:
+            self.skipTest('not a git checkout')
+        shown = subprocess.run(['git', '-C', str(REPO), 'show', 'HEAD:image/ab/mke2fs.conf'], capture_output=True)
+        self.assertEqual(REAL_COMMITTED_BLOB(head.stdout.strip(), 'image/ab/mke2fs.conf'), shown.stdout)
+        self.assertIsNone(REAL_COMMITTED_BLOB('0' * 40, 'image/ab/mke2fs.conf'))
 
     def test_stale_bundle_with_one_changed_receipt_refused(self):
         bundle = self.work / 'dist'

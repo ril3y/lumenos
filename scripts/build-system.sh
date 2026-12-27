@@ -9,6 +9,9 @@ PROFILE=mirror-cma256
 # squashfs and erofs built in, so the slot never uses the flash image's kernel.
 AB_PROFILE=mirror-cma256-ab1
 TAG=${LUMENOS_RELEASE_TAG:-}
+# OS release version recorded in slot.json (the factory slot's downgrade-guard identity and the only
+# version an OS channel for this slot may name); default 0.0.0-dev.<commit12>.
+OS_VERSION=${LUMENOS_OS_VERSION:-}
 GC520_SDK=${LUMENOS_GC520_SDK:-}
 CONTROL_DIST=${LUMENOS_CONTROL_DIST:-}
 WAKEWORD_MODELS=${LUMENOS_WAKEWORD_MODELS:-}
@@ -22,6 +25,7 @@ while (( $# )); do
         --profile) PROFILE=${2:?}; shift 2 ;;
         --ab-profile) AB_PROFILE=${2:?}; shift 2 ;;
         --tag) TAG=${2:?}; shift 2 ;;
+        --version) OS_VERSION=${2:?}; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -96,6 +100,7 @@ build_slot() {
     python3 -I scripts/build-kernel.py --work "$WORK/ab-kernel" --profile "$AB_PROFILE"
     python3 -I image/ab/build-release-slot.py --image-dist "$WORK/image/dist" \
         --kernel-dist "$WORK/ab-kernel/dist" --tag "$TAG" --expect-commit "$SOURCE_COMMIT" \
+        ${OS_VERSION:+--version "$OS_VERSION"} \
         --out "$WORK/ab-slot" --receipt "$WORK/ab-slot-build.json"
 }
 package_bundle() {

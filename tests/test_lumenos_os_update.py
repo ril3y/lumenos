@@ -109,11 +109,12 @@ class OsUpdate(unittest.TestCase):
                         str(path)], check=True)
         return Path(str(path) + '.sig').read_bytes()
 
-    def publish(self, version, layout='ab-1', corrupt=None, grow=None, **extra):
+    def publish(self, version, layout='ab-1', corrupt=None, grow=None, slot_version=None, **extra):
         tag = 'lumenos-' + version
         files = {name: ('%s %s\n' % (name, version)).encode() * 100 for name in self.m.SLOT_FILES}
         slot = {'schema': 1, 'layout': layout, 'tag': tag,
-                'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()}}
+                'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()},
+                **({'version': slot_version} if slot_version else {})}
         slot_bytes = json.dumps(slot).encode()
         channel = json.dumps({'schema': 1, 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
                               'base_url': BASE,
@@ -355,6 +356,66 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual(self.boot_ok(), 'committed')
         self.set_control(self.A.pack(b'b', b'\0', 0, 1))   # keep later trials going into slot a
         self.boot_into('b')
+
+    def factory(self, version=None, slot='a'):
+        """What prepare-userdata leaves in /slots/<slot>: slot.json (recording `version`, if any)
+        and no saved channel, as on a freshly installed Mirror."""
+        files = {n: {'sha256': '0' * 64, 'bytes': 1} for n in self.m.SLOT_FILES}
+        slot_json = {'schema': 1, 'layout': 'ab-1', 'tag': 'factory', 'files': files,
+                     **({'version': version} if version is not None else {})}
+        (self.tmp / 'userdata/slots' / slot / 'slot.json').write_text(json.dumps(slot_json))
+
+    def test_first_update_after_install_refuses_an_older_release(self):
+        """The factory slot has no saved channel: its slot.json version is what it runs."""
+        self.factory('1.2.0')
+        self.publish('1.1.0', slot_version='1.1.0')
+        result = self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers')
+        self.assertEqual(result, {'installed': '1.2.0', 'available': '1.1.0'})
+        self.assertEqual(self.status_doc()['phase'], 'up_to_date')
+        before = self.copies()
+        self.apply()
+        self.assertEqual(self.status_doc()['phase'], 'up_to_date')
+        self.assertEqual(self.copies(), before)                       # control block untouched
+        self.assertFalse((self.tmp / 'userdata/slots/b').exists())   # nothing staged
+        self.publish('1.2.0', slot_version='1.2.0')                   # the same release is not an update
+        self.apply()
+        self.assertEqual(self.copies(), before)
+        self.publish('1.3.0', slot_version='1.3.0')
+        self.assertEqual(self.apply(), 'staged')
+
+    def test_a_dev_install_accepts_any_release(self):
+        self.factory('0.0.0-dev.0123456789ab')
+        self.publish('0.1.0', slot_version='0.1.0')
+        result = self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers')
+        self.assertEqual(result, {'installed': '0.0.0-dev.0123456789ab', 'available': '0.1.0'})
+        self.assertEqual(self.status_doc()['phase'], 'available')
+
+    def test_a_slot_with_no_recorded_version_still_updates(self):
+        self.factory(None)                    # built before build-slot --version: nothing to compare
+        self.publish('1.0.0')
+        self.assertEqual(self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers'),
+                         {'installed': None, 'available': '1.0.0'})
+
+    def test_the_saved_channel_wins_over_slot_json(self):
+        self.factory('0.0.0-dev.1', slot='a')
+        self.install_base('1.1.0')            # staged into b with its channel; now booted b
+        self.assertEqual(self.m.slot_version(b'b'), '1.1.0')
+        self.assertEqual(self.m.slot_version(b'a'), '0.0.0-dev.1')   # untouched factory slot
+        self.publish('1.0.5', slot_version='1.0.5')                   # older than the OTA-installed 1.1.0
+        before = self.copies()
+        self.apply()
+        self.assertEqual(self.copies(), before)
+
+    def test_slot_json_naming_another_version_than_its_channel_is_refused(self):
+        self.factory('1.0.0')
+        self.publish('1.1.0', slot_version='1.0.9')
+        with self.assertRaisesRegex(self.m.UpdateError, 'version disagrees'):
+            self.apply()
+        self.assertFalse((self.tmp / 'userdata/slots/b/slot.json').exists())
+        bad = json.dumps({'schema': 1, 'layout': 'ab-1', 'tag': 't', 'version': 'latest',
+                          'files': {n: {'sha256': '0' * 64, 'bytes': 1} for n in self.m.SLOT_FILES}}).encode()
+        with self.assertRaises(self.m.UpdateError):
+            self.m.validate_slot_manifest(bad)
 
     def test_notes_and_components_flow_from_check_to_commit(self):
         self.install_base('1.0.0', components={'kernel': '6.18.2-lumenos-ab1', 'rootfs': '1.0.0'})

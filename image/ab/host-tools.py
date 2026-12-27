@@ -14,9 +14,12 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 ENTRY = 'image/ab/prepare-userdata.py'
@@ -32,6 +35,9 @@ HOST = {
     'e2fsprogs': {'binaries': ['/usr/sbin/mkfs.ext4', '/usr/sbin/e2fsck', '/usr/sbin/debugfs', '/usr/sbin/dumpe2fs'],
                   'tested': '1.47.2',
                   'note': 'any version that creates exactly the pinned feature set; the entry refuses otherwise'},
+    'commands': {'always': ['chown'],
+                 'not_root': ['fakeroot', 'sh'],
+                 'note': 'chown -R 0:0 on the staging tree; as non-root it runs as `fakeroot sh -ec ...`'},
     'privilege': 'root, or fakeroot on PATH (files must be owned 0:0 inside the volume)',
     'devices': 'none: the tool never opens a device; the installer writes receipt write_extents itself',
 }
@@ -75,19 +81,57 @@ def build(out):
     return closure
 
 
+def inventory(directory):
+    """Every entry under DIRECTORY by lstat (never following links): regular files by relative
+    path, directories by relative path; any other kind (link, FIFO, socket, device) is refused."""
+    files, dirs = {}, set()
+    for root, subdirs, names in os.walk(directory, followlinks=False):
+        for name in subdirs + names:
+            path = Path(root) / name
+            rel = str(path.relative_to(directory))
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode):
+                dirs.add(rel)
+            elif stat.S_ISREG(mode):
+                files[rel] = path
+            else:
+                raise ValueError('closure holds a non-regular entry: ' + rel)
+    return files, dirs
+
+
+def expected_dirs(names):
+    return {str(parent) for name in names for parent in Path(name).parents if str(parent) != '.'}
+
+
 def verify(directory):
+    """DIRECTORY holds exactly the closure.json inventory: no other file, directory or entry."""
     directory = Path(directory)
-    closure = json.loads((directory / 'closure.json').read_text())
+    files, dirs = inventory(directory)
+    if 'closure.json' not in files:
+        raise ValueError('closure file set differs: closure.json missing')
+    closure = json.loads(files['closure.json'].read_text())
     if closure.get('schema') != 1 or closure.get('layout') != 'ab-1' or closure.get('entry') != ENTRY:
         raise ValueError('closure.json identity differs')
-    present = {str(p.relative_to(directory)) for p in directory.rglob('*') if p.is_file() or p.is_symlink()}
-    if present != set(closure['files']) | {'closure.json'}:
-        raise ValueError('closure file set differs: %s' % sorted(present ^ (set(closure['files']) | {'closure.json'})))
+    want = set(closure['files']) | {'closure.json'}
+    if set(files) != want:
+        raise ValueError('closure file set differs: %s' % sorted(set(files) ^ want))
+    if dirs != expected_dirs(want):
+        raise ValueError('closure directory set differs: %s' % sorted(dirs ^ expected_dirs(want)))
     for name, digest in closure['files'].items():
-        path = directory / name
-        if path.is_symlink() or not path.is_file() or sha256(path) != digest:
+        if sha256(files[name]) != digest:
             raise ValueError('closure file differs: ' + name)
     return closure
+
+
+def expected_inventory():
+    """{path under tools/ab-1: sha256} that THIS source tree's closure must be, closure.json
+    included (built canonically from the reviewed files, so a regenerated closure.json naming
+    other bytes cannot match)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / 'ab-1'
+        build(out)
+        files, _ = inventory(out)
+        return {name: sha256(path) for name, path in files.items()}
 
 
 def main(argv=None):

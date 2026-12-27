@@ -72,6 +72,7 @@ SCOPE = 'generic image; no per-unit firmware, settings or keys; not hardware qua
 # The slot set travels INSIDE the archive under image/, so release-manifest.json (pinned by the
 # candidate descriptor's release_manifest_sha256 and the archive sha256) authenticates it.
 SLOT_MEMBER = 'image/ab-slot/%s'
+AB_TOOLS = 'tools/ab-1/'   # the ab-1 installer's executable closure (image/ab/host-tools.py)
 RECEIPT_MEMBER = 'image/ab-slot-build.json'
 AB_AUTHORITY = ('informational: the slot set and its receipt are members of the candidate archive '
                 '(image/ab-slot/, image/ab-slot-build.json), authenticated by its release-manifest.json; '
@@ -200,6 +201,24 @@ def image_inventory(image, slot):
     return want
 
 
+def committed_blob(commit, name):
+    """NAME's bytes at COMMIT in this repository, or None."""
+    result = subprocess.run(['git', '-C', str(REPO), 'cat-file', 'blob', '%s:%s' % (commit, name)],
+                            capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def reviewed_closure(source_commit):
+    """The tools/ab-1 inventory of the reviewed source: every closure file in this tree must be
+    byte-identical to --source-commit's (git object store), then the canonical closure is built."""
+    host_tools = _load('ab_host_tools', 'image/ab/host-tools.py')
+    for name in (*host_tools.FILES, 'image/ab/host-tools.py'):
+        if committed_blob(source_commit, name) != (REPO / name).read_bytes():
+            raise ValueError('%s in this tree is not --source-commit %s\'s (closure must be reviewed source)'
+                             % (name, source_commit[:12]))
+    return host_tools.expected_inventory()
+
+
 def bind_archive(archive, release, image, kernel, layout, source_commit, slot=None):
     """Hash what the archive really holds and require it to be this build."""
     with tarfile.open(archive, 'r:') as tar:
@@ -231,6 +250,14 @@ def bind_archive(archive, release, image, kernel, layout, source_commit, slot=No
         if bad:
             raise ValueError('archive %s is not this build\'s %s%s (mixed or stale bundle): %s'
                              % (prefix, directory, ' and A/B slot' if prefix == 'image/' and slot else '', bad[:6]))
+    # The ab-1 installer executes tools/ab-1: for a slot candidate it must be exactly the closure
+    # of the reviewed source this candidate is made from (image/ab/host-tools.py), file set and
+    # bytes, closure.json included; without a slot there is none.
+    tools = {n[len(AB_TOOLS):]: h for n, h in got.items() if n.startswith(AB_TOOLS)}
+    want_tools = reviewed_closure(source_commit) if slot else {}
+    bad = differences(want_tools, tools)
+    if bad:
+        raise ValueError('archive %s is not the reviewed ab-1 host-tool closure: %s' % (AB_TOOLS, bad[:6]))
     if (archived_layout.get('bytes'), archived_layout.get('sha256')) != (layout['bytes'], layout['sha256']):
         raise ValueError('archived rootfs-layout.json differs')
     if (archived_components.get('image_flavor') != 'release'

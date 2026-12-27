@@ -49,6 +49,25 @@ class HostTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             H.verify(self.out)
 
+    def test_verify_refuses_special_entries_and_extra_directories(self):
+        import os
+        H.build(self.out)
+        os.mkfifo(self.out / 'image/ab/pipe')
+        with self.assertRaisesRegex(ValueError, 'non-regular entry: image/ab/pipe'):
+            H.verify(self.out)
+        shutil.rmtree(self.out); H.build(self.out)
+        (self.out / 'image/ab/empty').mkdir()
+        with self.assertRaisesRegex(ValueError, 'directory set'):
+            H.verify(self.out)
+        shutil.rmtree(self.out); H.build(self.out)
+        (self.out / 'image/link').symlink_to('ab')
+        with self.assertRaisesRegex(ValueError, 'non-regular entry: image/link'):
+            H.verify(self.out)
+
+    def test_host_commands_are_declared(self):
+        self.assertEqual(H.HOST['commands']['always'], ['chown'])
+        self.assertEqual(H.HOST['commands']['not_root'], ['fakeroot', 'sh'])
+
     def test_build_refuses_an_existing_output(self):
         self.out.mkdir()
         with self.assertRaises(FileExistsError):
