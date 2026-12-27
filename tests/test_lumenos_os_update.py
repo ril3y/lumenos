@@ -69,6 +69,7 @@ class OsUpdate(unittest.TestCase):
         self.set_control(self.A.pack(b'a', b'\0', 0, 1))
         self.boot_into('a')
         self.blobs, self.calls, self.down = {}, [], set()
+        self.factory(None)     # as installed: a valid slot.json in slot a (unversioned unless a test says)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -382,6 +383,40 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual(self.copies(), before)
         self.publish('1.3.0', slot_version='1.3.0')
         self.assertEqual(self.apply(), 'staged')
+
+    def test_damaged_installed_identity_refuses_check_and_apply(self):
+        """Unreadable or malformed metadata is never the legacy "no version" case."""
+        good = json.loads(json.dumps({'schema': 1, 'layout': 'ab-1', 'tag': 'factory', 'version': '9.0.0',
+                                      'files': {n: {'sha256': '0' * 64, 'bytes': 1} for n in self.m.SLOT_FILES}}))
+        slot_json = self.tmp / 'userdata/slots/a/slot.json'
+        damage = {
+            'invalid-version': lambda: slot_json.write_text(json.dumps({**good, 'version': 'nine'})),
+            'broken-json': lambda: slot_json.write_text('{broken'),
+            'missing': lambda: slot_json.unlink(missing_ok=True),
+            'not-a-slot': lambda: slot_json.write_text(json.dumps({**good, 'layout': 'single'})),
+            'corrupt-saved-channel': lambda: (slot_json.write_text(json.dumps(good)),
+                                              (self.tmp / 'userdata/slots/a/channel.json').write_text('{x')),
+            'saved-channel-bad-version': lambda: (slot_json.write_text(json.dumps(good)),
+                                                  (self.tmp / 'userdata/slots/a/channel.json').write_text(
+                                                      json.dumps({'version': 'latest'}))),
+        }
+        for name, change in damage.items():
+            with self.subTest(name):
+                (self.tmp / 'userdata/slots/a/channel.json').unlink(missing_ok=True)
+                change()
+                self.publish('1.0.0', slot_version='1.0.0')          # older than the real 9.0.0
+                before = self.copies()
+                for run in (lambda: self.m.check(self.conf(), fetcher=self.fetch,
+                                                 signers=self.tmp / 'allowed_signers'), self.apply):
+                    with self.assertRaisesRegex(self.m.UpdateError, 'damaged version metadata'):
+                        run()
+                    doc = self.status_doc()
+                    self.assertEqual((doc['phase'], doc['result']), ('failed', 'error'))
+                    self.assertIn('damaged version metadata', doc['last_error'])
+                self.assertEqual(self.copies(), before)                    # control block untouched
+                self.assertFalse((self.tmp / 'userdata/slots/b').exists())  # no inactive-slot writes
+                state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+                self.assertIn('damaged version metadata', state['last_error'])
 
     def test_a_dev_install_accepts_any_release(self):
         self.factory('0.0.0-dev.0123456789ab')
