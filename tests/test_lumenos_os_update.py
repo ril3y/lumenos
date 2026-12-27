@@ -169,6 +169,136 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
         self.assertEqual(self.apply(), 'up-to-date', 'the committed slot carries its signed version')
 
+    # -- power cuts --------------------------------------------------------
+    # A power cut is modelled by a forked child that dies with os._exit (no except/finally
+    # handlers run, as on a real cut) just before its k-th durable operation: an fsync, a
+    # pwrite to the control block, a rename or an rmtree. Dying before an fsync leaves the
+    # preceding write visible, the superset of "landed, unsynced"; dying before the write's
+    # own point covers "lost". The parent then plays boot.scr, boots what it picks and runs
+    # the boot-time service, as the next power-up would.
+    CUT = 77
+
+    def cut_run(self, action, k):
+        counter = self.tmp / 'cut-count'
+        counter.unlink(missing_ok=True)
+        pid = os.fork()
+        if pid == 0:                                    # child: never returns
+            code = 0
+            try:
+                calls = [0]
+
+                def point(real):
+                    def wrapped(*args, **kw):
+                        calls[0] += 1
+                        if calls[0] == k:
+                            os._exit(self.CUT)
+                        return real(*args, **kw)
+                    return wrapped
+                os.fsync, os.pwrite, os.rename = point(os.fsync), point(os.pwrite), point(os.rename)
+                shutil.rmtree = point(shutil.rmtree)
+                try:
+                    action()
+                except BaseException:
+                    code = 3
+                counter.write_text(str(calls[0]))
+            finally:
+                os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        return os.waitstatus_to_exitcode(status)
+
+    def snapshot(self):
+        snap = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, snap, True)
+        for entry in self.tmp.iterdir():
+            (shutil.copytree if entry.is_dir() else shutil.copy2)(entry, snap / entry.name)
+        return snap
+
+    def restore(self, snap):
+        for entry in list(self.tmp.iterdir()):
+            shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+        for entry in snap.iterdir():
+            (shutil.copytree if entry.is_dir() else shutil.copy2)(entry, self.tmp / entry.name)
+
+    def recover_to(self, version):
+        """Power up repeatedly as a Mirror would (boot.scr, boot-ok, the next update run) and
+        require it to end on `version`, committed, with nothing left half-done."""
+        for _ in range(8):
+            self.uboot()
+            self.boot_ok()
+            booted = self.A.booted_slot(str(self.tmp / 'cmdline'))
+            if self.m.slot_version(booted) == version and self.control()['trial'] is None:
+                break
+            self.assertIn(self.apply(), ('staged', 'trial-pending'))
+        booted = self.A.booted_slot(str(self.tmp / 'cmdline'))
+        self.assertEqual(self.m.slot_version(booted), version)
+        self.assertIsNone(self.control()['trial'])
+        self.assertEqual(self.control()['active'], booted.decode())
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertNotIn(version, state['bad_versions'])
+        self.assertNotIn('pending', state)
+        self.assertEqual([p.name for p in (self.tmp / 'userdata/slots').iterdir() if p.name.startswith('.')], [])
+        for name, row in json.loads((self.tmp / 'userdata/slots' / booted.decode() / 'slot.json').read_text())['files'].items():
+            data = (self.tmp / 'userdata/slots' / booted.decode() / name).read_bytes()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (row['bytes'], row['sha256']))
+
+    def cut_everywhere(self, prepare, action, version):
+        prepare()
+        snap = self.snapshot()
+        self.assertEqual(self.cut_run(action, 10 ** 9), 0)
+        points = int((self.tmp / 'cut-count').read_text())
+        self.assertGreater(points, 5)
+        for k in range(1, points + 1):
+            with self.subTest(cut_before_point=k, of=points):
+                self.restore(snap)
+                self.m = load(self.tmp)                      # a fresh process after power-up
+                self.A = self.m.A
+                self.assertEqual(self.cut_run(action, k), self.CUT)
+                self.recover_to(version)
+        return points
+
+    def test_a_power_cut_at_any_point_of_staging_recovers(self):
+        def prepare():
+            self.factory('1.0.0')
+            self.publish('1.1.0', slot_version='1.1.0')
+        points = self.cut_everywhere(prepare, lambda: self.apply(reboot=False), '1.1.0')
+        self.assertGreater(points, 10)
+
+    def test_a_power_cut_at_any_point_of_the_trial_commit_recovers(self):
+        def prepare():
+            self.factory('1.0.0')
+            self.publish('1.1.0', slot_version='1.1.0')
+            self.assertEqual(self.apply(reboot=False), 'staged')
+            self.assertEqual(self.uboot(), 'b')             # the trial boot, before boot-ok runs
+        self.cut_everywhere(prepare, self.boot_ok, '1.1.0')
+
+    def test_a_power_cut_while_recording_a_failed_trial_still_marks_it_bad_and_stays_on_the_old_slot(self):
+        def prepare():
+            self.factory('1.0.0')
+            self.publish('1.1.0', slot_version='1.1.0')
+            self.apply(reboot=False)
+            self.down = {'lumenos-web.service'}
+            for _ in range(3):                               # tries run out
+                self.uboot(); self.boot_ok()
+            self.assertEqual(self.uboot(), 'a')              # boot.scr fell back
+            self.down = set()
+        prepare()
+        snap = self.snapshot()
+        self.assertEqual(self.cut_run(self.boot_ok, 10 ** 9), 0)
+        points = int((self.tmp / 'cut-count').read_text())
+        for k in range(1, points + 1):
+            with self.subTest(cut_before_point=k, of=points):
+                self.restore(snap)
+                self.m = load(self.tmp); self.A = self.m.A
+                self.assertEqual(self.cut_run(self.boot_ok, k), self.CUT)
+                for _ in range(3):
+                    self.uboot(); self.boot_ok()
+                state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+                self.assertIn('1.1.0', state['bad_versions'])
+                self.assertEqual(self.A.booted_slot(str(self.tmp / 'cmdline')), b'a')
+                self.assertEqual((self.control()['active'], self.control()['trial']), ('a', None))
+                self.assertEqual(self.apply(), 'known-bad')       # the bad release is not re-staged
+                self.assertEqual(self.control()['trial'], None)
+
     def test_unhealthy_trial_reboots_until_tries_run_out_then_is_marked_bad(self):
         self.publish('1.1.0')
         self.apply()
