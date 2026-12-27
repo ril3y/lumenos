@@ -170,6 +170,28 @@ def factory_version(slot):
     return version
 
 
+def installed_identity(slot):
+    """The version /slots/<slot> runs, strictly, for the downgrade guard (check and apply).
+
+    A saved channel must parse and name a valid version. Without one (the installer's factory
+    slot), slot.json must exist and validate; its recorded version is the identity. None means
+    only one thing: a valid slot.json from before build-slot --version, with no version field.
+    Anything unreadable or malformed raises, so damaged metadata can never pass as "unknown"
+    and let an older release in. (boot_ok and the status display stay lenient: they must never
+    block a commit or a rollback.)"""
+    folder = slots_dir() / slot.decode()
+    path = folder / 'channel.json'
+    try:
+        if os.path.lexists(path):
+            version = U.strict_json(path.read_bytes(), 'installed channel').get('version')
+            U.parse_version(version)
+            return version
+        return validate_slot_manifest((folder / 'slot.json').read_bytes()).get('version')
+    except (OSError, UpdateError) as exc:
+        raise UpdateError('the running slot %s has unreadable or damaged version metadata (%s); '
+                          'refusing to compare releases' % (slot.decode(), exc)) from None
+
+
 def slot_version(slot):
     """Version of what is in /slots/<slot>: from the signed channel saved with it, else (the
     installer's factory slot) from its slot.json."""
@@ -302,13 +324,14 @@ def in_window(conf):
 
 def describe_available(status, state, channel, booted):
     """Persist the verified available release (state) and show it (status)."""
+    current = installed_identity(booted)          # raises on damaged metadata: nothing is offered
     installed = slot_release(booted)
-    current, available = installed['version'], channel['version']
+    available = channel['version']
     state['available'] = available
     state['available_release'] = {'version': available, 'notes': channel['notes'],
                                   'components': channel['components']}
-    # current is None only for a slot with neither a saved channel nor a recorded slot.json
-    # version (built before build-slot --version): nothing to compare, so any release is offered.
+    # current is None only for a valid slot.json with no version field (built before
+    # build-slot --version) and no saved channel: nothing to compare, so any release is offered.
     newer = current is None or U.parse_version(available) > U.parse_version(current)
     status.doc.update(current=current, available=available, notes=channel['notes'],
                       installed_notes=installed['notes'], last_check=state['last_check'],
@@ -375,7 +398,12 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         state['last_error'] = str(exc)
         save_state(state)
         raise
-    current, available, newer = describe_available(status, state, channel, booted)
+    try:
+        current, available, newer = describe_available(status, state, channel, booted)
+    except UpdateError as exc:
+        state['last_error'] = str(exc)
+        save_state(state)
+        raise
     if not newer:
         state.pop('last_error', None)
         save_state(state)
