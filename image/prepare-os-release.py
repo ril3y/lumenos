@@ -79,12 +79,22 @@ def prepare(work, version, key, out, notes=None, changelog=None, signers=SIGNERS
             'base_url': base_url}
 
 
-def check_dir(out, work, signers=SIGNERS):
-    """publish-candidate.sh's gate: OUT holds exactly one signed channel (image-stable.json or
-    image-beta.json, its .sig, slot.json) for WORK's tag and slot, verified as the device would.
-    Returns the channel file name."""
+def check_dir(out, work, signers=SIGNERS, archive_sha256=None):
+    """publish-candidate.sh's gate, standalone: OUT holds exactly one signed channel (image-stable.json
+    or image-beta.json, its .sig, slot.json) that installs from THIS candidate's release, checked as
+    the device would. Returns the channel file name.
+
+    - WORK's slot set is re-authenticated through its archive (make-os-channel candidate_slot: the
+      descriptor's archive pin -> release-manifest.json -> every flat ab-slot file), not trusted flat;
+    - the signature verifies (namespace lumenos-os-update) and the body parses (parse_channel);
+    - channel base_url and slot.url are exactly this release's download URL and URL + slot.json;
+    - channel tag is the candidate tag; channel slot sha256 is this slot.json; OUT/slot.json is it;
+    - slot.json records a version (no legacy omission) and the device's validate_slot_manifest
+      accepts it for the channel's tag and version;
+    - the channel field, file name and version agree (release -> stable, prerelease -> beta)."""
     out, work = Path(out), Path(work)
-    device = load('prepare_os_channel_tool', 'scripts/make-os-channel.py').S
+    tool = load('prepare_os_channel_tool', 'scripts/make-os-channel.py')
+    device = tool.S
     names = sorted(p.name for p in out.iterdir())
     chan = [n for n in names if n in ('image-stable.json', 'image-beta.json')]
     if len(chan) != 1 or names != sorted([chan[0], chan[0] + '.sig', 'slot.json']):
@@ -92,17 +102,27 @@ def check_dir(out, work, signers=SIGNERS):
     for name in names:
         if (out / name).is_symlink() or not (out / name).is_file():
             raise ValueError('channel dir entry is not a regular file: ' + name)
+    slot_dir = tool.candidate_slot(work, archive_sha256)           # archive-authenticated slot set
+    desc = json.loads((work / 'candidate-descriptor.json').read_text())
+    tag = desc['github']['tag']
+    base_url = 'https://github.com/%s/releases/download/%s/' % (desc['github']['repository'], tag)
     body = (out / chan[0]).read_bytes()
     device.U.verify_signature(body, (out / (chan[0] + '.sig')).read_bytes(), Path(signers), NAMESPACE)
     channel = device.parse_channel(body, device.LAYOUT)
-    desc = json.loads((work / 'candidate-descriptor.json').read_text())
-    base_url = 'https://github.com/%s/releases/download/%s/' % (desc['github']['repository'], desc['github']['tag'])
-    slot = (work / 'ab-slot/slot.json').read_bytes()
-    if (channel['base_url'] != base_url or channel['slot']['sha256'] != hashlib.sha256(slot).hexdigest()
-            or (out / 'slot.json').read_bytes() != slot):
-        raise ValueError('channel is not for this candidate (base_url/tag or slot.json differ)')
-    if chan[0] != 'image-%s.json' % channel_for(channel['version']):
-        raise ValueError('a release version goes in image-stable.json, a prerelease in image-beta.json')
+    slot = (slot_dir / 'slot.json').read_bytes()
+    if channel['base_url'] != base_url or channel['slot']['url'] != base_url + 'slot.json':
+        raise ValueError('channel does not install from this release (%s)' % base_url)
+    if channel['tag'] != tag:
+        raise ValueError('channel tag %r is not the candidate tag %r' % (channel['tag'], tag))
+    if channel['slot']['sha256'] != hashlib.sha256(slot).hexdigest() or (out / 'slot.json').read_bytes() != slot:
+        raise ValueError('channel is not for this candidate\'s slot.json')
+    manifest = device.validate_slot_manifest(slot, channel['tag'], channel['version'])
+    if manifest.get('version') != channel['version']:
+        raise ValueError('slot.json records version %r, channel names %r' % (manifest.get('version'), channel['version']))
+    kind = channel_for(channel['version'])
+    if chan[0] != 'image-%s.json' % kind or channel.get('channel') != kind:
+        raise ValueError('a release version goes in image-stable.json (channel stable), a prerelease in '
+                         'image-beta.json (channel beta)')
     return chan[0]
 
 
@@ -113,7 +133,8 @@ def main(argv=None):
         try:
             if len(argv) != 3:
                 raise ValueError('usage: --check-dir OUT WORK')
-            print(check_dir(argv[1], argv[2]))
+            print(check_dir(argv[1], argv[2], SIGNERS,
+                            json.loads((Path(argv[2]) / 'candidate-descriptor.json').read_text())['archive']['sha256']))
         except Exception as error:   # OSError, ValueError, KeyError, the device's UpdateError
             print('prepare-os-release: refused: %s' % error, file=sys.stderr)
             return 1

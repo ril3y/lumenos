@@ -98,11 +98,97 @@ class PrepareOsRelease(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (1, ''))
         self.assertIn('signature verification failed', run.stderr)
 
-    def test_publish_candidate_wires_the_gate_and_stable_latest(self):
-        script = (REPO / 'image/publish-candidate.sh').read_text()
-        self.assertIn('prepare-os-release.py" --check-dir "$LUMENOS_OS_CHANNEL_DIR" "$WORK"', script)
-        self.assertIn('RELEASE_FLAGS=(--latest)', script)
-        self.assertIn('releases/latest/download/$f', script)
+    def resign(self, out, edit):
+        body = out / 'image-stable.json'
+        data = json.loads(body.read_text())
+        edit(data)
+        body.write_text(json.dumps(data))
+        Path(str(body) + '.sig').unlink()
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(self.key), '-n', 'lumenos-os-update', str(body)],
+                       check=True)
+
+    def test_the_gate_refuses_validly_signed_channels_that_would_not_install_from_this_release(self):
+        cases = {
+            'version': (lambda d: d.update(version='1.9.0'), 'slot.json version disagrees|records version'),
+            'tag': (lambda d: d.update(tag='wrong-tag'), 'not the candidate tag'),
+            'slot-url': (lambda d: d['slot'].update(url='https://example.invalid/not-this-release/slot.json'),
+                         'does not install from this release'),
+            'base-url': (lambda d: d.update(base_url='https://example.invalid/'), 'does not install from this release'),
+            'channel-field': (lambda d: d.update(channel='beta'), 'image-stable.json \\(channel stable\\)'),
+            'prerelease-in-stable': (lambda d: d.update(version='1.1.0-rc.1'), 'disagrees|records version|image-stable'),
+        }
+        for name, (edit, message) in cases.items():
+            with self.subTest(name):
+                self.prepare('1.1.0', name='r')
+                self.resign(self.tmp / 'r', edit)
+                with self.assertRaisesRegex(Exception, message):
+                    P.check_dir(self.tmp / 'r', self.works['1.1.0'], self.signers)
+
+    def test_the_gate_reauthenticates_the_flat_slot_through_the_archive(self):
+        self.prepare('1.1.0', name='f')
+        flat = self.works['1.1.0'] / 'ab-slot/initrd'
+        original = flat.read_bytes()
+        try:
+            flat.write_bytes(b'swapped')
+            with self.assertRaisesRegex(Exception, 'is not the archived'):
+                P.check_dir(self.tmp / 'f', self.works['1.1.0'], self.signers)
+        finally:
+            flat.write_bytes(original)
+
+    def test_publish_candidate_end_to_end_with_fake_gh_and_curl(self):
+        """The real script, no network: gh and curl are fakes that record calls and serve back what
+        was uploaded, so the stable path's flags, assets and latest read-back run for real."""
+        work = self.tmp / 'pub-work'
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.copytree(self.works['1.1.0'], work)
+        self.prepare('1.1.0', name='p')
+        signers_backup = P.SIGNERS.read_bytes()
+        bin_dir, store = self.tmp / 'bin', self.tmp / 'store'
+        shutil.rmtree(bin_dir, ignore_errors=True); shutil.rmtree(store, ignore_errors=True)
+        bin_dir.mkdir(); store.mkdir()
+        desc = json.loads((work / 'candidate-descriptor.json').read_text())
+        (bin_dir / 'gh').write_text('''#!/bin/sh
+echo "gh $*" >> "%(store)s/calls"
+case "$1 $2" in
+  "api repos/"*) echo %(commit)s ;;
+  "release create") shift 2; for a in "$@"; do [ -f "$a" ] && cp "$a" "%(store)s/"; done ;;
+  "release download") cp "%(store)s/$7" "$9/" ;;
+  "release upload") ;;
+esac
+''' % {'store': store, 'commit': desc['source_commit']})
+        (bin_dir / 'curl').write_text('''#!/bin/sh
+echo "curl $*" >> "%(store)s/calls"
+cp "%(store)s/$(basename "$2")" "$4"
+''' % {'store': store})
+        for f in ('gh', 'curl'):
+            (bin_dir / f).chmod(0o755)
+        notes = self.tmp / 'notes.md'; notes.write_text('OS 1.1.0\n')
+        env = {**__import__('os').environ, 'PATH': '%s:%s' % (bin_dir, __import__('os').environ['PATH']),
+               'LUMENOS_OS_CHANNEL_DIR': str(self.tmp / 'p')}
+        try:
+            P.SIGNERS.write_bytes(self.signers.read_bytes())   # the throwaway key stands in for the release key
+            run = subprocess.run(['bash', str(REPO / 'image/publish-candidate.sh'), str(work), str(notes)],
+                                 env=env, capture_output=True, text=True, timeout=300)
+        finally:
+            P.SIGNERS.write_bytes(signers_backup)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = (store / 'calls').read_text()
+        create = [l for l in calls.splitlines() if l.startswith('gh release create')][0]
+        self.assertIn('--latest', create)
+        self.assertNotIn('--prerelease', create)
+        self.assertIn('image-stable.json', create)
+        self.assertIn('image-stable.json.sig', create)
+        self.assertIn('releases/latest/download/image-stable.json', calls)
+        self.assertIn('releases/latest/download/image-stable.json.sig', calls)
+        # Without the channel: unchanged pre-release behaviour.
+        (store / 'calls').unlink()
+        env.pop('LUMENOS_OS_CHANNEL_DIR')
+        run = subprocess.run(['bash', str(REPO / 'image/publish-candidate.sh'), str(work), str(notes)],
+                             env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        create = [l for l in (store / 'calls').read_text().splitlines() if l.startswith('gh release create')][0]
+        self.assertIn('--prerelease', create)
+        self.assertNotIn('image-stable.json', create)
 
 
 if __name__ == '__main__':
