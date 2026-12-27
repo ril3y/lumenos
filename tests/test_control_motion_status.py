@@ -15,7 +15,7 @@ class Auth:
     async def check(self,password=None):return 'synthetic'if password in (None,'synthetic')else None
 class Services:
     def __init__(self):self.status_calls=0;self.delay=0;self.release=None;self.started=None;self.changes=0
-    def entries(self):return {p.stem:json.loads(p.read_text())for p in (BASE/'services').glob('*.json')}
+    def entries(self):return {p.stem:json.loads(p.read_text())for p in sorted((BASE/'services').glob('*.json'))}
     async def request(self,value):
         if value['op']=='status':
             self.status_calls+=1
