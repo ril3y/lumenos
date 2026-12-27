@@ -91,6 +91,7 @@ class MakeOsChannel(device.OsUpdate):
         for name, data in files.items():
             (slot_dir / name).write_bytes(data)
         slot = {'schema': 1, 'layout': 'ab-1', 'tag': 'lumenos-' + version, 'kernel_release': '6.18.3-lumenos-ab1',
+                'version': version,
                 'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()}}
         (slot_dir / 'slot.json').write_text(json.dumps(slot, indent=2, sort_keys=True) + '\n')
         return slot_dir, files
@@ -128,7 +129,7 @@ class MakeOsChannel(device.OsUpdate):
     def make_candidate(self):
         """A real image/make-candidate.py output (real package-system and package-download)."""
         import test_make_candidate as candidate
-        work = candidate.build_work(self.tmp / 'work')
+        work = candidate.build_work(self.tmp / 'work', version='1.1.0')
         out = self.tmp / 'candidate'
         result = candidate.MC.make(work, out, None, 'ril3y/lumenos', candidate.COMMIT)
         return out, result
@@ -194,6 +195,21 @@ class MakeOsChannel(device.OsUpdate):
         self.assertEqual(code, 1)
         self.assertIn('initrd does not match slot.json', err)
         self.assertFalse((self.tmp / 'out').exists())
+
+    def test_the_channel_version_is_the_one_the_slot_records(self):
+        slot_dir, _ = self.make_slot('1.1.0')
+        code, err = self.run_make('--slot', str(slot_dir), '--version', '1.2.0', '--base-url', BASE,
+                                  '--out', str(self.tmp / 'out'))
+        self.assertEqual(code, 1)
+        self.assertIn("not the slot's recorded version '1.1.0'", err)
+        self.assertFalse((self.tmp / 'out').exists())
+        slot = json.loads((slot_dir / 'slot.json').read_text())
+        del slot['version']                      # an unversioned slot cannot be published at all
+        (slot_dir / 'slot.json').write_text(json.dumps(slot))
+        code, err = self.run_make('--slot', str(slot_dir), '--version', '1.1.0', '--base-url', BASE,
+                                  '--out', str(self.tmp / 'out'))
+        self.assertEqual(code, 1)
+        self.assertIn('recorded version None', err)
 
     def test_refuses_bad_inputs(self):
         slot_dir, _ = self.make_slot()

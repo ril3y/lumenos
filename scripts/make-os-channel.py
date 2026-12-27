@@ -98,6 +98,12 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     # The device's own slot.json rules (lumenos-os-update fetch_slot_manifest): a slot it would
     # refuse (zero-length or bool bytes, oversized, malformed rows) is never offered.
     slot = S.validate_slot_manifest(slot_bytes)
+    # The version is a build-time property of the slot (build-slot --version): a channel can only
+    # name the version the slot itself records, so the same bytes never carry two identities (an
+    # installer-written factory slot and an OTA-installed one must compare the same).
+    if slot.get('version') != version:
+        raise U.UpdateError('--version %s is not the slot\'s recorded version %r (rebuild the slot with '
+                            'build-system.sh --version %s)' % (version, slot.get('version'), version))
     files = slot['files']
     for name in SLOT_FILES:
         path = slot_dir / name
@@ -125,7 +131,7 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
         channel['notes'] = U.release_notes(notes)
     # The channel as the device parses it (signature aside), and the slot.json it pins.
     S.parse_channel(serialize(channel), LAYOUT)
-    S.validate_slot_manifest(slot_bytes, channel['tag'])
+    S.validate_slot_manifest(slot_bytes, channel['tag'], channel['version'])
     return channel, slot_bytes
 
 

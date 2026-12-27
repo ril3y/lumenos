@@ -158,11 +158,24 @@ def control(writable=False):
     return A.booted(writable, userdata=str(USERDATA), cmdline=CMDLINE)
 
 
+def factory_version(slot):
+    """The version slot.json records in /slots/<slot> (written by build-slot --version), or None.
+    It is the only identity a slot written by the installer has: no channel was verified for it,
+    so without it the first update could not tell a newer release from an older one."""
+    try:
+        data = (slots_dir() / slot.decode() / 'slot.json').read_bytes()
+        version = validate_slot_manifest(data).get('version')
+    except (OSError, UpdateError):
+        return None
+    return version
+
+
 def slot_version(slot):
-    """Version of what is in /slots/<slot>, from the signed channel saved with it."""
+    """Version of what is in /slots/<slot>: from the signed channel saved with it, else (the
+    installer's factory slot) from its slot.json."""
     path = slots_dir() / slot.decode() / 'channel.json'
     if not path.exists():
-        return None
+        return factory_version(slot)
     return U.strict_json(path.read_bytes(), 'installed channel').get('version')
 
 
@@ -170,6 +183,8 @@ def slot_release(slot):
     """{version, notes, components} of /slots/<slot>, from the channel verified when it was
     staged (re-validated; unreadable notes show as none rather than failing)."""
     path = slots_dir() / slot.decode() / 'channel.json'
+    if not path.exists():
+        return {'version': factory_version(slot), 'notes': None, 'components': None}
     try:
         channel = U.strict_json(path.read_bytes(), 'installed channel')
     except (OSError, UpdateError):
@@ -220,8 +235,9 @@ def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     return parse_channel(body, layout), body, signature
 
 
-def validate_slot_manifest(data, tag=None):
-    """The pure checks on slot.json bytes: schema-1 ab-1, the tag (the channel's, when given),
+def validate_slot_manifest(data, tag=None, version=None):
+    """The pure checks on slot.json bytes: schema-1 ab-1, the tag (the channel's, when given), an
+    optional recorded version (a valid semver, and the channel's when both are present),
     exactly SLOT_FILES, each {"bytes": 1..MAX_FILE (an int, not a bool), "sha256": 64 hex}.
     scripts/make-os-channel.py runs this same function before it writes a channel."""
     if not isinstance(data, bytes) or len(data) > MAX_SLOT_JSON:
@@ -231,6 +247,10 @@ def validate_slot_manifest(data, tag=None):
         raise UpdateError('slot.json is not a schema-1 %s slot' % LAYOUT)
     if not isinstance(slot.get('tag'), str) or not slot['tag'] or (tag is not None and slot['tag'] != tag):
         raise UpdateError('slot.json disagrees with the signed channel')
+    if 'version' in slot:
+        U.parse_version(slot['version'])
+        if version is not None and slot['version'] != version:
+            raise UpdateError('slot.json version disagrees with the signed channel')
     files = slot.get('files')
     if not isinstance(files, dict) or sorted(files) != sorted(SLOT_FILES):
         raise UpdateError('slot.json must list exactly %s' % ', '.join(SLOT_FILES))
@@ -247,7 +267,7 @@ def fetch_slot_manifest(channel, fetcher=U.fetch):
     data = fetcher(channel['slot']['url'], MAX_SLOT_JSON)
     if hashlib.sha256(data).hexdigest() != channel['slot']['sha256']:
         raise UpdateError('slot.json hash does not match the signed channel')
-    return validate_slot_manifest(data, channel.get('tag')), data
+    return validate_slot_manifest(data, channel.get('tag'), channel.get('version')), data
 
 
 def stream(url, path, sha256, size, opener=None, progress=None):
@@ -287,6 +307,8 @@ def describe_available(status, state, channel, booted):
     state['available'] = available
     state['available_release'] = {'version': available, 'notes': channel['notes'],
                                   'components': channel['components']}
+    # current is None only for a slot with neither a saved channel nor a recorded slot.json
+    # version (built before build-slot --version): nothing to compare, so any release is offered.
     newer = current is None or U.parse_version(available) > U.parse_version(current)
     status.doc.update(current=current, available=available, notes=channel['notes'],
                       installed_notes=installed['notes'], last_check=state['last_check'],
