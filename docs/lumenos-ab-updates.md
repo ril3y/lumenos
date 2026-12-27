@@ -322,6 +322,35 @@ are listed only when given. Publish `image-stable.json`, its `.sig`, `slot.json`
 slot files under `--base-url`. The tool never reads a key; signing stays the release
 workflow's step with the `LUMENOS_UPDATE_SIGNING_KEY` secret.
 
+**Versions and the first update.** The OS release version is a property of the slot, fixed at
+build time: `build-system.sh --version 1.2.0` (or `LUMENOS_OS_VERSION`) makes `build-slot.py`
+record `"version"` in `slot.json`; without it the slot records `0.0.0-dev.<commit12>`, a
+prerelease that sorts below every release. `make-os-channel.py` refuses any `--version` other
+than the slot's own, so one set of slot bytes never carries two versions. On the device, a slot
+with a saved signed channel reports that channel's version; the installer-written factory slot
+has none, so `lumenos-os-update` reads its `slot.json` version instead. A freshly installed
+Mirror therefore refuses an older or equal release as its first update; a dev install takes
+any release.
+
+**Publishing an OS release** (outward-facing: owner approval). From a candidate built with
+`--version`, made with a tag (`make-candidate.py --tag`, the slot's tag):
+
+```
+python3 image/prepare-os-release.py OUT --version 1.2.0 --key ~/.config/lumenos-update/KEY \
+  --changelog CHANGELOG.md --out build/os-release      # offline: channel, signature, device checks
+LUMENOS_OS_CHANNEL_DIR=build/os-release image/publish-candidate.sh OUT NOTES.md
+```
+
+`prepare-os-release.py` sets `--base-url` to the release's own download URL, signs with
+namespace `lumenos-os-update`, then verifies the signature against the image's
+`allowed_signers` and parses the channel with the device's own code. A release version makes
+`image-stable.json`; a prerelease (`1.2.0-beta.1`) makes `image-beta.json`; `0.0.0-dev.*` is
+refused. `publish-candidate.sh` re-checks the directory (`--check-dir`): exactly one signed
+channel for this candidate's tag and `slot.json`. It publishes `image-stable.json` as a normal
+`--latest` release, a beta as a pre-release, and after a stable publish it downloads
+`releases/latest/download/image-stable.json` and its `.sig` and compares them byte for byte.
+That is the URL in `os-update.conf`.
+
 **Shared data is not rolled back.** A fallback to the old slot returns the kernel and root, not
 `/etc`, `/home`, `/opt/lumenos` or the shared `/var/lib` state. Rule for image changes: whatever a
 new slot writes into shared state must stay readable by the previous slot (additive config, no
@@ -494,9 +523,9 @@ because userdata is made full size at install.
    ported to Python and both run against the same vectors.
 4. A slot image builder (`root.img`, slot.json). Done; see "Slot images" below.
 5. `lumenos-os-update` and `lumenos-boot-ok`. Done; QEMU end-to-end. Signed notes, components
-   and the status document are done, and `scripts/make-os-channel.py` writes the channel. Still
-   to do: power-cut tests at each step, and a release workflow that signs and publishes
-   `image-stable.json` (build-system.sh now builds the slot; make-os-channel.py --candidate
-   takes it from make-candidate's output).
+   and the status document are done, and `scripts/make-os-channel.py` writes the channel.
+   The first-update downgrade guard (the slot.json version) and signed publishing
+   (`prepare-os-release.py` + `publish-candidate.sh`) are done. Owner state persists across
+   slots (`tests/test_ab_persistence.py`). Still to do: power-cut tests at each step.
 6. lemonshatter: `ab-1` install layout (code-lulu).
 7. Hardware: the checks above, then the first A/B install and a forced-failure trial boot.
