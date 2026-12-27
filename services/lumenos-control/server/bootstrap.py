@@ -141,7 +141,14 @@ def verify_tls(cfg,service_uid):
         host=urlsplit(cfg['origin']).hostname
         try:ipaddress.ip_address(host);flag='-checkip'
         except ValueError:flag='-checkhost'
-        subprocess.run(['/usr/bin/openssl','x509','-in','/proc/self/fd/'+str(fds[0]),'-noout',flag,host],pass_fds=(fds[0],),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=10,env={'PATH':'/usr/bin:/bin','LANG':'C'})
+        command=['/usr/bin/openssl','x509','-in','/proc/self/fd/'+str(fds[0]),'-noout',flag,host]
+        checked=subprocess.run(command,pass_fds=(fds[0],),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                               text=True,check=True,timeout=10,env={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'})
+        # Some OpenSSL versions report a SAN mismatch on stdout with exit zero.
+        # Require the exact positive result as well; unknown output fails closed.
+        expected=('IP' if flag=='-checkip' else 'Hostname')+' '+host+' does match certificate'
+        if checked.returncode!=0 or checked.stdout.strip()!=expected:
+            raise subprocess.CalledProcessError(checked.returncode or 1,command)
         return fingerprint
     finally:
         for fd in fds:os.close(fd)
