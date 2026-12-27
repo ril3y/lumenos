@@ -2,6 +2,9 @@
 # Publish a candidate (derived or fresh, with its A/B slot set if any) as a GitHub pre-release, then prove the published
 # asset is byte-identical to the descriptor. Outward-facing: run only with the
 # owner's approval. Usage: image/publish-candidate.sh WORK_DIR NOTES_FILE
+# With LUMENOS_OS_CHANNEL_DIR=OUT (image/prepare-os-release.py's signed output for this WORK) the
+# channel is attached too; image-stable.json makes a normal, latest release (what Mirrors poll at
+# releases/latest/download/image-stable.json), image-beta.json keeps it a pre-release.
 set -euo pipefail
 WORK=$1; NOTES=$2
 DESC="$WORK/candidate-descriptor.json"
@@ -33,13 +36,31 @@ PY
         "$WORK/ab-slot/slot.json" "$WORK/ab-slot/Image" "$WORK/ab-slot/imx8mm-mirror.dtb" \
         "$WORK/ab-slot/initrd" "$WORK/ab-slot/root.img")
 fi
-gh release create "$TAG" -R "$REPO" --prerelease --target "$COMMIT" \
-    --title "LumenOS Mirror candidate ${TAG#lumenos-candidate-}" --notes-file "$NOTES" \
-    "$ARCHIVE" "$RELJSON" "$DESC" "${SLOT_ASSETS[@]}"
+RELEASE_FLAGS=(--prerelease); TITLE="LumenOS Mirror candidate ${TAG#lumenos-candidate-}"
+CHANNEL_ASSETS=(); CHANNEL_FILE=
+if [[ -n "${LUMENOS_OS_CHANNEL_DIR:-}" ]]; then
+    (( ${#SLOT_ASSETS[@]} )) || { echo "an OS channel needs a candidate with its A/B slot set" >&2; exit 2; }
+    # Exactly one signed channel for THIS candidate's tag and slot, verified as the device would.
+    CHANNEL_FILE=$(python3 -I "$(dirname "$0")/prepare-os-release.py" --check-dir "$LUMENOS_OS_CHANNEL_DIR" "$WORK")
+    CHANNEL_ASSETS=("$LUMENOS_OS_CHANNEL_DIR/$CHANNEL_FILE" "$LUMENOS_OS_CHANNEL_DIR/$CHANNEL_FILE.sig")
+    if [[ "$CHANNEL_FILE" == image-stable.json ]]; then
+        RELEASE_FLAGS=(--latest); TITLE="LumenOS Mirror OS ${TAG#lumenos-}"
+    fi
+fi
+gh release create "$TAG" -R "$REPO" "${RELEASE_FLAGS[@]}" --target "$COMMIT" \
+    --title "$TITLE" --notes-file "$NOTES" \
+    "$ARCHIVE" "$RELJSON" "$DESC" "${SLOT_ASSETS[@]}" "${CHANNEL_ASSETS[@]}"
 # Read back what GitHub serves.
 CHECK=$(mktemp -d)
 gh release download "$TAG" -R "$REPO" -p "$ASSET" -D "$CHECK"
 [[ "$(sha256sum < "$CHECK/$ASSET" | cut -d' ' -f1)" == "$SHA" ]]
+if [[ "$CHANNEL_FILE" == image-stable.json ]]; then
+    # What a Mirror fetches: releases/latest must now serve exactly this signed channel.
+    for f in "$CHANNEL_FILE" "$CHANNEL_FILE.sig"; do
+        curl -fsSL "https://github.com/$REPO/releases/latest/download/$f" -o "$CHECK/$f"
+        cmp "$CHECK/$f" "$LUMENOS_OS_CHANNEL_DIR/$f"
+    done
+fi
 rm -rf "$CHECK"
 python3 -I - "$DESC" <<'PY'
 import json,sys
