@@ -85,9 +85,11 @@ class Bootstrap(unittest.TestCase):
         self.run_bootstrap(ready=True,synchronized=True)
         self.assertEqual((before.st_ino,before.st_mtime_ns),(path.stat().st_ino,path.stat().st_mtime_ns))
     def test_pending_recovery_as_root_without_dac_override(self):
-        prefix=['unshare','--map-root-user','--map-auto']
-        pre=subprocess.run(prefix+['true'],capture_output=True)
-        if pre.returncode:self.skipTest('mapped user namespace unavailable')
+        prefix=['unshare','--map-root-user','--map-auto','setpriv',
+                '--bounding-set=-all,+chown,+dac_read_search,+fowner']
+        try:pre=subprocess.run(prefix+['true'],capture_output=True,timeout=10)
+        except (OSError,subprocess.TimeoutExpired):self.skipTest('restricted mapped user namespace unavailable')
+        if pre.returncode:self.skipTest('restricted mapped user namespace unavailable')
         script="""
 import importlib.util,os,tempfile
 from pathlib import Path
@@ -118,7 +120,7 @@ with tempfile.TemporaryDirectory() as folder:
    for name in dirs:os.chown(Path(parent)/name,0,0)
 
 """
-        result=subprocess.run(prefix+['setpriv','--bounding-set=-all,+chown,+dac_read_search,+fowner',sys.executable,'-c','import sys\n'+script,str(BASE/'bootstrap.py')],capture_output=True,text=True,timeout=30)
+        result=subprocess.run(prefix+[sys.executable,'-c','import sys\n'+script,str(BASE/'bootstrap.py')],capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
     def test_fresh_start_request_runs_once_then_latches(self):
         status=self.root/'runtime/status.json';done=self.root/'runtime/done';status.parent.mkdir(mode=0o755)
@@ -153,6 +155,24 @@ with tempfile.TemporaryDirectory() as folder:
         cfg=json.loads(self.config.read_text());self.assertEqual(self.b.verify_tls(cfg,os.getuid()),result['certificate_sha256'])
         cfg['origin']='https://192.168.2.9:8443'
         with self.assertRaises(subprocess.CalledProcessError):self.b.verify_tls(cfg,os.getuid())
+    def test_tls_name_check_requires_exact_positive_output_even_with_zero_exit(self):
+        if not __import__('shutil').which('openssl'):self.skipTest('openssl required')
+        tls=self.state/'tls';self.b.make_tls(tls,'mirror.home','192.168.2.3')
+        cfg={'cert':str(tls/'cert.pem'),'key':str(tls/'key.pem')}
+        for host,label in (('192.168.2.3','IP'),('mirror.home','Hostname')):
+            cfg['origin']='https://'+host+':8443'
+            positive=f'{label} {host} does match certificate\n'
+            for output in (f'{label} {host} does NOT match certificate\n', '',
+                           'unrecognized output\n', positive+'unexpected extra line\n',
+                           positive.replace(host,'wrong.example')):
+                with self.subTest(host=host,output=output):
+                    with patch.object(self.b.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output)):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            self.b.verify_tls(cfg,os.getuid())
+            with patch.object(self.b.subprocess,'run',return_value=subprocess.CompletedProcess([],0,positive)) as run:
+                self.assertRegex(self.b.verify_tls(cfg,os.getuid()),r'^[a-f0-9]{64}$')
+                self.assertEqual(run.call_args.kwargs['env']['LC_ALL'],'C')
+
     def test_missing_published_config_never_rotates_identity(self):
         self.run_bootstrap(ready=True,synchronized=True);before=(self.state/'tls/cert.pem').read_bytes();self.config.unlink()
         with self.assertRaises(ValueError):self.run_bootstrap(ready=True,synchronized=True)
