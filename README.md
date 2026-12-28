@@ -3,33 +3,36 @@
 **LumenOS** is a Debian-based operating system for the lululemon Mirror v1.1 (NXP i.MX8M Mini).
 It turns the Mirror into a calm, always-on smart mirror you control: a clock, weather and tides face,
 an owner settings site on your network, an API for your own apps and AI agents, voice wake, and
-signed over-the-air updates that roll back by themselves if something goes wrong.
+signed over-the-air A/B updates with counted trial boots and automatic rollback.
 
 <img src="docs/images/face-idle.png" alt="The LumenOS idle face on the Mirror" width="300" align="right">
 
 - **A face built for a mirror.** Time, weather, forecast and tides are arranged around the edges and
   the middle of the glass stays dark, so it still works as a mirror. The picture is a real screenshot
   from a running Mirror ([how to take your own](docs/screenshots.md)).
-- **Installed from your desktop.** [lemonshatter](https://github.com/ril3y/lemonshatter) backs up the
-  Mirror, extracts the hardware-specific firmware and settings from *your* unit, and installs LumenOS
-  over USB. No serial cable is needed, and a verified backup is taken before anything is written.
+- **Installed from your desktop.** [lemonshatter](https://github.com/ril3y/lemonshatter) installs
+  LumenOS over USB, with no serial cable. It requires a verified backup of the original system (a new
+  one, or an existing one it re-checks), and takes the per-unit firmware from that backup.
 - **Updates over Wi-Fi, safely.** The system lives in two slots (A/B). An update installs into the
-  unused slot and the Mirror restarts into it on trial. If the new system isn't healthy, the Mirror
-  goes back to the previous one by itself. Updates are signed and every byte is checked
+  unused slot and the Mirror restarts into it for a counted number of trial boots. If the configured
+  health checks don't pass, it boots the previous slot again. Updates are signed and every byte is checked
   ([A/B updates](docs/lumenos-ab-updates.md), [release trust](docs/release-trust.md)).
 - **Settings in your browser.** An HTTPS owner site on your local network covers the layout, apps,
-  pages, schedules, motion and privacy (camera and microphone are off until you allow them), services
+  pages, schedules, motion and privacy (the camera and microphone services stay off until you allow them), services
   and updates.
-- **An API for apps and agents.** Show cards, toasts, images and video on the glass from your own code
-  or an AI agent, with per-key permissions ([agent API](docs/mirror-agent-api-v1.md),
+- **An API for apps and agents.** Show text, list and table cards, full-screen views and toasts on the
+  glass from your own code or an AI agent, with per-key permissions. Images and video are designed in
+  the API but not enabled in the current release ([agent API](docs/mirror-agent-api-v1.md),
   [voice and agents](docs/voice-and-agent-api.md)).
-- **All the hardware working.** It runs a source-built mainline Linux 6.18 kernel, with GPU-composited
-  graphics (etnaviv), hardware video decode, stereo speakers, microphone, camera, Wi-Fi and Bluetooth.
+- **Hardware support.** A source-built Linux 6.18 kernel with Mirror-specific patches drives the
+  display, GPU compositing (GC600, etnaviv), the GC520 2D engine, Hantro hardware video decode, stereo
+  speakers, microphone, camera, Wi-Fi and Bluetooth. See [Hardware status](#hardware-status) for limits.
 
 <br clear="right">
 
-> For hardware you own. Installing LumenOS replaces the stock firmware and voids the warranty.
-> lemonshatter takes a full verified backup first, so you can always restore the original system.
+> For hardware you own. Installing LumenOS replaces the stock firmware and likely voids the warranty.
+> lemonshatter will not install without a verified backup, which is what its restore workflow uses
+> to put the original system back.
 
 ## Get started
 
@@ -48,17 +51,18 @@ After that, updates arrive over Wi-Fi. Releases are on
 |---|---|---|
 | Display (DSI→LVDS, 1920×1080, portrait) | ✅ | [display](docs/drivers/D3-display.md) |
 | Backlight | ✅ | PWM 0–100; off when the face sleeps |
-| GPU (Vivante GC600 / GC520) | ✅ | GC600 composites the screen (etnaviv); GC520 video path |
-| Hardware video decode (Hantro G1/G2) | ✅ | H.264 and HEVC |
+| GPU (Vivante GC600 / GC520) | ✅ | GC600: compositor and 3D (etnaviv). GC520: 2D conversion and blit for video presentation |
+| Hardware video decode (Hantro G1/G2) | ✅ | H.264 (G1) and HEVC (G2) decode tested; no throughput claim for every format |
 | Speakers (2× TAS5806) | ✅ | the DSP tables come from your own backup ([speakers](docs/drivers/D4-speakers.md)) |
 | Microphone | ✅ | used for voice wake; off until allowed ([mic](docs/drivers/D5-mic.md)) |
 | Camera (OV5640) | ✅ | shared camera hub; off until allowed ([camera](docs/drivers/D10-camera.md)) |
 | Wi-Fi (BCM4345/6) | ✅ | [Wi-Fi](docs/drivers/D6-wifi.md) |
-| Bluetooth (BCM4345C0) | ✅ | scans and pairs; no audio profiles yet |
+| Bluetooth (BCM4345C0) | ✅ | scanning and pairing tested; no audio profiles yet |
 | Bottom button | ✅ | tap / double / hold events |
 | Touch | n/a | the Mirror has no touch panel |
 
-[docs/STATUS.md](docs/STATUS.md) has the full table with notes on how each block was verified.
+[docs/STATUS.md](docs/STATUS.md) is the historical bring-up log with notes on how each block was first
+verified. Some entries there predate the current release.
 
 ## Documentation
 

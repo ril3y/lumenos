@@ -12,33 +12,36 @@ The location label under the tide curve has been removed from this picture.
 
 ## Taking your own
 
-`scripts/debug/mirror-screenshot.sh` saves exactly what the Mirror is showing:
+`scripts/debug/mirror-screenshot.sh` saves what the Mirror's display is showing. It is an
+administrator diagnostic you run over SSH, not something apps or agents can do through the API.
 
 ```sh
-scripts/debug/mirror-screenshot.sh                 # writes mirror-YYYYMMDD-HHMMSS.png
-scripts/debug/mirror-screenshot.sh face.png        # or a name you choose
-MIRROR=mirror@192.168.1.50 scripts/debug/mirror-screenshot.sh
+MIRROR=mirror@192.168.1.50 scripts/debug/mirror-screenshot.sh face.png
+MIRROR=mymirror scripts/debug/mirror-screenshot.sh face.png      # a Host alias from ~/.ssh/config
 ```
+
+Settings:
+
+| Variable | What it does |
+|---|---|
+| `MIRROR` | Required. The SSH target: `user@host` or a Host alias. |
+| `MIRROR_SSH_CONFIG` | Optional. An SSH config file to use (`ssh -F`), for a key or `known_hosts`. |
+| `MIRROR_SUDO` | `noninteractive` (default): `sudo -n`, needs passwordless sudo. `stdin`: `sudo -S`, reads the password from the script's standard input. `root`: the SSH user is already root. |
 
 How it works:
 
-- It reads the frame the display controller is sending to the panel (DRM/KMS, via ffmpeg's
-  `kmsgrab`). Everything on the glass is captured: the face, cards, toasts and anything the
-  compositor draws.
-- Nothing on the Mirror changes. It needs no debug build, no compositor restart and no browser
-  tooling.
-- The panel is 1920x1080 landscape and the compositor turns it to portrait
-  (`transform=rotate-90` in `weston.ini`). The script reads that setting and saves the picture
-  upright at 1080x1920.
-- It finds the connected LVDS display by name, not by a fixed DRM card number.
-
-Requirements:
-
-- SSH access to the Mirror. Pass extra options in `SSH_OPTS`, for example a key or a
-  `known_hosts` file.
-- Root on the Mirror, used only for the capture. The default is `sudo -n` (passwordless sudo).
-  With a terminal, set `SUDO=sudo` to be asked for the password.
-- `ffmpeg` on the Mirror. It is part of the LumenOS image.
+- ffmpeg's `kmsgrab` reads the frame the display controller is scanning out, as root on the Mirror.
+  It captures one scanout plane. On LumenOS that is the compositor's output (the face, cards and
+  toasts). It is not a composition of every hardware plane or cursor.
+- The PNG streams back over SSH. No file is written on the Mirror, and no display, compositor or
+  configuration setting changes.
+- The panel is 1920x1080 landscape and the compositor turns it to portrait (`transform=rotate-90` in
+  `weston.ini`). The script reads that setting and saves the picture upright. An unknown transform is
+  an error rather than a guess.
+- It needs exactly one connected LVDS display and refuses if it finds none or several.
+- Locally it writes to a private temporary file and keeps the picture only if a complete PNG
+  arrived. It never overwrites an existing file. A failed capture leaves nothing behind.
+- `ffmpeg` is part of the LumenOS image.
 
 ## Before you share a screenshot
 
