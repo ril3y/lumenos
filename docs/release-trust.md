@@ -124,9 +124,10 @@ You may keep the official key alongside yours, or remove it. Each key is a line 
 
 ## Trusting a key in lemonshatter
 
-> **Status:** the trust store, key management and local-build option below are the agreed
-> contract and are being built in lemonshatter now. Released lemonshatter builds up to r326
-> still admit only the release compiled into them.
+> **Status:** being built in lemonshatter now. The first version checks the signed statement
+> against the packaged official key. The extra-key files, **Settings → Release keys** and the
+> local-build option come next. lemonshatter builds up to r326 still admit only the release
+> compiled into them.
 
 lemonshatter reads trusted release keys from two places:
 
@@ -151,6 +152,8 @@ Every completed install records the statement's sha256 and the signer's fingerpr
 can later see which publisher's release a Mirror got.
 
 ## Install an image you built yourself
+
+> **Status:** planned, not yet in lemonshatter.
 
 For testing your own unsigned build, lemonshatter has **Install a local build** (or
 `--local-build DIR`). It still checks that the build is internally consistent: the archive
