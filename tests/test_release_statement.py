@@ -19,7 +19,10 @@ COMMIT = '0123456789abcdef0123456789abcdef01234567'
 TAG = 'lumenos-os-9.1.2'
 VERSION = '9.1.2'
 ASSET = 'lumenos-mirror-%s.tar' % TAG
-KVER = '6.18.60-lumenos-cma256-ab1'
+BASE_KERNEL = '6.18.60-lumenos-cma256'
+KVER = BASE_KERNEL + '-ab1'
+OTHER_XZ = {'bytes': 4096, 'sha256': hashlib.sha256(b'rootfs').hexdigest(), 'xz_bytes': 4,
+            'xz_sha256': hashlib.sha256(b'evil').hexdigest()}
 
 
 def sha(data):
@@ -49,7 +52,8 @@ def make_candidate(root, slot_over=(), receipt_over=(), desc_over=(), desc_raw=N
                   'files': {n: dig(b) for n, b in slot_bytes.items()}}, dict(slot_over))
     slot_raw = S.canonical(slot)
     receipt_bytes = {name: ('{"%s": 1}' % name).encode() for name in S.DESCRIPTOR_RECEIPTS}
-    rootfs = {'bytes': 4096, 'sha256': sha(b'rootfs'), 'xz_bytes': 10, 'xz_sha256': sha(b'xz')}
+    xz, boot = b'compressed rootfs', b'generic boot image'
+    rootfs = {'bytes': 4096, 'sha256': sha(b'rootfs'), 'xz_bytes': len(xz), 'xz_sha256': sha(xz)}
     receipt = apply({'schema': 1, 'kind': 'lumenos-ab-slot-build', 'layout': 'ab-1',
                      'hardware_qualified': False, 'image_flavor': 'release',
                      'source_commit': COMMIT, 'tag': TAG, 'version': VERSION,
@@ -63,11 +67,12 @@ def make_candidate(root, slot_over=(), receipt_over=(), desc_over=(), desc_raw=N
     members.update({S.SLOT_DIR + 'slot.json': slot_raw, S.RECEIPT: S.canonical(receipt),
                     S.CLOSURE: b'{"tools": 1}\n'})
     members.update({'image/' + n: b for n, b in receipt_bytes.items()})
+    members.update({'image/mirror-rootfs.img.xz': xz, 'image/mirror-boot.img': boot})
     files = {name: sha(data) for name, data in members.items()}
     if manifest_lie:
         files[manifest_lie] = '0' * 64
     manifest = S.canonical({'schema': 1, 'files': files, 'hardware_qualified': False,
-                            'per_unit_firmware_shipped': False})
+                            'per_unit_firmware_shipped': False, 'kernelrelease': BASE_KERNEL})
     members.update(dict(member_edit))           # after the manifest: the archive lies to it
     sums = ''.join('%s  %s\n' % (h, n) for n, h in sorted(files.items()))
     sums += '%s  release-manifest.json\n' % sha(manifest)
@@ -99,6 +104,7 @@ def make_candidate(root, slot_over=(), receipt_over=(), desc_over=(), desc_raw=N
                   'release_manifest_sha256': sha(manifest), 'source_commit': COMMIT,
                   'hardware_qualified': False, 'parent_rootfs_sha256': None,
                   'rootfs': rootfs, 'receipts': {n: dig(b) for n, b in receipt_bytes.items()},
+                  'boot': dig(boot), 'kernel_release': BASE_KERNEL, 'scope': S.DESCRIPTOR_SCOPE,
                   'github': {'repository': 'example/lumenos', 'tag': TAG, 'asset': ASSET,
                              'published': False}}, dict(desc_over))
     raw = desc_raw(desc) if desc_raw else S.canonical(desc)
@@ -167,7 +173,30 @@ class ReleaseStatement(unittest.TestCase):
             'flat copy differs': {'flat_tamper': 'initrd'},
             'slot tag differs': {'slot_over': {'tag': 'lumenos-os-9.1.1'}},
             'slot version differs': {'slot_over': {'version': '9.1.1'}},
-            'slot kernel not ab1': {'slot_over': {'kernel_release': '6.18.60-lumenos-cma256'}},
+            'slot kernel not ab1': {'slot_over': {'kernel_release': BASE_KERNEL}},
+            'slot kernel is another ab1': {'slot_over': {'kernel_release': '6.18.61-lumenos-cma256-ab1'},
+                                           'receipt_over': {'kernel': {'kernel_release': '6.18.61-lumenos-cma256-ab1'}}},
+            'receipt image receipts subset': {'receipt_over': {'image_receipts': {
+                'build-components.json': dig(b'{"build-components.json": 1}')}}},
+            'receipt image receipts superset': {'receipt_over': {'image_receipts': {
+                n: dig(('{"%s": 1}' % n).encode()) for n in S.DESCRIPTOR_RECEIPTS}}},
+            'descriptor extra key': {'desc_over': {'extra': 1}},
+            'descriptor lacks boot': {'desc_over': {'boot': None}},
+            'descriptor lacks scope': {'desc_over': {'scope': None}},
+            'descriptor scope differs': {'desc_over': {'scope': 'qualified'}},
+            'descriptor parent rootfs': {'desc_over': {'parent_rootfs_sha256': '0' * 64}},
+            'descriptor published': {'desc_over': {'github': {'repository': 'example/lumenos', 'tag': TAG,
+                                                              'asset': ASSET, 'published': True}}},
+            'descriptor github extra key': {'desc_over': {'github': {'repository': 'example/lumenos', 'tag': TAG,
+                                                                     'asset': ASSET, 'published': False, 'x': 1}}},
+            'descriptor rootfs lacks xz': {'desc_over': {'rootfs': {'bytes': 4096, 'sha256': sha(b'rootfs')}}},
+            'descriptor boot differs from archive': {'desc_over': {'boot': dig(b'other boot')}},
+            'descriptor xz differs from archive': {'desc_over': {'rootfs': OTHER_XZ}, 'receipt_over': {'rootfs': OTHER_XZ}},
+            'descriptor kernel differs from manifest': {'desc_over': {'kernel_release': '6.18.61-lumenos-cma256'},
+                                                        'slot_over': {'kernel_release': '6.18.61-lumenos-cma256-ab1'},
+                                                        'receipt_over': {'kernel': {'kernel_release': '6.18.61-lumenos-cma256-ab1'}}},
+            'descriptor receipt differs from archive': {'desc_over': {'receipts': {
+                n: dig(b'other') for n in S.DESCRIPTOR_RECEIPTS}}},
             'receipt slot.json differs': {'receipt_over': {'slot_json': dig(b'other')}},
             'receipt rootfs differs': {'receipt_over': {'rootfs': {'bytes': 4096, 'sha256': sha(b'x')}}},
             'receipt tag differs': {'receipt_over': {'tag': 'lumenos-os-9.1.1'}},
@@ -176,7 +205,8 @@ class ReleaseStatement(unittest.TestCase):
             'receipt files differ': {'receipt_over': {'files': {'Image': dig(b'x')}}},
             'receipt qualified': {'receipt_over': {'hardware_qualified': True}},
             'receipt image receipt differs': {'receipt_over': {'image_receipts': {
-                'build-components.json': dig(b'other')}}},
+                'build-components.json': dig(b'other'),
+                'rootfs-layout.json': dig(b'{"rootfs-layout.json": 1}')}}},
             'receipt debug flavor': {'receipt_over': {'image_flavor': 'debug'}},
         }
         for label, kw in cases.items():

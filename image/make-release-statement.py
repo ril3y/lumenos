@@ -28,6 +28,7 @@ see docs/release-trust.md for signing, verifying, rotating keys and using your o
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -42,8 +43,23 @@ SLOT_DIR = 'image/ab-slot/'
 RECEIPT = 'image/ab-slot-build.json'
 CLOSURE = 'tools/ab-1/closure.json'
 EXTRA = ('release-manifest.json', 'SHA256SUMS')    # archive members the manifest cannot list
-DESCRIPTOR_RECEIPTS = ('artifact-manifest.json', 'build-components.json', 'rootfs-layout.json',
-                       'ui-component.json', 'web-component.json')
+SLOT_RECEIPTS = ('build-components.json', 'rootfs-layout.json')   # build-release-slot.py records
+
+
+def _candidate_module():
+    """make-candidate.py, the writer of the descriptor: its receipt names and scope are the schema."""
+    spec = importlib.util.spec_from_file_location('make_candidate', Path(__file__).with_name('make-candidate.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_MC = _candidate_module()
+DESCRIPTOR_RECEIPTS = tuple(_MC.RECEIPTS)
+DESCRIPTOR_SCOPE = _MC.SCOPE
+DESCRIPTOR_KEYS = {'schema', 'kind', 'github', 'archive', 'release_manifest_sha256', 'rootfs', 'boot',
+                   'kernel_release', 'source_commit', 'parent_rootfs_sha256', 'receipts',
+                   'hardware_qualified', 'scope'}
 VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?')
 HEX64 = re.compile(r'[0-9a-f]{64}')
 COMMIT = re.compile(r'[0-9a-f]{40}')
@@ -164,33 +180,53 @@ def check_inventory(seen, manifest, sums_raw):
 
 
 def check_descriptor(desc):
-    for key in ('schema', 'kind', 'archive', 'release_manifest_sha256', 'source_commit',
-                'hardware_qualified', 'github', 'rootfs', 'receipts'):
-        need(key in desc, 'candidate descriptor lacks %s' % key)
+    """The exact schema make-candidate.py writes; any other key, type or value refuses."""
+    need(set(desc) == DESCRIPTOR_KEYS, 'candidate descriptor keys differ: extra %s, missing %s'
+         % (sorted(set(desc) - DESCRIPTOR_KEYS), sorted(DESCRIPTOR_KEYS - set(desc))))
     need(type(desc['schema']) is int and desc['schema'] == 1, 'candidate descriptor schema is not 1')
     need(desc['kind'] == 'lumenos-generic-image-candidate', 'not a generic image candidate')
     need(desc['hardware_qualified'] is False, 'candidate descriptor hardware_qualified is not false')
+    need(desc['parent_rootfs_sha256'] is None, 'candidate descriptor names a parent rootfs')
+    need(desc['scope'] == DESCRIPTOR_SCOPE, 'candidate descriptor scope differs')
     need(is_digest(desc['archive']), 'candidate descriptor archive is malformed')
+    need(is_digest(desc['boot']), 'candidate descriptor boot is malformed')
     need(isinstance(desc['release_manifest_sha256'], str)
          and HEX64.fullmatch(desc['release_manifest_sha256']) is not None, 'manifest pin is malformed')
     need(isinstance(desc['source_commit'], str) and COMMIT.fullmatch(desc['source_commit']) is not None,
          'source commit is malformed')
+    need(isinstance(desc['kernel_release'], str)
+         and re.fullmatch(r'[0-9][0-9A-Za-z.+_-]{0,127}', desc['kernel_release']) is not None
+         and not desc['kernel_release'].endswith('-ab1'), 'candidate kernel_release is malformed')
     gh = desc['github']
-    need(isinstance(gh, dict) and all(isinstance(gh.get(k), str) for k in ('repository', 'tag', 'asset')),
-         'candidate descriptor names no repository/tag/asset')
+    need(isinstance(gh, dict) and set(gh) == {'repository', 'tag', 'asset', 'published'}
+         and all(isinstance(gh[k], str) for k in ('repository', 'tag', 'asset'))
+         and gh['published'] is False, 'candidate descriptor github block is malformed')
     need(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9._-]+', gh['repository']) is not None, 'bad repository')
     need(NAME.fullmatch(gh['tag']) is not None, 'bad tag')
     need(NAME.fullmatch(gh['asset']) is not None and gh['asset'].endswith('.tar'), 'bad asset name')
     rootfs = desc['rootfs']
-    need(isinstance(rootfs, dict) and is_int(rootfs.get('bytes'))
-         and isinstance(rootfs.get('sha256'), str) and HEX64.fullmatch(rootfs['sha256']) is not None,
-         'candidate descriptor rootfs is malformed')
+    need(isinstance(rootfs, dict) and set(rootfs) == {'bytes', 'sha256', 'xz_bytes', 'xz_sha256'}
+         and is_int(rootfs['bytes']) and is_int(rootfs['xz_bytes'])
+         and all(isinstance(rootfs[k], str) and HEX64.fullmatch(rootfs[k]) is not None
+                 for k in ('sha256', 'xz_sha256')), 'candidate descriptor rootfs is malformed')
     receipts = desc['receipts']
     need(isinstance(receipts, dict) and set(receipts) == set(DESCRIPTOR_RECEIPTS)
          and all(is_digest(v) for v in receipts.values()), 'candidate descriptor receipts are malformed')
 
 
-def check_slot(slot, tag, version, commit):
+def check_descriptor_members(desc, seen, manifest):
+    """The descriptor's boot image, compressed rootfs and receipts are the archived files."""
+    need(seen.get('image/mirror-boot.img') == desc['boot'], 'boot image differs from the descriptor')
+    need(seen.get('image/mirror-rootfs.img.xz')
+         == {'bytes': desc['rootfs']['xz_bytes'], 'sha256': desc['rootfs']['xz_sha256']},
+         'compressed rootfs differs from the descriptor')
+    for name, row in desc['receipts'].items():
+        need(seen.get('image/' + name) == row, 'receipt %s differs from the archive' % name)
+    need(manifest.get('kernelrelease') == desc['kernel_release'],
+         'release manifest kernel differs from the descriptor')
+
+
+def check_slot(slot, tag, version, commit, base_kernel):
     need(type(slot.get('schema')) is int and slot['schema'] == 1, 'slot.json schema is not 1')
     need(slot.get('layout') == 'ab-1', 'slot layout is not ab-1')
     files = slot.get('files')
@@ -200,7 +236,7 @@ def check_slot(slot, tag, version, commit):
     need(slot.get('version') == version, 'slot version %r is not %r' % (slot.get('version'), version))
     need(slot.get('source_commit') == commit, 'slot and image source commits differ')
     kver = slot.get('kernel_release')
-    need(isinstance(kver, str) and kver.endswith('-ab1'), 'slot kernel_release is not an ab1 kernel')
+    need(kver == base_kernel + '-ab1', 'slot kernel %r is not the image kernel %r + -ab1' % (kver, base_kernel))
     return kver
 
 
@@ -218,11 +254,11 @@ def check_receipt(receipt, slot, slot_raw, desc, seen, tag, version, kver):
     need(receipt.get('slot_json') == digest(slot_raw), 'slot receipt names another slot.json')
     need(receipt.get('files') == slot['files'], 'slot receipt files differ from slot.json')
     rootfs = receipt.get('rootfs')
-    need(isinstance(rootfs, dict) and rootfs.get('sha256') == desc['rootfs']['sha256']
-         and rootfs.get('bytes') == desc['rootfs']['bytes'],
+    need(rootfs == desc['rootfs'],
          'slot was not built from this image rootfs')
     image_receipts = receipt.get('image_receipts')
-    need(isinstance(image_receipts, dict) and image_receipts, 'slot receipt names no image receipts')
+    need(isinstance(image_receipts, dict) and set(image_receipts) == set(SLOT_RECEIPTS),
+         'slot receipt image receipts are not exactly %s' % ', '.join(SLOT_RECEIPTS))
     for name, row in image_receipts.items():
         need(row == desc['receipts'].get(name), 'slot receipt %s differs from the descriptor' % name)
         need(seen.get('image/' + name) == row, 'slot receipt %s differs from the archive' % name)
@@ -253,10 +289,11 @@ def build(candidate, version):
     need(manifest.get('hardware_qualified') is False and manifest.get('per_unit_firmware_shipped') is False,
          'release manifest is not a generic unqualified release')
     check_inventory(seen, manifest, kept['SHA256SUMS'])
+    check_descriptor_members(desc, seen, manifest)
 
     slot_raw = kept[SLOT_DIR + 'slot.json']
     slot = strict_json(slot_raw, 'slot.json')
-    kver = check_slot(slot, tag, version, desc['source_commit'])
+    kver = check_slot(slot, tag, version, desc['source_commit'], desc['kernel_release'])
     for name in SLOT_FILES:
         need(seen[SLOT_DIR + name] == slot['files'][name], 'archived %s differs from slot.json' % name)
         flat = candidate / 'ab-slot' / name
