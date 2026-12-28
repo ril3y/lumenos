@@ -24,6 +24,13 @@ LumenOS builds its kernel from source (see docs/source-kernel-build.md).
 **Tools for your own Mirror** (partition, amp DSP and firmware extraction from your
 own backup; offline): see [docs/tools.md](docs/tools.md).
 
+<img src="docs/images/face-idle.png" alt="The LumenOS idle face on the Mirror" width="270" align="right">
+
+**What it looks like:** the idle face shows the time, weather, forecast and tides, and keeps the
+middle of the glass dark so it still works as a mirror. The picture is a real screenshot taken from
+the running Mirror. [docs/screenshots.md](docs/screenshots.md) explains how to take your own.
+<br clear="right">
+
 ---
 
 # 🍋 LemonadeMirror
