@@ -4,7 +4,7 @@ Motion shows one page for a while when someone steps in front of the Mirror.
 
 ![Motion page](../images/owner/motion.png)
 
-Motion is saved with the face. Select **Save** when you're done.
+Motion shares the face draft. Changes stay a draft until you select **Save** (keeps them) or **Preview** (shows them on the Mirror for two minutes).
 
 ## Show a page when someone walks up
 
@@ -21,3 +21,10 @@ Saving here never turns the sensor on. To turn it on:
 
 1. In [Camera & microphone](camera-and-microphone.md), make sure the camera is **Allowed**.
 2. In [Services](services.md), set **Motion & presence** to **Automatic**.
+
+## Known limitations
+
+These are open issues in current releases:
+
+- Motion may not wake the display in a dark room.
+- **Motion & presence** can fail to start at boot before the camera delivers its first frames. If motion does nothing after the Mirror restarts, select **Restart** for it in [Services](services.md).

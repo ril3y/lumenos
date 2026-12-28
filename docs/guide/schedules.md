@@ -4,7 +4,7 @@ Schedules sets when the Mirror sleeps and when other face pages show. It uses th
 
 ![Schedules page](../images/owner/schedules.png)
 
-Schedules is saved with the face. Select **Save** when you're done.
+Schedules shares the face draft. Changes stay a draft until you select **Save** (keeps them) or **Preview** (shows them on the Mirror for two minutes).
 
 ## Set a sleep time
 
@@ -19,6 +19,12 @@ Good to know:
 - Sleep turns off the backlight. It needs the backlight service running. Check in [Services](services.md).
 - With **Wake when someone is in front**, motion wakes the screen for a while, then it sleeps again. This needs the **Motion & presence** service.
 - Overnight times belong to the day they start. Friday 22:30–6:30 runs into Saturday morning.
+
+Known limitations in current releases:
+
+- **Wake when someone is in front** may not wake the screen in a dark room.
+- If **Motion & presence** failed to start at boot, motion can't wake the screen. Restart it in [Services](services.md).
+- **Preview** on the Face page doesn't wake a sleeping screen.
 
 ## Show a page at certain times
 

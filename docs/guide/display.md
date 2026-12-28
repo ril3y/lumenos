@@ -20,6 +20,11 @@ Larger text shows fewer lines per page. Text never shrinks to fit.
 
 This needs two services running: **Backlight dimmer** and **Motion & presence**. Turn them on in [Services](services.md).
 
+Known limitations in current releases:
+
+- In a dark room, motion may not wake the screen again.
+- **Motion & presence** can fail to start at boot before the camera sends frames. Restart it in [Services](services.md).
+
 For a nightly sleep time, use [Schedules](schedules.md) instead.
 
 ## Show the setup card again

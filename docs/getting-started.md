@@ -13,10 +13,10 @@ This page takes you from a stock Mirror to a signed-in LumenOS settings site.
 
 ## 1. Install LumenOS with lemonshatter
 
-[lemonshatter](https://github.com/ril3y/lemonshatter) is the desktop app that installs LumenOS. It walks you through each step on screen. In short:
+[lemonshatter](https://github.com/ril3y/lemonshatter) (publishing soon) is the desktop app that installs LumenOS. It walks you through each step on screen. In short:
 
 1. **Connect.** Plug in the USB cable and follow the app's instructions to put the Mirror in USB mode.
-2. **Back up.** The app saves a full copy of the Mirror's original software to your PC, then verifies it. Keep this backup. You need it to restore the Mirror later.
+2. **Back up.** The app needs a verified backup of the Mirror's original system. It can make a new one and verify it, or use a backup you already made, which it checks again. Keep this backup. You need it to restore the Mirror later.
 3. **Mirror settings.** Enter your Wi-Fi network, the time zone and, if you want SSH, your public key. The app makes a unique password for this Mirror. Copy it somewhere safe. You use it to sign in to the settings site.
 4. **Install.** Review what will happen, then let the app install LumenOS.
 
@@ -40,13 +40,29 @@ On a phone or computer on the same Wi-Fi, open the address from the card, or sca
 
 Your browser warns that the connection isn't private. That is expected.
 
-The Mirror makes its own certificate when it is installed. No public authority signs it, so your browser doesn't recognize it. The connection is still encrypted, and it stays on your home network.
+The Mirror makes its own certificate on first boot. No public authority signs it, so your browser can't vouch for it. Accepting it is your decision to trust this certificate from now on.
 
-To check you reached your own Mirror:
+### Quick check
 
 1. Open the certificate details from the browser warning.
 2. Compare the end of the SHA-256 fingerprint with the characters on the Mirror's setup card.
-3. If they match, continue to the site. If they don't, stop.
+3. If they don't match, stop.
+
+This only compares the last few characters. It catches an accidental wrong device, such as a different Mirror or another device at that address. It is not full verification.
+
+### Full check (needs SSH)
+
+If you added your SSH key in lemonshatter, read the full fingerprint from the Mirror itself:
+
+```
+ssh -t mirror@ADDRESS sudo openssl x509 -in /var/lib/lumenos-control-bootstrap/tls/cert.pem -noout -fingerprint -sha256
+```
+
+Replace `ADDRESS` with the Mirror's IP address. sudo asks for your Mirror password. If the file isn't found, use the path in the `cert` line of `/etc/lumenos/control.json`. Compare the whole value with the SHA-256 fingerprint in your browser. Continue only if every character matches.
+
+### Without SSH
+
+You are trusting the certificate on first use. Do this on your own home network, where you trust the other devices. Most browsers warn you again if the certificate later changes.
 
 ## 5. Sign in
 

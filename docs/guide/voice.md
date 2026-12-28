@@ -11,7 +11,7 @@ You need an agent that accepts voice requests (a voice bridge) on your network. 
 ## Turn on Hey Lumen
 
 1. In [Camera & microphone](camera-and-microphone.md), set the microphone to **Allowed**.
-2. Back here, enter the **Agent address (voice bridge)**. Use `https://` to an IP address, or `http://` to an IP address on your home network.
+2. Back here, enter the **Agent address (voice bridge)**. Use `https://` to an IP address, or `http://` to an IP address on your home network. Host names aren't accepted.
 3. Optional: enter the **Agent token**. It's stored on the Mirror and never shown again.
 4. Select **Turn on Hey Lumen**.
 
@@ -23,6 +23,17 @@ You need an agent that accepts voice requests (a voice bridge) on your network. 
 
 ## Privacy
 
-Speech goes to your agent only after the wake word, while the listening card is on screen. Nothing you say is stored on the Mirror.
+What happens to sound on the Mirror:
+
+- **While listening for the wake word**, the last 2 seconds of sound are kept in memory and constantly overwritten. Nothing is sent.
+- **After "Hey Lumen"**, your request is held in memory and sent to the agent address. The Mirror then clears its copy, whether sending worked or not. A request that waits more than 5 seconds to send is dropped.
+- **No recordings are written to disk** in normal use. The clearing is best effort: stray copies made by the software or the operating system (for example in swap) aren't guaranteed to be erased.
+- **Logs** hold wake scores and timings, never audio or text.
+
+The settings site never turns on recording clips to disk. That only happens in a separate data-collection mode set up by hand on the Mirror.
+
+After delivery, your agent or voice bridge decides what happens to your speech: whether it is transcribed, kept or sent on. Check its own settings.
+
+If you use an `http://` agent address, the speech travels unencrypted across your network. That connection is separate from the HTTPS settings site, so the site's certificate doesn't protect it. Use `https://` if your bridge supports it.
 
 The **Hey Lumen** card on the left shows whether it's on and when it last woke. Select **Refresh voice status** to check again.

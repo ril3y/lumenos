@@ -24,7 +24,7 @@ Each page matches a link in the site's sidebar.
 
 Pages save in one of two ways:
 
-- **Face, Schedules and Motion** share one draft of the face. Changes stay in your browser until you select **Save**. **Preview** shows the draft on the Mirror for two minutes without saving.
+- **Face, Schedules and Motion** share one draft of the face. Changes stay in your browser until you select **Preview** or **Save**. **Preview** shows the draft on the Mirror for two minutes without saving. **Save** keeps it.
 - **Other pages** save with their own button, or right away where the page says so.
 
 To sign out, select **Sign out** at the bottom of the sidebar.

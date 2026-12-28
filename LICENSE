@@ -1,4 +1,4 @@
-LemonadeMirror
+LumenOS
 
 Kernel patches under kernel/patches/ and the device tree kernel/imx8mm-mirror.dts are
 derivative works of the Linux kernel and are licensed GPL-2.0-only, matching the files

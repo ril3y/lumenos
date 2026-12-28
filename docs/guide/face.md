@@ -4,7 +4,10 @@ The face is what the Mirror shows when no agent card is on screen: the clock, we
 
 ![Face editor](../images/owner/face.png)
 
-Nothing changes on the Mirror until you select **Save**.
+Your changes are a draft in your browser until you select **Preview** or **Save**:
+
+- **Preview** shows the draft on the Mirror for two minutes, then the saved face comes back.
+- **Save** makes the draft the Mirror's face.
 
 ## How the editor is laid out
 
@@ -76,7 +79,9 @@ The controls above the glass change the preview only:
 - **Agents**: none, 3 notifications, a main card, or a full-screen card.
 - **Play cycles**: runs widgets that cycle.
 
-Select **Preview** to see the draft on the real Mirror for two minutes.
+Select **Preview** to see the draft on the real Mirror for two minutes. A newer preview replaces the old one. Saving, reverting or resetting ends it.
+
+Preview doesn't wake a sleeping display. If the screen is off, wake it first, or the preview won't be visible.
 
 ## Undo a saved change
 

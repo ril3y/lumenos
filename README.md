@@ -10,7 +10,7 @@ signed over-the-air A/B updates with counted trial boots and automatic rollback.
 - **A face built for a mirror.** Time, weather, forecast and tides are arranged around the edges and
   the middle of the glass stays dark, so it still works as a mirror. The picture is a real screenshot
   from a running Mirror ([how to take your own](docs/screenshots.md)).
-- **Installed from your desktop.** [lemonshatter](https://github.com/ril3y/lemonshatter) installs
+- **Installed from your desktop.** [lemonshatter](https://github.com/ril3y/lemonshatter) (publishing soon) installs
   LumenOS over USB, with no serial cable. It requires a verified backup of the original system (a new
   one, or an existing one it re-checks), and takes the per-unit firmware from that backup.
 - **Updates over Wi-Fi, safely.** The system lives in two slots (A/B). An update installs into the
