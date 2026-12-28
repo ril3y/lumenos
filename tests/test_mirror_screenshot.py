@@ -56,7 +56,9 @@ class MirrorScreenshot(unittest.TestCase):
         except ImportError:
             self.skipTest("Pillow not installed")
         (self.tmp / "check.png").write_bytes(PNG)
-        self.assertEqual(Image.open(self.tmp / "check.png").size, (1, 1))
+        with Image.open(self.tmp / "check.png") as im:
+            im.load()
+            self.assertEqual(im.size, (1, 1))
 
     def test_success_publishes_private_png_and_no_temp(self):
         self.fake("ssh", 'cat "$FIXTURE"\n')

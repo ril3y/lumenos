@@ -36,6 +36,10 @@ signed over-the-air A/B updates with counted trial boots and automatic rollback.
 
 ## Get started
 
+> Not available to the public yet. lemonshatter is published as a source preview: the LumenOS
+> base release it installs and its USB helper programs aren't public, so these steps describe how
+> the install works rather than something you can run today.
+
 1. Install [lemonshatter](https://github.com/ril3y/lemonshatter) on a Linux desktop.
 2. Follow its wizard. It backs up the Mirror (or uses a backup you already made), checks a signed
    LumenOS release, builds the image for your unit, writes it and checks the result.

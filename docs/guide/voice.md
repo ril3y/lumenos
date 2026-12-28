@@ -28,7 +28,7 @@ What happens to sound on the Mirror:
 - **While listening for the wake word**, the last 2 seconds of sound are kept in memory and constantly overwritten. Nothing is sent.
 - **After "Hey Lumen"**, your request is held in memory and sent to the agent address. The Mirror then clears its copy, whether sending worked or not. A request that waits more than 5 seconds to send is dropped.
 - **No recordings are written to disk** in normal use. The clearing is best effort: stray copies made by the software or the operating system (for example in swap) aren't guaranteed to be erased.
-- **Logs** hold wake scores and timings, never audio or text.
+- **Logs:** the normal service does not intentionally log recordings or transcripts. Diagnostics include fixed status messages, wake scores and timings.
 
 The settings site never turns on recording clips to disk. That only happens in a separate data-collection mode set up by hand on the Mirror.
 
