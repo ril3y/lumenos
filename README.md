@@ -46,6 +46,10 @@ builds the kernel/DTB/modules and generic installer images from locked inputs.
 The new 256 MiB CMA source-build profile is a qualification candidate; it is
 separate from the historical prebuilt binaries and their hardware results.
 
+Releases are signed. [Release trust](docs/release-trust.md) explains what is checked, how to
+verify a release yourself, and how a fork uses its own signing key or installs its own
+unsigned builds.
+
 > For hardware you own. Reflashing replaces the stock firmware and voids the warranty; take the full
 > eMMC backup in step 2 first so you can always restore it.
 

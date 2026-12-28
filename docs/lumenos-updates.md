@@ -44,6 +44,8 @@ unit-specific is a release bug.
   only then sign with it.
 - The private key never goes on a device or into git. It is kept offline and
   in the GitHub Actions secret `LUMENOS_UPDATE_SIGNING_KEY`.
+- Forks use their own key: see [release-trust.md](release-trust.md#publish-your-own-fork),
+  which also covers the installer's release statement and rotating a lost key.
 - Only https is allowed. Downgrades are refused: a channel file can never
   move a device to a version older than the one it runs. A version that
   failed its health check is remembered as bad and is not retried.
