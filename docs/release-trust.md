@@ -125,28 +125,31 @@ its fingerprint against the one above, or against a copy you already trust:
 5. **Your users trust your key once** in lemonshatter ([below](#trusting-a-key-in-lemonshatter)).
    After that every release you sign installs without rebuilding anything.
 
-You may keep the official key alongside yours, or remove it. Each key is a line in a file.
+In your fork's image you may keep the official key alongside yours in its `allowed_signers`
+files, or remove it. Each key is a line in a file. (The installer itself always trusts the
+built-in official key; removing it there is not supported yet.)
 
 ## Trusting a key in lemonshatter
 
 > **Status:** being built in lemonshatter now. The first signed version trusts the
-> compiled-in official key plus root-managed files in `/etc/lemonshatter/trust.d/`, as below.
+> compiled-in official key plus root-managed files in `/etc/lemonshatter-trust.d/`, as below.
 > A **Settings → Release keys** screen, revoking the official key, and the local-build option
-> come later. lemonshatter builds up to r326 still admit only the release compiled into them.
+> come later. lemonshatter builds up to r326 still admit only the release compiled into them,
+> and r351–r352 looked in `/etc/lemonshatter/trust.d/` (see [why it moved](#why-not-etclemonshatter)).
 
 lemonshatter trusts:
 
 | Key | Who manages it |
 |---|---|
 | the official LumenOS key | built into lemonshatter (fingerprint above) |
-| `/etc/lemonshatter/trust.d/<name>.allowed_signers` | you, as root: one file per extra publisher |
+| `/etc/lemonshatter-trust.d/<name>.allowed_signers` | you, as root: one file per extra publisher |
 
 To add a publisher, compare their key's fingerprint with one they published
 (`awk '{print $3, $4}' fork.allowed_signers | ssh-keygen -lf -`), then, as root:
 
 ```sh
-install -d -m 0755 -o root -g root /etc/lemonshatter/trust.d
-install -m 0644 -o root -g root fork.allowed_signers /etc/lemonshatter/trust.d/fork.allowed_signers
+install -d -m 0755 -o root -g root /etc/lemonshatter-trust.d
+install -m 0644 -o root -g root fork.allowed_signers /etc/lemonshatter-trust.d/fork.allowed_signers
 ```
 
 Each key line must be exactly
@@ -158,10 +161,13 @@ lumenos-release namespaces="lumenos-release" ssh-ed25519 <key>
 Blank lines and lines starting with `#` are allowed. To stop trusting a publisher, delete their
 file.
 
-lemonshatter refuses to use **any** extra key, and says why, rather than skipping a bad file,
-if:
-- a file, `trust.d`, `/etc/lemonshatter` or `/etc` is not owned by root, is writable by group
+If anything below is wrong, lemonshatter refuses **every** signed release, the official one
+included, and says why. It never skips a bad file and never falls back to the official key alone:
+- a file, `/etc/lemonshatter-trust.d` or `/etc` is not owned by root, is writable by group
   or others, or is a symlink;
+- the directory or a file cannot be read (and the directory searched) by both your normal
+  user, which runs the app, and root, which runs the installer. The `0755` directory and `0644`
+  files above are the recommended way to do that;
 - a file is hard-linked, is not a regular file, or changes while being read;
 - a line has any other shape: other options, a validity window, a certificate, another key
   type, or several principals or namespaces;
@@ -169,8 +175,28 @@ if:
 - there are more than 32 files, 64 keys, 16 KiB in one file or 128 KiB in all.
 
 File names must be `<letters, digits, . _ ->.allowed_signers` and must not start with a dot.
-Other files in the directory are ignored. If `/etc/lemonshatter/trust.d` does not exist, only
+Other files in the directory are ignored. If `/etc/lemonshatter-trust.d` does not exist, only
 the official key is trusted.
+
+### Why not `/etc/lemonshatter`?
+
+`/etc/lemonshatter` holds lemonshatter's private recovery and probe configuration and must stay
+`root:root 0700`. Release keys are public and are checked by the app running as you, before any
+administrator prompt, so they need a directory you can read. Do not loosen `/etc/lemonshatter`
+to make trust work.
+
+If you created `/etc/lemonshatter/trust.d` for r351–r352, copy each key file you still want, as
+root, and check its fingerprint again before relying on it:
+
+```sh
+install -d -m 0755 -o root -g root /etc/lemonshatter-trust.d
+install -m 0644 -o root -g root /etc/lemonshatter/trust.d/fork.allowed_signers /etc/lemonshatter-trust.d/
+awk '{print $3, $4}' /etc/lemonshatter-trust.d/fork.allowed_signers | ssh-keygen -lf -
+```
+
+Then remove only the old copies you moved (`rm /etc/lemonshatter/trust.d/fork.allowed_signers`)
+and remove the old directory with `rmdir /etc/lemonshatter/trust.d` once it is empty. Leave
+anything else in `/etc/lemonshatter` alone.
 
 Every completed install records the statement's sha256 and the fingerprint of the key that
 actually verified it, so you can later see which publisher's release a Mirror got.
@@ -179,10 +205,10 @@ actually verified it, so you can later see which publisher's release a Mirror go
 
 > **Status:** planned, not yet in lemonshatter.
 
-For testing your own unsigned build, lemonshatter has **Install a local build** (or
-`--local-build DIR`). It still checks that the build is internally consistent: the archive
+For testing your own unsigned build, lemonshatter will have **Install a local build** (or
+`--local-build DIR`). It will still check that the build is internally consistent: the archive
 against its own manifest, the slot files against `slot.json`, and a supported host tool
-protocol. It shows "unsigned local image", asks for administrator approval, and records the
+protocol. It will show "unsigned local image", ask for administrator approval, and record the
 install as unsigned. Nothing about this weakens the signed path for anyone else.
 
 ## Rotate or revoke a key
@@ -193,7 +219,7 @@ install as unsigned. Nothing about this weakens the signed path for anyone else.
 - **Lost or leaked key:** a Mirror trusts whatever is in its running image, so the only way to
   move it to a new key is an update signed with a key it already trusts, or a reinstall with
   lemonshatter. If the key leaked, publish the replacement key and its fingerprint from the
-  repository, tell users to delete the old key's `trust.d` file, and reinstall affected
+  repository, tell users to delete the old key's file in `/etc/lemonshatter-trust.d`, and reinstall affected
   Mirrors. (Revoking the built-in official key needs a lemonshatter update until revocation
   support exists.)
 
