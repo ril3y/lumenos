@@ -17,109 +17,205 @@ S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
 TAG = 'lumenos-os-9.1.2'
+VERSION = '9.1.2'
 ASSET = 'lumenos-mirror-%s.tar' % TAG
+KVER = '6.18.60-lumenos-cma256-ab1'
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def make_candidate(root, **change):
-    """A small candidate in make-candidate.py's shape; keyword args perturb one thing."""
+def dig(data):
+    return {'bytes': len(data), 'sha256': sha(data)}
+
+
+def apply(d, over):
+    for k, v in over.items():
+        if v is None:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    return d
+
+
+def make_candidate(root, slot_over=(), receipt_over=(), desc_over=(), desc_raw=None,
+                   member_edit=(), extra_members=(), dup_member=None, symlink=None,
+                   sums_edit=None, flat_tamper=None, archive_tamper=False, manifest_lie=None):
+    """A small candidate in make-candidate.py's real shape; each argument perturbs one thing."""
     slot_bytes = {name: ('%s payload' % name).encode() for name in S.SLOT_FILES}
-    slot = {'schema': 1, 'layout': 'ab-1', 'version': change.get('slot_version', '9.1.2'),
-            'tag': change.get('slot_tag', TAG), 'source_commit': COMMIT,
-            'kernel_release': '6.18.60-lumenos-cma256-ab1',
-            'files': {n: {'bytes': len(b), 'sha256': sha(b)} for n, b in slot_bytes.items()}}
-    slot_raw = json.dumps(slot, sort_keys=True).encode()
-    members = {'image/ab-slot-build.json': b'{"receipt": 1}',
-               'image/ab-slot/slot.json': slot_raw,
-               'tools/ab-1/closure.json': b'{"tools": 1}'}
-    members.update({'image/ab-slot/' + n: b for n, b in slot_bytes.items()})
+    slot = apply({'schema': 1, 'layout': 'ab-1', 'version': VERSION, 'tag': TAG,
+                  'source_commit': COMMIT, 'kernel_release': KVER,
+                  'files': {n: dig(b) for n, b in slot_bytes.items()}}, dict(slot_over))
+    slot_raw = S.canonical(slot)
+    receipt_bytes = {name: ('{"%s": 1}' % name).encode() for name in S.DESCRIPTOR_RECEIPTS}
+    rootfs = {'bytes': 4096, 'sha256': sha(b'rootfs'), 'xz_bytes': 10, 'xz_sha256': sha(b'xz')}
+    receipt = apply({'schema': 1, 'kind': 'lumenos-ab-slot-build', 'layout': 'ab-1',
+                     'hardware_qualified': False, 'image_flavor': 'release',
+                     'source_commit': COMMIT, 'tag': TAG, 'version': VERSION,
+                     'kernel': {'kernel_release': KVER, 'profile': 'mirror-cma256-ab1',
+                                'kernel_build': dig(b'kb')},
+                     'slot_json': dig(slot_raw), 'files': slot['files'], 'rootfs': rootfs,
+                     'image_receipts': {n: dig(receipt_bytes[n])
+                                        for n in ('build-components.json', 'rootfs-layout.json')}},
+                    dict(receipt_over))
+    members = {S.SLOT_DIR + n: b for n, b in slot_bytes.items()}
+    members.update({S.SLOT_DIR + 'slot.json': slot_raw, S.RECEIPT: S.canonical(receipt),
+                    S.CLOSURE: b'{"tools": 1}\n'})
+    members.update({'image/' + n: b for n, b in receipt_bytes.items()})
     files = {name: sha(data) for name, data in members.items()}
-    if 'manifest_lie' in change:
-        files[change['manifest_lie']] = '0' * 64
-    manifest = json.dumps({'schema': 1, 'files': files}, sort_keys=True).encode()
-    members['release-manifest.json'] = manifest
+    if manifest_lie:
+        files[manifest_lie] = '0' * 64
+    manifest = S.canonical({'schema': 1, 'files': files, 'hardware_qualified': False,
+                            'per_unit_firmware_shipped': False})
+    members.update(dict(member_edit))           # after the manifest: the archive lies to it
+    sums = ''.join('%s  %s\n' % (h, n) for n, h in sorted(files.items()))
+    sums += '%s  release-manifest.json\n' % sha(manifest)
+    if sums_edit:
+        sums = sums_edit(sums)
     root.mkdir()
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode='w') as tar:
-        for name, data in members.items():
+    with tarfile.open(fileobj=buf, mode='w', format=tarfile.PAX_FORMAT) as tar:
+        def add(name, data):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
+        for name, data in members.items():
+            add(name, data)
+        add('release-manifest.json', manifest)
+        add('SHA256SUMS', sums.encode())
+        for name, data in extra_members:
+            add(name, data)
+        if dup_member:
+            add(dup_member, members[dup_member])
+        if symlink:
+            info = tarfile.TarInfo(symlink)
+            info.type = tarfile.SYMTYPE
+            info.linkname = '/etc/passwd'
+            tar.addfile(info)
     archive = buf.getvalue()
-    if change.get('archive_tamper'):
-        archive = archive[:-1] + b'\x01'
-    (root / ASSET).write_bytes(archive)
-    desc = {'schema': 1, 'kind': 'lumenos-generic-image-candidate',
-            'archive': {'bytes': len(archive), 'sha256': sha(buf.getvalue())},
-            'release_manifest_sha256': sha(manifest), 'source_commit': COMMIT,
-            'hardware_qualified': change.get('qualified', False),
-            'github': {'repository': 'example/lumenos', 'tag': TAG, 'asset': ASSET, 'published': False}}
-    (root / 'candidate-descriptor.json').write_text(json.dumps(desc, sort_keys=True))
+    (root / ASSET).write_bytes(archive[:-1] + b'\x01' if archive_tamper else archive)
+    desc = apply({'schema': 1, 'kind': 'lumenos-generic-image-candidate', 'archive': dig(archive),
+                  'release_manifest_sha256': sha(manifest), 'source_commit': COMMIT,
+                  'hardware_qualified': False, 'parent_rootfs_sha256': None,
+                  'rootfs': rootfs, 'receipts': {n: dig(b) for n, b in receipt_bytes.items()},
+                  'github': {'repository': 'example/lumenos', 'tag': TAG, 'asset': ASSET,
+                             'published': False}}, dict(desc_over))
+    raw = desc_raw(desc) if desc_raw else S.canonical(desc)
+    (root / 'candidate-descriptor.json').write_bytes(raw)
     (root / 'ab-slot').mkdir()
     for name, data in slot_bytes.items():
-        (root / 'ab-slot' / name).write_bytes(data + (b'x' if change.get('flat_tamper') == name else b''))
+        (root / 'ab-slot' / name).write_bytes(data + (b'x' if flat_tamper == name else b''))
     (root / 'ab-slot' / 'slot.json').write_bytes(slot_raw)
-    return desc, slot
+    return desc, slot, members
 
 
 class ReleaseStatement(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        self.n = 0
+
+    def cand(self, **kw):
+        self.n += 1
+        root = self.tmp / ('c%d' % self.n)
+        return root, make_candidate(root, **kw)
 
     def test_statement_binds_every_value_from_the_candidate(self):
-        desc, slot = make_candidate(self.tmp / 'c')
-        st = S.build(self.tmp / 'c', '9.1.2')
+        root, (desc, slot, members) = self.cand()
+        st = S.build(root, VERSION)
         self.assertEqual((st['kind'], st['namespace'], st['schema']), (S.KIND, 'lumenos-release', 1))
         self.assertEqual((st['repository'], st['tag'], st['version'], st['asset']),
-                         ('example/lumenos', TAG, '9.1.2', ASSET))
+                         ('example/lumenos', TAG, VERSION, ASSET))
         self.assertEqual(st['archive'], desc['archive'])
         self.assertEqual(st['release_manifest_sha256'], desc['release_manifest_sha256'])
         self.assertEqual(st['candidate_descriptor'], desc)
-        self.assertEqual(st['candidate_descriptor_sha256'],
-                         sha((self.tmp / 'c' / 'candidate-descriptor.json').read_bytes()))
-        self.assertEqual(st['ab1']['tool_protocol'], sha(b'{"tools": 1}'))
-        self.assertEqual(st['ab1']['slot_build'], {'bytes': 14, 'sha256': sha(b'{"receipt": 1}')})
+        raw = (root / 'candidate-descriptor.json').read_bytes()
+        self.assertEqual(st['candidate_descriptor_sha256'], sha(raw))
+        # A verifier reproduces the descriptor binding from the embedded object alone.
+        self.assertEqual(sha(S.canonical(st['candidate_descriptor'])), st['candidate_descriptor_sha256'])
+        self.assertEqual(st['ab1']['tool_protocol'], sha(members[S.CLOSURE]))
+        self.assertEqual(st['ab1']['slot_build'], dig(members[S.RECEIPT]))
+        self.assertEqual(st['ab1']['slot_json'], dig(members[S.SLOT_DIR + 'slot.json']))
         self.assertEqual(st['ab1']['slot_files'], slot['files'])
+        self.assertEqual(st['kernel_release'], KVER)
         self.assertIs(st['hardware_qualified'], False)
 
     def test_every_disagreement_refuses(self):
-        cases = {'archive_tamper': True, 'manifest_lie': 'image/ab-slot/root.img',
-                 'flat_tamper': 'initrd', 'slot_tag': 'lumenos-os-9.1.1', 'slot_version': '9.1.1',
-                 'qualified': True}
-        for i, (key, value) in enumerate(cases.items()):
-            with self.subTest(key):
-                make_candidate(self.tmp / str(i), **{key: value})
-                with self.assertRaises((S.Refused, ValueError)):
-                    S.build(self.tmp / str(i), '9.1.2')
-        make_candidate(self.tmp / 'v')
-        for bad in ('9.1', 'v9.1.2', '09.1.2', ''):
-            with self.subTest(version=bad), self.assertRaises(S.Refused):
-                S.build(self.tmp / 'v', bad)
+        def duplicate_key(desc):
+            return S.canonical(desc).replace(b'"schema": 1', b'"schema": 1,\n  "schema": 1', 1)
 
-    def test_main_writes_once_and_never_overwrites(self):
-        make_candidate(self.tmp / 'c')
+        def bad_sums(text):
+            line = text.splitlines()[0]
+            return text.replace(line, '0' * 64 + line[64:], 1)
+        cases = {
+            # code-lulu probe 1: a different archived root.img, manifest and flat copy unchanged
+            'archived payload swapped': {'member_edit': {S.SLOT_DIR + 'root.img': b'evil root'}},
+            # code-lulu probe 2: hardware_qualified absent (no coercion to false)
+            'qualification absent': {'desc_over': {'hardware_qualified': None}},
+            'qualification as 0': {'desc_over': {'hardware_qualified': 0}},
+            # code-lulu probe 3: a duplicate descriptor field
+            'duplicate descriptor key': {'desc_raw': duplicate_key},
+            'noncanonical descriptor': {'desc_raw': lambda d: json.dumps(d).encode()},
+            'archive file differs': {'archive_tamper': True},
+            'manifest hash wrong': {'manifest_lie': S.SLOT_DIR + 'root.img'},
+            'unlisted member': {'extra_members': [('tools/evil.sh', b'#!/bin/sh\n')]},
+            'duplicate member': {'dup_member': S.SLOT_DIR + 'initrd'},
+            'link member': {'symlink': 'image/link'},
+            'unsafe member name': {'extra_members': [('../escape', b'x')]},
+            'SHA256SUMS wrong': {'sums_edit': bad_sums},
+            'flat copy differs': {'flat_tamper': 'initrd'},
+            'slot tag differs': {'slot_over': {'tag': 'lumenos-os-9.1.1'}},
+            'slot version differs': {'slot_over': {'version': '9.1.1'}},
+            'slot kernel not ab1': {'slot_over': {'kernel_release': '6.18.60-lumenos-cma256'}},
+            'receipt slot.json differs': {'receipt_over': {'slot_json': dig(b'other')}},
+            'receipt rootfs differs': {'receipt_over': {'rootfs': {'bytes': 4096, 'sha256': sha(b'x')}}},
+            'receipt tag differs': {'receipt_over': {'tag': 'lumenos-os-9.1.1'}},
+            'receipt commit differs': {'receipt_over': {'source_commit': 'f' * 40}},
+            'receipt kernel differs': {'receipt_over': {'kernel': {'kernel_release': '6.1-ab1'}}},
+            'receipt files differ': {'receipt_over': {'files': {'Image': dig(b'x')}}},
+            'receipt qualified': {'receipt_over': {'hardware_qualified': True}},
+            'receipt image receipt differs': {'receipt_over': {'image_receipts': {
+                'build-components.json': dig(b'other')}}},
+            'receipt debug flavor': {'receipt_over': {'image_flavor': 'debug'}},
+        }
+        for label, kw in cases.items():
+            with self.subTest(label):
+                root, _ = self.cand(**kw)
+                with self.assertRaises(S.Refused):
+                    S.build(root, VERSION)
+        root, _ = self.cand()
+        for bad in ('9.1', 'v9.1.2', '09.1.2', '', '9.1.2\n'):
+            with self.subTest(version=bad), self.assertRaises(S.Refused):
+                S.build(root, bad)
+
+    def test_main_writes_canonical_once_and_never_overwrites(self):
+        root, _ = self.cand()
         out = self.tmp / 'release-statement.json'
-        self.assertEqual(S.main(['--candidate', str(self.tmp / 'c'), '--version', '9.1.2', '--out', str(out)]), 0)
+        args = ['--candidate', str(root), '--version', VERSION, '--out', str(out)]
+        self.assertEqual(S.main(args), 0)
         first = out.read_bytes()
-        self.assertEqual(S.main(['--candidate', str(self.tmp / 'c'), '--version', '9.1.2', '--out', str(out)]), 1)
+        self.assertEqual(first, S.canonical(json.loads(first)))
+        self.assertEqual(S.main(args), 1)
         self.assertEqual(out.read_bytes(), first)
 
     @unittest.skipUnless(shutil.which('ssh-keygen'), 'ssh-keygen not installed')
     def test_signed_statement_verifies_only_in_its_namespace_and_for_trusted_keys(self):
-        make_candidate(self.tmp / 'c')
+        root, _ = self.cand()
         out = self.tmp / 'release-statement.json'
-        S.main(['--candidate', str(self.tmp / 'c'), '--version', '9.1.2', '--out', str(out)])
-        key = self.tmp / 'key'
-        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key], check=True)
+        S.main(['--candidate', str(root), '--version', VERSION, '--out', str(out)])
+
+        def keypair(name):
+            key = self.tmp / name
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key], check=True)
+            pub = (self.tmp / (name + '.pub')).read_text().split()
+            signers = self.tmp / (name + '.allowed_signers')
+            signers.write_text('fork-release namespaces="lumenos-release" %s %s\n' % (pub[0], pub[1]))
+            return key, signers
+        key, signers = keypair('key')
+        _, stranger = keypair('stranger')
         subprocess.run(['ssh-keygen', '-q', '-Y', 'sign', '-f', key, '-n', 'lumenos-release', out],
                        check=True, capture_output=True)
-        pub = (self.tmp / 'key.pub').read_text().split()
-        signers = self.tmp / 'allowed_signers'
-        signers.write_text('fork-release namespaces="lumenos-release" %s %s\n' % (pub[0], pub[1]))
 
         def verify(namespace, data, allowed=signers):
             return subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', allowed, '-I', 'fork-release',
@@ -129,12 +225,7 @@ class ReleaseStatement(unittest.TestCase):
         self.assertEqual(verify('lumenos-release', out.read_bytes()), 0)
         self.assertNotEqual(verify('lumenos-os-update', out.read_bytes()), 0)
         self.assertNotEqual(verify('lumenos-release', out.read_bytes().replace(b'9.1.2', b'9.1.3')), 0)
-        stranger = self.tmp / 'stranger'
-        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', stranger], check=True)
-        spub = (self.tmp / 'stranger.pub').read_text().split()
-        other = self.tmp / 'other'
-        other.write_text('fork-release namespaces="lumenos-release" %s %s\n' % (spub[0], spub[1]))
-        self.assertNotEqual(verify('lumenos-release', out.read_bytes(), other), 0)
+        self.assertNotEqual(verify('lumenos-release', out.read_bytes(), stranger), 0)
 
 
 if __name__ == '__main__':

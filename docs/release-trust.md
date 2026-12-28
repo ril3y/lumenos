@@ -11,8 +11,8 @@ Every check below uses a list of trusted keys that you can change without editin
 |---|---|
 | Install an official release | Nothing. The installer and the Mirror trust the official key by default. |
 | Check a release yourself | [Verify by hand](#verify-a-release-by-hand) with `ssh-keygen` and `sha256sum`. |
-| Publish your own fork | [Make a key](#publish-your-own-fork), sign your releases with it, and ship its public half in your image. Your users add it to their installer once. |
-| Install a build you made yourself | Use the installer's [local build](#install-an-image-you-built-yourself) option. No key needed; it is recorded as unsigned. |
+| Publish your own fork | [Make a key](#publish-your-own-fork), sign your releases with it, and ship its public half in your image. Your Mirrors accept your OTA updates today; lemonshatter support for extra keys is planned. |
+| Install a build you made yourself | Planned: an explicit [local build](#install-an-image-you-built-yourself) option in lemonshatter. |
 | Replace a lost or leaked key | [Rotate](#rotate-or-revoke-a-key). |
 
 ## What is signed, and who checks it
@@ -45,13 +45,18 @@ The private half never enters git, a device, or a CI log.
 It names the release (repository, tag, version, asset) and binds, by exact size and sha256:
 
 - the installer archive and its `release-manifest.json`, which pins every file in the archive;
-- the candidate descriptor (embedded in full);
+- the candidate descriptor, embedded in full. Its bytes must be canonical JSON (sorted keys,
+  two-space indent, ASCII, trailing newline), so a verifier re-serialises the embedded object
+  that way and must get `candidate_descriptor_sha256`;
 - for the A/B layout (`ab1`): `slot.json`, the slot build receipt, the kernel, device tree,
   initrd and root image, and the **host tool protocol** (`tool_protocol`, the sha256 of
   `tools/ab-1/closure.json`).
 
 The script re-derives every value from the candidate's own bytes and refuses on any
-disagreement. It never signs and never publishes.
+disagreement: it stream-hashes every archive member against the manifest (exact inventory,
+no duplicates, links or unsafe names), parses JSON strictly, and checks that the slot build
+receipt names the same commit, tag, version, kernel, rootfs and files. It never signs and
+never publishes. The statement itself is written as canonical JSON.
 
 ### What a signature does not do
 
@@ -117,8 +122,8 @@ its fingerprint against the one above, or against a copy you already trust:
    ```
    Publish the archive, `release-statement.json`, `.sig`, and the channel files as release
    assets.
-5. **Your users trust your key once** in lemonshatter (below). After that every release you
-   sign installs without rebuilding anything.
+5. **Your users trust your key once** in lemonshatter (below, planned). After that every
+   release you sign installs without rebuilding anything.
 
 You may keep the official key alongside yours, or remove it. Each key is a line in a file.
 
