@@ -67,6 +67,8 @@ verified. Some entries there predate the current release.
 ## Documentation
 
 **Using and updating**
+- [Getting started](docs/getting-started.md): install, first boot and signing in
+- [Owner settings guide](docs/guide/README.md): one short page per settings section
 - [A/B updates](docs/lumenos-ab-updates.md) and [the update system](docs/lumenos-updates.md)
 - [Release trust](docs/release-trust.md): what is signed, how to verify a release, and how a fork
   uses its own key
