@@ -1,5 +1,8 @@
 # LumenOS UI — app platform & design concept
 
+> Early concept (2026-12). The current app model (what works today, permission tiers,
+> the signed package contract) is in `agents/skills/lumenos-apps/SKILL.md`.
+
 LumenOS is not a single screen; it's a small **app platform** for the mirror.
 The home view (clock + ambient scene + glanceable info) is itself composed of
 apps, and everything the mirror shows — **Weather, Tides, Clock, Media, Settings** —
