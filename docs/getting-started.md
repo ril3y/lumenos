@@ -54,17 +54,17 @@ The Mirror makes its own certificate on first boot. No public authority signs it
 
 This only compares the last few characters. It catches an accidental wrong device, such as a different Mirror or another device at that address. It is not full verification.
 
-### Full check (needs SSH)
+### Full check (needs an already trusted SSH connection)
 
-If you added your SSH key in lemonshatter, read the full fingerprint from the Mirror itself:
+This only adds anything if your computer already trusts the Mirror's SSH host key from a source you checked independently, for example the known-hosts entry lemonshatter saved during install. Then read the full fingerprint over that connection:
 
 ```
-ssh -t mirror@ADDRESS sudo openssl x509 -in /var/lib/lumenos-control-bootstrap/tls/cert.pem -noout -fingerprint -sha256
+ssh -t -o StrictHostKeyChecking=yes mirror@ADDRESS sudo openssl x509 -in /var/lib/lumenos-control-bootstrap/tls/cert.pem -noout -fingerprint -sha256
 ```
 
-Replace `ADDRESS` with the Mirror's IP address. sudo asks for your Mirror password. If the file isn't found, use the path in the `cert` line of `/etc/lumenos/control.json`. Compare the whole value with the SHA-256 fingerprint in your browser. Continue only if every character matches.
+Replace `ADDRESS` with the Mirror's IP address. If ssh asks you to accept a new host key, say no: accepting it just to do this check is no better than trusting the browser warning. sudo asks for your Mirror password. If the file isn't found, use the path in the `cert` line of `/etc/lumenos/control.json`. Compare the whole value with the SHA-256 fingerprint in your browser. Continue only if every character matches.
 
-### Without SSH
+### Without a trusted SSH connection
 
 You are trusting the certificate on first use. Do this on your own home network, where you trust the other devices. Most browsers warn you again if the certificate later changes.
 
