@@ -11,7 +11,7 @@ Every check below uses a list of trusted keys that you can change without editin
 |---|---|
 | Install an official release | Nothing. The installer and the Mirror trust the official key by default. |
 | Check a release yourself | [Verify by hand](#verify-a-release-by-hand) with `ssh-keygen` and `sha256sum`. |
-| Publish your own fork | [Make a key](#publish-your-own-fork), sign your releases with it, and ship its public half in your image. Your Mirrors accept your OTA updates today; lemonshatter support for extra keys is planned. |
+| Publish your own fork | [Make a key](#publish-your-own-fork), sign your releases with it, and ship its public half in your image. Your users [add it to lemonshatter](#trusting-a-key-in-lemonshatter) once. |
 | Install a build you made yourself | Planned: an explicit [local build](#install-an-image-you-built-yourself) option in lemonshatter. |
 | Replace a lost or leaked key | [Rotate](#rotate-or-revoke-a-key). |
 
@@ -122,39 +122,58 @@ its fingerprint against the one above, or against a copy you already trust:
    ```
    Publish the archive, `release-statement.json`, `.sig`, and the channel files as release
    assets.
-5. **Your users trust your key once** in lemonshatter (below, planned). After that every
-   release you sign installs without rebuilding anything.
+5. **Your users trust your key once** in lemonshatter ([below](#trusting-a-key-in-lemonshatter)).
+   After that every release you sign installs without rebuilding anything.
 
 You may keep the official key alongside yours, or remove it. Each key is a line in a file.
 
 ## Trusting a key in lemonshatter
 
-> **Status:** being built in lemonshatter now. The first version checks the signed statement
-> against the packaged official key. The extra-key files, **Settings → Release keys** and the
-> local-build option come next. lemonshatter builds up to r326 still admit only the release
-> compiled into them.
+> **Status:** being built in lemonshatter now. The first signed version trusts the
+> compiled-in official key plus root-managed files in `/etc/lemonshatter/trust.d/`, as below.
+> A **Settings → Release keys** screen, revoking the official key, and the local-build option
+> come later. lemonshatter builds up to r326 still admit only the release compiled into them.
 
-lemonshatter reads trusted release keys from two places:
+lemonshatter trusts:
 
-| File | Who manages it |
+| Key | Who manages it |
 |---|---|
-| `/usr/share/lemonshatter/trust/release.allowed_signers` | the package: the official key |
-| `/etc/lemonshatter/trust.d/*.allowed_signers` | you: one file per extra publisher |
+| the official LumenOS key | built into lemonshatter (fingerprint above) |
+| `/etc/lemonshatter/trust.d/<name>.allowed_signers` | you, as root: one file per extra publisher |
 
-To add a publisher, use **Settings → Release keys → Add key** in lemonshatter. It shows the
-key's fingerprint for you to compare and asks for administrator approval. Or, as root:
+To add a publisher, compare their key's fingerprint with one they published
+(`awk '{print $3, $4}' fork.allowed_signers | ssh-keygen -lf -`), then, as root:
 
 ```sh
+install -d -m 0755 -o root -g root /etc/lemonshatter/trust.d
 install -m 0644 -o root -g root fork.allowed_signers /etc/lemonshatter/trust.d/fork.allowed_signers
 ```
 
-Each line must be `<principal> namespaces="lumenos-release" ssh-ed25519 <key>`; lines for other
-namespaces are ignored. To stop trusting a publisher, delete their file. To stop trusting the
-official key, add its line to `/etc/lemonshatter/trust.d/revoked` (one public key per line);
-package upgrades do not undo that.
+Each key line must be exactly
 
-Every completed install records the statement's sha256 and the signer's fingerprint, so you
-can later see which publisher's release a Mirror got.
+```
+lumenos-release namespaces="lumenos-release" ssh-ed25519 <key>
+```
+
+Blank lines and lines starting with `#` are allowed. To stop trusting a publisher, delete their
+file.
+
+lemonshatter refuses to use **any** extra key, and says why, rather than skipping a bad file,
+if:
+- a file, `trust.d`, `/etc/lemonshatter` or `/etc` is not owned by root, is writable by group
+  or others, or is a symlink;
+- a file is hard-linked, is not a regular file, or changes while being read;
+- a line has any other shape: other options, a validity window, a certificate, another key
+  type, or several principals or namespaces;
+- the same key appears twice;
+- there are more than 32 files, 64 keys, 16 KiB in one file or 128 KiB in all.
+
+File names must be `<letters, digits, . _ ->.allowed_signers` and must not start with a dot.
+Other files in the directory are ignored. If `/etc/lemonshatter/trust.d` does not exist, only
+the official key is trusted.
+
+Every completed install records the statement's sha256 and the fingerprint of the key that
+actually verified it, so you can later see which publisher's release a Mirror got.
 
 ## Install an image you built yourself
 
@@ -174,8 +193,9 @@ install as unsigned. Nothing about this weakens the signed path for anyone else.
 - **Lost or leaked key:** a Mirror trusts whatever is in its running image, so the only way to
   move it to a new key is an update signed with a key it already trusts, or a reinstall with
   lemonshatter. If the key leaked, publish the replacement key and its fingerprint from the
-  repository, add the old key to installers' `trust.d/revoked`, and reinstall affected
-  Mirrors.
+  repository, tell users to delete the old key's `trust.d` file, and reinstall affected
+  Mirrors. (Revoking the built-in official key needs a lemonshatter update until revocation
+  support exists.)
 
 ## Maintainer checklist (official releases)
 
