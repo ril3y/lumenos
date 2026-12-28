@@ -13,7 +13,11 @@ This page takes you from a stock Mirror to a signed-in LumenOS settings site.
 
 ## 1. Install LumenOS with lemonshatter
 
-[lemonshatter](https://github.com/ril3y/lemonshatter) (publishing soon) is the desktop app that installs LumenOS. It walks you through each step on screen. In short:
+[lemonshatter](https://github.com/ril3y/lemonshatter) is the desktop app that installs LumenOS. It walks you through each step on screen.
+
+> lemonshatter is published as a source preview. A public install isn't possible yet: the LumenOS base release it installs and its USB helper programs aren't published. Its [README](https://github.com/ril3y/lemonshatter#readme) says when that changes.
+
+In short:
 
 1. **Connect.** Plug in the USB cable and follow the app's instructions to put the Mirror in USB mode.
 2. **Back up.** The app needs a verified backup of the Mirror's original system. It can make a new one and verify it, or use a backup you already made, which it checks again. Keep this backup. You need it to restore the Mirror later.
