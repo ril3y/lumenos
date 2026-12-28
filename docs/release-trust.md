@@ -125,7 +125,9 @@ its fingerprint against the one above, or against a copy you already trust:
 5. **Your users trust your key once** in lemonshatter ([below](#trusting-a-key-in-lemonshatter)).
    After that every release you sign installs without rebuilding anything.
 
-You may keep the official key alongside yours, or remove it. Each key is a line in a file.
+In your fork's image you may keep the official key alongside yours in its `allowed_signers`
+files, or remove it. Each key is a line in a file. (The installer itself always trusts the
+built-in official key; removing it there is not supported yet.)
 
 ## Trusting a key in lemonshatter
 
@@ -159,12 +161,13 @@ lumenos-release namespaces="lumenos-release" ssh-ed25519 <key>
 Blank lines and lines starting with `#` are allowed. To stop trusting a publisher, delete their
 file.
 
-lemonshatter refuses to use **any** extra key, and says why, rather than skipping a bad file,
-if:
+If anything below is wrong, lemonshatter refuses **every** signed release, the official one
+included, and says why. It never skips a bad file and never falls back to the official key alone:
 - a file, `/etc/lemonshatter-trust.d` or `/etc` is not owned by root, is writable by group
   or others, or is a symlink;
-- the directory or a file cannot be read by the user running lemonshatter (it must be
-  world-readable: `0755` directory, `0644` files);
+- the directory or a file cannot be read (and the directory searched) by both your normal
+  user, which runs the app, and root, which runs the installer. The `0755` directory and `0644`
+  files above are the recommended way to do that;
 - a file is hard-linked, is not a regular file, or changes while being read;
 - a line has any other shape: other options, a validity window, a certificate, another key
   type, or several principals or namespaces;
@@ -180,13 +183,20 @@ the official key is trusted.
 `/etc/lemonshatter` holds lemonshatter's private recovery and probe configuration and must stay
 `root:root 0700`. Release keys are public and are checked by the app running as you, before any
 administrator prompt, so they need a directory you can read. Do not loosen `/etc/lemonshatter`
-to make trust work. If you created `/etc/lemonshatter/trust.d` for r351–r352, move its files:
+to make trust work.
+
+If you created `/etc/lemonshatter/trust.d` for r351–r352, copy each key file you still want, as
+root, and check its fingerprint again before relying on it:
 
 ```sh
 install -d -m 0755 -o root -g root /etc/lemonshatter-trust.d
-install -m 0644 -o root -g root /etc/lemonshatter/trust.d/*.allowed_signers /etc/lemonshatter-trust.d/
-rm -r /etc/lemonshatter/trust.d
+install -m 0644 -o root -g root /etc/lemonshatter/trust.d/fork.allowed_signers /etc/lemonshatter-trust.d/
+awk '{print $3, $4}' /etc/lemonshatter-trust.d/fork.allowed_signers | ssh-keygen -lf -
 ```
+
+Then remove only the old copies you moved (`rm /etc/lemonshatter/trust.d/fork.allowed_signers`)
+and remove the old directory with `rmdir /etc/lemonshatter/trust.d` once it is empty. Leave
+anything else in `/etc/lemonshatter` alone.
 
 Every completed install records the statement's sha256 and the fingerprint of the key that
 actually verified it, so you can later see which publisher's release a Mirror got.
@@ -195,10 +205,10 @@ actually verified it, so you can later see which publisher's release a Mirror go
 
 > **Status:** planned, not yet in lemonshatter.
 
-For testing your own unsigned build, lemonshatter has **Install a local build** (or
-`--local-build DIR`). It still checks that the build is internally consistent: the archive
+For testing your own unsigned build, lemonshatter will have **Install a local build** (or
+`--local-build DIR`). It will still check that the build is internally consistent: the archive
 against its own manifest, the slot files against `slot.json`, and a supported host tool
-protocol. It shows "unsigned local image", asks for administrator approval, and records the
+protocol. It will show "unsigned local image", ask for administrator approval, and record the
 install as unsigned. Nothing about this weakens the signed path for anyone else.
 
 ## Rotate or revoke a key
