@@ -30,7 +30,7 @@ signed over-the-air A/B updates with counted trial boots and automatic rollback.
 
 <br clear="right">
 
-> For hardware you own. Installing LumenOS replaces the stock firmware and likely voids the warranty.
+> For hardware you own. Installing LumenOS replaces the stock firmware.
 > lemonshatter will not install without a verified backup, which is what its restore workflow uses
 > to put the original system back.
 

@@ -39,8 +39,11 @@ How it works:
   `weston.ini`). The script reads that setting and saves the picture upright. An unknown transform is
   an error rather than a guess.
 - It needs exactly one connected LVDS display and refuses if it finds none or several.
-- Locally it writes to a private temporary file and keeps the picture only if a complete PNG
-  arrived. It never overwrites an existing file. A failed capture leaves nothing behind.
+- Locally it writes to a private temporary file and keeps the picture only if the PNG passes a
+  sanity check (signature and end marker). It never overwrites an existing file, directory or link,
+  and a failed capture leaves nothing behind.
+- The saved file is readable only by you (mode 0600) until you have checked it. Run
+  `chmod 644 FILE` after redacting if you want to share it.
 - `ffmpeg` is part of the LumenOS image.
 
 ## Before you share a screenshot

@@ -31,7 +31,7 @@ case "${MIRROR_SUDO:-noninteractive}" in
   root)           sudo_cmd="" ;;
   *) echo "MIRROR_SUDO must be noninteractive, stdin or root" >&2; exit 2 ;;
 esac
-[ ! -e "$out" ] || { echo "refusing to overwrite existing $out" >&2; exit 2; }
+[ ! -e "$out" ] && [ ! -L "$out" ] || { echo "refusing to overwrite existing $out" >&2; exit 2; }
 
 ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=8)
 [ -z "${MIRROR_SSH_CONFIG:-}" ] || ssh_cmd+=(-F "$MIRROR_SSH_CONFIG")
@@ -74,16 +74,20 @@ else
   status=("${PIPESTATUS[@]}")
 fi
 set -e
-[ "${status[0]}" -eq 0 ] || { echo "capture failed on the Mirror (exit ${status[0]})" >&2; exit 1; }
+# Checked first: when the cap stops reading, ssh ends with SIGPIPE.
 size=$(stat -c %s -- "$tmp")
 [ "$size" -le "$max_bytes" ] || { echo "capture larger than $max_bytes bytes; discarded" >&2; exit 1; }
-# A complete PNG starts with the PNG signature and ends with the IEND chunk.
+[ "${status[0]}" -eq 0 ] || { echo "capture failed on the Mirror (exit ${status[0]})" >&2; exit 1; }
+[ "${status[1]}" -eq 0 ] || { echo "could not save the capture locally (exit ${status[1]})" >&2; exit 1; }
+# Sanity check, not full validation: a PNG starts with its signature and ends with the IEND chunk.
 if [ "$(head -c 8 -- "$tmp" | od -An -tx1 | tr -d ' \n')" != 89504e470d0a1a0a ] ||
    [ "$(tail -c 8 -- "$tmp" | od -An -tx1 | tr -d ' \n')" != 49454e44ae426082 ]; then
   echo "the Mirror did not return a complete PNG; discarded" >&2; exit 1
 fi
-chmod 0644 -- "$tmp"
-mv -n -- "$tmp" "$out"
-[ ! -e "$tmp" ] || { echo "refusing to overwrite $out (created meanwhile)" >&2; exit 2; }
+# Private until you have checked it: screenshots can show personal information.
+chmod 0600 -- "$tmp"
+# A hard link publishes atomically and fails if anything (a file, directory or symlink) now has the name.
+ln -T -- "$tmp" "$out" 2>/dev/null || { echo "refusing to overwrite $out (created meanwhile)" >&2; exit 2; }
+rm -f -- "$tmp"
 trap - EXIT
 echo "$out"
