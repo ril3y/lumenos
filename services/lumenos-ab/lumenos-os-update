@@ -206,7 +206,9 @@ def slot_release(slot):
     staged (re-validated; unreadable notes show as none rather than failing)."""
     path = slots_dir() / slot.decode() / 'channel.json'
     if not path.exists():
-        return {'version': factory_version(slot), 'notes': None, 'components': None}
+        version=factory_version(slot)
+        components=U.running_components(version) if slot==A.booted_slot(CMDLINE) else ({'rootfs':version}if version else None)
+        return {'version':version,'notes':None,'components':components or None}
     try:
         channel = U.strict_json(path.read_bytes(), 'installed channel')
     except (OSError, UpdateError):
@@ -217,12 +219,19 @@ def slot_release(slot):
             out[key] = check(channel.get(key))
         except UpdateError:
             out[key] = None
+    if slot==A.booted_slot(CMDLINE):
+        out['components']={**(out['components']or{}),**U.running_components(out['version'])}or None
+    origin=U._recorded_origin(path.with_name('origin.json'),'os')
+    if origin is not None:
+        if origin['version']!=out['version']:raise UpdateError('installed OS origin version differs')
+        out['origin']=origin
     return out
 
 
 # The OS channel's own ssh-keygen -Y namespace. A UI channel (namespace lumenos-update, signed
 # for lumenos-update) never verifies here, and an OS channel never verifies as a UI channel.
 NAMESPACE = 'lumenos-os-update'
+SCHEDULE_POLICY = 'lumenos-explicit-auto-v1'
 
 
 def parse_channel(body, system_layout):
@@ -250,11 +259,20 @@ def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     url = conf.get('OS_CHANNEL_URL')
     if not url:
         raise UpdateError('OS_CHANNEL_URL is not configured')
-    body = fetcher(url, U.MAX_CHANNEL)
-    signature = fetcher(url + '.sig', U.MAX_SIG)
-    U.verify_signature(body, signature, signers, NAMESPACE)
-    layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
-    return parse_channel(body, layout), body, signature
+    context = None
+    try:
+        context = U._developer_context('os', url, fetcher, signers)
+        body = context.fetch(context.url, U.MAX_CHANNEL)
+        signature = context.fetch(context.url + '.sig', U.MAX_SIG)
+        context.verify(body, signature)
+        layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
+        channel = parse_channel(body, layout)
+        context.accept()
+        return U.AdmittedChannel(channel, context), body, signature
+    except BaseException as exc:
+        if context is not None: context.store.close()
+        if isinstance(exc, (ValueError, OSError)): raise UpdateError(str(exc)) from exc
+        raise
 
 
 def validate_slot_manifest(data, tag=None, version=None):
@@ -292,34 +310,44 @@ def fetch_slot_manifest(channel, fetcher=U.fetch):
     return validate_slot_manifest(data, channel.get('tag'), channel.get('version')), data
 
 
-def stream(url, path, sha256, size, opener=None, progress=None):
+def stream(url, path, sha256, size, opener=None, progress=None, context=None):
     """Download url to a new file, hashing as it goes; exact size and hash or nothing.
     `progress(n)` is called with each chunk's length."""
     if not url.startswith('https://'):
         raise UpdateError('only https URLs are allowed: ' + url)
     opener = opener or (lambda u: urllib.request.urlopen(
         urllib.request.Request(u, headers={'User-Agent': 'lumenos-os-update/1'}), timeout=60))
+    def stable_chunks(target):
+        with opener(target) as response:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk: break
+                yield chunk
     digest, got = hashlib.sha256(), 0
-    with opener(url) as response, open(path, 'xb') as out:
-        while True:
-            chunk = response.read(1 << 20)
-            if not chunk:
-                break
-            got += len(chunk)
-            if got > size:
-                raise UpdateError('%s is larger than slot.json says' % path.name)
-            digest.update(chunk)
-            out.write(chunk)
-            if progress is not None:
-                progress(len(chunk))
-        out.flush()
-        os.fsync(out.fileno())
+    chunks = (context.chunks(url, size, stable_chunks) if context is not None else stable_chunks(url))
+    try:
+        with open(path, 'xb') as out:
+            os.fchmod(out.fileno(),0o644)
+            for chunk in chunks:
+                got += len(chunk)
+                if got > size:
+                    raise UpdateError('%s is larger than slot.json says' % path.name)
+                digest.update(chunk)
+                out.write(chunk)
+                if progress is not None: progress(len(chunk))
+            out.flush()
+            os.fsync(out.fileno())
+    except ValueError as exc:
+        raise UpdateError(str(exc)) from exc
+    finally:
+        chunks.close()
+
     if got != size or digest.hexdigest() != sha256:
         raise UpdateError('%s does not match slot.json (size or sha256)' % path.name)
 
 
 def in_window(conf):
-    return U.in_window(conf)
+    return U.component_window(conf, 'os')
 
 
 def describe_available(status, state, channel, booted):
@@ -329,7 +357,7 @@ def describe_available(status, state, channel, booted):
     available = channel['version']
     state['available'] = available
     state['available_release'] = {'version': available, 'notes': channel['notes'],
-                                  'components': channel['components']}
+                                  'components': channel['components'], 'origin': channel.context.origin()}
     # current is None only for a valid slot.json with no version field (built before
     # build-slot --version) and no saved channel: nothing to compare, so any release is offered.
     newer = current is None or U.parse_version(available) > U.parse_version(current)
@@ -415,13 +443,23 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         status.set(phase='available', result='known-bad')
         log('skip-known-bad', version=available)
         return 'known-bad'
+    if not now and not U.automatic_install(conf, 'os'):
+        save_state(state)
+        status.set(phase='available', result='deferred')
+        log('deferred', version=available, reason='automatic installs are off')
+        return 'deferred'
+    if not now and channel.context.manual_only:
+        save_state(state)
+        status.set(phase='available', result='deferred')
+        log('deferred', version=available, reason='developer channel requires manual install')
+        return 'deferred'
     if not now and not in_window(conf):
         save_state(state)
         status.set(phase='available', result='deferred')
         log('deferred', version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
     save_state(state)
-    slot, slot_bytes = fetch_slot_manifest(channel, fetcher)
+    slot, slot_bytes = fetch_slot_manifest(channel, channel.context.fetch)
 
     target = other(booted).decode()
     staging = slots_dir() / ('.staging-' + target)
@@ -446,19 +484,23 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         for name in SLOT_FILES:
             row = slot['files'][name]
             status.doc['file'] = name
-            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance)
+            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance, channel.context)
         status.set(phase='verifying', file=None, bytes_done=done[0], bytes_total=total)
-        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature)):
+        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature),
+                           ('origin.json', (json.dumps(channel.context.origin(), sort_keys=True)+'\n').encode())):
             with open(staging / name, 'xb') as out:
+                os.fchmod(out.fileno(),0o644)
                 out.write(data)
                 out.flush()
                 os.fsync(out.fileno())
+        channel.context.recheck()
         fsync_dir(staging)
         os.rename(staging, slots_dir() / target)
         fsync_dir(slots_dir())
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    channel.context.recheck()
     with control(writable=True) as tx:
         data = tx.read()
         tx.write(*A.start_trial(data, target.encode(), TRIES), data)
@@ -578,18 +620,30 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         status.set(phase='failed', result='interrupted', current=running['version'],
                    installed_notes=running['notes'],
                    last_error='the last update step was interrupted (restart or power loss)')
+    if state.get('installed_release')!=running or state.get('version')!=running['version']:
+        # Factory slots have no saved channel. Record observed installed components on
+        # their first normal boot too; this is inventory, not a health/qualification claim.
+        state.update(installed_release=running,version=running['version'])
+        try:
+            save_state(state)
+        except (OSError,UpdateError) as exc:
+            log('component-inventory-not-recorded',error=U.public_error(exc))
+    if outcome=='unchanged' and status.doc['phase']=='idle':
+        status.set(current=running['version'],installed_notes=running['notes'])
     write_layout_receipt(booted)
     return outcome
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('command', choices=('status', 'check', 'apply', 'boot-ok'))
+    ap.add_argument('command', choices=('status', 'check', 'apply', 'scheduled', 'boot-ok'))
     ap.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
     ap.add_argument('--no-reboot', action='store_true', help='stage and arm the trial, but do not reboot')
     ap.add_argument('--json', action='store_true',
                     help='status: print the public status document (phase, progress, notes)')
     a = ap.parse_args(argv)
+    if a.command == 'scheduled' and (a.now or a.no_reboot):
+        ap.error('scheduled updates do not accept manual override flags')
     if a.json and a.command != 'status':
         ap.error('--json is only for status')
     if a.json:
@@ -614,9 +668,10 @@ def main(argv=None):
         elif a.command == 'check':
             with exclusive():
                 print(json.dumps(check(conf), sort_keys=True))
-        elif a.command == 'apply':
+        elif a.command in ('apply', 'scheduled'):
             with exclusive():
-                apply(conf, now=a.now, reboot=not a.no_reboot)
+                U.ensure_scheduled_policy()
+                apply(conf, now=a.now if a.command == 'apply' else False, reboot=not a.no_reboot)
         else:
             with exclusive(wait=BOOT_OK_LOCK_WAIT):
                 outcome = boot_ok(conf)
@@ -624,7 +679,7 @@ def main(argv=None):
     except U.UpdateBusy as exc:
         log('busy', error=str(exc))
         return U.BUSY_EXIT
-    except (UpdateError, A.ControlError, OSError, subprocess.SubprocessError) as exc:
+    except (UpdateError, A.ControlError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log('error', error=str(exc))
         return 1
     return 0

@@ -3,6 +3,7 @@ import { Fact } from '../../components/Fact';
 import { checkedAt, RUNNING_STATES, STATE_LABELS } from './messages';
 import type { UiUpdateStatus, UpdateOp } from './types';
 import { UpdateDetails } from './UpdateDetails';
+import { offeredVersion } from './presentation';
 
 interface Props {
   ui: UiUpdateStatus;
@@ -18,17 +19,18 @@ export function UiPanel({ ui, locked, onRequest }: Props) {
   return (
     <article className="upd-panel" data-component="ui" aria-label="Mirror display software">
       <h2>Mirror display software</h2>
-      <p className="upd-state">{STATE_LABELS[ui.state] || 'Check the update status'}</p>
+      <p className="upd-state">
+        {ui.state === 'up-to-date' && notDowngraded
+          ? 'A newer build is installed'
+          : STATE_LABELS[ui.state] || 'Check the update status'}
+      </p>
       <dl className="facts">
         <Fact label="Installed" value={ui.installed} />
         <Fact
           label="Available"
-          value={ui.has_update ? ui.available : ui.available ? 'Up to date' : null}
+          value={offeredVersion(ui.installed, ui.available, ui.has_update, ui.progress?.known_bad)}
         />
-        <Fact label="Last checked" value={checkedAt(ui.last_check)} />
-        <Fact label="Automatic install hours" value={ui.install_hours || 'Any time'} />
       </dl>
-      <p className="upd-channel">{ui.channel}</p>
       <UpdateDetails
         progress={ui.progress}
         offered={ui.has_update}
@@ -55,11 +57,17 @@ export function UiPanel({ ui, locked, onRequest }: Props) {
             '; it will not be downgraded.'}
         </p>
       ) : null}
-      <p className="hint">
-        Only signed UI releases are installed. Install now bypasses the time window and restarts the
-        display; the page stays available. The updater checks health and attempts rollback on
-        failure.
-      </p>
+      <details className="upd-details">
+        <summary>Details</summary>
+        <dl className="facts">
+          <Fact label="Last checked" value={checkedAt(ui.last_check)} />
+        </dl>
+        <p className="upd-channel">Default stable channel: {ui.channel}</p>
+        <p className="hint">
+          Signed releases are verified before activation. The display restarts and is checked; an
+          unhealthy update restores the previous version.
+        </p>
+      </details>
       <div className="actions">
         <button
           type="button"

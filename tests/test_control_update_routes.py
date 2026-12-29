@@ -8,11 +8,14 @@ class Auth:
  async def check(self,password=None):return 'synthetic'if password in (None,'synthetic-password')else None
 STATUS={'ui':{'installed':'0.4.0-dev.1','available':'0.1.0','state':'up-to-date','progress':None},
  'os':{'layout':'ab-1','admitted':True,'hardware_qualified':False,'reason':None,'state':'stale','progress':{'phase':'downloading','stale':True,'this_boot':False,'notes':{'title':'<b>x</b>','items':[]}}},'apps':[]}
+SETTINGS={'schema':1,'automatic':{'revision':0,'components':{'ui':{'auto_install':False,'install_hours':'02-05'},'os':{'auto_install':False,'install_hours':'02-05'}}},
+ 'developer':{'schema':1,'revision':0,'enabled':False,'components':{'ui':None,'os':None}},'fingerprints':{'ui':None,'os':None},'installed_origin':{'ui':None,'os':None}}
 class Backend:
  def __init__(self):self.calls=[];self.refuse=None
- async def request(self,op):
-  self.calls.append(op)
+ async def request(self,op,value=None):
+  self.calls.append(op if value is None else (op,value))
   if self.refuse and op!='status':raise ValueError(self.refuse)
+  if op.startswith('settings'):return copy.deepcopy(SETTINGS)
   return copy.deepcopy(STATUS)if op=='status'else {'job':{'id':'synthetic','op':op,'phase':'queued'}}
 class Routes(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
@@ -23,6 +26,29 @@ class Routes(unittest.IsolatedAsyncioTestCase):
   r=await self.client.post('/owner/login',headers=self.headers,json={'password':'synthetic-password'});v=await r.json();return {**self.headers,'Cookie':r.headers['Set-Cookie'].split(';')[0],'X-CSRF-Token':v['csrf']}
  async def post(self,h,path,body):
   r=await self.client.post('/owner/updates/'+path,headers=h,json=body);return r.status,(await r.json())
+ async def test_settings_reads_are_owner_only_no_store_and_do_not_start_a_job(self):
+  r=await self.client.get('/owner/updates/settings',headers=self.headers);self.assertEqual(r.status,401)
+  h=await self.login();r=await self.client.get('/owner/updates/settings',headers=h)
+  self.assertEqual(r.status,200);self.assertEqual(await r.json(),SETTINGS)
+  self.assertEqual(r.headers['Cache-Control'],'no-store');self.assertEqual(self.backend.calls,['settings'])
+ async def test_settings_writes_need_fresh_password_and_forward_no_password_or_command(self):
+  h=await self.login()
+  for path,op,value in (
+   ('automatic','settings-automatic',{'expected_revision':0,'components':SETTINGS['automatic']['components']}),
+   ('developer','settings-developer',{'expected_revision':0,'enabled':False,'components':{'ui':None,'os':None}})):
+   status,_=await self.post(h,path,value);self.assertEqual(status,400)
+   status,_=await self.post(h,path,dict(value,password='wrong'));self.assertEqual(status,401)
+   status,_=await self.post(h,path,dict(value,password='synthetic-password',command='apply'));self.assertEqual(status,400)
+   status,result=await self.post(h,path,dict(value,password='synthetic-password'))
+   self.assertEqual((status,result),(200,SETTINGS));self.assertEqual(self.backend.calls[-1],(op,value))
+ async def test_settings_conflict_and_busy_are_honest_refusals(self):
+  h=await self.login();value={'password':'synthetic-password','expected_revision':0,'components':SETTINGS['automatic']['components']}
+  for error,status in (('update_settings_conflict',409),('update_busy',409),('update_developer_manual_only',422)):
+   self.backend.refuse=error
+   response,result=await self.post(h,'automatic',value)
+   self.assertEqual((response,result['error']),(status,error))
+  bad={k:v for k,v in h.items()if k!='X-CSRF-Token'}
+  response,_=await self.post(bad,'automatic',value);self.assertEqual(response,403)
  async def test_status_is_a_passive_passthrough(self):
   h=await self.login();r=await self.client.get('/owner/updates',headers=h);self.assertEqual(r.status,200);self.assertEqual(await r.json(),STATUS,'stale and layout facts reach the page unchanged')
   self.assertEqual(r.headers['Cache-Control'],'no-store');self.assertEqual(self.backend.calls,['status'])

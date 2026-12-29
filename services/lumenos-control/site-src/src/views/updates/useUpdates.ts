@@ -12,6 +12,7 @@ import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
 import { useView } from '../../hooks/useView';
 import { useLiveStatus } from '../../hooks/useLiveStatus';
+import { reconnectMessage } from './presentation';
 import type { Tone } from '../../status/StatusContext';
 import { expectsRestart, updateErrorMessage, updatesRunning } from './messages';
 import type { UpdateOp, UpdatesStatus } from './types';
@@ -28,9 +29,9 @@ const PATHS: Readonly<Record<UpdateOp, string>> = {
 
 const PENDING: Readonly<Record<UpdateOp, string>> = {
   check: 'Requesting a display-software check…',
-  install: 'Requesting the display-software update…',
+  install: 'Starting the display update…',
   'os-check': 'Requesting a system update check…',
-  'os-install': 'Requesting the system update…',
+  'os-install': 'Starting the system update…',
 };
 
 export interface Feedback {
@@ -103,7 +104,7 @@ export function useUpdates() {
       } else if (expectsRestart(last.current?.os)) {
         // The OS install restarts the Mirror: keep the last known state and reconnect.
         setFeedback({
-          text: 'The Mirror is restarting to try the system update. This page reconnects when it is back; you may need to sign in again.',
+          text: reconnectMessage(last.current?.os.progress?.phase),
           tone: 'info',
         });
         setBodyLocked(true);
@@ -152,7 +153,7 @@ export function useUpdates() {
                   '. The Mirror downloads it, then restarts to try it. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.' +
                   (last.current?.os.hardware_qualified
                     ? ''
-                    : ' The trial restart and rollback have not yet passed hardware tests on this Mirror.'),
+                    : ' Hardware qualification for trial-boot writes and automatic rollback is not recorded. Install only if you can recover the Mirror with lemonshatter.'),
                 verb: 'Install and restart',
               },
           (password) => send(op, password),
@@ -164,7 +165,7 @@ export function useUpdates() {
       setFeedback(
         cancelled
           ? { text: 'Install cancelled. Nothing was changed.', tone: 'info' }
-          : { text: 'Request accepted. Checking progress…', tone: 'info' },
+          : { text: 'Request accepted.', tone: 'info' },
       );
     } catch (error) {
       // As before: a 401 returns to sign-in and still reports the unconfirmed request.
