@@ -20,7 +20,8 @@ contract section 4):
      answer card (title Hermes, in the agents area). One deadline covers upload, STT, the
      Hermes turn and the card: on expiry the bridge's hermes process group is stopped and no
      new card is sent (a card request already in flight is bounded per I/O, not as a whole).
-     Gateway work already accepted for that turn is not interrupted (no receipt to target).
+     Gateway work already accepted for that turn is not interrupted (no receipt to target)
+     and its tool effects, including a late display write, can still complete.
   Without wait (legacy):
   -> 202 {"status":"accepted","request_id":...}; the bridge shows "Asking Hermes..." and then
      the answer (or the error) as cards.
@@ -386,10 +387,11 @@ def run_hermes(args, prompt):
     mirror-only policy (max 4 turns, no reasoning) or confirms it is the session this bridge
     created; any other existing session of that name is refused, and the turn must find it idle.
 
-    On expiry the bridge stops only its own `hermes` process group and shows no card. It does not
-    interrupt the gateway: the CLI exposes no receipt or generation for the turn it submitted, so
-    any interrupt would target a guessed turn. Work the gateway already accepted may therefore
-    run to its own limits (4 tool turns, the profile's run budget) without a card.
+    On expiry the bridge stops only its own `hermes` process group and dispatches no new card. It
+    does not interrupt the gateway: the CLI exposes no receipt or generation for the turn it
+    submitted, so any interrupt would target a guessed turn. Work the gateway already accepted can
+    still complete within its own limits (4 tool turns, the profile's run budget), including its
+    tool effects such as a late mirror show (which --answer-by hermes asks for).
     """
     validate_voice_policy(args)
     if time_left(args) <= 0:

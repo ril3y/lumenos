@@ -870,7 +870,9 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         self.assertEqual(once.call_args.args[1], ['--continue', 'house'])
         for state, reason in (({'status': 'session_not_owned'}, 'not created by this bridge'),
                               ({'status': 'control_failed'}, 'could not be frozen'),
-                              ({'status': 'ready', 'generation': 7, 'state': 'running'}, 'busy')):
+                              ({'status': 'ready', 'generation': 7, 'state': 'running'}, 'busy'),
+                              ({'status': 'ready', 'state': None}, 'busy'),
+                              ({'status': 'ready'}, 'busy')):
             with mock.patch.object(self.vb, 'validate_voice_policy'), \
                     mock.patch.object(self.vb, '_hermes_once') as once, \
                     mock.patch.object(self.vb, 'gateway_control', return_value=state):
@@ -935,7 +937,10 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only', 'execution_generation': 3,
                                                   'execution_state': 'idle'}])
         self.assertEqual(asyncio.run(helper.control(client, 'ensure', 'house', '/workspace', owned='voice-only')),
-                         {'status': 'ready', 'session_id': 'voice-only', 'created': False, 'generation': 3, 'state': 'idle'})
+                         {'status': 'ready', 'session_id': 'voice-only', 'created': False, 'state': 'idle'})
+        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only'}])
+        self.assertIsNone(asyncio.run(helper.control(client, 'ensure', 'house', '/workspace', owned='voice-only'))['state'],
+                          'a missing state is not proof of idle')
 
     def test_slow_upload_cannot_outlast_the_request_deadline(self):
         import socket

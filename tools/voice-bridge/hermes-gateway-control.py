@@ -36,9 +36,9 @@ async def control(client, action, title, cwd, error_type=RuntimeError, owned=Non
     sid = snapshot['stored_session_id']
     if not created and (owned is None or sid != owned):
         raise NotOwned('session_not_owned')
-    return {'status': 'ready', 'session_id': sid, 'created': created,
-            'generation': snapshot.get('execution_generation', 0),
-            'state': snapshot.get('execution_state', 'idle')}
+    # A missing state is not proof of idle: only a session created just now is known to be empty.
+    state = snapshot.get('execution_state') or ('idle' if created else None)
+    return {'status': 'ready', 'session_id': sid, 'created': created, 'state': state}
 
 
 def main(argv=None):

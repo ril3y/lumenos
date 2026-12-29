@@ -19,7 +19,7 @@ Spec: `hermes-voice-handoff.md` (Option B, one `hermes -z` turn per request).
 |---|---|
 | Request | `POST /utterance`, `Content-Type: audio/wav`, 16 kHz mono s16le, <= 20.5 s, <= 1 MiB |
 | Headers | `X-Lumen-Request-Id` (16 lowercase hex), `X-Lumen-Wake-Score`, `X-Lumen-Source`, `Authorization: Bearer <token>` (when `--token-file`), `X-Lumen-Wait: 1` (or `?wait=1`) |
-| 200 (wait) | when done, within 90 s: `{"status":"answered"\|"not_understood"\|"busy"\|"error","request_id","transcript"(<=300),"reason"(<=120)}`. At the one 88 s deadline: `error` "request deadline exceeded"; the bridge's own `hermes` process group is stopped and no new card is sent after expiry. Gateway work already accepted for that turn is not interrupted (see below). A card request already in flight may still complete: the Display API client bounds each connect, send and read to the remaining budget, not the whole exchange |
+| 200 (wait) | when done, within 90 s: `{"status":"answered"\|"not_understood"\|"busy"\|"error","request_id","transcript"(<=300),"reason"(<=120)}`. At the one 88 s deadline: `error` "request deadline exceeded"; the bridge's own `hermes` process group is stopped and no new card is sent after expiry. Gateway work already accepted for that turn is not interrupted and its tool effects can still complete (see below). A card request already in flight may still complete: the Display API client bounds each connect, send and read to the remaining budget, not the whole exchange |
 | 202 (no wait) | `{"status":"accepted","request_id":...}`; the answer arrives on the glass |
 | 429 (no wait) | `{"error":"busy"}`: one request at a time; nothing is shown (wait mode: 200 `busy`) |
 | 400/401/404/413/415/422 | as the stub (bad id, token, path, length, type, format) |
@@ -161,5 +161,6 @@ Each turn must find the session idle.
 **Limitation:** on expiry the bridge does not interrupt the gateway. `hermes -z` gives the bridge
 no receipt or execution generation for the turn it submitted, and interrupting a guessed turn could
 stop someone else's. Stopping the CLI process group does not stop work the gateway already
-accepted; that work runs within the voice profile's own limits (at most 4 tool turns and its run
-budget), and its answer is never shown.
+accepted. That work runs within the voice profile's own limits (at most 4 tool turns and its run
+budget), and its tool effects can still complete, including a late card from the mirror tools
+(which `--answer-by hermes` explicitly asks for). Only the bridge itself sends no card after expiry.
