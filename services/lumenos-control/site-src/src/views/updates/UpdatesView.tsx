@@ -2,6 +2,7 @@
 import { ViewSection } from '../../shell/ViewSection';
 import { AppsPanel } from './AppsPanel';
 import { OsPanel } from './OsPanel';
+import { UpdateSettingsPanel } from './settings/UpdateSettingsPanel';
 import { UiPanel } from './UiPanel';
 import { useUpdates } from './useUpdates';
 
@@ -37,6 +38,7 @@ export function UpdatesView() {
         ) : (
           <p role="status">Checking update status…</p>
         )}
+        <UpdateSettingsPanel />
       </div>
     </ViewSection>
   );
