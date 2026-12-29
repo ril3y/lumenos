@@ -9,7 +9,9 @@ line of JSON, one response line:
   {"op":"stop","request_id":"…"}
   {"op":"status"}
 
-Assets come only from the root-owned registry /etc/lumenos/media/assets.json:
+Assets come only from root-owned registries: /etc/lumenos/media/assets.json and, for installed
+apps, /var/lib/lumenos/apps/media.json (written by the root apps helper; ids "app_<app>_<media>",
+paths under /var/lib/lumenos/apps/installed/; the image registry may not use the app_ prefix):
   {"schema":1,"assets":{"<id>":{"gc520":"/abs/clip.h264","fallback":"/abs/clip.mp4"},
                          "<id>":{"audio":"/abs/sound.wav"}}}
 A video entry may omit either path. An audio entry has only "audio" (played with aplay on
@@ -49,6 +51,8 @@ INDETERMINATE = Path('/run/lumenos-media/indeterminate')
 # start-up, it means the previous manager died mid-run: cleanup unproven.
 ACTIVE = Path('/run/lumenos-media/active')
 REGISTRY = Path('/etc/lumenos/media/assets.json')
+APP_REGISTRY = Path('/var/lib/lumenos/apps/media.json')
+APP_ROOT = Path('/var/lib/lumenos/apps')
 GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
 APLAY = '/usr/bin/aplay'
 FALLBACK = '/usr/local/sbin/lumenos-media-play'
@@ -144,8 +148,9 @@ def last_report(output):
 class Manager:
     def __init__(self, registry=REGISTRY, state=STATE, spawn=None, clock=time.monotonic,
                  registry_owner=0, registry_boundary=Path('/'), indeterminate=INDETERMINATE,
-                 active=ACTIVE):
+                 active=ACTIVE, app_registry=APP_REGISTRY, app_root=APP_ROOT):
         self.registry_path = registry
+        self.app_registry_path, self.app_root = app_registry, app_root
         self.registry_owner, self.registry_boundary = registry_owner, registry_boundary
         self.state_path = state
         self.spawn = spawn or self._spawn
@@ -279,7 +284,21 @@ class Manager:
 
     # -- requests ----------------------------------------------------------
     def _assets(self):
-        return load_registry(self.registry_path, self.registry_owner, self.registry_boundary)
+        assets = load_registry(self.registry_path, self.registry_owner, self.registry_boundary)
+        if any(asset_id.startswith('app_') for asset_id in assets):
+            raise Refused('image media registry may not use the app_ prefix')
+        if self.app_registry_path is None:
+            return assets
+        apps = load_registry(self.app_registry_path, self.registry_owner, self.app_root)
+        installed = Path(self.app_root, 'installed')
+        for asset_id, entry in apps.items():
+            if not asset_id.startswith('app_') or asset_id.count('_') != 2:
+                raise Refused('app media id must be app_<app>_<media>: ' + asset_id)
+            for value in entry.values():
+                if Path(value).parent == installed or installed not in Path(value).parents:
+                    raise Refused('app media must live under ' + str(installed) + ': ' + asset_id)
+                trusted_file(value, self.registry_owner, self.app_root)
+        return {**assets, **apps}
 
     def mark_indeterminate(self, reason):
         self.indeterminate = reason

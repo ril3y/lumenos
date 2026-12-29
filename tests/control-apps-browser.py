@@ -1,0 +1,279 @@
+"""Synthetic HTTPS Apps walkthrough. The real owner server serves the built site and sign-in;
+every /owner/apps route is a Playwright fake holding one store app (Boo) in memory, so no store,
+package helper, media player or device is touched. Saves desktop and phone screenshots."""
+import argparse
+import asyncio
+import io
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import unquote, urlsplit
+from aiohttp import web
+from playwright.sync_api import sync_playwright, expect
+ROOT = Path(__file__).resolve().parents[1]
+BASE = ROOT / 'services/lumenos-control/server'
+sys.path.insert(0, str(BASE))
+import runtime as R  # noqa: E402
+
+CAPS = ['display:card', 'display:stage', 'media:play', 'panel']
+MEDIA = [
+    {'id': 'creak', 'title': 'Creak', 'kind': 'audio', 'seconds': 4, 'poster': False},
+    {'id': 'whisper', 'title': 'Whisper', 'kind': 'audio', 'seconds': 6, 'poster': False},
+    {'id': 'face', 'title': 'Face', 'kind': 'video', 'seconds': 8, 'poster': True},
+]
+PANEL = {'schema': 1, 'tabs': [
+    {'id': 'scares', 'label': 'Scares', 'blocks': [{'type': 'now-playing'}, {'type': 'media-grid', 'media': ['creak', 'whisper', 'face']}]},
+    {'id': 'gallery', 'label': 'Gallery', 'blocks': [{'type': 'gallery'}]},
+    # A block type this Mirror does not draw yet: must show the quiet placeholder, never crash.
+    {'id': 'watch', 'label': 'Watch', 'blocks': [{'type': 'preview'}, {'type': 'no-such-block'}]},
+]}
+
+
+class Auth:
+    async def check(self, password=None):
+        return 'synthetic' if password in (None, 'synthetic-password') else None
+
+
+def poster_bytes():
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (640, 400), (8, 10, 10))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((220, 70, 420, 330), outline=(193, 243, 226), width=6)
+    draw.ellipse((270, 160, 300, 190), fill=(193, 243, 226))
+    draw.ellipse((340, 160, 370, 190), fill=(193, 243, 226))
+    draw.arc((270, 220, 370, 290), 200, 340, fill=(193, 243, 226), width=6)
+    out = io.BytesIO()
+    image.save(out, 'JPEG', quality=85)
+    return out.getvalue()
+
+
+def clip_bytes(folder):
+    path = folder / 'face.webm'
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x200:rate=10', '-t', '2', '-c:v', 'libvpx-vp9', str(path)], check=True)
+    return path.read_bytes()
+
+
+class FakeApps:
+    """The /owner/apps contract, in memory."""
+
+    def __init__(self, poster, clip):
+        self.poster, self.clip, self.calls = poster, clip, []
+        self.app = None
+        self.checked = '2026-12-28T21:05:00Z'
+
+    def installed(self):
+        return [self.app] if self.app else []
+
+    def state(self):
+        store_app = {'id': 'boo', 'title': 'Boo', 'summary': 'Spooky sounds and a face in the glass. Scare the family from your phone.',
+                     'version': '1.0.0', 'publisher': 'lumenos', 'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'installed': bool(self.app)}
+        return {'schema': 1, 'store': {'revision': 3, 'checked_utc': self.checked, 'error': None, 'apps': [store_app]}, 'installed': self.installed()}
+
+    def handle(self, route):
+        request = route.request
+        path = urlsplit(request.url).path
+        method = request.method
+        body = json.loads(request.post_data) if request.post_data else None
+        self.calls.append((method, path, body))
+        parts = [unquote(p) for p in path.split('/')[3:]]
+        if method == 'GET' and parts and parts[-1] in ('poster', 'clip'):
+            if parts[-1] == 'poster':
+                return route.fulfill(status=200, body=self.poster, content_type='image/jpeg')
+            return route.fulfill(status=200, body=self.clip, content_type='video/webm')
+        if method == 'GET' and not parts:
+            return route.fulfill(json=self.state())
+        if parts == ['store', 'refresh'] and method == 'POST':
+            self.checked = '2026-12-29T09:30:00Z'
+            return route.fulfill(json=self.state())
+        if parts == ['store', 'install'] and method == 'POST':
+            assert body == {'id': 'boo'}, body
+            self.app = {'install': 'boo', 'id': 'boo', 'title': 'Boo', 'version': '1.0.0', 'publisher': 'lumenos', 'status': 'pending_consent',
+                        'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 1, 'panel': PANEL, 'media': MEDIA, 'playing': None}
+            return route.fulfill(json={'installed': self.app})
+        if not self.app or parts[0] != 'boo':
+            return route.fulfill(status=404, json={'error': 'app_not_found'})
+        if method == 'DELETE' and len(parts) == 1:
+            self.app = None
+            return route.fulfill(json={'removed': True})
+        verb = parts[1] if len(parts) > 1 else ''
+        if verb == 'consent':
+            assert body == {'grant_revision': 1}, body
+            self.app['status'] = 'granted'
+        elif verb == 'revoke':
+            self.app['status'], self.app['playing'] = 'revoked', None
+        elif verb == 'actions':
+            if self.app['status'] != 'granted':
+                return route.fulfill(status=403, json={'error': 'app_not_granted'})
+            if body['verb'] == 'media.play':
+                media = next(m for m in MEDIA if m['id'] == body['args']['media'])
+                if self.app['playing']:
+                    return route.fulfill(status=409, json={'error': 'media_busy'})
+                self.app['playing'] = {'media': media['id'], 'surface': body['args']['surface'], 'title': media['title']}
+            elif body['verb'] == 'media.stop':
+                self.app['playing'] = None
+        else:
+            return route.fulfill(status=404, json={'error': 'not_found'})
+        return route.fulfill(json={'installed': self.app})
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        poster, clip = poster_bytes(), clip_bytes(base)
+        key, cert = base / 'key', base / 'cert'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', str(key), '-out', str(cert), '-days', '1', '-subj', '/CN=localhost'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        sock.listen()
+        origin = 'https://127.0.0.1:' + str(sock.getsockname()[1])
+        ready, stop, errors, clock = threading.Event(), threading.Event(), [], [1000.]
+
+        async def serve():
+            control = R.Control(base, auth=Auth(), clock=lambda: clock[0])
+            runner = web.AppRunner(R.create_app(control, origin=origin, networks=['127.0.0.0/8']), access_log=None)
+            await runner.setup()
+            await web.SockSite(runner, sock, ssl_context=ctx).start()
+            ready.set()
+            try:
+                while not stop.is_set():
+                    await asyncio.sleep(.05)
+            finally:
+                await runner.cleanup()
+                control.close()
+
+        def thread():
+            try:
+                asyncio.run(serve())
+            except BaseException as error:
+                errors.append(error)
+                ready.set()
+        worker = threading.Thread(target=thread)
+        worker.start()
+        assert ready.wait(5)
+        try:
+            assert not errors, errors
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', headless=True, args=['--no-sandbox'])
+                for name, width, height, scale in [('desktop', 1120, 860, 1), ('phone', 540, 960, 2)]:
+                    clock[0] += 661
+                    fake = FakeApps(poster, clip)
+                    page = browser.new_page(viewport={'width': width, 'height': height}, device_scale_factor=scale, ignore_https_errors=True)
+                    js = []
+                    page.on('pageerror', lambda error: js.append(str(error)))
+                    page.route('**/owner/apps**', fake.handle)
+                    shot = lambda label: (page.wait_for_timeout(350), page.screenshot(path=str(args.out / ('apps-%s-%s.png' % (label, name)))))
+                    no_overflow = lambda: page.evaluate('document.documentElement.scrollWidth<=innerWidth && document.querySelector(".content").scrollWidth<=document.querySelector(".content").clientWidth')
+                    page.goto(origin + '/#apps/store')
+                    page.get_by_label('Mirror password', exact=True).fill('synthetic-password')
+                    page.get_by_role('button', name='Sign in', exact=True).click()
+                    view = page.locator('#view-apps')
+                    expect(page.locator('[data-view=apps]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.planned')).to_have_count(0)
+                    # Store
+                    expect(view.get_by_role('tab', name='Store')).to_have_attribute('aria-selected', 'true')
+                    expect(view).to_contain_text('Spooky sounds and a face in the glass.')
+                    expect(view.locator('.apps-store .chip')).to_have_text(['Messages', 'Full screen', 'Sounds & videos', 'Control tab'])
+                    view.get_by_role('button', name='Check store', exact=True).click()
+                    expect(view.locator('.apps-checked')).to_contain_text('Dec 29, 2026')
+                    assert no_overflow(), name
+                    shot('store')
+                    # Install -> consent
+                    view.get_by_role('button', name='Install Boo', exact=True).click()
+                    consent = view.locator('.apps-consent')
+                    expect(consent).to_contain_text('Boo by lumenos asks to:')
+                    expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Take over the whole Mirror screen for up to 15 seconds',
+                                                                'Play its sounds and videos on the Mirror', 'Add a control tab here'])
+                    assert page.evaluate('location.hash') == '#apps/boo'
+                    expect(view.get_by_role('tab', name='Boo needs OK')).to_have_attribute('aria-selected', 'true')
+                    assert no_overflow(), name
+                    shot('consent')
+                    view.get_by_role('button', name='Allow', exact=True).click()
+                    # Scares, idle
+                    frame = view.locator('.app-frame')
+                    expect(frame.locator('.app-frame-head')).to_contain_text('by lumenos · an installed app, separate from LumenOS itself')
+                    expect(frame.get_by_role('tab', name='Scares')).to_have_attribute('aria-selected', 'true')
+                    expect(frame.locator('.app-nowplaying')).to_contain_text('Nothing is playing.')
+                    expect(frame.locator('.app-stopbar')).to_have_count(0)
+                    assert no_overflow(), name
+                    shot('scares-idle')
+                    # Audio plays at once as a sound.
+                    frame.get_by_role('button', name='Creak').click()
+                    expect(frame.locator('.app-stopbar')).to_contain_text('Creak')
+                    assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}} for c in fake.calls), fake.calls[-3:]
+                    frame.locator('.app-stopbar').get_by_role('button', name='Stop').click()
+                    expect(frame.locator('.app-stopbar')).to_have_count(0)
+                    # A video plays full screen (silent) with one tap; there is no sound option.
+                    expect(frame.locator('.app-tile-main', has_text='Face')).to_contain_text('full screen')
+                    frame.locator('.app-tile-main', has_text='Face').click()
+                    expect(frame.locator('.app-stopbar')).to_contain_text('Face · Full screen on the Mirror')
+                    expect(frame.locator('.app-nowplaying')).to_contain_text('Face')
+                    assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'face', 'surface': 'stage'}} for c in fake.calls)
+                    # Something already playing: the server's refusal reads in plain words.
+                    frame.get_by_role('button', name='Whisper').click()
+                    expect(view.locator('.apps-result')).to_contain_text('Something else is already playing')
+                    assert no_overflow(), name
+                    shot('scares-playing')
+                    # Polling while playing picks up a stop made elsewhere.
+                    fake.app['playing'] = None
+                    expect(frame.locator('.app-stopbar')).to_have_count(0, timeout=8000)
+                    # Unknown blocks: quiet placeholder.
+                    frame.get_by_role('tab', name='Watch').click()
+                    expect(frame.locator('.app-block-quiet')).to_have_count(2)
+                    expect(frame).to_contain_text('Not available on this Mirror yet.')
+                    assert page.evaluate('location.hash') == '#apps/boo/watch'
+                    # Gallery viewer
+                    frame.get_by_role('tab', name='Gallery').click()
+                    expect(frame.locator('.app-poster img')).to_have_count(1)
+                    page.wait_for_function('document.querySelector(".app-poster img").naturalWidth > 0')
+                    shot('gallery')
+                    frame.get_by_role('button', name='Watch Face').click()
+                    viewer = page.locator('dialog.app-viewer')
+                    expect(viewer).to_be_visible()
+                    expect(viewer.locator('video')).to_have_attribute('src', '/owner/apps/boo/media/face/clip')
+                    page.wait_for_function('document.querySelector("dialog.app-viewer video").readyState >= 1', timeout=5000)
+                    shot('gallery-viewer')
+                    viewer.get_by_role('button', name='Play on the Mirror').click()
+                    expect(frame.locator('.app-stopbar')).to_contain_text('Face')
+                    viewer.get_by_role('button', name='Close').click()
+                    expect(viewer).to_have_count(0)
+                    # Installed: Turn off and Remove need a second press.
+                    view.get_by_role('tab', name='Installed').click()
+                    assert page.evaluate('location.hash') == '#apps'
+                    row = view.locator('.apps-row', has_text='Boo')
+                    expect(row).to_contain_text('On')
+                    shot('installed')
+                    row.get_by_role('button', name='Turn off Boo').click()
+                    assert fake.app['status'] == 'granted'
+                    row.get_by_role('button', name='Confirm turn off').click()
+                    expect(row.locator('.chip').first).to_have_text('Turned off')
+                    row.get_by_role('button', name='Remove Boo').click()
+                    row.get_by_role('button', name='Confirm remove').click()
+                    expect(view.locator('.apps-empty')).to_contain_text('No apps installed yet.')
+                    # Unknown sub-routes of other views still go Home; unknown installs fall back to Installed.
+                    page.evaluate("location.hash='#voice/x'")
+                    expect(page.locator('[data-view=home]')).to_have_attribute('aria-current', 'page')
+                    page.evaluate("location.hash='#apps/ghost'")
+                    expect(view.get_by_role('tab', name='Installed')).to_have_attribute('aria-selected', 'true')
+                    assert not js, js
+                    page.close()
+                browser.close()
+        finally:
+            stop.set()
+            worker.join(5)
+    print('apps browser walkthrough passed; screenshots in', args.out)
+
+
+if __name__ == '__main__':
+    main()
