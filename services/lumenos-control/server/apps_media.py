@@ -257,6 +257,18 @@ def check_sps(nal):
     # x264 writes fixed_frame_rate_flag=0; constant timing is enforced on the stts table.
     units, scale = b.u(32), b.u(32)
     need(units > 0 and scale == 2 * units * FPS, 'video_frame_rate')
+    # The rest of the VUI, narrowed to what the qualified encode writes: no HRD, no picture-structure SEI;
+    # bitstream restriction bounded by the level's DPB. Then exact rbsp trailing bits.
+    b.u(1)  # fixed_frame_rate_flag (stts enforces constant timing)
+    proven(b.u(1) == 0 and b.u(1) == 0, 'sps_hrd')
+    proven(b.u(1) == 0, 'sps_pic_struct')
+    if b.u(1):  # bitstream_restriction_flag
+        b.u(1)  # motion_vectors_over_pic_boundaries
+        proven(b.ue() <= 16 and b.ue() <= 16, 'sps_bitstream_restriction')
+        proven(b.ue() <= 15 and b.ue() <= 15, 'sps_bitstream_restriction')
+        reorder, dpb = b.ue(), b.ue()
+        proven(refs <= dpb <= 4 and reorder <= dpb, 'sps_bitstream_restriction')
+    _trailing(b)
     return {'profile': profile, 'level': level, 'width': width, 'height': height, 'sps_id': sps_id,
             'frame_num_bits': frame_num_bits, 'poc_type': poc, 'poc_lsb_bits': poc_lsb_bits,
             'poc_zero': poc_zero, 'refs': refs}
@@ -300,7 +312,8 @@ def _rbsp_end(bits):
 
 
 def _trailing(bits):
-    proven(_rbsp_end(bits) and bits.u(1) == 1, 'rbsp_trailing')
+    """rbsp_trailing_bits ending the payload exactly: the stop bit lives in the final byte (no extra bytes)."""
+    proven(bits.data and bits.data[-1] != 0 and _rbsp_end(bits) and bits.u(1) == 1, 'rbsp_trailing')
 
 
 def check_pps(nal, sps_table):
@@ -355,15 +368,15 @@ def check_slice(nal, sps_table, pps_table):
     frame_num = b.u(sps['frame_num_bits'])
     idr_pic_id = b.ue() if idr else None
     proven(idr_pic_id is None or idr_pic_id <= 65535, 'slice_idr_pic_id')
-    poc_lsb = None
+    poc_lsb, poc_delta = None, ()
     if sps['poc_type'] == 0:
         poc_lsb = b.u(sps['poc_lsb_bits'])
         if pps['bottom_poc']:
-            b.se()
+            poc_delta = (b.se(),)
     elif sps['poc_type'] == 1 and not sps['poc_zero']:
-        b.se()
+        poc_delta = (b.se(),)
         if pps['bottom_poc']:
-            b.se()
+            poc_delta += (b.se(),)
     if st == 1:
         b.u(1)  # direct_spatial_mv_pred
     l0, l1 = pps['l0'], pps['l1']
@@ -423,7 +436,7 @@ def check_slice(nal, sps_table, pps_table):
         if idc != 1:
             proven(-6 <= b.se() <= 6 and -6 <= b.se() <= 6, 'slice_deblocking')
     return {'first_mb': first_mb, 'pps_id': pps_id, 'frame_num': frame_num, 'idr': idr, 'idr_pic_id': idr_pic_id,
-            'poc_lsb': poc_lsb, 'ref_idc': ref_idc}
+            'poc_lsb': poc_lsb, 'poc_delta': poc_delta, 'ref_idc': ref_idc, 'referenced': ref_idc != 0}
 
 
 def check_access_unit(nals, sps_table, pps_table, avcc_sets):
@@ -444,7 +457,8 @@ def check_access_unit(nals, sps_table, pps_table, avcc_sets):
     proven(head['first_mb'] == 0, 'access_unit_first_mb')
     for prev, s in zip(slices, slices[1:]):
         proven(s['first_mb'] > prev['first_mb'], 'access_unit_slice_order')
-        proven(all(s[k] == head[k] for k in ('pps_id', 'frame_num', 'idr', 'idr_pic_id', 'poc_lsb')), 'access_unit_mixed')
+        proven(all(s[k] == head[k] for k in ('pps_id', 'frame_num', 'idr', 'idr_pic_id', 'poc_lsb', 'poc_delta', 'referenced')),
+               'access_unit_mixed')
     return head
 
 
@@ -518,7 +532,10 @@ def decode_overlay(data, protected=PROTECTED_RECT):
     z = zlib.decompressobj()
     raw = bytearray()
     for piece in idat:
-        raw += z.decompress(piece, expected + 1 - len(raw))
+        try:
+            raw += z.decompress(piece, expected + 1 - len(raw))
+        except zlib.error:  # malformed deflate data: a refusal, not a worker failure
+            raise Unqualified('overlay_inflate') from None
         proven(len(raw) <= expected and not z.unconsumed_tail, 'overlay_inflate_size')
     proven(len(raw) == expected and z.eof and not z.unused_data, 'overlay_inflate_size')
     out = bytearray(HEIGHT * stride)
@@ -659,6 +676,13 @@ def avcc(data, s, e):
 
 def check_mp4(data, max_seconds):
     """Validate a qualified MP4; return (seconds, frames, annexb_bytes)."""
+    try:
+        return _check_mp4(data, max_seconds)
+    except struct.error:  # a box or table read ran past the data: malformed input, a refusal
+        raise MediaError('mp4_truncated') from None
+
+
+def _check_mp4(data, max_seconds):
     need(isinstance(data, bytes) and 0 < len(data) <= VIDEO_MAX, 'video_size_bytes')
     top = children(data, 0, len(data), {b'ftyp', b'moov', b'mdat', b'free', b'skip', b'uuid'})
     need(next(boxes(data, 0, len(data)))[0] == b'ftyp', 'mp4_ftyp_first')
@@ -779,13 +803,16 @@ def check_mp4(data, max_seconds):
 
 def parameter_tables(sps, pps):
     """(sps_table, pps_table, avcc set) from the avcC parameter sets; duplicate ids must be identical."""
-    sps_table, pps_table = {}, {}
+    sps_table, pps_table, seen = {}, {}, {}
     for nal in sps:
         facts = check_sps(nal)
-        proven(sps_table.setdefault(facts['sps_id'], facts) == facts, 'sps_id_reused')
+        # A reused id must repeat the exact same bytes (parsed facts are only a subset of the syntax).
+        proven(seen.setdefault(('sps', facts['sps_id']), nal) == nal, 'sps_id_reused')
+        sps_table[facts['sps_id']] = facts
     for nal in pps:
         facts = check_pps(nal, sps_table)
-        proven(pps_table.setdefault(facts['pps_id'], facts) == facts, 'pps_id_reused')
+        proven(seen.setdefault(('pps', facts['pps_id']), nal) == nal, 'pps_id_reused')
+        pps_table[facts['pps_id']] = facts
     return sps_table, pps_table, set(sps) | set(pps)
 
 

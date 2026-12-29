@@ -378,7 +378,9 @@ def sps(mbs_w=68, mbs_h=120, crop=(0, 4, 0, 0), refs=4):
     u(1, 1); u(1, 1); u(1, 8); u(0, 1)                    # vui, sar 1:1, no overscan
     u(1, 1); u(5, 3); u(0, 1); u(1, 1); u(6, 8); u(6, 8); u(6, 8); u(0, 1)
     u(1, 1); u(1, 32); u(120, 32); u(0, 1)               # timing 60/1, fixed_frame_rate 0
-    u(1, 1)
+    u(0, 1); u(0, 1); u(0, 1)                            # no NAL/VCL HRD, no pic_struct
+    u(1, 1); u(1, 1); ue(0); ue(0); ue(11); ue(11); ue(2); ue(max(refs, 4))  # bitstream restriction (x264's)
+    u(1, 1)                                              # rbsp stop bit
     while len(bits) % 8:
         bits.append(0)
     body = bytes(int(''.join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))

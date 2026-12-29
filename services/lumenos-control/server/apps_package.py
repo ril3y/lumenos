@@ -225,7 +225,7 @@ def parse_manifest(raw):
     for row in media['bundled']:
         need(type(row) is dict and {'id', 'kind', 'file', 'title'} <= set(row) <= {'id', 'kind', 'file', 'title', 'seconds', 'poster'}, 'app_media_invalid')
         need(type(row['id']) is str and MEDIA_ID.fullmatch(row['id']) is not None and row['id'] not in seen, 'app_media_invalid')
-        need(row['kind'] in MEDIA_KINDS and text(row['title'], 1, 40), 'app_media_invalid')
+        need(type(row['kind']) is str and row['kind'] in MEDIA_KINDS and text(row['title'], 1, 40), 'app_media_invalid')
         suffix = MEDIA_KINDS[row['kind']]
         # An overlay is a still image for full-screen video: no poster, no duration, needs the stage.
         need(row['kind'] != 'overlay' or ({'poster', 'seconds'}.isdisjoint(row) and 'display:stage' in caps), 'app_media_invalid')

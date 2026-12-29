@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import unittest
 import zlib
 
@@ -130,6 +131,18 @@ def slice_nal(sps, pps_facts, **over):
     return b.nal((f['ref_idc'] << 5) | f['kind'], pad=40)
 
 
+def box(kind, body):
+    return struct.pack('>I', 8 + len(body)) + kind + body
+
+
+class Mp4Bounds(unittest.TestCase):
+    def test_a_read_past_the_data_is_a_refusal(self):
+        data = box(b'ftyp', b'isom\0\0\0\0') + box(b'moov', box(b'mvhd', b'\0\0\0\0'))
+        with self.assertRaises(M.MediaError) as caught:
+            M.check_mp4(data, 15)
+        self.assertEqual(str(caught.exception), 'mp4_truncated')
+
+
 class DecoderAdmission(unittest.TestCase):
     def setUp(self):
         self.sps, self.pps = demo_parameter_sets()
@@ -168,6 +181,38 @@ class DecoderAdmission(unittest.TestCase):
     def test_pps_trailing_bits_are_exact(self):
         good = pps()
         self.refused('rbsp_trailing', M.check_pps, good[:-1] + bytes([good[-1] | 0x01]) + b'\x80', self.sps_table)
+        self.refused('rbsp_trailing', M.check_pps, good + b'\x00', self.sps_table)
+
+    def test_a_reused_id_must_repeat_the_same_bytes(self):
+        M.parameter_tables(self.sps, [pps(), pps()])
+        self.refused('pps_id_reused', M.parameter_tables, self.sps, [pps(), pps(constrained=1)])
+        self.refused('sps_id_reused', M.parameter_tables, [T.sps(), T.sps(refs=2)], [pps()])
+
+    def test_sps_tail_is_the_qualified_shape(self):
+        M.check_sps(T.sps())
+        good = T.sps()
+        self.refused('rbsp_trailing', M.check_sps, good + b'\x00')
+        # Rebuild the VUI tail with each unqualified variant.
+        def tail_variant(hrd=0, pic_struct=0, dpb=4, reorder=2):
+            b = Bits()
+            body = M.rbsp(good[1:])
+            bits = []
+            for byte in body:
+                bits.extend((byte >> (7 - i)) & 1 for i in range(8))
+            while bits[-1] == 0:
+                bits.pop()
+            bits.pop()  # stop bit
+            # strip the qualified tail written by T.sps: 3 flags + restriction (1+1+ue0+ue0+ue11+ue11+ue2+ue4)
+            tail = Bits().u(0, 1).u(0, 1).u(0, 1).u(1, 1).u(1, 1).ue(0).ue(0).ue(11).ue(11).ue(2).ue(4).bits
+            self.assertEqual(bits[-len(tail):], tail)
+            b.bits = bits[:-len(tail)]
+            b.u(hrd, 1).u(0, 1).u(pic_struct, 1).u(1, 1).u(1, 1).ue(0).ue(0).ue(11).ue(11).ue(reorder).ue(dpb)
+            return b.nal(0x67)
+        M.check_sps(tail_variant())
+        self.refused('sps_hrd', M.check_sps, tail_variant(hrd=1))
+        self.refused('sps_pic_struct', M.check_sps, tail_variant(pic_struct=1))
+        self.refused('sps_bitstream_restriction', M.check_sps, tail_variant(dpb=5))
+        self.refused('sps_bitstream_restriction', M.check_sps, tail_variant(reorder=3, dpb=2))
 
     def test_qualified_slices_parse(self):
         idr = M.check_slice(slice_nal(self.facts, self.pf), self.sps_table, self.pps_table)
@@ -211,6 +256,9 @@ class DecoderAdmission(unittest.TestCase):
         mixed = slice_nal(self.facts, self.pf, first_mb=4000, idr_pic_id=1)
         self.refused('access_unit_mixed', M.check_access_unit, [idr, mixed], *tables)
         self.refused('sei_size', M.check_access_unit, [idr, b'\x06' + bytes(M.SEI_MAX)], *tables)
+        p_ref = slice_nal(self.facts, self.pf, kind=1, slice_type=5, frame_num=1)
+        p_unref = slice_nal(self.facts, self.pf, kind=1, ref_idc=0, slice_type=5, frame_num=1, first_mb=4000)
+        self.refused('access_unit_mixed', M.check_access_unit, [p_ref, p_unref], *tables)
 
     def test_a_truncated_header_is_unqualified_not_a_crash(self):
         cut = slice_nal(self.facts, self.pf)[:3]
@@ -308,6 +356,8 @@ class Overlay(unittest.TestCase):
         data = M.PNG_SIGNATURE + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 6, 0, 0, 0)) + chunk(b'IDAT', short) + chunk(b'IEND', b'')
         self.refused('overlay_inflate_size', data)
         del bomb
+        broken = M.PNG_SIGNATURE + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 6, 0, 0, 0)) + chunk(b'IDAT', b'\x78\x9c\xff\xff\xff') + chunk(b'IEND', b'')
+        self.refused('overlay_inflate', broken)
 
 
 # ---------------------------------------------------------------- worker protocol
@@ -346,6 +396,12 @@ class Worker(unittest.TestCase):
         with self.assertRaises(M.Unqualified) as caught:
             client.overlay(png(canvas(), filters=[4] * H))
         self.assertEqual(str(caught.exception), 'overlay_filter')
+        with self.assertRaises(M.Unqualified):  # malformed deflate is a verdict, not a worker failure
+            client.overlay(M.PNG_SIGNATURE + png(canvas())[8:33] + struct.pack('>I', 3) + b'IDAT' + b'\xff\xff\xff'
+                           + struct.pack('>I', zlib.crc32(b'IDAT\xff\xff\xff')) + png(canvas())[-12:])
+        with self.assertRaises(M.MediaError) as caught:
+            client.video(box(b'ftyp', b'isom\0\0\0\0') + box(b'moov', box(b'mvhd', b'\0\0\0\0')), 15)
+        self.assertEqual(str(caught.exception), 'mp4_truncated')
         with self.assertRaises(M.MediaError) as caught:
             client.video(T.MP4, 0.5)
         self.assertNotIsInstance(caught.exception, M.Unqualified)
@@ -404,9 +460,15 @@ class Worker(unittest.TestCase):
                 threading.Thread(target=answer, daemon=True).start()
                 return a
             return ADM.SocketAdmission(connect=connect)
+        ok = lambda n, s, f: b'{"ok":true,"bytes":%d,"seconds":%s,"frames":%d}' % (n, s, f)
         cases = ([b'garbage'], [b'{"ok":true,"bytes":%d}' % (M.STREAM_MAX + 1)], [b'{"ok":true,"bytes":10}', b'short'],
-                 [b'{"ok":true,"bytes":3}', b'toolong'], [b'{"ok":false,"error":""}'], [],
-                 [b'{"ok":true,"bytes":0,"seconds":5,"frames":0}'], [b'{"ok":true,"bytes":0,"seconds":99,"frames":5}'])
+                 [ok(3, b'0.1', 6), b'toolong'], [b'{"ok":false,"error":""}'], [],
+                 [ok(1, b'5', 0), b'x'], [ok(1, b'99', 5940), b'x'], [ok(1, b'5', 7), b'x'], [ok(0, b'0.1', 6)],
+                 [ok(1, b'0.1', 6, ) [:-1] + b',"extra":1}', b'x'],
+                 [b'{"ok":false,"error":"video_size"}'], [b'{"ok":false,"error":"video_size","unqualified":"yes"}'],
+                 [b'{"ok":false,"error":"Video Size","unqualified":false}'],
+                 [ok(ADM.CHUNK, b'0.1', 6), b'z' * (ADM.CHUNK + 1)])
+        # The truncated CHUNK+1 packet is the reviewer's case: never accepted as a CHUNK-byte prefix.
         for script in cases:
             with self.assertRaises(ADM.AdmissionUnavailable, msg=script):
                 peer(script).video(T.MP4, 15)
@@ -414,6 +476,52 @@ class Worker(unittest.TestCase):
             peer([b'{"ok":true,"bytes":4}', b'abcd']).overlay(M.encode_overlay(bytes(canvas())))
         with self.assertRaises(ADM.AdmissionUnavailable):
             ADM.SocketAdmission(path='/nonexistent/admission.sock').video(T.MP4, 15)
+        with self.assertRaises(ADM.AdmissionUnavailable):
+            peer([b'{"ok":true,"bytes":4,"extra":1}', b'abcd']).overlay(M.encode_overlay(bytes(canvas())))
+        good = peer([b'{"ok":false,"error":"video_size","unqualified":false}'])
+        with self.assertRaises(M.MediaError) as caught:
+            good.video(T.MP4, 15)
+        self.assertNotIsInstance(caught.exception, ADM.AdmissionUnavailable)
+
+    def test_a_descriptor_in_a_reply_is_closed_and_refused(self):
+        r, w = os.pipe()
+        os.close(w)
+        def connect():
+            a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            def answer():
+                with b:
+                    _, anc, _, _ = b.recvmsg(ADM.HEADER_MAX, socket.CMSG_SPACE(4))
+                    for _, _, data in anc:
+                        os.close(int.from_bytes(data[:4], sys.byteorder))
+                    b.sendmsg([b'{"ok":false,"error":"video_size","unqualified":false}'],
+                              [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [r]))])
+            threading.Thread(target=answer, daemon=True).start()
+            return a
+        before = len(os.listdir('/proc/self/fd'))
+        with self.assertRaises(ADM.AdmissionUnavailable):
+            ADM.SocketAdmission(connect=connect).video(T.MP4, 15)
+        os.close(r)
+        self.assertLessEqual(len(os.listdir('/proc/self/fd')), before - 1, 'the received descriptor was closed')
+
+    def test_one_deadline_for_the_whole_exchange(self):
+        def connect():
+            a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            def answer():
+                with b:
+                    _, anc, _, _ = b.recvmsg(ADM.HEADER_MAX, socket.CMSG_SPACE(4))
+                    for _, _, data in anc:
+                        os.close(int.from_bytes(data[:4], sys.byteorder))
+                    b.send(b'{"ok":true,"bytes":3,"seconds":0.1,"frames":6}')
+                    for byte in b'abc':  # each packet inside a per-packet timeout, all of them past the deadline
+                        time.sleep(0.6)
+                        try:
+                            b.send(bytes([byte]))
+                        except OSError:
+                            return
+            threading.Thread(target=answer, daemon=True).start()
+            return a
+        with self.assertRaises(ADM.AdmissionUnavailable):
+            ADM.SocketAdmission(connect=connect, timeout=1).video(T.MP4, 15)
 
     def test_oversized_input_never_leaves_the_helper(self):
         sent = []
@@ -433,7 +541,8 @@ class Packages(T.Keys):
 
     def test_overlay_media_rules(self):
         cases = (self.overlay_manifest(poster='media/face.webp'), self.overlay_manifest(seconds=2),
-                 self.overlay_manifest(file='media/boo-text.webp'))
+                 self.overlay_manifest(file='media/boo-text.webp'), self.overlay_manifest(kind=['overlay']),
+                 self.overlay_manifest(kind={'overlay': 1}))
         for m in cases:
             with self.assertRaises(P.PackageError) as caught:
                 P.parse_manifest(json.dumps(m).encode())

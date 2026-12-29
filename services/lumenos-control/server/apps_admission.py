@@ -20,9 +20,12 @@ helper uses SocketAdmission.
 """
 import array
 import json
+import math
 import os
+import re
 import socket
 import sys
+import time
 
 import importlib.util
 from pathlib import Path
@@ -44,6 +47,7 @@ SOCKET = '/run/lumenos-apps-admission.sock'
 CHUNK = 64 * 1024
 HEADER_MAX = 1024
 TIMEOUT_S = 120
+REASON = re.compile(r'[a-z0-9_]{1,80}')
 SEALS = 0x0001 | 0x0002 | 0x0004 | 0x0008  # F_SEAL_SEAL | SHRINK | GROW | WRITE
 LIMITS = {'video': (M.VIDEO_MAX, M.STREAM_MAX), 'overlay': (M.OVERLAY_MAX, M.WIDTH * M.HEIGHT * 4)}
 F_ADD_SEALS, F_GET_SEALS = 1033, 1034
@@ -111,6 +115,7 @@ class SocketAdmission:
         need_in, need_out = LIMITS[op]
         if not isinstance(data, bytes) or len(data) > need_in:
             raise M.MediaError('%s_size_bytes' % op)
+        deadline = time.monotonic() + self.timeout  # one deadline for the whole exchange
         fd = sealed_memfd(data)
         try:
             sock = self.connect()
@@ -120,26 +125,17 @@ class SocketAdmission:
         with sock:
             try:
                 header = json.dumps({'op': op, **args}, separators=(',', ':')).encode()
+                sock.settimeout(_remaining(deadline))
                 sock.sendmsg([header], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [fd]))])
                 os.close(fd)
                 fd = -1
-                reply = json.loads(sock.recv(HEADER_MAX))
-                if type(reply) is not dict or type(reply.get('ok')) is not bool:
-                    raise ValueError
+                reply = json.loads(_packet(sock, HEADER_MAX, deadline))
+                _check_reply(op, reply, need_out)
                 if not reply['ok']:
-                    error = reply.get('error')
-                    if type(error) is not str or not error or len(error) > 80:
-                        raise ValueError
-                    raise (M.Unqualified if reply.get('unqualified') is True else M.MediaError)(error)
-                size = reply.get('bytes')
-                if type(size) is not int or not 0 <= size <= need_out:
-                    raise ValueError
+                    raise (M.Unqualified if reply['unqualified'] else M.MediaError)(reply['error'])
                 out = bytearray()
-                while len(out) < size:
-                    piece = sock.recv(CHUNK)
-                    if not piece or len(out) + len(piece) > size:
-                        raise ValueError
-                    out += piece
+                while len(out) < reply['bytes']:
+                    out += _packet(sock, min(CHUNK, reply['bytes'] - len(out)), deadline)
                 return reply, bytes(out)
             except M.MediaError:
                 raise
@@ -151,16 +147,59 @@ class SocketAdmission:
 
     def video(self, data, max_seconds):
         reply, stream = self.request('video', data, max_seconds=max_seconds)
-        seconds, frames = reply.get('seconds'), reply.get('frames')
-        if type(frames) is not int or type(seconds) not in (int, float) or frames <= 0 or not 0 < seconds <= max_seconds + 1e-9:
+        if reply['seconds'] > max_seconds + 1e-9:
             raise AdmissionUnavailable('admission_unavailable')
-        return seconds, frames, stream
+        return reply['seconds'], reply['frames'], stream
 
     def overlay(self, data):
-        reply, argb = self.request('overlay', data)
-        if len(argb) != LIMITS['overlay'][1]:
-            raise AdmissionUnavailable('admission_unavailable')
-        return argb
+        return self.request('overlay', data)[1]
+
+
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise socket.timeout('admission deadline')
+    return left
+
+
+def _packet(sock, limit, deadline):
+    """One whole SEQPACKET message of at most `limit` bytes: a longer (truncated) message, any ancillary
+    data or an empty read (peer gone) is a protocol break. Descriptors that arrive anyway are closed."""
+    sock.settimeout(_remaining(deadline))
+    data, anc, flags, _ = sock.recvmsg(limit, socket.CMSG_SPACE(16 * 4))
+    stray = array.array('i')
+    for level, kind, payload in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            stray.frombytes(payload[:len(payload) - len(payload) % stray.itemsize])
+    for fd in stray:
+        os.close(fd)
+    if anc or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or not data:
+        raise ValueError('admission packet')
+    return data
+
+
+def _check_reply(op, reply, need_out):
+    """Exact reply schema per op; video facts must agree with each other and the request."""
+    if type(reply) is not dict or type(reply.get('ok')) is not bool:
+        raise ValueError('admission reply')
+    if not reply['ok']:
+        if set(reply) != {'ok', 'error', 'unqualified'} or type(reply['unqualified']) is not bool \
+                or type(reply['error']) is not str or not REASON.fullmatch(reply['error']):
+            raise ValueError('admission reply')
+        return
+    size = reply.get('bytes')
+    if type(size) is not int or not 0 < size <= need_out:
+        raise ValueError('admission reply')
+    if op == 'overlay':
+        if set(reply) != {'ok', 'bytes'} or size != need_out:
+            raise ValueError('admission reply')
+        return
+    if set(reply) != {'ok', 'bytes', 'seconds', 'frames'}:
+        raise ValueError('admission reply')
+    seconds, frames = reply['seconds'], reply['frames']
+    if type(frames) is not int or type(seconds) not in (int, float) or not math.isfinite(seconds) \
+            or frames <= 0 or abs(seconds - frames / M.FPS) > 1e-9:
+        raise ValueError('admission reply')
 
 
 # ---------------------------------------------------------------- worker (in the sandboxed service)
@@ -214,7 +253,8 @@ def serve(sock):
             if len(out) > LIMITS[op][1]:
                 raise M.MediaError('%s_output_size' % op)
         except M.MediaError as exc:
-            reason = str(exc)[:80] or 'refused'
+            # Reasons cross as [a-z0-9_] only (some embed a box fourcc, which is arbitrary bytes).
+            reason = re.sub(r'[^a-z0-9_]', '_', str(exc).lower())[:80] or 'refused'
             sock.send(json.dumps({'ok': False, 'error': reason, 'unqualified': isinstance(exc, M.Unqualified)}).encode())
             return
         except ValueError:
