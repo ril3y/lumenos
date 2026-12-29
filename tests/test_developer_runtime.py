@@ -173,6 +173,30 @@ class DeveloperContext(unittest.TestCase):
         identical = self.context(); identical.verify(body, self.signature(body)); identical.accept()
         self.assertEqual(identical.floors.get(identity.source_id).revision, 2)
 
+    def test_same_publisher_url_move_cannot_reset_accepted_revision(self):
+        body=raw(self.metadata(5,5));ctx=self.context()
+        identity=ctx.verify(body,self.signature(body));ctx.accept()
+        changed=dict(self.desired,components=dict(self.desired['components']))
+        changed['components']['ui']=dict(self.desired['components']['ui'],url='https://new.example/dev/ui.json')
+        self.store.save(changed,1)
+        moved=self.context();old=raw(self.metadata(1,1))
+        with self.assertRaisesRegex(P.PolicyError,'backwards'):moved.verify(old,self.signature(old))
+        same=self.context();self.assertEqual(same.verify(body,self.signature(body)).source_id,identity.source_id)
+        same.accept()
+
+    def test_off_selection_does_not_require_dormant_tls_or_reserved_role_compatibility(self):
+        from unittest.mock import patch
+        self.store.save(dict(self.desired,enabled=False),1)
+        stable=raw({'schema':1,'component':'ui','channel':'stable','version':'0.4.0'})
+        with patch.object(P.ssl,'SSLContext',side_effect=P.ssl.SSLError('synthetic TLS incompatibility')):
+            ctx=self.context();ctx.verify(stable,self.signature(stable,'stable','lumenos-update'));ctx.accept()
+            # Every save, including a disabled proposal, still validates its credentials.
+            with self.assertRaises(P.PolicyError):self.store.save(dict(self.desired,enabled=False),2)
+        rotated=('lumenos-release namespaces="lumenos-update,lumenos-os-update" '+self.dev+'\n').encode()
+        ctx=R.Context(P,self.store,self.transport,'ui','https://stable.example/ui-stable.json',rotated,self.stable_fetch)
+        ctx.verify(stable,self.signature(stable,'dev','lumenos-update'));ctx.accept()
+        with self.assertRaises(P.PolicyError):self.store.save(self.desired,2,(P.public_key(self.dev).fingerprint,))
+
     def test_off_rejects_dev_but_accepts_stable_and_mirrored_stable_keeps_stable_role(self):
         body = raw({'schema': 1, 'component': 'ui', 'channel': 'stable', 'version': '0.6.4'})
         sig = self.signature(body, 'stable', 'lumenos-update')

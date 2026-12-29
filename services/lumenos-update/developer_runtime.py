@@ -118,7 +118,7 @@ class Context:
         self.policy, self.store, self.transport_module = policy, store, transport
         self.signers, self.stable_fetch = stable_signers, stable_fetch
         self.reserved = stable_fingerprints(policy, stable_signers)
-        self.snapshot = store.load(self.reserved)
+        self.snapshot = store.load(self.reserved, validate_dormant=False)
         self.selection = self.snapshot.policy.select(component, stable_url)
         self.verifier = verifier or transport.Verifier()
         self.floors = Floors(policy, store)
@@ -147,7 +147,7 @@ class Context:
 
     def recheck(self):
         with self._guard():
-            self.store.check(self.snapshot, self.reserved)
+            self.store.check(self.snapshot, self.reserved, validate_dormant=False)
 
     def fetch(self, url, limit, progress=None):
         with self._guard():

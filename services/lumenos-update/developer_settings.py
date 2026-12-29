@@ -88,7 +88,7 @@ class Settings:
         self.reserved, self.guard, self.invalidate, self.origins = reserved, guard, invalidate, origins
         self.automatic = Automatic(policy, store)
     def document(self):
-        snapshot = self.store.load(self.reserved)
+        snapshot = self.store.load(self.reserved, validate_dormant=False)
         developer = self.store_module.document(snapshot.policy)
         # Missing settings are revision zero; positive revisions are only stored files.
         fingerprints = {}
@@ -99,7 +99,7 @@ class Settings:
     def save_automatic(self, desired, expected_revision):
         self.guard()
         self.origins()  # Refuse corrupt existing origin metadata before changing settings.
-        selected = self.store.load(self.reserved).policy
+        selected = self.store.load(self.reserved, validate_dormant=False).policy
         for component, endpoint in zip(self.policy.COMPONENTS, selected.endpoints):
             if selected.enabled and endpoint is not None:
                 require(type(desired) is dict and type(desired.get(component)) is dict
@@ -112,7 +112,7 @@ class Settings:
         self.origins()
         self.policy.exact(desired, ('enabled', 'components'), 'developer settings request')
         self.policy.integer(expected_revision, 0, 'expected developer revision')
-        current = self.store.load(self.reserved).policy
+        current = self.store.load(self.reserved, validate_dormant=False).policy
         require(current.revision == expected_revision, 'developer settings revision conflict')
         proposed = self.policy.parse_policy(json.dumps(dict(desired, schema=1,
                                      revision=current.revision+1)).encode(), self.reserved)

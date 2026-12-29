@@ -24,6 +24,16 @@ def install_context(updater, root):
         try: return R.Context(P, store, T, component, url, Path(signers).read_bytes(), fetcher)
         except BaseException: store.close(); raise
     updater._developer_context = context
+    updater._image_developer_modules = lambda: tuple(modules)
+    raw_reader = getattr(updater, '_fixture_raw_origin_reader', updater._recorded_origin)
+    updater._fixture_raw_origin_reader = raw_reader
+    def origin_reader(path, component):
+        logical = Path('/') / Path(path).relative_to(root)
+        base = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try: store = S.Store(P, base=base, owner=os.geteuid())
+        finally: os.close(base)
+        with store: return raw_reader(logical, component, store=store)
+    updater._recorded_origin = origin_reader
     return P, S, T, R
 
 

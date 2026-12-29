@@ -1129,6 +1129,20 @@ def _settings_origin(policy, value, component):
     return dict(value)
 
 
+
+def _recorded_origin(path, component, *, store=None):
+    """Read one optional owned receipt through a fully held no-follow directory chain."""
+    P,S,*_= _image_developer_modules()
+    owned = store is None
+    store = store or S.Store(P)
+    try:
+        path=Path(path)
+        if not path.is_absolute(): raise UpdateError('installed origin path is invalid')
+        raw=_settings_read(store,tuple(path.parts[1:-1]),path.name,16*1024,private=False)
+        return None if raw is None else _settings_origin(P,P.strict_json(raw,16*1024,'installed origin'),component)
+    finally:
+        if owned: store.close()
+
 def _settings_origins(policy, store):
     result={'ui':None,'os':None}
     raw=_settings_read(store,('var','lib','lumenos-update'),'state.json')

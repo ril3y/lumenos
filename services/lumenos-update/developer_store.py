@@ -177,18 +177,18 @@ class Store:
         finally:
             os.close(pin)
 
-    def _snapshot(self, raw, reserved):
+    def _snapshot(self, raw, reserved, validate_dormant=True):
         if raw is None:
             return Snapshot(self.policy.off(), None)
-        return Snapshot(self.policy.parse_policy(raw, reserved), hashlib.sha256(raw).hexdigest())
+        return Snapshot(self.policy.parse_policy(raw, reserved, validate_dormant=validate_dormant), hashlib.sha256(raw).hexdigest())
 
-    def load(self, reserved=()):
+    def load(self, reserved=(), *, validate_dormant=True):
         with self._walk() as directory:
             raw = None if directory is None else self._read(directory)
-        return self._snapshot(raw, reserved)
+        return self._snapshot(raw, reserved, validate_dormant)
 
-    def check(self, expected, reserved=()):
-        current = self.load(reserved)
+    def check(self, expected, reserved=(), *, validate_dormant=True):
+        current = self.load(reserved, validate_dormant=validate_dormant)
         require(current == expected, 'developer policy changed during the update')
 
     @contextmanager
@@ -267,7 +267,7 @@ class Store:
         with self._walk(create=True) as directory:
             require(directory is not None, 'developer settings parent is missing')
             with self._lock(directory):
-                current = self._snapshot(self._read(directory), reserved)
+                current = self._snapshot(self._read(directory), reserved, validate_dormant=False)
                 require(current.policy.revision == expected_revision, 'developer settings revision conflict')
                 proposal['revision'] = current.policy.revision + 1
                 new = self.policy.parse_policy(json.dumps(proposal).encode(), reserved)

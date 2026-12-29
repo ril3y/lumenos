@@ -164,6 +164,17 @@ class PrivateHttps(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 cls.requests.append(self.path)
+                if self.path in ('/dev/slow-body','/dev/slow-headers'):
+                    import time
+                    try:
+                        if self.path=='/dev/slow-headers':
+                            for byte in b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n':
+                                self.wfile.write(bytes([byte])); self.wfile.flush(); time.sleep(0.02)
+                        else:
+                            self.send_response(200);self.send_header('Content-Length','100');self.end_headers()
+                            for _ in range(100):self.wfile.write(b'x');self.wfile.flush();time.sleep(0.02)
+                    except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
+                    return
                 if self.path == '/dev/redirect':
                     self.send_response(302)
                     self.send_header('Location', cls.url + '/dev/data')
@@ -214,6 +225,18 @@ class PrivateHttps(unittest.TestCase):
             self.transport().fetch(self.url + '/dev/data', 3)
         with self.assertRaises(T.DeveloperError):
             self.transport().fetch(self.url + '/dev/not-found', 64)
+
+    def test_overall_deadline_stops_trickled_headers_and_body_and_restores_alarm(self):
+        import signal,time
+        before=signal.getsignal(signal.SIGALRM)
+        for path in ('slow-body','slow-headers'):
+            transport=self.transport();transport.budget=0.15
+            started=time.monotonic()
+            with self.assertRaisesRegex(T.DeveloperError,'deadline'):
+                transport.fetch(self.url+'/dev/'+path,100)
+            self.assertLess(time.monotonic()-started,2)
+            self.assertEqual(signal.getsignal(signal.SIGALRM),before)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0.0,0.0))
 
     def test_hostname_verification_and_policy_recheck_fail_closed(self):
         endpoint = self.transport().endpoint

@@ -66,6 +66,7 @@ class OsUpdate(unittest.TestCase):
         (self.tmp / 'boot_id').write_text('11111111-2222-3333-4444-555555555555\n')
         (self.tmp / 'defaults.conf').write_text('OS_CHANNEL_URL=%s\n' % CHANNEL)
         (self.tmp / 'userdata/slots/a').mkdir(parents=True)
+        for path in ('userdata','userdata/slots','userdata/slots/a'):(self.tmp/path).chmod(0o755)
         self.m = load(self.tmp)
         self.A = self.m.A
         self.set_control(self.A.pack(b'a', b'\0', 0, 1))
@@ -212,6 +213,22 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual(origin['signer'], P.public_key(endpoint['key']).fingerprint)
         self.assertEqual(origin['raw_sha256'], hashlib.sha256(body).hexdigest())
         self.assertEqual(R.Floors(P, store).get(origin['source_id']).revision, 9)
+        self.assertEqual(self.uboot(),'b')
+        self.assertEqual(self.boot_ok(),'committed')
+        state=json.loads((self.tmp/'userdata/os-update/state.json').read_bytes())
+        self.assertEqual(state['installed_release']['origin'],origin)
+        store.save({'enabled':False,'components':{'ui':None,'os':endpoint}},store.load().policy.revision)
+        self.assertEqual(self.m.slot_release(b'b')['origin'],origin,
+                         'OS commit and later Off retain the actual staged signer origin')
+
+    def test_staged_public_payload_modes_are_independent_of_worker_umask(self):
+        self.publish('1.1.0')
+        old=os.umask(0o077)
+        try:self.assertEqual(self.apply(reboot=False),'staged')
+        finally:os.umask(old)
+        import stat
+        for name in (*self.m.SLOT_FILES,'slot.json','channel.json','channel.json.sig','origin.json'):
+            self.assertEqual(stat.S_IMODE((self.tmp/'userdata/slots/b'/name).stat().st_mode),0o644)
 
     def test_stage_trial_commit(self):
         files = self.publish('1.1.0')
@@ -670,7 +687,8 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual((doc['current'], doc['installed_notes'], doc['last_error']), ('1.1.0', self.NOTES, None))
         self.assertEqual(doc['components'][0], {'name': 'kernel', 'from': '6.18.2-lumenos-ab1', 'to': '6.18.3-lumenos-ab1'})
         state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
-        self.assertEqual(state['installed_release'], {'version': '1.1.0', 'notes': self.NOTES, 'components': self.PARTS})
+        self.assertEqual(state['installed_release'], offered)
+        self.assertEqual(state['installed_release']['origin']['role'], 'stable')
 
     def test_old_channel_without_notes_or_components_still_installs(self):
         self.publish('1.1.0')

@@ -76,6 +76,12 @@ class DeveloperPolicy(unittest.TestCase):
         with self.assertRaises(P.PolicyError):
             selected.role_for_version('0.6.4-dev.20261228.1')
 
+    def test_stable_transport_keeps_legacy_https_url_spelling(self):
+        url='https://EXAMPLE.test/releases/v0.4.0%2Bfork/ui.json?token=public-test'
+        self.assertEqual(P.off().select('ui',url).url,url)
+        for bad in ('http://example.test/ui.json','https://example.test/\ninvalid'):
+            with self.assertRaises(P.PolicyError):P.off().select('ui',bad)
+
     def test_off_keeps_dormant_settings_but_selects_only_stable(self):
         policy = P.parse_policy(encoded(self.config(False)))
         self.assertIsNotNone(policy.endpoints[0])

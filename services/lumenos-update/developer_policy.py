@@ -173,7 +173,7 @@ class CertificateAuthority:
     sha256: str
 
 
-def certificate_authority(value):
+def certificate_authority(value, *, validate_certificate=True):
     exact(value, ('pem', 'sha256'), 'developer CA')
     pem, pin = value['pem'], value['sha256']
     require(type(pem) is str and pem.isascii() and len(pem) <= 8192
@@ -183,12 +183,13 @@ def certificate_authority(value):
             'developer CA must contain one PEM certificate')
     try:
         der = ssl.PEM_cert_to_DER_cert(pem)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=pem)
-        certificates = context.get_ca_certs(binary_form=True)
+        if validate_certificate:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_verify_locations(cadata=pem)
+            certificates = context.get_ca_certs(binary_form=True)
     except (ValueError, ssl.SSLError) as exc:
         raise PolicyError('developer CA certificate is invalid') from exc
-    require(certificates == [der], 'developer certificate must be a CA')
+    if validate_certificate: require(certificates == [der], 'developer certificate must be a CA')
     require(hashlib.sha256(der).hexdigest() == pin, 'developer CA fingerprint differs')
     return CertificateAuthority(ssl.DER_cert_to_PEM_cert(der), pin)
 
@@ -227,15 +228,19 @@ class Policy:
     def select(self, component, stable_url):
         require(component in COMPONENTS, 'component is invalid')
         endpoint = self.endpoints[COMPONENTS.index(component)] if self.enabled else None
-        return Selection(component, endpoint.url if endpoint else https_url(stable_url),
-                         self.revision, endpoint)
+        # Stable sources retain the legacy HTTPS contract. Canonical transport
+        # spelling is required only for owner-configured private developer sources.
+        if endpoint is None:
+            require(type(stable_url) is str and 0<len(stable_url)<=2048 and stable_url.startswith('https://')
+                    and not any(ord(c)<32 or ord(c)==127 for c in stable_url), 'stable channel URL must use HTTPS')
+        return Selection(component, endpoint.url if endpoint else stable_url, self.revision, endpoint)
 
 
 def off():
     return Policy(False, 0, (None, None))
 
 
-def parse_policy(raw, reserved_fingerprints=()):
+def parse_policy(raw, reserved_fingerprints=(), *, validate_dormant=True):
     value = strict_json(raw, MAX_POLICY, 'developer policy')
     exact(value, ('schema', 'enabled', 'revision', 'components'), 'developer policy')
     require(type(value['schema']) is int and value['schema'] == 1
@@ -249,8 +254,13 @@ def parse_policy(raw, reserved_fingerprints=()):
             endpoints.append(None)
             continue
         exact(row, ('url', 'key', 'ca'), 'developer endpoint')
-        endpoints.append(Endpoint(https_url(row['url']), public_key(row['key'], reserved_fingerprints),
-                                  certificate_authority(row['ca'])))
+        # Off is explicit authorization to use stable only. Dormant data still
+        # has strict shape, bounds, wire encoding and certificate digest checks;
+        # TLS compatibility/current signer-role checks cannot disable stable.
+        validate = value['enabled'] or validate_dormant
+        key = public_key(row['key'], reserved_fingerprints) if validate else decode_public_key(row['key'])
+        endpoints.append(Endpoint(https_url(row['url']), key,
+                                  certificate_authority(row['ca'], validate_certificate=validate)))
     return Policy(value['enabled'], revision, tuple(endpoints))
 
 
@@ -301,8 +311,9 @@ def admit_verified_metadata(raw, selection, verified_role, signer, floor=None):
                 'stable-role metadata cannot claim a developer channel')
     digest = hashlib.sha256(raw).hexdigest()
     namespace = (DEV_NAMESPACES if role == 'developer' else STABLE_NAMESPACES)[selection.component]
-    source = {'component': selection.component, 'url': selection.url,
-              'namespace': namespace, 'signer': signer}
+    # Publisher authority is signed; transport location is not. Moving the same
+    # publisher to another URL must never reset its accepted revision floor.
+    source = {'component': selection.component, 'namespace': namespace, 'signer': signer}
     source_id = hashlib.sha256(json.dumps(source, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
     if floor is not None:
         require(role == 'developer' and isinstance(floor, Floor), 'revision floor role is invalid')

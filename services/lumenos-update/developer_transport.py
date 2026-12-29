@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import fcntl
 import os
 import re
+import signal
 import ssl
 import stat
 import subprocess
@@ -100,6 +101,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise DeveloperError('developer server redirects are refused')
 
 
+
+@contextmanager
+def _transfer_deadline(seconds):
+    """Whole-transfer deadline for the standalone updater's main thread.
+
+    A socket's per-read timeout cannot stop a peer that trickles headers or body.
+    Never replace another caller's active alarm, and restore the original handler.
+    """
+    require(not any(signal.getitimer(signal.ITIMER_REAL)), 'developer transfer deadline timer is already in use')
+    old = signal.getsignal(signal.SIGALRM)
+    def expired(*_): raise DeveloperError('developer download exceeded its deadline')
+    try: signal.signal(signal.SIGALRM, expired)
+    except ValueError as exc: raise DeveloperError('developer transfers require the updater main thread') from exc
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
 class HttpsTransport:
     """Only the approved origin and channel directory; private CA, no proxies.
 
@@ -107,7 +128,9 @@ class HttpsTransport:
     signature, revision, manifest and payload digests. The check callback is a
     root-owned policy snapshot recheck, called around the bounded download.
     """
-    def __init__(self, policy_module, endpoint, *, check=lambda: None, timeout=30):
+    def __init__(self, policy_module, endpoint, *, check=lambda: None, timeout=30, budget=600):
+        require(type(budget) in (int,float) and 0<budget<=7200, 'developer transfer budget is invalid')
+        self.budget = budget
         self.policy, self.endpoint, self.check, self.timeout = policy_module, endpoint, check, timeout
         parsed = urlsplit(endpoint.url)
         self.origin = (parsed.hostname, parsed.port or 443)
@@ -136,7 +159,7 @@ class HttpsTransport:
         request = urllib.request.Request(url, headers={'User-Agent': 'lumenos-update-dev/1'})
         total = 0
         try:
-            with self.opener.open(request, timeout=self.timeout) as response:
+            with _transfer_deadline(self.budget), self.opener.open(request, timeout=self.timeout) as response:
                 require(response.status == 200, 'developer download did not return a complete response')
                 while total <= limit:
                     chunk = response.read(min(1 << 18, limit + 1 - total))
