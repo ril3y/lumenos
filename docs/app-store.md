@@ -96,7 +96,7 @@ capabilities, with a warning, and each one needs its own tick:
 |---|---|---|
 | `sound-without-card` | Play sound with nothing on screen | `media:play` |
 | `record-without-indicator` | Record without the camera indicator on the glass | `camera:record` |
-| `stage-breaks-calm` | Sudden, loud or fast content on the stage (no fade-in, no calm limits) | `display:stage` |
+| `stage-breaks-calm` | Sudden, loud or fast content on the stage (no fade-in, no calm limits, no strobe limit) | `display:stage` |
 
 Exceptions apply only to actions **the owner starts** from the app's panel, or to a trigger
 the owner armed there (for example "next time someone walks up"). A background service can
@@ -251,23 +251,28 @@ What the owner sees at install:
 
 ### 9.1 Layout
 
-A store is a git repository plus releases. The reference store would be `ril3y/lumenos-apps`:
+A store is a git repository plus releases. **Decided (2026-12-28):** the LumenOS store lives
+in the `apps/` folder of this repository for now. It moves to its own repository when a
+second publisher appears; the index format does not change, only the URL.
 
 ```
-lumenos-apps/
+apps/
   store.json               {"schema":1,"name":"LumenOS apps","publishers":"publishers/allowed_signers"}
   publishers/allowed_signers   publisher keys, namespace lumenos-app
-  apps/<id>/app.json       copy of the manifest (for review and search)
-  apps/<id>/README.md      what it does, screenshots
+  <id>/app.json            the manifest, plus the package sources
+  <id>/README.md           what it does, screenshots
 ```
 
-A CI job builds `index.json` from `apps/` and publishes it, with `index.json.sig`, as a
-release asset on the moving `index` release:
+A CI job builds the packages and `index.json` from `apps/` and publishes them as release
+assets: each package on its own `app-<id>-<version>` release, and `index.json` with
+`index.json.sig` on the moving `app-index` release. App releases in this repository are
+always published with Latest off, so the OS update channel's Latest release never moves.
+
 
 ```json
 {"schema": 1, "revision": 42, "apps": [
   {"id": "boo", "version": "1.0.0", "publisher": "lumenos-examples",
-   "package": "https://github.com/ril3y/lumenos-apps/releases/download/boo-1.0.0/boo-1.0.0.lmapp",
+   "package": "https://github.com/ril3y/lumenos/releases/download/app-boo-1.0.0/boo-1.0.0.lmapp",
    "sha256": "…", "size": 3145728, "capabilities": ["…"], "exceptions": ["…"]}
 ]}
 ```
@@ -324,10 +329,10 @@ jump scares, no camera); then the camera broker's preview and record paths; then
 
 ## 12. Open questions
 
-1. Should the reference store live in `ril3y/lumenos-apps`, or under `apps/` in this repo
-   until a second publisher appears?
-2. `stage-breaks-calm`: is any photosensitivity limit (no strobing above a rate) still
-   enforced, or is the content entirely the owner's choice?
-3. Should a recording's retention default to 14 days, or to keeping nothing unless the owner
+Decided 2026-12-28: the store lives in `apps/` in this repository (§9.1), and
+`stage-breaks-calm` has no strobe or flash limit: the content is the owner's choice, made at
+install with the exception's own tick. Still open:
+
+1. Should a recording's retention default to 14 days, or to keeping nothing unless the owner
    presses Keep?
-4. Do armed triggers survive a reboot? (Proposed: no.)
+2. Do armed triggers survive a reboot? (Proposed: no.)
