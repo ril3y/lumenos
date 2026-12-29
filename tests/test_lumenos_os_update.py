@@ -43,6 +43,8 @@ def load(tmp):
         spec = importlib.util.spec_from_loader(loader.name, loader)
         module = importlib.util.module_from_spec(spec)
         loader.exec_module(module)
+        from developer_updater_fixture import install_context
+        install_context(module.U, tmp)
         return module
     finally:
         for k, v in old.items():
@@ -117,7 +119,7 @@ class OsUpdate(unittest.TestCase):
                 'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()},
                 **({'version': slot_version} if slot_version else {})}
         slot_bytes = json.dumps(slot).encode()
-        channel = json.dumps({'schema': 1, 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
+        channel = json.dumps({'schema': 1, 'channel': 'stable', 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
                               'base_url': BASE,
                               'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(slot_bytes).hexdigest()},
                               **extra}).encode()
@@ -154,6 +156,51 @@ class OsUpdate(unittest.TestCase):
         return slot.decode()
 
     # -- tests ---------------------------------------------------------------
+    def test_developer_os_stream_uses_private_source_and_records_exact_origin(self):
+        from developer_updater_fixture import configure_developer
+        P, S, T, R, store, key, endpoint = configure_developer(
+            self.m.U, self.tmp, 'os', 'https://dev.example/dev/image-dev.json')
+        self.addCleanup(store.close)
+        version = '1.1.0-dev.20261228.1'
+        files = self.publish(version, channel='dev', development={'schema': 1, 'revision': 9})
+        body = self.blobs[CHANNEL].replace(b'https://example.test/', b'https://dev.example/dev/')
+        self.blobs.update({url.replace('https://example.test/', 'https://dev.example/dev/'): data
+                           for url, data in list(self.blobs.items()) if url.startswith(BASE)})
+        self.blobs[endpoint['url']] = body
+        source = self.tmp / 'dev-channel-to-sign'; source.write_bytes(body)
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key), '-n', 'lumenos-os-update-dev',
+                        str(source)], check=True)
+        self.blobs[endpoint['url']+'.sig'] = Path(str(source)+'.sig').read_bytes()
+        streams = []; outer = self
+        class Private:
+            def __init__(self, policy, selected, check, **kwargs):
+                self.origin = ('dev.example', 443); self.check = check
+            def fetch(self, url, limit, progress=None):
+                outer.assertTrue(url.startswith('https://dev.example/dev/'))
+                self.check(); value = outer.fetch(url, limit); self.check()
+                return value
+            def chunks(self, url, limit):
+                streams.append(url)
+                value = self.fetch(url, limit)
+                for offset in range(0, len(value), 97): yield value[offset:offset+97]
+        def forbidden_stable_opener(url):
+            raise AssertionError('developer payload escaped to stable/public transport')
+        with mock.patch.object(T, 'HttpsTransport', Private):
+            self.assertEqual(self.m.apply(self.conf(), False, fetcher=self.fetch,
+                opener=forbidden_stable_opener, signers=self.tmp/'allowed_signers', systemctl=self.systemctl), 'deferred')
+            self.assertEqual(self.control()['trial'], None)
+            self.assertEqual(self.m.apply(self.conf(), True, reboot=False, fetcher=self.fetch,
+                opener=forbidden_stable_opener, signers=self.tmp/'allowed_signers', systemctl=self.systemctl), 'staged')
+        self.assertEqual(len(streams), 4)
+        target = self.tmp/'userdata/slots/b'
+        for name, value in files.items(): self.assertEqual((target/name).read_bytes(), value)
+        origin = json.loads((target/'origin.json').read_bytes())
+        self.assertEqual(origin['role'], 'developer')
+        self.assertEqual(origin['namespace'], 'lumenos-os-update-dev')
+        self.assertEqual(origin['signer'], P.public_key(endpoint['key']).fingerprint)
+        self.assertEqual(origin['raw_sha256'], hashlib.sha256(body).hexdigest())
+        self.assertEqual(R.Floors(P, store).get(origin['source_id']).revision, 9)
+
     def test_stage_trial_commit(self):
         files = self.publish('1.1.0')
         self.assertEqual(self.apply(), 'staged')
@@ -373,7 +420,7 @@ class OsUpdate(unittest.TestCase):
         self.assertIsNone(self.control()['trial'])
         self.assertNotIn(('reboot',), self.calls)
         self.publish('1.1.0', grow='initrd')
-        with self.assertRaisesRegex(self.m.UpdateError, 'initrd is larger'):
+        with self.assertRaisesRegex(self.m.UpdateError, 'payload stream exceeds its bound'):
             self.apply()
         self.assertEqual(sorted(p.name for p in (self.tmp / 'userdata/slots').iterdir()), ['a'])
 
@@ -589,8 +636,11 @@ class OsUpdate(unittest.TestCase):
         result = self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers')
         self.assertEqual(result, {'installed': '1.0.0', 'available': '1.1.0'})
         state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
-        self.assertEqual(state['available_release'], {'version': '1.1.0', 'notes': self.NOTES,
-                                                      'components': self.PARTS})
+        offered = state['available_release']
+        self.assertEqual({k: offered[k] for k in ('version', 'notes', 'components')},
+                         {'version': '1.1.0', 'notes': self.NOTES, 'components': self.PARTS})
+        self.assertEqual(offered['origin']['role'], 'stable')
+        self.assertEqual(offered['origin']['raw_sha256'], hashlib.sha256(self.blobs[CHANNEL]).hexdigest())
         doc = self.status_doc()
         self.assertEqual((doc['phase'], doc['current'], doc['available'], doc['notes']),
                          ('available', '1.0.0', '1.1.0', self.NOTES))

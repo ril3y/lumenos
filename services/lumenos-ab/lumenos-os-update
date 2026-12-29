@@ -250,11 +250,20 @@ def check_channel(conf, fetcher=U.fetch, signers=U.SIGNERS):
     url = conf.get('OS_CHANNEL_URL')
     if not url:
         raise UpdateError('OS_CHANNEL_URL is not configured')
-    body = fetcher(url, U.MAX_CHANNEL)
-    signature = fetcher(url + '.sig', U.MAX_SIG)
-    U.verify_signature(body, signature, signers, NAMESPACE)
-    layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
-    return parse_channel(body, layout), body, signature
+    context = None
+    try:
+        context = U._developer_context('os', url, fetcher, signers)
+        body = context.fetch(context.url, U.MAX_CHANNEL)
+        signature = context.fetch(context.url + '.sig', U.MAX_SIG)
+        context.verify(body, signature)
+        layout = LAYOUT_FILE.read_text().strip() if LAYOUT_FILE.exists() else None
+        channel = parse_channel(body, layout)
+        context.accept()
+        return U.AdmittedChannel(channel, context), body, signature
+    except BaseException as exc:
+        if context is not None: context.store.close()
+        if isinstance(exc, (ValueError, OSError)): raise UpdateError(str(exc)) from exc
+        raise
 
 
 def validate_slot_manifest(data, tag=None, version=None):
@@ -292,28 +301,37 @@ def fetch_slot_manifest(channel, fetcher=U.fetch):
     return validate_slot_manifest(data, channel.get('tag'), channel.get('version')), data
 
 
-def stream(url, path, sha256, size, opener=None, progress=None):
+def stream(url, path, sha256, size, opener=None, progress=None, context=None):
     """Download url to a new file, hashing as it goes; exact size and hash or nothing.
     `progress(n)` is called with each chunk's length."""
     if not url.startswith('https://'):
         raise UpdateError('only https URLs are allowed: ' + url)
     opener = opener or (lambda u: urllib.request.urlopen(
         urllib.request.Request(u, headers={'User-Agent': 'lumenos-os-update/1'}), timeout=60))
+    def stable_chunks(target):
+        with opener(target) as response:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk: break
+                yield chunk
     digest, got = hashlib.sha256(), 0
-    with opener(url) as response, open(path, 'xb') as out:
-        while True:
-            chunk = response.read(1 << 20)
-            if not chunk:
-                break
-            got += len(chunk)
-            if got > size:
-                raise UpdateError('%s is larger than slot.json says' % path.name)
-            digest.update(chunk)
-            out.write(chunk)
-            if progress is not None:
-                progress(len(chunk))
-        out.flush()
-        os.fsync(out.fileno())
+    chunks = (context.chunks(url, size, stable_chunks) if context is not None else stable_chunks(url))
+    try:
+        with open(path, 'xb') as out:
+            for chunk in chunks:
+                got += len(chunk)
+                if got > size:
+                    raise UpdateError('%s is larger than slot.json says' % path.name)
+                digest.update(chunk)
+                out.write(chunk)
+                if progress is not None: progress(len(chunk))
+            out.flush()
+            os.fsync(out.fileno())
+    except ValueError as exc:
+        raise UpdateError(str(exc)) from exc
+    finally:
+        chunks.close()
+
     if got != size or digest.hexdigest() != sha256:
         raise UpdateError('%s does not match slot.json (size or sha256)' % path.name)
 
@@ -329,7 +347,7 @@ def describe_available(status, state, channel, booted):
     available = channel['version']
     state['available'] = available
     state['available_release'] = {'version': available, 'notes': channel['notes'],
-                                  'components': channel['components']}
+                                  'components': channel['components'], 'origin': channel.context.origin()}
     # current is None only for a valid slot.json with no version field (built before
     # build-slot --version) and no saved channel: nothing to compare, so any release is offered.
     newer = current is None or U.parse_version(available) > U.parse_version(current)
@@ -415,13 +433,18 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         status.set(phase='available', result='known-bad')
         log('skip-known-bad', version=available)
         return 'known-bad'
+    if not now and channel.context.manual_only:
+        save_state(state)
+        status.set(phase='available', result='deferred')
+        log('deferred', version=available, reason='developer channel requires manual install')
+        return 'deferred'
     if not now and not in_window(conf):
         save_state(state)
         status.set(phase='available', result='deferred')
         log('deferred', version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
     save_state(state)
-    slot, slot_bytes = fetch_slot_manifest(channel, fetcher)
+    slot, slot_bytes = fetch_slot_manifest(channel, channel.context.fetch)
 
     target = other(booted).decode()
     staging = slots_dir() / ('.staging-' + target)
@@ -446,19 +469,22 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         for name in SLOT_FILES:
             row = slot['files'][name]
             status.doc['file'] = name
-            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance)
+            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance, channel.context)
         status.set(phase='verifying', file=None, bytes_done=done[0], bytes_total=total)
-        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature)):
+        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature),
+                           ('origin.json', (json.dumps(channel.context.origin(), sort_keys=True)+'\n').encode())):
             with open(staging / name, 'xb') as out:
                 out.write(data)
                 out.flush()
                 os.fsync(out.fileno())
+        channel.context.recheck()
         fsync_dir(staging)
         os.rename(staging, slots_dir() / target)
         fsync_dir(slots_dir())
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    channel.context.recheck()
     with control(writable=True) as tx:
         data = tx.read()
         tx.write(*A.start_trial(data, target.encode(), TRIES), data)
@@ -624,7 +650,7 @@ def main(argv=None):
     except U.UpdateBusy as exc:
         log('busy', error=str(exc))
         return U.BUSY_EXIT
-    except (UpdateError, A.ControlError, OSError, subprocess.SubprocessError) as exc:
+    except (UpdateError, A.ControlError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log('error', error=str(exc))
         return 1
     return 0

@@ -30,6 +30,8 @@ def load(tmp):
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
+    from developer_updater_fixture import install_context
+    install_context(module, tmp)
     return module
 
 
@@ -380,12 +382,71 @@ class UpdaterTests(unittest.TestCase):
         state=self.m.load_state()['components']['ui']
         self.assertGreater(state['last_check'],0);self.assertEqual(state['available'],'0.4.0')
         self.assertIsNone(self.m.installed_version('ui'));self.assertEqual(self.calls,[])
-    def test_signed_older_development_channel_never_replaces_newer_install(self):
-        self.publish('0.4.0-dev.10')
-        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'installed')
-        self.publish('0.4.0-dev.2')
-        self.assertEqual(self.m.apply('ui',self.conf,self.platform,True,self.fetch,probe=lambda *a:(True,'test')),'up-to-date')
-        self.assertEqual(self.m.installed_version('ui'),'0.4.0-dev.10')
+    def test_stable_trust_cannot_admit_development_without_owner_configuration(self):
+        for version in ('0.4.0-dev.10', '0.4.0-dev.20261228.10'):
+            self.publish(version)
+            with self.assertRaises(self.m.UpdateError):
+                self.m.apply('ui', self.conf, self.platform, True, self.fetch, probe=lambda *a:(True,'test'))
+            self.assertIsNone(self.m.installed_version('ui'))
+    def test_developer_apply_retains_scoped_signer_and_replay_floor(self):
+        from developer_updater_fixture import install_context
+        P, S, T, R = install_context(self.m, self.tmp)
+        key = self.tmp / 'development-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        pub = ' '.join(Path(str(key)+'.pub').read_text().split()[:2])
+        pem = self.tmp / 'ca.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ed25519', '-nodes', '-days', '1',
+                        '-subj', '/CN=Updater synthetic CA', '-addext', 'basicConstraints=critical,CA:TRUE',
+                        '-keyout', str(self.tmp/'ca.key'), '-out', str(pem)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        endpoint = {'url': 'https://dev.example/dev/ui-dev.json', 'key': pub,
+                    'ca': {'pem': pem.read_text(), 'sha256': hashlib.sha256(
+                        P.ssl.PEM_cert_to_DER_cert(pem.read_text())).hexdigest()}}
+        (self.tmp/'etc').mkdir(mode=0o700)
+        (self.tmp/'var').mkdir(mode=0o700)
+        (self.tmp/'var/lib').mkdir(mode=0o700)
+        base = os.open(self.tmp, os.O_PATH | os.O_DIRECTORY)
+        try: store = S.Store(P, base=base, owner=os.geteuid())
+        finally: os.close(base)
+        self.addCleanup(store.close)
+        store.save({'enabled': True, 'components': {'ui': endpoint, 'os': None}}, 0)
+        channel, payloads = make_release('0.4.0-dev.20261228.1', {'www/index.html': b'developer'},
+            channel_extra={'channel': 'dev', 'development': {'schema': 1, 'revision': 7}})
+        channel = channel.replace(b'https://example.test/', b'https://dev.example/dev/')
+        self.blobs.update({url.replace('https://example.test/', 'https://dev.example/dev/'): data
+                           for url, data in payloads.items()})
+        self.blobs[endpoint['url']] = channel
+        self.blobs[endpoint['url']+'.sig'] = self.sign(channel, key, 'lumenos-update-dev')
+        outer = self
+        class Private:
+            def __init__(self, policy, selected, check, **kwargs):
+                self.origin = ('dev.example', 443); self.check = check
+            def fetch(self, url, limit, progress=None):
+                outer.assertTrue(url.startswith('https://dev.example/dev/'))
+                self.check(); data = outer.fetch(url, limit)
+                if progress: progress(len(data))
+                self.check(); return data
+        # The real signature verifier runs; only the network is synthetic here.
+        with mock.patch.object(T, 'HttpsTransport', Private):
+            self.assertEqual(self.m.apply('ui', self.conf, self.platform, False, self.fetch, probe=self.probe), 'deferred')
+            self.assertIsNone(self.current())
+            self.assertEqual(self.apply(), 'installed')
+            origin = self.m.load_state()['components']['ui']['installed_release']['origin']
+            self.assertEqual(origin['role'], 'developer')
+            self.assertEqual(origin['signer'], P.public_key(pub).fingerprint)
+            self.assertEqual(origin['revision'], 7)
+            self.assertEqual(origin['raw_sha256'], hashlib.sha256(channel).hexdigest())
+            self.assertEqual(R.Floors(P, store).get(origin['source_id']).revision, 7)
+            changed = channel.replace(b'"revision": 7', b'"revision": 6')
+            self.blobs[endpoint['url']] = changed
+            self.blobs[endpoint['url']+'.sig'] = self.sign(changed, key, 'lumenos-update-dev')
+            with self.assertRaisesRegex(self.m.UpdateError, 'backwards'):
+                self.m.check('ui', self.conf, self.platform, self.fetch)
+        snapshot = store.load()
+        store.save({'enabled': False, 'components': {'ui': endpoint, 'os': None}}, snapshot.policy.revision)
+        self.assertEqual(self.m.load_state()['components']['ui']['installed_release']['origin'], origin,
+                         'turning developer mode off does not hide the installed developer origin')
+
     def test_numeric_prerelease_order_prevents_development_downgrade(self):
         v=self.m.parse_version
         self.assertLess(v('0.4.0-dev.2'),v('0.4.0-dev.10'))
@@ -425,29 +486,36 @@ class UpdaterTests(unittest.TestCase):
         self.publish('1.1.0', notes=self.NOTES)
         self.m.check('ui', self.conf, self.platform, self.fetch, signers=self.tmp / 'allowed_signers')
         record = self.m.load_state()['components']['ui']
-        self.assertEqual(record['available_release'], {'version': '1.1.0', 'notes': self.NOTES})
+        available = record['available_release']
+        self.assertEqual({k: available[k] for k in ('version', 'notes')}, {'version': '1.1.0', 'notes': self.NOTES})
+        self.assertEqual(available['origin']['role'], 'stable')
+        self.assertEqual(available['origin']['raw_sha256'], hashlib.sha256(self.blobs[self.CHANNEL]).hexdigest())
         doc = self.status_doc()
         self.assertEqual((doc['phase'], doc['current'], doc['available'], doc['notes']),
                          ('available', '1.0.0', '1.1.0', self.NOTES), 'shown before applying')
         self.assertEqual(doc['components'], [{'name': 'ui', 'from': '1.0.0', 'to': '1.1.0'}])
         self.assertEqual(self.apply(), 'installed')
         record = self.m.load_state()['components']['ui']
-        self.assertEqual(record['installed_release'], {'version': '1.1.0', 'notes': self.NOTES})
-        self.assertEqual(record['previous_release'], {'version': '1.0.0', 'notes': None})
+        self.assertEqual(record['installed_release'], available)
+        old = record['previous_release']
+        self.assertEqual({k: old[k] for k in ('version', 'notes')}, {'version': '1.0.0', 'notes': None})
+        self.assertEqual(old['origin']['role'], 'stable')
         doc = self.status_doc()
         self.assertEqual((doc['phase'], doc['current'], doc['installed_notes']), ('committed', '1.1.0', self.NOTES))
         self.assertEqual(self.m.rollback('ui', probe=self.probe), '1.0.0')
         doc = self.status_doc()
         self.assertEqual((doc['phase'], doc['current'], doc['installed_notes']), ('rolled_back', '1.0.0', None))
-        self.assertEqual(self.m.load_state()['components']['ui']['previous_release']['notes'], self.NOTES)
+        self.assertEqual(self.m.load_state()['components']['ui']['previous_release'], available)
+        self.assertEqual(self.m.load_state()['components']['ui']['installed_release'], old)
 
     def test_old_channel_without_notes_still_installs(self):
         self.publish('1.0.0')
         self.assertNotIn(b'notes', self.blobs[self.CHANNEL])
         self.assertEqual(self.apply(), 'installed')
         self.assertIsNone(self.status_doc()['notes'])
-        self.assertEqual(self.m.load_state()['components']['ui']['installed_release'],
-                         {'version': '1.0.0', 'notes': None})
+        installed = self.m.load_state()['components']['ui']['installed_release']
+        self.assertEqual({k: installed[k] for k in ('version', 'notes')}, {'version': '1.0.0', 'notes': None})
+        self.assertEqual(installed['origin']['role'], 'stable')
 
     def test_notes_bounds_and_shape(self):
         ok = [{'title': 't' * 80, 'items': ['i' * 160] * 20}, {'title': 'Only a title'},

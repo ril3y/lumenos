@@ -176,6 +176,25 @@ class Context:
         self.recheck()
         return raw
 
+    def chunks(self, url, limit, stable_chunks):
+        """Stream OS payloads through the same authenticated source and policy custody."""
+        with self._guard():
+            self.recheck()
+            require(self.accepted, 'payload stream before full channel acceptance')
+            require(type(limit) is int and 0 < limit <= 4 * 1024 ** 3, 'payload stream bound is invalid')
+            same_origin = (self.private is not None and self.private.origin ==
+                           (urlsplit(url).hostname, urlsplit(url).port or 443))
+            if self.private is not None and (self.identity.role == 'developer' or same_origin):
+                yield from self.private.chunks(url, limit)
+            else:
+                total = 0
+                for chunk in stable_chunks(url):
+                    require(type(chunk) is bytes, 'payload stream returned invalid bytes')
+                    total += len(chunk)
+                    require(total <= limit, 'payload stream exceeds its bound')
+                    yield chunk
+            self.recheck()
+
     def verify(self, raw, signature):
         with self._guard():
             require(self.identity is None, 'developer context already authenticated a channel')

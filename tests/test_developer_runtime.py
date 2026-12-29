@@ -130,6 +130,25 @@ class DeveloperContext(unittest.TestCase):
         self.assertRaisesRegex(R.DeveloperError, 'invalidated', ctx.accept)
         self.assertFalse((self.root / 'var/lib/lumenos-update/developer-floors.json').exists())
 
+    def test_private_stream_policy_change_invalidates_before_staging(self):
+        ctx = self.context()
+        body = raw({'schema': 1, 'component': 'ui', 'channel': 'dev',
+                    'version': '0.4.0-dev.20261228.1', 'development': {'schema': 1, 'revision': 3}})
+        # All signatures here are real; only the bounded stream is synthetic.
+        signature = self.signature(body, 'dev', 'lumenos-update-dev')
+        ctx.verify(body, signature); ctx.accept()
+        def chunks(url, limit):
+            yield b'first'
+            desired = dict(self.desired); desired['enabled'] = False
+            self.store.save(desired, self.store.load().policy.revision)
+            yield b'last'
+        ctx.private.chunks = chunks
+        with self.assertRaises(S.StoreError):
+            list(ctx.chunks('https://dev.example:8443/dev/payload', 100,
+                            lambda url: (_ for _ in () )))
+        self.assertTrue(ctx.failed)
+        with self.assertRaises(R.DeveloperError): ctx.origin()
+
     def test_bad_signature_and_cross_role_refuse_without_floors_or_fallback(self):
         body = raw(self.metadata())
         for signature in [self.signature(body, 'other'),

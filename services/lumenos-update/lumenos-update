@@ -26,6 +26,8 @@ import fcntl
 import hashlib
 import inspect
 import io
+import types
+import stat
 import json
 import os
 import re
@@ -87,6 +89,141 @@ class UpdateError(Exception):
 class UpdateBusy(UpdateError):
     """Another update holds a lock: this run changed nothing."""
 
+
+
+DEVELOPER_LIBRARIES = ('developer_policy', 'developer_store', 'developer_transport', 'developer_runtime')
+
+
+def _image_developer_modules(*, base=None, owner=0):
+    """Read the fixed image libraries without following paths or consulting bytecode.
+
+    The owner/base seam is for synthetic-root tests. Product callers use / and uid 0.
+    Read and pin ALL source bytes before executing any of them.
+    """
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    def directory(fd):
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+            raise UpdateError('developer library directory is unsafe')
+    opened, sources = [], []
+    try:
+        opened.append(os.open('/', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+                      if base is None else os.dup(base))
+        directory(opened[-1])
+        for name in ('usr', 'local', 'lib', 'lumenos-update'):
+            fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         dir_fd=opened[-1])
+            opened.append(fd); directory(fd)
+        source_directory = opened[-1]
+        for name in DEVELOPER_LIBRARIES:
+            leaf = name + '.py'
+            pin = os.open(leaf, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=source_directory)
+            opened.append(pin)
+            info = os.fstat(pin)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022
+                    or info.st_nlink != 1 or not 0 < info.st_size <= 128 * 1024):
+                raise UpdateError('developer library source is unsafe')
+            reader = os.open('/proc/self/fd/' + str(pin), os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                if stamp(os.fstat(reader)) != stamp(info):
+                    raise UpdateError('developer library changed at reopen')
+                chunks, remaining = [], info.st_size
+                while remaining:
+                    data = os.read(reader, min(remaining, 65536))
+                    if not data:
+                        raise UpdateError('developer library read was short')
+                    chunks.append(data); remaining -= len(data)
+                if os.read(reader, 1) or stamp(os.fstat(reader)) != stamp(info):
+                    raise UpdateError('developer library changed during read')
+            finally:
+                os.close(reader)
+            # Source bytes, not a cached pyc, are what will be compiled.
+            sources.append((name, leaf, pin, stamp(info), b''.join(chunks)))
+        # Every named directory must still be the held directory we read through.
+        parent = opened[0]
+        for index, name in enumerate(('usr', 'local', 'lib', 'lumenos-update'), 1):
+            named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            held = os.fstat(opened[index])
+            identity = lambda st: (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid)
+            if identity(named) != identity(held):
+                raise UpdateError('developer library directory publication changed')
+            parent = opened[index]
+        source_directory = opened[4]
+        for _, leaf, pin, before, _ in sources:
+            if stamp(os.fstat(pin)) != before or stamp(os.stat(leaf, dir_fd=source_directory,
+                                                            follow_symlinks=False)) != before:
+                raise UpdateError('developer library publication changed')
+        modules = []
+        for name, leaf, _, _, raw in sources:
+            module_name = '_lumenos_' + name + '_' + hashlib.sha256(raw).hexdigest()
+            module = types.ModuleType(module_name)
+            module.__file__ = '/usr/local/lib/lumenos-update/' + leaf
+            previous = sys.modules.get(module_name)
+            sys.modules[module_name] = module
+            try:
+                exec(compile(raw, module.__file__, 'exec', dont_inherit=True), module.__dict__)
+            except BaseException:
+                if previous is None: sys.modules.pop(module_name, None)
+                else: sys.modules[module_name] = previous
+                raise
+            modules.append(module)
+        return tuple(modules)
+    except OSError as exc:
+        raise UpdateError('developer image libraries cannot be opened safely') from exc
+    finally:
+        for fd in reversed(opened): os.close(fd)
+
+
+class AdmittedChannel(dict):
+    """JSON payload with process-local admission custody; never serialized as authority."""
+    def __init__(self, value, context):
+        super().__init__(value)
+        self.context = context
+    def close(self):
+        self.context.store.close()
+    def __enter__(self): return self
+    def __exit__(self, *_): self.close()
+    def __del__(self): self.close()
+
+
+def _developer_context(component, url, fetcher, signers):
+    P, S, T, R = _image_developer_modules()
+    store = S.Store(P)
+    try:
+        # Stable signers are image-owned and must not come from a dev server.
+        path = Path(signers)
+        if not path.is_absolute() or len(path.parts) < 3:
+            raise UpdateError('stable signer path is invalid')
+        with store._walk(parts=tuple(path.parts[1:-1])) as directory:
+            if directory is None: raise UpdateError('stable signer directory is missing')
+            pin = os.open(path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+            try:
+                before = os.fstat(pin)
+                if (not stat.S_ISREG(before.st_mode) or before.st_uid != store.owner or before.st_mode & 0o022
+                        or before.st_nlink != 1 or not 0 < before.st_size <= 128 * 1024):
+                    raise UpdateError('stable signer file is unsafe')
+                fields = lambda x: (x.st_dev, x.st_ino, x.st_mode, x.st_uid, x.st_gid,
+                                    x.st_nlink, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+                fd = os.open('/proc/self/fd/' + str(pin), os.O_RDONLY | os.O_CLOEXEC)
+                try:
+                    if fields(os.fstat(fd)) != fields(before):
+                        raise UpdateError('stable signer file changed at reopen')
+                    raw = os.read(fd, 128 * 1024 + 1)
+                    after = os.fstat(fd)
+                    if len(raw) != before.st_size or fields(before) != fields(after):
+                        raise UpdateError('stable signer file changed')
+                finally:
+                    os.close(fd)
+                if fields(os.stat(path.name, dir_fd=directory, follow_symlinks=False)) != fields(before):
+                    raise UpdateError('stable signer publication changed')
+            finally:
+                os.close(pin)
+        return R.Context(P, store, T, component, url, raw, fetcher)
+    except BaseException:
+        store.close()
+        raise
 
 def log(event, **fields):
     print(json.dumps({'event': event, **fields}, sort_keys=True), flush=True)
@@ -396,24 +533,35 @@ def check_channel(component, conf, platform, fetcher=fetch, signers=SIGNERS):
     url = conf.get(spec['channel_key'])
     if not url:
         raise UpdateError('%s is not configured' % spec['channel_key'])
-    body = fetcher(url, MAX_CHANNEL)
-    signature = fetcher(url + '.sig', MAX_SIG)
-    verify_signature(body, signature, signers)
-    channel = strict_json(body, 'channel')
-    if channel.get('schema') != 1 or channel.get('component') != component:
-        raise UpdateError('channel is for a different component or schema')
-    parse_version(channel.get('version'))
-    supported = platform.get(spec['api_key'], [])
-    if channel.get('platform_api') not in supported:
-        raise UpdateError('release needs platform_api %r; this image supports %r'
-                          % (channel.get('platform_api'), supported))
-    for key in ('manifest', 'archive'):
-        ref = channel.get(key) or {}
-        if not HEX64.fullmatch(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
-            raise UpdateError('channel %s reference is malformed' % key)
-    # Optional signed release notes: validated here, so nothing unverified reaches a status page.
-    channel['notes'] = release_notes(channel.get('notes'))
-    return channel
+    try:
+        context = _developer_context(component, url, fetcher, signers)
+    except (ValueError, OSError) as exc:
+        raise UpdateError(str(exc)) from exc
+    try:
+        body = context.fetch(context.url, MAX_CHANNEL)
+        signature = context.fetch(context.url + '.sig', MAX_SIG)
+        context.verify(body, signature)
+        channel = strict_json(body, 'channel')
+        if channel.get('schema') != 1 or channel.get('component') != component:
+            raise UpdateError('channel is for a different component or schema')
+        parse_version(channel.get('version'))
+        supported = platform.get(spec['api_key'], [])
+        if channel.get('platform_api') not in supported:
+            raise UpdateError('release needs platform_api %r; this image supports %r'
+                              % (channel.get('platform_api'), supported))
+        for key in ('manifest', 'archive'):
+            ref = channel.get(key) or {}
+            if not HEX64.fullmatch(str(ref.get('sha256', ''))) or not str(ref.get('url', '')).startswith('https://'):
+                raise UpdateError('channel %s reference is malformed' % key)
+        # Optional signed release notes: validated here, so nothing unverified reaches a status page.
+        channel['notes'] = release_notes(channel.get('notes'))
+        context.accept()
+        return AdmittedChannel(channel, context)
+    except BaseException as exc:
+        context.store.close()
+        if isinstance(exc, (ValueError, OSError)):
+            raise UpdateError(str(exc)) from exc
+        raise
 
 
 def safe_member_path(name, roots):
@@ -594,6 +742,14 @@ def release_record(version, notes):
     return {'version': version, 'notes': notes}
 
 
+
+def saved_release(record, version):
+    for key in ('installed_release', 'previous_release', 'available_release'):
+        row = record.get(key)
+        if isinstance(row, dict) and row.get('version') == version:
+            return dict(row)
+    return release_record(version, None)
+
 def notes_for(record, version):
     """Saved signed notes of `version`, if this updater has seen its channel."""
     for key in ('installed_release', 'previous_release', 'available_release'):
@@ -607,7 +763,7 @@ def describe_available(status, record, component, channel):
     """Persist the verified available release (state) and show it (status)."""
     current, available = installed_version(component), channel['version']
     record['available'] = available
-    record['available_release'] = release_record(available, channel['notes'])
+    record['available_release'] = {**release_record(available, channel['notes']), 'origin': channel.context.origin()}
     newer = current is None or parse_version(available) > parse_version(current)
     status.doc.update(current=current, available=available, notes=channel['notes'],
                       installed_notes=notes_for(record, current), last_check=record['last_check'],
@@ -670,13 +826,19 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
         status.set(phase='available', result='known-bad')
         log('skip-known-bad', component=component, version=available)
         return 'known-bad'
+    if not now and channel.context.manual_only:
+        save_state(state)
+        status.set(phase='available', result='deferred')
+        log('deferred', component=component, version=available, reason='developer channel requires manual install')
+        return 'deferred'
     if not now and not in_window(conf):
         save_state(state)
         status.set(phase='available', result='deferred')
         log('deferred', component=component, version=available, reason='outside INSTALL_HOURS')
         return 'deferred'
     save_state(state)
-    stage_release(component, channel, fetcher, status)
+    stage_release(component, channel, channel.context.fetch, status)
+    channel.context.recheck()
     status.set(phase='staged')
     # Durable intent BEFORE the switch: if this process dies before the health
     # verdict, the next run restores `previous` (recover_pending).
@@ -688,8 +850,8 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
         record.pop('pending', None)
         record.update({'version': available, 'previous': current, 'last_error': None,
                        'installed_at': int(time.time())})
-        record['previous_release'] = release_record(current, notes_for(record, current)) if current else None
-        record['installed_release'] = release_record(available, channel['notes'])
+        record['previous_release'] = saved_release(record, current) if current else None
+        record['installed_release'] = {**release_record(available, channel['notes']), 'origin': channel.context.origin()}
         prune(component, {available, current} - {None})
         save_state(state)
         status.set(phase='committed', result='installed', current=available,
@@ -765,8 +927,8 @@ def rollback(component, probe=None):
                           '; and %s could not be restored' % current))
     record.update({'version': previous, 'previous': current})
     record['installed_release'], record['previous_release'] = (
-        release_record(previous, notes_for(record, previous)),
-        release_record(current, notes_for(record, current)) if current else None)
+        saved_release(record, previous),
+        saved_release(record, current) if current else None)
     save_state(state)
     status = open_status(component)
     status.set(phase='rolled_back', result='rolled-back', current=previous, last_error=None,
@@ -859,7 +1021,7 @@ def main(argv=None):
     except UpdateBusy as exc:
         log('busy', component=args.component, error=str(exc))
         return BUSY_EXIT
-    except (UpdateError, OSError, subprocess.SubprocessError) as exc:
+    except (UpdateError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log('error', component=args.component, error=str(exc))
         return 1
     return 0
