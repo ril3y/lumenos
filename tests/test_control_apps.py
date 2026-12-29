@@ -951,3 +951,25 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HelperReachesMedia(unittest.TestCase):
+    """On the device the helper is uid 0 with an empty capability bounding set: no CAP_DAC_OVERRIDE, so it is
+    subject to ordinary permissions on lumenos-media's runtime directory and control socket."""
+    def unit(self, path):
+        values = {}
+        for line in (ROOT / path).read_text().splitlines():
+            if '=' in line and not line.startswith(('#', '[')):
+                key, value = line.split('=', 1)
+                values.setdefault(key.strip(), []).append(value.strip())
+        return values
+
+    def test_helper_is_in_the_media_group(self):
+        helper = self.unit('services/lumenos-control/server/lumenos-control-apps@.service')
+        media = self.unit('services/lumenos-media/lumenos-media.service')
+        self.assertEqual(helper['CapabilityBoundingSet'], [''], 'no capabilities: DAC applies to uid 0')
+        self.assertEqual(media['RuntimeDirectoryMode'], ['0750'])
+        groups = ' '.join(helper.get('SupplementaryGroups', [])).split()
+        self.assertIn(media['Group'][0], groups, 'without the media group the helper cannot traverse /run/lumenos-media')
+        source = (ROOT / 'services/lumenos-media/lumenos-media').read_text()
+        self.assertIn('os.chmod(control, 0o660)', source, 'the socket is group-writable, so group membership suffices')
