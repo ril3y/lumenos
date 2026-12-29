@@ -1,6 +1,6 @@
 # LumenOS developer channels — v1 design draft
 
-Status: accepted engineering direction; phased implementation contract for the next release after the current OTA test train. Not implemented or deployed. Nothing here is implemented or deployed by this document. Current 0.6.1, forced-failure 0.6.2 and healthy-successor 0.6.3 artifacts stay unchanged. The interim automatic-update override is dropped per Riley's decision. The rollback test remains required.
+Status: accepted engineering direction; phased implementation contract. The pure policy/metadata validators are being implemented, but the developer channel is not integrated, enabled or deployed. Current 0.6.1, forced-failure 0.6.2 and healthy-successor 0.6.3 artifacts stay unchanged. The interim automatic-update override is dropped per Riley's decision. The OTA update/rollback train has passed; it does not qualify this new feature.
 
 ## Scope and defaults
 
@@ -15,6 +15,8 @@ The page shows Developer channel plus the affected components while development 
 Only the authenticated owner endpoint can change this policy. Reuse the existing fixed root-helper boundary and update mutation lock; do not expose shell commands, arbitrary file paths or arbitrary systemd units.
 
 Proposed private policy file: /etc/lumenos/developer.json, root-owned 0600, strict schema 1, bounded to 16 KiB, duplicate keys and unknown fields refused. The exact path can be revised before implementation. It holds enabled state, a root-managed revision, and per-component URL, transport selection and scoped public keys. Public keys are not secret; private signing keys never go to the Mirror.
+
+Phase-1 data shape is `{schema:1, enabled:bool, revision:positive_integer, components:{ui:null|endpoint, os:null|endpoint}}`. An endpoint is exactly `{url, key, ca:{pem, sha256}}`: a canonical HTTPS channel URL, one plain ed25519 public key, and one actual CA certificate with its measured DER SHA-256. HTTPS is the only transport, so there is no transport switch in this first schema. The root setter owns revision increments; a caller never chooses its stored revision. Missing settings select Off; malformed existing settings refuse rather than falling back. Disabled component settings can remain dormant but are still validated.
 
 The setter validates the complete request before mutation and uses a held no-follow owned directory, exclusive private temporary file, fsync, atomic replacement and directory sync. It preserves unrelated stable settings. Return the effective root-computed policy; the browser never guesses that a save succeeded.
 
@@ -57,6 +59,8 @@ A changed channel during separate body/signature downloads may cause a bounded r
 ## Version and trust matrix
 
 Dev versions are strict X.Y.Z-dev.YYYYMMDD.N, with a valid UTC date and a positive numeric sequence. Major/minor/patch and numeric prerelease identifiers use canonical decimal forms. Artifact, slot, channel and display names must all carry the dev identity. The date is not a substitute for the signed metadata revision.
+
+The phase-1 UI developer channel keeps its existing schema-1 manifest/archive fields, sets `channel:"dev"`, and adds exactly `development:{schema:1, revision:positive_integer}`. The revision is bounded to the exact JSON-integer range, at most 9007199254740991. Stable-role channels must not carry this block, including a null block. Existing non-dev beta/prerelease versions remain subject to the stable signer role and their existing channel restrictions; a reserved dev-like version must match the strict developer shape.
 
 Current parse_version already orders prereleases before their corresponding stable release, but current stable admission does not itself reject dev versions. Add an explicit channel-role gate before selection and mutation in both OS/UI updaters, builders and owner-helper validation.
 
