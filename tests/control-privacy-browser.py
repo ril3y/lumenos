@@ -111,7 +111,7 @@ def main():
                     mic.get_by_label('Microphone input gain').fill('42');mic.get_by_role('button',name='Save gain',exact=True).click();expect(mic.locator('output')).to_have_text('42%');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
                     assert any(v=={'op':'gain','percent':42}for v in backend.calls)
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(mic).to_be_visible()
-                    expect(page.locator('.planned')).not_to_contain_text('Camera')
+                    expect(page.locator('.planned')).to_have_count(0)  # no Planned list since Apps shipped
                     assert page.locator('[data-view=services] use').get_attribute('href')=='#i-services'
                     assert page.locator('[data-view=updates] use').get_attribute('href')=='#i-updates'
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width

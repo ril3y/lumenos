@@ -289,6 +289,31 @@ callback into app code:
   the owner can clear it from any session.
 - Authorization is re-checked at execution, so a queued plan never outlives revocation.
 
+### 9.2 Agent actions (proposed, Riley 2026-12-29)
+
+An app may declare **agent actions** so the owner's agents (Hermes, a cron job with a key) can
+use it, for example Boo playing a creak when an agent learns the front door opened.
+
+```json
+"agent": {"actions": [
+  {"id": "play_scare", "verb": "media.play", "args": {"media": {"enum": ["creak", "whisper", "face"]}},
+   "description": "Play one of Boo's sounds or videos on the Mirror."}
+]}
+```
+
+- Each action maps to one existing platform verb with arguments narrowed to the app's own ids.
+  No new verbs, paths, URLs or callbacks.
+- The consent screen shows a separate toggle, off by default: "Let your agents use Boo: play its
+  sounds and videos". It can be turned off without revoking the app.
+- Agent keys need a new scope `apps:act` (chosen on the Agents page). Route
+  `POST /v1/apps/<app>/actions {action, args}` (bearer key only) and an MCP tool
+  `app_action(app, action, args)`. `GET /v1/apps` lists granted apps with their actions and
+  descriptions, so an agent can build its own skill text from them.
+- An agent-started action is **never owner-started**: the card rule, stage ceilings and every
+  default protection apply, and no §5 exception ever applies to it. Per-key and per-app rate
+  limits; each action is audited with the key name.
+- Descriptions are app text: shown to agents as data, never as instructions to the platform.
+
 ## 10. The reference app: Boo
 
 A prank app for the family: play a sound or a jump-scare video from your phone, and later

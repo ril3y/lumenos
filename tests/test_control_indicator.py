@@ -179,6 +179,31 @@ class Semantics(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(renewed, {'ok': True, 'lease_id': granted['lease_id'], 'ttl_s': I.LEASE_GRANT_S})
         self.assertEqual((await self.call(op='renew', lease_id='never', ttl_s=30))['error'], 'lease_unknown')
 
+    async def test_card_visible_needs_a_fresh_ack_of_that_exact_revision_and_generation_while_awake(self):
+        gen, other = 'a' * 32, 'b' * 32
+        card = {'publisher': 'app_boo', 'id': 'playing', 'revision': 4, 'generation': gen, 'state': 'shown'}
+        self.ind.awake = lambda: True
+        self.assertFalse(self.ind.card_visible('app_boo', 'playing', 4, gen))
+        self.ind.acknowledge(0, 0, 'cleared', 'cleared', card)
+        self.assertTrue(self.ind.card_visible('app_boo', 'playing', 4, gen))
+        for args in (('app_boo', 'playing', 3, gen), ('app_boo', 'other', 4, gen), ('app_x', 'playing', 4, gen),
+                     ('app_boo', 'playing', 4, other)):
+            self.assertFalse(self.ind.card_visible(*args), args)
+        # A new control process (new Indicator, new generation) never accepts an old receipt.
+        fresh = I.Indicator()
+        fresh.awake = lambda: True
+        fresh.acknowledge(0, 0, 'cleared', 'cleared', card)
+        self.assertFalse(fresh.card_visible('app_boo', 'playing', 4, other))
+        self.ind.acknowledge(0, 0, 'cleared', 'cleared', dict(card, state='cleared'))
+        self.assertFalse(self.ind.card_visible('app_boo', 'playing', 4, gen))
+        self.ind.acknowledge(0, 0, 'cleared', 'cleared', card)
+        self.ind.awake = lambda: False
+        self.assertFalse(self.ind.card_visible('app_boo', 'playing', 4, gen))
+        for bad in (dict(card, revision=0), dict(card, state='hidden'), dict(card, extra=1), dict(card, publisher='a/b'),
+                    dict(card, generation='xyz'), {k: v for k, v in card.items() if k != 'generation'}):
+            with self.assertRaises(Exception):
+                self.ind.acknowledge(0, 0, 'cleared', 'cleared', bad)
+
     async def test_probe_ack_disappeared_lease_is_bounded(self):
         """Probe 'ack disappeared': a 120 s request no longer leaves 117 s of authorization
         after the renderer goes away. The grant is 4 s, the server revokes once the ACK is

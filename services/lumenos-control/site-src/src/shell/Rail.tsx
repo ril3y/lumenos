@@ -41,15 +41,6 @@ export function Rail({ current, onNavigate, registerLink }: Props) {
             {view.label}
           </a>
         ))}
-        <p className="rail-group" id="planned-label">
-          Planned
-        </p>
-        <ul className="planned" aria-labelledby="planned-label">
-          <li>
-            <Icon name="apps" />
-            Apps
-          </li>
-        </ul>
       </nav>
       <button id="logout" className="ghost" onClick={() => void logout()}>
         <Icon name="out" />

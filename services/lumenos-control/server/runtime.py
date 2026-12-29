@@ -5,6 +5,7 @@ No device, shell, remote fetch, media playback or arbitrary file-write endpoints
 import argparse
 import asyncio
 import hashlib
+import sys
 import hmac
 import ipaddress
 import importlib.util
@@ -149,7 +150,7 @@ def validate_networks(values):
 # The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
 # agent.html; face-model.js stays served because it is the shared face model (spec I4).
 STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/face-model.js':'face-model.js'}
-def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None):
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
     @web.middleware
@@ -169,7 +170,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         except Exception:response=web.json_response({'error':'operation_unavailable'},status=503)
         if response.status==429:response.headers['Retry-After']='60'
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
         return response
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
@@ -315,6 +316,11 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     spec=importlib.util.spec_from_file_location('live_voice_routes',Path(__file__).with_name('voice_routes.py'))
     voice=importlib.util.module_from_spec(spec);spec.loader.exec_module(voice)
     voice.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=voice_client,service_client=service_client,cookie=COOKIE,hashed=hashed,indicator=indicator_for(control))
+    apps=sys.modules.get('lumenos_apps_routes')
+    if apps is None:
+        spec=importlib.util.spec_from_file_location('lumenos_apps_routes',Path(__file__).with_name('apps_routes.py'))
+        apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
+    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r:indicator_for(control).wait_card(p,i,r,control.generation),card_visible=lambda p,i,r:indicator_for(control).card_visible(p,i,r,control.generation))
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
@@ -358,8 +364,8 @@ def create_kiosk_app(control,*,uid):
     async def ack(request):
         # What the renderer actually drew. Only this kiosk principal (peer uid checked above) can confirm.
         value=await body(request)
-        need(isinstance(value,dict)and set(value)=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
-        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'])
+        need(isinstance(value,dict)and set(value)-{'card'}=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
+        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'],value.get('card'))
         except INDICATOR.IndicatorError:raise Refused(400,'ack_invalid')from None
         return web.json_response({'status':'acknowledged'})
     async def face(request):

@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "publishers": {
+  "lumenos": {
+   "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxbNkTOaPJgP/LlOil+VBJMy4E5xQRa8rkANkg0fOGl",
+   "apps": [
+    "boo"
+   ]
+  }
+ }
+}

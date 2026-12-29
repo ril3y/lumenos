@@ -14,7 +14,10 @@ export type IconName =
   | 'services'
   | 'updates'
   | 'out'
-  | 'copy';
+  | 'copy'
+  | 'sound'
+  | 'video'
+  | 'stop';
 
 export function Icon({ name }: { name: IconName }) {
   return (

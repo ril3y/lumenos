@@ -401,8 +401,12 @@ class IndicatorBridge(unittest.TestCase):
                 headers={'Origin':WEB.ORIGIN,'X-LumenOS-Request':'1','Content-Type':'application/json'}
                 ack={'indicator_seq':4,'voice_seq':9,'indicator':'cleared','voice':'cleared'}
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers=headers)),200)
+                card={'publisher':'app_boo','id':'playing','revision':3,'generation':'a'*32,'state':'shown'}
+                self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'card':card}).encode(),headers=headers)),200)
+                for bad_card in ({**card,'generation':'nope'},{k:v for k,v in card.items() if k!='generation'},{**card,'state':'visible'},{**card,'revision':0},{**card,'revision':True},{**card,'publisher':'../x'},{**card,'extra':1},'shown'):
+                    self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'card':bad_card}).encode(),headers=headers)),400,bad_card)
                 for bad in ({**ack,'indicator':'visible'},{**ack,'voice':True},{'indicator_seq':4,'voice_seq':9,'visible':True},{**ack,'indicator_seq':-1},{**ack,'voice_seq':True},{'indicator_seq':4,'indicator':'shown'},{**ack,'extra':1}):
                     self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(bad).encode(),headers=headers)),400,bad)
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps(ack).encode(),headers={'Content-Type':'application/json'})),403)
-                self.assertEqual(calls,[('GET','/indicator',None),('POST','/ack',ack)])
+                self.assertEqual(calls,[('GET','/indicator',None),('POST','/ack',ack),('POST','/ack',{**ack,'card':card})])
             finally:server.shutdown();server.server_close();thread.join(2)
