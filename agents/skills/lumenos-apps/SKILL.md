@@ -71,7 +71,9 @@ platform below. Design it to that contract now so it drops in later.
   where a face is reflected. Agent cards appear in the main field. Ambient tiles
   sit in the top and bottom bands.
 - **Sound needs a visible message.** Never play a sound without an on-screen card
-  that says what it is and what to do.
+  that says what it is and what to do. The only exception is an installed app whose
+  manifest declares `sound-without-card` and whose owner approved it, for actions the
+  owner starts ([docs/app-store.md](../../../docs/app-store.md) §4.2).
 
 ## Permissions (the model all apps use)
 
