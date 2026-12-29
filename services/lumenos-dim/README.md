@@ -160,6 +160,13 @@ heartbeat means FULL, distinguishing a dead feeder from stillness. A replacement
 gesture/PIR feeder must supply that heartbeat or adapt the contract; an epoch
 motion timestamp alone is insufficient. Config accepts inline comments. Stop
 restores the configured backlight through the same helper, without restart loops.
+
+At boot the feeder can start before camhub's first frame reaches `/dev/video10`
+(camhub is `Type=simple`, so systemd counts it started at once). The feeder retries
+opening the loopback every `STARTUP_RETRY` seconds (default 2) until a whole frame
+arrives, for at most `STARTUP_WAIT` seconds (default 30), then exits with an error.
+The unit stays `Restart=no`: this bounded wait replaces a systemd restart loop. A
+capture that ends after frames have flowed still exits at once.
 Shared `/run/lumenos` is tmpfiles-owned and survives either service stopping.
 It remains root-owned0755; the mirror worker writes only its mirror-owned0755
 `/run/lumenos/ui/` subdirectory. Private full camera captures remain root0700

@@ -54,6 +54,13 @@ DARK_BELOW = float(os.environ.get("DARK_BELOW", "8"))   # % mean luma: at or und
 LIT_ABOVE = float(os.environ.get("LIT_ABOVE", "16"))    # % mean luma: at or over => room is lit
 DARK_HOLD = float(os.environ.get("DARK_HOLD", "3"))     # seconds a reading must persist before the decision flips
 WARMUP = int(os.environ.get("WARMUP_FRAMES", "8"))      # skip AE/AWB settling frames
+# camhub (the loopback's producer) is Type=simple: systemd calls it started before its
+# first frame reaches /dev/video10, so at boot the first open of the loopback fails.
+# Wait for the first frame for at most STARTUP_WAIT seconds instead of a systemd
+# restart loop (the unit stays Restart=no). A capture that ends AFTER frames have
+# flowed is still a real failure and exits.
+STARTUP_WAIT = float(os.environ.get("STARTUP_WAIT", "30"))
+STARTUP_RETRY = float(os.environ.get("STARTUP_RETRY", "2"))
 
 
 def cell_means(frame, width, height, cell):
@@ -122,6 +129,48 @@ def write_presence(ts,path=PFILE,text=None):
         if tmp and os.path.exists(tmp):os.unlink(tmp)
 
 
+def _reap(proc):
+    """Stop one capture process and return its exit status."""
+    proc.terminate()
+    try:
+        return proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.wait(timeout=2)
+
+
+def start_capture(pipeline, fsz, wait=None, retry=None, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+    """Start the pipeline and return (proc, first_frame) once a whole frame arrives.
+
+    Retries a pipeline that ends before its first frame until `wait` seconds have
+    passed, then returns (None, None). Each attempt's process is reaped before the next.
+    """
+    wait = STARTUP_WAIT if wait is None else wait
+    retry = STARTUP_RETRY if retry is None else retry
+    if not (0 <= wait <= 600 and 0 < retry <= 60):
+        raise ValueError('STARTUP_WAIT must be 0-600 s and STARTUP_RETRY 0-60 s')
+    deadline = clock() + wait
+    attempt = 0
+    while True:
+        attempt += 1
+        proc = popen(pipeline, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            buf = proc.stdout.read(fsz)
+        except BaseException:                            # SIGTERM while waiting: leave no gst behind
+            _reap(proc)
+            raise
+        if buf and len(buf) == fsz:
+            if attempt > 1:
+                print(f"[presence-cam] camera ready after {attempt} attempts", flush=True)
+            return proc, buf
+        rc = _reap(proc)
+        if clock() + retry > deadline:
+            print(f"[presence-cam] camera not ready after {wait:g} s ({attempt} attempts, last gst rc={rc})", file=sys.stderr)
+            return None, None
+        print(f"[presence-cam] camera not ready yet (gst rc={rc}); retrying in {retry:g} s", file=sys.stderr, flush=True)
+        sleep(retry)
+
+
 def main():
     if DEV!='/dev/video10':raise ValueError('provisional feeder requires camhub loopback /dev/video10')
     def stop(*_):raise SystemExit(0)
@@ -138,7 +187,9 @@ def main():
     if not write_presence(time.time()):                  # seed: start bright
         raise RuntimeError('cannot publish initial presence')
 
-    proc = subprocess.Popen(pipeline, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc, first = start_capture(pipeline, fsz)
+    if proc is None:
+        sys.exit(1)
     prev = None
     n = 0
     score_ok = True
@@ -147,7 +198,7 @@ def main():
         raise RuntimeError('cannot publish ambient state')
     try:
         while True:
-            buf = proc.stdout.read(fsz)
+            buf, first = (first, None) if first is not None else (proc.stdout.read(fsz), None)
             if not buf or len(buf) < fsz:
                 print(f"[presence-cam] capture ended (gst rc={proc.poll()})", file=sys.stderr)
                 sys.exit(1)

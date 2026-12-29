@@ -202,6 +202,48 @@ class DimImage(unittest.TestCase):
         with patch.object(CAM,'DEV','/dev/video0'),self.assertRaisesRegex(ValueError,'loopback'):
             CAM.main()
 
+    def _fake_popen(self,outputs,log):
+        import io,subprocess
+        class Proc:
+            def __init__(s,data):s.stdout=io.BytesIO(data);s.rc=None;s.terminated=False
+            def terminate(s):s.terminated=True
+            def kill(s):s.terminated=True
+            def wait(s,timeout=None):s.rc=255 if s.rc is None else s.rc;return s.rc
+        def popen(cmd,**kw):
+            self.assertEqual(kw.get('stdout'),subprocess.PIPE)
+            p=Proc(outputs.pop(0));log.append(p);return p
+        return popen
+
+    def test_camera_startup_waits_for_first_frame_then_streams(self):
+        frame=bytes(48*36);log=[];now=[0.0];slept=[]
+        def sleep(d):slept.append(d);now[0]+=d
+        popen=self._fake_popen([b'',b'',frame+frame],log)
+        proc,first=CAM.start_capture(['gst'],48*36,30,2,popen=popen,clock=lambda:now[0],sleep=sleep)
+        self.assertIs(proc,log[2]);self.assertEqual(first,frame);self.assertEqual(slept,[2,2])
+        self.assertTrue(log[0].terminated and log[1].terminated);self.assertFalse(log[2].terminated)
+        self.assertEqual(proc.stdout.read(48*36),frame,'the stream continues after the first frame')
+
+    def test_camera_startup_gives_up_after_bounded_wait_and_partial_frame_is_not_ready(self):
+        log=[];now=[0.0];slept=[]
+        def sleep(d):slept.append(d);now[0]+=d
+        popen=self._fake_popen([b'x'*10]*20,log)
+        proc,first=CAM.start_capture(['gst'],48*36,6,2,popen=popen,clock=lambda:now[0],sleep=sleep)
+        self.assertIsNone(proc);self.assertIsNone(first)
+        self.assertEqual(len(log),4);self.assertEqual(sum(slept),6);self.assertTrue(all(p.terminated for p in log))
+
+    def test_camera_startup_rejects_unbounded_settings(self):
+        for wait,retry in ((-1,2),(601,2),(30,0),(float('nan'),2)):
+            with self.assertRaises(ValueError):CAM.start_capture(['gst'],4,wait,retry,popen=None)
+
+    def test_camera_startup_stop_signal_reaps_capture(self):
+        log=[]
+        class Boom:
+            def read(s,n):raise SystemExit(0)
+        def popen(cmd,**kw):
+            p=self._fake_popen([b''],log)(cmd,**kw);p.stdout=Boom();return p
+        with self.assertRaises(SystemExit):CAM.start_capture(['gst'],4,30,2,popen=popen,clock=lambda:0,sleep=lambda d:None)
+        self.assertTrue(log[0].terminated)
+
     def test_root_source_scalars_are_readable_to_ui_but_not_writable(self):
         path=self.root/'presence'
         previous=os.umask(0o077)
