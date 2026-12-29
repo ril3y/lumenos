@@ -16,7 +16,7 @@ def install_context(updater, root):
             module = importlib.util.module_from_spec(spec); sys.modules[key] = module
             spec.loader.exec_module(module)
         modules.append(sys.modules[key])
-    P, S, T, R = modules
+    P, S, T, R = modules[:4]
     def context(component, url, fetcher, signers):
         base = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
         try: store = S.Store(P, base=base, owner=os.geteuid())

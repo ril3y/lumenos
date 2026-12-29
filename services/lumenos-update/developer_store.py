@@ -140,7 +140,7 @@ class Store:
             for fd in reversed(opened):
                 os.close(fd)
 
-    def _read(self, directory, name=NAME, limit=None):
+    def _read(self, directory, name=NAME, limit=None, private=True):
         component(name)
         limit = self.policy.MAX_POLICY if limit is None else limit
         require(type(limit) is int and 0 < limit <= 128 * 1024, 'invalid settings read bound')
@@ -150,7 +150,11 @@ class Store:
             return None
         try:
             before = os.fstat(pin)
-            self._file(before)
+            if private: self._file(before)
+            else:
+                require(stat.S_ISREG(before.st_mode) and before.st_uid == self.owner
+                        and before.st_nlink == 1 and stat.S_IMODE(before.st_mode) in (0o600, 0o644),
+                        'developer public metadata file is unsafe')
             require(0 < before.st_size <= limit, 'developer settings size is invalid')
             reader = os.open('/proc/self/fd/' + str(pin), os.O_RDONLY | os.O_CLOEXEC)
             try:
@@ -216,8 +220,9 @@ class Store:
         finally:
             os.close(file)
 
-    def _publish(self, directory, raw, destination=NAME, limit=None):
+    def _publish(self, directory, raw, destination=NAME, limit=None, mode=0o600):
         component(destination)
+        require(mode in (0o600, 0o644), 'invalid settings publication mode')
         limit = self.policy.MAX_POLICY if limit is None else limit
         require(type(limit) is int and 0 < limit <= 128 * 1024
                 and type(raw) is bytes and 0 < len(raw) <= limit, 'invalid settings write bound')
@@ -232,13 +237,14 @@ class Store:
                 count = os.write(file, view)
                 require(count > 0, 'developer settings short write')
                 view = view[count:]
+            os.fchmod(file, mode)
             os.fsync(file)
             require(stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) == stamp(os.fstat(file)),
                     'developer temporary settings were replaced')
             os.replace(name, destination, src_dir_fd=directory, dst_dir_fd=directory)
             published = True
             os.fsync(directory)
-            require(self._read(directory, destination, limit) == raw, 'developer settings readback differs')
+            require(self._read(directory, destination, limit, private=mode == 0o600) == raw, 'developer settings readback differs')
         finally:
             if not published:
                 try:

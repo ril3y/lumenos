@@ -1,7 +1,7 @@
 """Fixed UI and OS updater operations and durable background-job status.
 
 Root decides everything: which unit runs, which updater (a pinned, held inode), and whether this
-boot may take an OS update at all (the A/B layout facts in os_layout()). Callers send one op word.
+boot may take an OS update at all (the A/B layout facts in os_layout()). Callers select a fixed operation; only settings operations carry bounded owner configuration.
 
 A status document is shown against the latest job only when it is that job's own (op_id, which
 root hands the updater) or provably newer (same boot and a later CLOCK_MONOTONIC stamp, or this
@@ -24,7 +24,18 @@ spec=importlib.util.spec_from_file_location('update_service_safety',Path(__file_
 UpdateError=S.ServiceError
 UNITS={'check':'lumenos-control-ui-check.service','install':'lumenos-control-ui-install.service',
  'os-check':'lumenos-control-os-check.service','os-install':'lumenos-control-os-install.service'}
-OPS=('status',)+tuple(UNITS)
+SETTINGS_OPS=('settings','settings-automatic','settings-developer')
+OPS=('status',)+tuple(UNITS)+SETTINGS_OPS
+def request(value):
+ S.require(isinstance(value,dict)and isinstance(value.get('op'),str)and value['op']in OPS,'update_operation_invalid')
+ op=value['op'];fields={'op'}
+ if op=='settings-automatic':fields|={'expected_revision','components'}
+ if op=='settings-developer':fields|={'expected_revision','enabled','components'}
+ S.require(set(value)==fields,'update_operation_invalid')
+ if op in ('settings-automatic','settings-developer'):
+  S.require(type(value['expected_revision'])is int and 0<=value['expected_revision']<2**53 and isinstance(value['components'],dict)and set(value['components'])=={'ui','os'},'update_settings_invalid')
+  if op=='settings-developer':S.require(type(value['enabled'])is bool,'update_settings_invalid')
+ return value
 UI_OPS=('check','install');OS_OPS=('os-check','os-install')
 LAYOUT='ab-1'
 # No root-side fact yet records that U-Boot trial writes and rollback passed hardware tests.
@@ -139,14 +150,17 @@ class Backend:
    S.require(pin.get('bytes')==len(raw)==st.st_size and pin.get('sha256')==hashlib.sha256(raw).hexdigest()and (st.st_size,st.st_mtime_ns,st.st_ctime_ns)==(after.st_size,after.st_mtime_ns,after.st_ctime_ns),'update_backend_mismatch')
    os.lseek(file,0,os.SEEK_SET);return file
   except BaseException:os.close(file);raise
- def execute(self,main,libs,argv,timeout,codes,op_id=None):
+ def execute(self,main,libs,argv,timeout,codes,op_id=None,input_raw=None):
   # Execute verified held inodes; a module the script loads by path gets its held fd too.
   # op_id is root's own job id (os.urandom): the updater stamps it into every status write.
-  S.require(op_id is None or isinstance(op_id,str)and re.fullmatch('[0-9a-f]{32}',op_id),'update_job_invalid')
   fds=(main,*libs.values())
-  try:r=subprocess.run(['/usr/bin/python3','-I','/proc/self/fd/'+str(main),*argv],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-   env={'PATH':'/usr/bin:/usr/local/sbin','LANG':'C',**{k:'/proc/self/fd/'+str(v)for k,v in libs.items()},**({'LUMENOS_UPDATE_OP_ID':op_id}if op_id else {})},timeout=timeout,pass_fds=fds)
-  except (OSError,subprocess.TimeoutExpired):raise UpdateError('update_command_unavailable')from None
+  try:
+   S.require(op_id is None or isinstance(op_id,str)and re.fullmatch('[0-9a-f]{32}',op_id),'update_job_invalid')
+   S.require(input_raw is None or isinstance(input_raw,bytes)and len(input_raw)<=32768,'update_settings_invalid')
+   io={'stdin':subprocess.DEVNULL}if input_raw is None else {'input':input_raw}
+   try:r=subprocess.run(['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null','/proc/self/fd/'+str(main),*argv],**io,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+    env={'PATH':'/usr/bin:/usr/local/sbin','LANG':'C',**{k:'/proc/self/fd/'+str(v)for k,v in libs.items()},**({'LUMENOS_UPDATE_OP_ID':op_id}if op_id else {})},timeout=timeout,pass_fds=fds,close_fds=True)
+   except (OSError,subprocess.TimeoutExpired):raise UpdateError('update_command_unavailable')from None
   finally:
    for f in fds:os.close(f)
   S.require(len(r.stdout)<=65536 and r.returncode in codes,'update_command_failed');return r.returncode,r.stdout
@@ -172,6 +186,17 @@ class Backend:
   argv={'status-json':['status','--json'],'check':['check'],'install':['apply','--now']}[op]
   code,out=self.execute(held[0],{'LUMENOS_UPDATE_LIB':held[1],'LUMENOS_ABCTL_LIB':held[2]},argv,{'status-json':5,'check':840,'install':7000}[op],(0,1,BUSY_EXIT),op_id);S.require(code!=BUSY_EXIT,'update_busy')
   return code,self.reply(out)if op=='status-json'else None
+ def settings(self,op='settings',value=None):
+  S.require(op in SETTINGS_OPS,'update_operation_invalid')
+  raw=None if value is None else json.dumps(value,separators=(',',':')).encode()
+  code,out=self.execute(self.held(self.updater,self.pins()),{},[op],15,(0,1,BUSY_EXIT),input_raw=raw)
+  row=self.reply(out)
+  if code!=0:
+   error=row.get('error');S.require(error in ('update_busy','update_settings_conflict','update_developer_manual_only','update_settings_invalid'),'update_command_failed')
+   raise UpdateError(error)
+  S.require(set(row)=={'schema','automatic','developer','fingerprints','installed_origin'}and type(row['schema'])is int and row['schema']==1
+   and all(isinstance(row[k],dict)for k in ('automatic','developer','fingerprints','installed_origin')),'update_reply_invalid')
+  return row
  def status(self):return self.cli('status')[1]
  def ui_document(self):return document(self.cli('status-json')[1],'ui')
  def os_document(self):return document(self.os_cli('status-json')[1],'os')
@@ -206,7 +231,7 @@ class Backend:
   """Whether THIS boot is admitted to take an OS update, from root-side facts only:
   the slot image's layout marker, the kernel's slot argument, the pinned updaters, a mounted
   userdata, and boot-ok's receipt for this boot id (it read a valid control block with no trial).
-  Never from tests or build claims; a single-root image has no marker and is never admitted.
+  Never from build claims; a single-root image has no marker and is never admitted.
 
   Admission is layout linkage for this boot, not hardware qualification: it does not show that
   U-Boot's trial writes and automatic rollback passed hardware tests. hardware_qualified stays
@@ -344,7 +369,16 @@ class Controller:
    'installed':installed,'available':available,'has_update':has,'can_check':can_check,'can_install':can_install,'channel':channel,'last_check':doc['last_check']if doc else None,
    'state':state,'job':mine,'progress':progress,'progress_withheld':withheld}
  def dispatch(self,value):
-  S.require(isinstance(value,dict)and set(value)=={'op'}and value['op']in OPS,'update_operation_invalid');op=value['op']
+  request(value);op=value['op']
+  if op=='settings':return self.backend.settings()
+  if op in SETTINGS_OPS:
+   with self.store.lock()as fd:
+    job=self.store.read();activity=self.backend.activity()
+    S.require(not(job and job['boot']==self.boot()and job['phase']in ('queued','running'))and not any(activity[k]for k in ('active','updater_busy','os_busy','mutation_busy')),'update_busy')
+    S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'updates.settings.intent','updates',op)
+    result=self.backend.settings(op,{k:v for k,v in value.items()if k!='op'})
+    S.Manager({},state=self.store.path,owner=self.store.owner).audit(fd,'updates.settings.saved','updates',op)
+    return result
   if op=='status':return self.status()
   with self.store.lock()as fd:
    view=self.status()

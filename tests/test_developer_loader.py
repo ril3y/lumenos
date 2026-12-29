@@ -44,14 +44,14 @@ class DeveloperLoader(unittest.TestCase):
         py_compile.compile(str(path), cfile=str(cache / (path.stem + "." + sys.implementation.cache_tag + ".pyc")), doraise=True)
         path.write_bytes(original)
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
-        P, S, T, R = self.load()
+        P, S, T, R = self.load()[:4]
         self.assertFalse(P.off().enabled)
         self.assertTrue(S.Store and T.Verifier and R.Context)
 
     def test_root_context_reads_stable_signers_through_protected_chain(self):
         from types import SimpleNamespace
         from unittest.mock import patch
-        P, S, T, R = self.load()
+        P, S, T, R = self.load()[:4]
         share = self.root / 'usr/share/lumenos/update'
         share.mkdir(parents=True)
         for parent in (self.root/'usr/share', self.root/'usr/share/lumenos', share): parent.chmod(0o755)
