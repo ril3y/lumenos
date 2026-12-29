@@ -1,116 +1,115 @@
 # LumenOS app store (design)
 
-Status: **design for review, 2026-12-28. Nothing here is built.** It turns the app package
-design in [`agents/skills/lumenos-apps/SKILL.md`](../agents/skills/lumenos-apps/SKILL.md)
-("The app package", "Permissions") into an installable store driven by manifests on GitHub.
-It reuses the update trust model ([developer-channel-layout.md](developer-channel-layout.md)).
-The worked example is a real app the owner wants: **Boo**, a family prank app (§8).
+Status: **design for review. Nothing here is built, and nothing here changes what the
+platform allows today.** The rules in [`agents/skills/lumenos-apps/SKILL.md`](../agents/skills/lumenos-apps/SKILL.md)
+stay in force until each piece below is implemented, reviewed and released. Proposals in §5
+that would relax a current protection are policy exploration and need their own decision
+and review before any build.
+
+This document turns the app package design in the apps skill into an installable store
+driven by manifests on GitHub. The worked example is a real app the owner wants: **Boo**, a
+family prank app (§10).
 
 ## 1. The idea in one paragraph
 
-An app is one signed package with a manifest. The manifest lists everything the app can
-do: show a tile, take over the screen, play sound, use the camera, record, add a control
-page to the owner site. At install, the Mirror shows that list in plain words and the owner
-approves each item. Anything not declared, or declared and not approved, is refused by the
-platform rather than by the app. A store is a signed index on GitHub that points at
-packages published as GitHub release assets. Anyone can run their own store; a Mirror only
-trusts the stores its owner adds.
+An app is one signed package with a manifest. The manifest **requests** authority: show a
+tile, take over the screen, play sound, use the camera, add a control page to the owner site.
+At install, the Mirror builds a prompt from the verified manifest using its own wording, and
+the owner approves or declines each item. What the owner approves becomes a **grant**:
+platform-owned, revocable state tied to that installation. The platform's resource brokers
+enforce grants; an app's code is never trusted to hold back, and an app can never grant
+itself anything by editing its manifest. A store is a signed index on GitHub that points at
+packages. Anyone can run a store, and a Mirror only trusts the stores its owner adds.
 
 ## 2. Principles
 
-1. **The manifest is the consent.** Sensitive behaviour is allowed only when it is declared
-   and approved. This includes behaviour the platform otherwise forbids, such as sound with
-   no card or recording with no indicator (§5). Approval is per capability, shown at
-   install, revocable at any time in **Apps**, and an update that adds a capability waits
-   for approval while the old version keeps running.
-2. **Undeclared is refused, not merely discouraged.** Each capability is enforced where the
-   resource lives: the media manager, the camera broker, the display placement core, the
-   egress proxy and the owner site router. An app's code is never trusted to hold back.
-3. **Defaults stay strict.** System sounds, agents and any app that has not declared an
-   exception keep today's rules: no sound without an on-screen message, and a camera
-   indicator while anything uses the camera.
-4. **Some lines no manifest can cross** (§5.3), for example camera frames to an agent key or
-   MCP, or a third-party app holding both the camera and the internet.
-5. **No per-unit anything.** Packages, catalogs and keys are the same for every Mirror.
-   Owner keys and owner-added stores live on the data partition, never in the image.
+1. **Manifest = request. Grant = consent.** The owner's consent is the grant record, created
+   by the platform when the owner approves the prompt. It is bound to the installation
+   (store key, verified publisher, app id, exact package digest, grant revision) and is
+   revocable at any time in **Apps**.
+2. **Undeclared or ungranted is refused at the resource.** Enforcement lives in the media
+   manager, the camera broker, the display core, the egress proxy and the owner site router,
+   each checking live grants. An app label or flag never stands in for a check.
+3. **Updates that widen authority wait.** A new capability, a new exception, a larger limit,
+   a broader host or secret name, or new background behaviour all need a fresh approval. The
+   old version keeps running with its old grants until the owner approves.
+4. **Defaults stay strict.** System sounds, agents and every app without an approved
+   exception keep today's rules.
+5. **Some lines no grant can cross** (§6.3).
+6. **No per-unit anything.** Packages, stores and keys are the same for every Mirror. Owner
+   keys, grants and added stores live on the data partition, never in the image.
 
 ## 3. Packages
 
-The package format is the one in the apps skill: `<id>-<version>.lmapp` (ustar),
-`app.json`, `files.json` with a sha256 and size for every file, and `files.json.sig`
-(`ssh-keygen -Y sign -n lumenos-app`). Installed code lives under
-`/opt/lumenos/apps/<id>/<version>` with a `current` link. Data lives under
-`/var/lib/lumenos/apps/<id>/`. Install is exact and uninstall leaves no trace outside those
-prefixes. This design adds:
+The package format is the apps skill's: `<id>-<version>.lmapp` (ustar, regular files and
+directories only), `app.json`, `files.json` (sha256 and size for **every** other file,
+manifest and panel included), and `files.json.sig` (`ssh-keygen -Y sign -n lumenos-app`).
+Install extracts only the listed files, with exact sizes, no links, devices, absolute paths
+or `..`, and a bounded file count and total size. A valid signature proves who published the
+bytes, not that a decoder or a script is safe, so media is validated separately (§7.3) and no
+service runs before its sandbox exists (§12).
 
-- `media/`: bundled sounds and videos, each listed in the manifest (§4.4). The package
-  never names a path at runtime; the media manager plays them by id.
-- `panel.json`: a declarative control page for the owner site (§6), optional.
-- Size limits rise from 8 MiB to **64 MiB per package** when `media/` is present. Video is
-  H.264 in MP4 (the format the media manager plays today). Larger libraries are uploaded by
-  the owner (§4.4), not shipped.
+This design adds:
 
-## 4. Manifest additions (`app.json` schema 1)
+- `media/`: bundled sounds and videos, each declared in the manifest (§4.5).
+- `panel.json`: a declarative control page (§8), optional.
+- A per-package limit of **64 MiB** when `media/` is present (8 MiB otherwise). Video is H.264
+  in MP4, the format the media manager plays today.
 
-Everything in the apps skill stays (`id`, `name`, `version`, `publisher`, `platform_api`,
-`widgets`, `service`, `settings`, `data`, `privacy`). This design adds `capabilities`,
-`exceptions`, `media` and `panel`.
+## 4. Manifest contract (`app.json` schema 2, `app_api` 2)
 
-### 4.1 Capabilities
+The apps skill sketches schema 1 with a `permissions` object. That contract never shipped.
+This design **replaces** it with schema 2 and app API 2 rather than extending it. A Mirror
+accepts exactly one representation: schema 2 only, and never a merge of `permissions` and
+`capabilities`. Unknown security fields, duplicate keys, wrong types and unsupported
+`schema`/`app_api` values are refused. When this design is accepted, the skill's package
+section is rewritten to point here as the single source of truth.
 
-`capabilities` replaces the loose `permissions` object with one list of names. Each name
-has a tier, a plain-language install line, and an enforcer.
+### 4.1 Fields
 
-| Capability | Tier | Install line the owner reads | Enforced by |
+Kept from the skill: `id`, `name`, `description`, `version`, `publisher`, `platform_api`,
+`widgets`, `service`, `settings`, `data`, `privacy`. Added: `capabilities`, `limits`,
+`exceptions`, `media`, `panel`. Together, `capabilities`, `limits`, `exceptions`, `service`,
+`settings` (secret names), `media` and `panel` are the app's **security declaration**. Its
+canonical digest is what the store index pins (§11.2) and what a grant is bound to.
+
+### 4.2 Capabilities
+
+| Capability | Tier | Platform install text | Enforced by |
 |---|---|---|---|
 | `display:card` | 1 | Show messages on the Mirror | display core |
 | `display:ambient` | 2 | Show a tile on the face | catalog assembly |
-| `display:stage` | 2 | Take over the whole screen for up to N seconds | display core (`limits.stageMaxS`) |
+| `display:stage` | 2 | Take over the whole screen for up to N seconds | display core |
 | `media:play` | 2 | Play its sounds and videos | media manager |
-| `media:library` | 1 | Keep a library of sounds and videos you upload (up to N MB) | owner site upload, quota |
+| `media:library` | 1 | Keep sounds and videos you upload (up to N MB) | upload service, quota |
 | `presence:read` | 2 | Know when someone walks up | presence broker |
-| `camera:preview` | 3 | Show you a live camera view on your owner page | camera broker (owner session only) |
-| `camera:record` | 3 | Record short video clips (up to N s, kept N days) | camera broker |
-| `mic:record` | 3 | Record sound with those clips | audio capture broker |
+| `camera:preview` | 3 | Show you a live camera view on your owner page | camera broker |
+| `camera:record` | 3 | Record short video clips (up to N s) | camera broker |
+| `mic:record` | 3 | Record sound with those clips | capture broker |
 | `net:<host>` | 1 | Connect to `<host>` | egress proxy |
 | `secrets:<name>` | 1 | Store a secret you enter | settings helper |
 | `panel` | 2 | Add a control page to your owner site | owner site router |
 
-Tier 1 is granted with install. Tier 2 is a separate toggle at install, off by default.
-Tier 3 needs a separate approval per capability, with the password re-entered.
+Tier 1 is granted with install. Tier 2 is a separate toggle, off by default. Tier 3 is a
+separate approval per capability, with the password re-entered. The install text is the
+platform's own wording, never text from the manifest.
 
-`limits` bounds what was granted, and the install prompt shows the numbers:
+### 4.3 Limits
 
 ```json
 "limits": {"stageMaxS": 15, "volumeMax": 0.8, "recordMaxS": 20, "keepDays": 14, "libraryMB": 200}
 ```
 
-The owner can lower any limit in Apps. An app can never raise one past what was approved.
+The app requests values. Each is clamped to a **platform ceiling** (§7.1) before the prompt
+is shown, and the prompt shows the clamped numbers. The owner can lower a granted limit at
+any time. An app can never exceed what was granted.
 
-### 4.2 Exceptions
+### 4.4 Exceptions (proposed policy, not authorised)
 
-An exception switches off one default protection. It is shown separately from
-capabilities, with a warning, and each one needs its own tick:
+An exception would switch off one named default protection for one app. They are listed in
+§5 with an enumerated scope and are not part of the first build (§12).
 
-| Exception | What it allows | Requires |
-|---|---|---|
-| `sound-without-card` | Play sound with nothing on screen | `media:play` |
-| `record-without-indicator` | Record without the camera indicator on the glass | `camera:record` |
-| `stage-breaks-calm` | Sudden, loud or fast content on the stage (no fade-in, no calm limits, no strobe limit) | `display:stage` |
-
-Exceptions apply only to actions **the owner starts** from the app's panel, or to a trigger
-the owner armed there (for example "next time someone walks up"). A background service can
-never use an exception on its own. The owner site still shows a "recording" badge to the
-owner while a capture runs, and every exception use is audited (§7).
-
-### 4.3 Owner-started vs automatic
-
-Every action carries an origin: `owner` (a click in the panel, or a trigger armed from it,
-which expires after `armMaxS`) or `app` (the service acting by itself). The enforcers
-accept exceptions only with origin `owner`. This lets a prank app do something surprising
-when the parent asks for it, while ruling out an app that plays sounds at 3 a.m. by itself.
-
-### 4.4 Media
+### 4.5 Media
 
 ```json
 "media": {
@@ -122,94 +121,181 @@ when the parent asks for it, while ruling out an app that plays sounds at 3 a.m.
 }
 ```
 
-- Bundled media is hashed in `files.json` like any other file.
-- Uploads go only through the owner site into `/var/lib/lumenos/apps/<id>/library/` and are
-  checked (container, codec, duration, size) before they are listed. The app gets library
-  item ids, never paths.
-- The media manager's registry today is a single root-owned file. It gains per-app entries
-  that the package manager writes from the manifest and the library index. It still plays
-  nothing outside its registry.
+Each media item has an **immutable identity**: (installation, package digest, media id) for
+bundled items, or (installation, library item id, content sha256) for uploads. Replacing a
+file creates a new identity, so nothing that refers to the old one silently plays the new
+one.
 
-## 5. How the existing rules change
+## 5. Proposed exceptions (policy exploration)
 
-### 5.1 Sound
+The owner asked for these. Each would need its own policy decision and review before it is
+built, and none is in the first slice. Each names exactly which default it removes; every
+other safeguard stays enforceable.
 
-The rule "never play a sound without an on-screen card" stays the default for everything.
-`sound-without-card` is the only way around it: declared, approved, and used only for
-owner-started actions.
-
-### 5.2 Camera and microphone
-
-The apps skill's camera rules stay, with these changes:
-
-- **Rule 3 (system indicator while capturing):** the indicator stays the default.
-  `record-without-indicator` removes it from the glass only. It never removes the owner-side
-  badge or the audit entry.
-- **Rule 6 (no HTTPS route returns frames):** narrowed. Frames and recordings go **only** to
-  the logged-in owner session on the owner site, and only for an app granted
-  `camera:preview` or `camera:record`. Agent keys, MCP and app services still never receive
-  them. Preview is low frame rate (target 5 fps JPEG), stops when the page closes, and has
-  a hard session limit.
-- **Rule 5 (camera or mic plus `net:` refused for third parties):** kept. An app with camera
-  or mic capabilities gets no network, so recordings cannot leave the Mirror except through
-  the owner downloading them.
-- Apps still never open a device. The camera broker and the capture broker do the capture
-  and write files into the app's data directory.
-
-### 5.3 Lines no manifest can cross
-
-- Camera frames, recordings or microphone audio to an agent key, MCP or any network
-  destination.
-- Camera or microphone together with `net:` for a non-release publisher.
-- Raising a `limits` value past what the owner approved, or acting on an exception with
-  origin `app`.
-- Overriding "Pause camera and microphones", which stops every capture and cancels armed
-  triggers.
-- Drawing over the system indicator when it is shown.
-- Shipping JavaScript that runs in the face or on the owner site (§6).
-
-## 6. Owner panel (the control page)
-
-Boo needs a phone page with buttons, a live preview and a recordings list. Running
-app JavaScript on the owner site would let any app act as the owner, so v1 panels are
-**declarative**. `panel.json` lists blocks from a fixed set, and the owner site draws them
-with its own React components:
-
-| Block | Shows | Sends |
+| Exception | Removes only | Scope if adopted |
 |---|---|---|
-| `media-grid` | Tiles for bundled and library media, filtered by kind | `play {media_id, mode}` |
-| `preview` | Live camera view (needs `camera:preview`) | nothing |
-| `record-toggle` | Record button with a countdown (needs `camera:record`) | `record {seconds}` |
-| `arm` | "Next time someone walks up, play …" (needs `presence:read`) | `arm {media_id, expires_s}` |
-| `recordings` | Clip list: watch, download, keep, delete | `recording.*` |
-| `upload` | Add a file to the library (needs `media:library`) | owner site upload |
-| `settings` | The app's settings schema | settings helper |
+| `sound-without-card` | The on-screen card that must accompany a sound | Owner-started platform actions only (§9) |
+| `record-without-indicator` | The camera indicator on the glass | Owner-started, per action; never hides microphone indication; the owner's policy decision |
+| `stage-breaks-calm` | The stage's fade-in and calm-motion rules, and any strobe or flash limit (**owner decision, 2026-12-28**) | Owner-started only. Volume, duration and resource ceilings (§7.1), the system stop control, system overlays and privacy controls all still apply |
 
-Each send goes to the control server, which checks the grant, applies `limits`, tags the
-origin as `owner`, and calls the right enforcer. An app with a service can add its own
-verbs (`action` blocks, as in the apps skill settings schema), but those reach its service,
-never a device.
+Rules that would hold for any adopted exception:
 
-## 7. Audit
+- Each exception is a separate tick at install, shown apart from capabilities with a warning.
+- An exception applies only inside a platform action (§9) that the owner starts. A service, a
+  service response or a queued job can never use one.
+- Global privacy controls are never bypassed: "Pause camera and microphones", quiet hours
+  and sleep policy win.
+- Each use is audited (§7.4).
 
-Each exception use and each capture writes one metadata line (app, action, origin, start,
-duration, media id), never content. **Apps → Boo → Activity** shows it. Audit lines cannot
-be turned off per app.
+## 6. How the current rules apply
 
-## 8. The reference app: Boo
+### 6.1 Sound
 
-A prank app for the family: play a sound or a jump-scare video from your phone, watch the
-live camera, and record the reaction.
+Unchanged: no sound without an on-screen card. `sound-without-card` (§5) is the only proposed
+way around it.
+
+### 6.2 Camera and microphone
+
+The apps skill's camera rules stay. This design adds the following:
+
+- **Owner preview transport (proposed narrowing of rule 6).** Frames and recordings may be
+  delivered **only** to the authenticated owner session over the owner site's TLS, for an
+  installation granted `camera:preview` or `camera:record`. Every preview, list, range,
+  download, keep and delete request checks the owner session and that the capture belongs to
+  that installation. There are no reusable bearer URLs, no app-selected routes, no permissive
+  CORS, no shared or public caching (`Cache-Control: no-store`), and no active content. Agent
+  keys, MCP, app services and any other destination never receive frames or audio.
+- **Preview leases.** Preview starts only from an explicit owner action, never from opening a
+  page. It runs under a short renewable lease (for example 10 s, renewed by the open page)
+  with an overall cap (for example 5 minutes). Lease expiry, logout, session invalidation,
+  revoke, sleep or quiet hours, and "Pause camera and microphones" stop it. Closing the page
+  is not relied on.
+- **Broker-private storage.** Recordings are written by the camera and capture brokers into
+  broker-owned storage (`/var/lib/lumenos/captures/<installation>/`, root-owned, not mounted
+  into any app sandbox). App code, its UID, its snapshots, the egress proxy and the media
+  library APIs cannot read it. An app receives only opaque capture ids and bounded metadata
+  (duration, time, size). A capture id can never become a media id.
+- **Owner-initiated only.** In the first camera slice, every preview and recording is started
+  by the owner. Whether an app may ever capture by itself is a separate decision.
+- **Microphone stays independent.** `mic:record` is approved and indicated on its own. A camera
+  indicator exception never hides microphone capture.
+- **Rule 5 kept.** Camera or microphone together with `net:` is refused for non-release
+  publishers.
+
+### 6.3 Lines no grant can cross
+
+- Frames, recordings or microphone audio to anything other than the authenticated owner
+  session (§6.2): no agent key, MCP, app service, app storage or other network destination.
+- Camera or microphone together with `net:` for a non-release publisher.
+- Exceeding a granted limit or a platform ceiling.
+- Acting on an exception outside an owner-started platform action.
+- Overriding "Pause camera and microphones", quiet hours or the system stop control.
+- Drawing over the system indicator or system overlays.
+- JavaScript, HTML, SVG, CSS or frames from a package running in the face or on the owner site.
+- A store conferring OS, UI or installer release authority.
+
+## 7. Platform limits, media and audit
+
+### 7.1 Platform ceilings
+
+Fixed by the platform, not by publishers, and not lifted by any exception: maximum audio
+output, maximum stage duration, CPU and memory per app, simultaneous sessions (one stage at a
+time), per-app and per-device storage, and an always-available stop (a system gesture or
+voice command and an owner site button) that ends any stage or playback at once.
+
+### 7.2 Library and capture quotas
+
+Upload size, decoded dimensions, frame count, duration, stored clip count and total storage
+are bounded per app and per device. Saving a clip never extends past the granted retention or
+the quota, and never means "forever".
+
+### 7.3 Media validation and cleanup
+
+Uploads and bundled media are probed and validated (container, codec, dimensions, duration)
+in an unprivileged sandbox before they are listed. Partial files are removed after expiry,
+crash, revoke, update, uninstall or a full disk. The media manager's root-owned registry gains
+per-app entries written by the package manager; it still plays nothing outside its registry.
+
+### 7.4 Audit
+
+Each sensitive action (a capture, a stage, an exception use) writes one platform-owned line:
+actor (owner session), installation, grant revision, action, media or capture id, start,
+duration and outcome. Audit never holds content or secrets, has bounded retention and size,
+and is shown in **Apps → <app> → Activity**. If the audit line cannot be written, the
+sensitive action is refused.
+
+## 8. Owner panel (the control page)
+
+Panels are declarative. `panel.json` lists blocks from a fixed set, and the owner site draws
+them with its own components. Labels, help and results are inert text. The panel sits in a
+visibly separate "app" frame, and the server makes every privilege decision, not React and not
+the manifest.
+
+### 8.1 Blocks and platform verbs
+
+Every verb is a fixed platform verb with typed, bounded arguments and app-scoped ids. None
+takes a URL, an HTTP method, an owner route, a path, a command or a callback.
+
+| Block | Needs | Platform verbs and arguments |
+|---|---|---|
+| `media-grid` | `media:play` | `media.play {media: <scoped id>, surface: "audio" \| "stage"}`, `media.stop {}` |
+| `preview` | `camera:preview` | `preview.start {}`, `preview.renew {lease}`, `preview.stop {lease}` (the owner presses Start) |
+| `record` | `camera:record` | `capture.start {seconds: 1..recordMaxS, audio: bool}` (`audio` needs `mic:record`) |
+| `recordings` | `camera:record` | `capture.list {}`, `capture.save {id}`, `capture.delete {id}`, download through the owner route |
+| `arm` | `presence:read` | `arm.set {media: <scoped id>, surface, expires_s: 60..armMaxS}`, `arm.clear {}` |
+| `upload` | `media:library` | owner site upload, then `library.list {}`, `library.delete {id}` |
+| `settings` | — | the app's settings schema (apps skill) |
+
+### 8.2 Service verbs
+
+An app with a service may declare its own verbs for `action` blocks. They go to the service
+through the package manager with bounded typed arguments and return bounded inert data. They
+**never** carry owner authority, and a service's reply can never trigger a platform verb.
+
+## 9. Platform actions (what "the owner started it" means)
+
+When the owner presses a panel button, the owner site's authenticated endpoint creates a
+**platform action**: an opaque, single-use record held by the platform, bound to:
+
+- the installation, its exact package digest and the current grant revision;
+- the verb and its arguments, including the immutable media identity;
+- the granted limits and the exceptions it may use;
+- the owner's session and authentication epoch, this boot, and a monotonic expiry.
+
+The resource broker accepts a platform action only from the platform authority, re-checks it
+against live grants and privacy state at execution, and consumes it once. No app-supplied
+"origin" field exists. Any package update invalidates outstanding actions.
+
+### 9.1 Armed triggers
+
+An armed trigger ("next time someone walks up, play X") is a platform action plan, not a
+callback into app code:
+
+- One shot: consumed atomically just before dispatch. Re-arming replaces the previous plan;
+  each installation holds **at most one** armed plan at a time.
+- Fires only on a positive presence signal. "Unknown" never fires it.
+- Bound to the media identity chosen at arming. A changed or deleted item cancels the plan.
+- Cancelled by: disarm, expiry (monotonic, at most the platform maximum), owner logout or
+  session invalidation, "Pause camera and microphones", grant revoke, app update or
+  uninstall, and reboot (proposed, §13).
+- Closing the owner page does not cancel it. The panel shows it until it fires or ends, and
+  the owner can clear it from any session.
+- Authorization is re-checked at execution, so a queued plan never outlives revocation.
+
+## 10. The reference app: Boo
+
+A prank app for the family: play a sound or a jump-scare video from your phone, and later
+watch the live camera and record the reaction.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "id": "boo",
   "name": "Boo",
   "description": "Family pranks: sounds, jump scares and reaction clips, started from your phone.",
   "version": "1.0.0",
   "publisher": {"id": "lumenos-examples", "name": "LumenOS examples"},
-  "platform_api": {"app_api": [1, 1]},
+  "platform_api": {"app_api": [2, 2]},
   "privacy": "very-high",
   "capabilities": ["display:stage", "media:play", "media:library", "presence:read",
                    "camera:preview", "camera:record", "mic:record", "panel"],
@@ -228,111 +314,128 @@ live camera, and record the reaction.
 }
 ```
 
-No `net:` and no `service`: Boo has no network and no background code. Everything happens
-from the panel through platform enforcers. The public example ships harmless placeholder
-media; a family's own scare clips go into the library and never reach GitHub.
+This is Boo's full intended manifest. It is built in stages (§12), and the first Boo has only
+`display:stage`, `media:play`, `media:library` and `panel`, with no exceptions. Boo has no
+`net:` and no `service`. The public example ships harmless placeholder media; a family's own
+clips go into the library and never reach GitHub.
 
-What the owner sees at install:
+The full Boo's install prompt would read:
 
 > **Boo** by LumenOS examples. Privacy: very high.
 >
 > **Needs your OK:** take over the whole screen for up to 15 s · play its sounds and videos
 > (up to 80% volume) · know when someone walks up · add a control page to your owner site.
 >
-> **Protected (password):** show you a live camera view · record clips up to 20 s, kept
-> 14 days · record sound with them.
+> **Protected (password):** show you a live camera view · record clips up to 20 s · record
+> sound with them.
 >
 > **Turns off a protection (tick each):** play sound with nothing on screen · record without
 > the camera light on the glass · allow sudden, loud content on the full screen.
 >
-> Boo cannot use the internet. Clips stay on this Mirror.
+> Boo cannot use the internet. Clips stay on this Mirror and only you can watch them.
 
-## 9. Stores on GitHub
+## 11. Stores on GitHub
 
-### 9.1 Layout
+### 11.1 Layout
 
-A store is a git repository plus releases. **Decided (2026-12-28):** the LumenOS store lives
-in the `apps/` folder of this repository for now. It moves to its own repository when a
-second publisher appears; the index format does not change, only the URL.
+**Decided (2026-12-28):** the LumenOS store lives in the `apps/` folder of this repository
+until a second publisher appears.
 
 ```
 apps/
-  store.json               {"schema":1,"name":"LumenOS apps","publishers":"publishers/allowed_signers"}
-  publishers/allowed_signers   publisher keys, namespace lumenos-app
+  store.json               {"schema":1,"name":"LumenOS apps"}
+  publishers.json          source for the index's publisher section (keys, allowed app ids)
   <id>/app.json            the manifest, plus the package sources
   <id>/README.md           what it does, screenshots
 ```
 
-A CI job builds the packages and `index.json` from `apps/` and publishes them as release
-assets: each package on its own `app-<id>-<version>` release, and `index.json` with
-`index.json.sig` on the moving `app-index` release. App releases in this repository are
-always published with Latest off, so the OS update channel's Latest release never moves.
-
+CI builds the packages and the index from `apps/`. Each package is published on its own
+`app-<id>-<version>` release, and `index.json` with `index.json.sig` on the moving `app-index`
+release. **Both** kinds of release are published with Latest off, and the publishing tooling
+checks the repository's Latest release before and after each publish, so the OS update
+channel's Latest never moves.
 
 ```json
-{"schema": 1, "revision": 42, "apps": [
+{"schema": 1, "store": "lumenos-apps", "revision": 42,
+ "publishers": {"lumenos-examples": {"keys": ["ssh-ed25519 AAAA…"], "apps": ["boo"]}},
+ "apps": [
   {"id": "boo", "version": "1.0.0", "publisher": "lumenos-examples",
    "package": "https://github.com/ril3y/lumenos/releases/download/app-boo-1.0.0/boo-1.0.0.lmapp",
-   "sha256": "…", "size": 3145728, "capabilities": ["…"], "exceptions": ["…"]}
-]}
+   "sha256": "…", "size": 3145728, "declaration_sha256": "…"}
+ ]}
 ```
 
-### 9.2 Trust
+### 11.2 Trust
 
-- **The index** is signed with the store key (namespace `lumenos-store`). The Mirror admits a
-  new index only with a valid signature and a higher `revision`, the same anti-rollback rule
-  as update channels.
-- **Each package** is signed by its publisher (namespace `lumenos-app`). The publisher must be
-  in the store's `publishers/allowed_signers`, and the package bytes must match the index
-  `sha256`. The store vouches for the publisher, and the publisher signs the code.
-- **The capability list in the index must equal the package manifest's**, so the store page
-  and the install prompt cannot disagree.
-- **Adding a store** is an owner action: a URL plus the store's public key, shown as a
-  fingerprint. The image may ship the LumenOS store as a default entry, removable like any
-  other. Store keys and owner-added publishers live in `/var/lib/lumenos/apps/trust/`.
-- **Local and developer packages:** the owner can install a package signed with a key they
-  added (for example their development key) without any store. It shows as "Installed from
-  file".
+- **One trust root per store.** The owner adds a store as a URL plus its public key, shown as a
+  fingerprint. The index is signed with that key (namespace `lumenos-store`). The publisher
+  keys are **inside the signed index**, so `publishers.json` in the repository is only an
+  input to CI and no mutable file acts as a trust root.
+- **Packages.** The package signature must verify against the key the index lists for that
+  publisher, the manifest's `publisher.id` must equal that publisher, and the app id must be
+  one the index allows for it. The package bytes must match the index `sha256` and `size`.
+  Package URLs point at immutable per-version releases.
+- **The whole security declaration is pinned.** `declaration_sha256` is the canonical digest of
+  the manifest's security declaration (§4.1), so the store page, the package and the install
+  prompt cannot disagree.
+- **Admission.** Parsing is strict and bounded. A higher `revision` with a valid signature is
+  admitted. The same revision with the same bytes is a no-op. The same revision with
+  different bytes is refused. A lower revision is refused. Replay state is kept per store key,
+  not per URL, so it survives a restart and an OS rollback.
+- **Moving a store** (for example from `apps/` to its own repository) keeps its key, identity
+  and replay floor. The owner's Mirror follows a signed index that names the new URL; a new
+  URL is never new authority.
+- **Rotation and revocation.** A store key rotates by an index signed with the old key that
+  names the new one. A publisher key is revoked by removing it from the index. Installed apps
+  from a revoked key keep running but receive no updates, and Apps marks them.
+- **Namespacing.** An installation is identified by (store key, publisher, app id). Another
+  store's or publisher's `boo` is a different app: it cannot replace it, update it, or inherit
+  its data or grants. A store cannot claim the LumenOS release publisher or any OS, UI or
+  installer authority by choosing a name.
+- **Local and developer installs.** The owner can install a package signed by a key they added
+  in Apps (for example their development key), with no store. It is still signature-verified
+  and goes through the same prompt and grants. There is no unsigned path.
 
-### 9.3 Review
+### 11.3 Review
 
-For the LumenOS store, adding an app is a pull request to `apps/<id>/`. A tier 3 capability
-or any exception needs a maintainer's review (Codex) before the index includes it. Other
-stores set their own rules.
+For the LumenOS store, adding or updating an app is a pull request to `apps/<id>/`. A tier 3
+capability or any exception needs maintainer review (Codex) before the index includes it.
 
-## 10. Developer loop
+## 12. What must exist, in order
 
-Same shape as the UI developer channel:
+| # | Piece | Today | Unlocks |
+|---|---|---|---|
+| 1 | Grant authority (grant records, revisions, revoke) | design | everything |
+| 2 | Package admission: local signed package, strict parse, exact file set, immutable media ids | design | installing |
+| 3 | Media validation sandbox and per-app registry entries | media manager plays a root registry; video not yet qualified on the glass | `media:play` |
+| 4 | Action broker (platform actions, §9) and the `media-grid` panel block | design; only a placeholder Apps panel exists | Boo 1 |
+| 5 | Bounded stage with the system stop control | display core has cards; no stage | `display:stage` |
+| 6 | Lifecycle cleanup (revoke, update, uninstall, crash) and audit | design | Boo 1 |
+| 7 | Service sandbox and egress proxy | design | apps with services |
+| 8 | Camera broker preview and record paths, broker-private storage, leases | camhub serves presence and light only | `camera:*` |
+| 9 | Capture broker for the microphone | capture works; no broker | `mic:record` |
+| 10 | Store fetcher, admission and replay state | design | stores |
 
-1. `make app-dev APP=apps/boo` builds `boo-1.0.0-dev.YYYYMMDD.N.lmapp` and signs it with the
-   developer key (`lumenos-development`, namespace `lumenos-app`).
-2. `scripts/dev/serve-dev-channel.py` serves a development store index for the build.
-3. The owner adds the development store once (URL + key). It is labelled "Development" in
-   Apps, and its apps show a dev badge.
-4. Each install goes through the same prompt: capabilities are approved again on every
-   development install that adds one.
+**Boo 1 (first slice):** steps 1–6. A local signed package with no code, bundled and uploaded
+media with immutable ids, visible playback with the normal card rule, a bounded stage, owner
+play and stop, and revoke and cleanup. No camera, recording, armed triggers or exceptions.
 
-## 11. What must exist first
+Then Boo 2 (steps 8–9: owner-started preview and recording with private storage and leases),
+then stores (step 10). Exceptions and armed triggers are decided separately. Developer-channel
+support for app packages is future work; `serve-dev-channel.py` keeps its exact UI routes and
+does not become a general file server.
 
-| Piece | State today | Needed for |
-|---|---|---|
-| Media manager (video and audio by id) | Built; video not yet qualified on the glass; media cards refused on the current release | `media:play`, `display:stage` |
-| Camera broker (camhub) | Built for presence and light; no preview or record path | `camera:preview`, `camera:record` |
-| Audio capture broker | Microphone capture works; no broker for apps | `mic:record` |
-| Package manager (install, verify, uninstall, receipts) | Design only | everything |
-| Store fetcher and admission | Design only; reuse the update channel verifier | stores |
-| Owner site Apps view (prompts, revoke, activity, panels) | Only a placeholder "Apps" panel in Updates | install, panels |
+Negative tests the implementation needs: forged origin, replayed or expired actions, a revoke
+racing a dispatch, one app reaching another's media, a service reading capture files, a
+logged-out preview stream, store publisher substitution, and manifest/index declaration
+mismatch.
 
-Suggested order: package manager plus file install with a local key; owner panel blocks
-for `media-grid` with `media:play` and `display:stage` (Boo's first version: sounds and
-jump scares, no camera); then the camera broker's preview and record paths; then stores.
+## 13. Open questions
 
-## 12. Open questions
+Decided 2026-12-28: the store lives in `apps/` (§11.1), and `stage-breaks-calm` would have no
+strobe or flash limit (§5). Still open:
 
-Decided 2026-12-28: the store lives in `apps/` in this repository (§9.1), and
-`stage-breaks-calm` has no strobe or flash limit: the content is the owner's choice, made at
-install with the exception's own tick. Still open:
-
-1. Should a recording's retention default to 14 days, or to keeping nothing unless the owner
-   presses Keep?
-2. Do armed triggers survive a reboot? (Proposed: no.)
+1. **Recording retention.** Keep nothing unless the owner saves a clip, then keep it for the
+   granted days (Codex's recommendation), or keep every clip for 14 days?
+2. **Armed triggers and reboot.** Proposed, and recommended by Codex: a reboot cancels them.
+3. **Each §5 exception**, including `record-without-indicator`, needs a policy decision.
