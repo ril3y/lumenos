@@ -18,8 +18,9 @@ contract section 4):
   -> 200 {"status":"answered"|"not_understood"|"busy"|"error","request_id","transcript","reason"}
      The Mirror's own voice modal shows listening/thinking/errors, so the bridge shows ONLY the
      answer card (title Hermes, in the agents area). One deadline covers upload, STT, the
-     Hermes turn and the card: an expired turn is cancelled and no new card is sent after
-     expiry (a card request already in flight is bounded per I/O, not as a whole).
+     Hermes turn and the card: on expiry the bridge's hermes process group is stopped and no
+     new card is sent (a card request already in flight is bounded per I/O, not as a whole).
+     Gateway work already accepted for that turn is not interrupted (no receipt to target).
   Without wait (legacy):
   -> 202 {"status":"accepted","request_id":...}; the bridge shows "Asking Hermes..." and then
      the answer (or the error) as cards.
@@ -353,17 +354,15 @@ def record_session(args, session_id):
     os.replace(tmp, path)
 
 
-def gateway_control(args, action, generation=None):
-    """Control the existing owner explicitly: CLI disconnect alone leaves accepted work running.
-    Only the session this bridge created (recorded in --state-dir) is ever resumed or stopped."""
+def gateway_control(args, action):
+    """Metadata-only session check through the gateway (create with a frozen policy, or confirm the
+    recorded bridge-created session). Only the session recorded in --state-dir is ever resumed."""
     command = [resolve_hermes_python(args), '-I', str(HERE / 'hermes-gateway-control.py'), action,
                '--profile-home', str(Path(args.hermes_home).expanduser() / 'profiles' / args.hermes_profile),
                '--session', args.session, '--cwd', args.workdir]
     owned = owned_session(args)
     if owned:
         command += ['--owned', owned]
-    if generation is not None:
-        command += ['--generation', str(generation)]
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 timeout=max(0.5, min(3, time_left(args))) if action == 'ensure' else 3)
@@ -374,8 +373,6 @@ def gateway_control(args, action, generation=None):
         outcome = {'status': 'control_failed'}
     if action == 'ensure' and outcome.get('status') == 'ready' and outcome.get('created'):
         record_session(args, outcome['session_id'])
-    if action == 'interrupt':
-        log({'event': 'gateway_interrupt', 'generation': generation, 'status': outcome.get('status')})
     return outcome
 
 
@@ -387,9 +384,12 @@ def run_hermes(args, prompt):
     passing -t on every turn fails closed if the session was ever created with more tools.
     Before each turn a metadata-only gateway call either creates the session with a frozen
     mirror-only policy (max 4 turns, no reasoning) or confirms it is the session this bridge
-    created; any other existing session of that name is refused. The turn must find the session
-    idle, so the turn it starts is the next execution generation, and only that generation is
-    ever interrupted on expiry.
+    created; any other existing session of that name is refused, and the turn must find it idle.
+
+    On expiry the bridge stops only its own `hermes` process group and shows no card. It does not
+    interrupt the gateway: the CLI exposes no receipt or generation for the turn it submitted, so
+    any interrupt would target a guessed turn. Work the gateway already accepted may therefore
+    run to its own limits (4 tool turns, the profile's run budget) without a card.
     """
     validate_voice_policy(args)
     if time_left(args) <= 0:
@@ -399,19 +399,10 @@ def run_hermes(args, prompt):
         return None, 'voice session was not created by this bridge', None
     if state.get('status') != 'ready':
         return None, 'voice session policy could not be frozen', None
-    if state.get('state') != 'idle' or type(state.get('generation')) is not int:
+    if state.get('state') != 'idle':
         return None, 'voice session is busy', None
-    args._expected_generation = state['generation'] + 1
     reply, reason, usage = _hermes_once(args, ['--continue', args.session], prompt)
     return reply, reason, usage.get('api_calls')
-
-
-def interrupt_own_turn(args):
-    generation = getattr(args, '_expected_generation', None)
-    if generation is None:
-        log({'event': 'gateway_interrupt', 'generation': None, 'status': 'skipped'})
-        return
-    gateway_control(args, 'interrupt', generation)
 
 
 def _hermes_once(args, extra, prompt):
@@ -439,7 +430,6 @@ def _hermes_once(args, extra, prompt):
         if job is not None:
             job.expire()
         stop_process(proc)
-        interrupt_own_turn(args)
         return None, 'request deadline exceeded', usage
     finally:
         if job is not None:
@@ -454,7 +444,6 @@ def _hermes_once(args, extra, prompt):
         except OSError:
             pass
     if time_left(args) <= 0:
-        interrupt_own_turn(args)
         return None, 'request deadline exceeded', usage
     reply = unfence(clean_text(out, REPLY_LIMIT))
     if proc.returncode != 0:

@@ -838,10 +838,9 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'cannot freeze'):
             asyncio.run(helper.control(client, 'ensure', 'house', '/workspace'))
 
-    def test_hermes_deadline_kills_only_its_group_and_its_generation(self):
+    def test_hermes_deadline_stops_only_its_group_and_never_guesses_a_gateway_turn(self):
         args = self.vb.argument_parser().parse_args([])
         args._job = self.vb.RequestJob(RID, 'audio', time.monotonic() + 1)
-        args._expected_generation = 8
         proc = mock.Mock(pid=123456, returncode=-15)
         proc.communicate.side_effect = [self.vb.subprocess.TimeoutExpired('fake-hermes', 1), ('', '')]
         with mock.patch.object(self.vb.subprocess, 'Popen', return_value=proc) as popen, \
@@ -857,7 +856,7 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('-t') + 1], 'mirror')
         self.assertNotIn('--yolo', cmd)
         self.assertTrue(popen.call_args.kwargs['env']['HERMES_HOME'].endswith('/profiles/voice'))
-        control.assert_called_once_with(args, 'interrupt', 8)
+        control.assert_not_called()   # no receipt for this turn: a gateway interrupt would target a guess
 
     def test_turn_requires_owned_idle_session_and_records_next_generation(self):
         args = self.vb.argument_parser().parse_args([])
@@ -867,7 +866,7 @@ class VoiceBridgeWaitTests(unittest.TestCase):
                                   return_value={'status': 'ready', 'generation': 7, 'state': 'idle'}) as control:
             self.assertEqual(self.vb.run_hermes(args, 'Fixture'), ('Once.', 'ok', 1))
         control.assert_called_once_with(args, 'ensure')
-        self.assertEqual(args._expected_generation, 8)
+        self.assertFalse(hasattr(args, '_expected_generation'))
         self.assertEqual(once.call_args.args[1], ['--continue', 'house'])
         for state, reason in (({'status': 'session_not_owned'}, 'not created by this bridge'),
                               ({'status': 'control_failed'}, 'could not be frozen'),
@@ -880,12 +879,6 @@ class VoiceBridgeWaitTests(unittest.TestCase):
             self.assertIn(reason, why)
             once.assert_not_called()
 
-    def test_interrupt_without_a_known_generation_is_skipped(self):
-        args = self.vb.argument_parser().parse_args([])
-        with mock.patch.object(self.vb, 'gateway_control') as control:
-            self.vb.interrupt_own_turn(args)
-        control.assert_not_called()
-
     def test_created_session_is_recorded_and_passed_as_owned(self):
         with tempfile.TemporaryDirectory() as directory:
             args = self.vb.argument_parser().parse_args(['--state-dir', directory, '--hermes-python', sys.executable])
@@ -897,32 +890,37 @@ class VoiceBridgeWaitTests(unittest.TestCase):
             self.assertNotIn('--owned', run.call_args.args[0])
             self.assertEqual(self.vb.owned_session(args), 'voice-1')
             self.assertEqual(oct(Path(directory, 'voice-session.json').stat().st_mode & 0o777), '0o600')
-            with mock.patch.object(self.vb.subprocess, 'run', return_value=done({'status': 'interrupted'})) as run:
-                self.vb.gateway_control(args, 'interrupt', 9)
+            with mock.patch.object(self.vb.subprocess, 'run', return_value=done({'status': 'ready', 'state': 'idle'})) as run:
+                self.vb.gateway_control(args, 'ensure')
             cmd = run.call_args.args[0]
             self.assertEqual(cmd[cmd.index('--owned') + 1], 'voice-1')
-            self.assertEqual(cmd[cmd.index('--generation') + 1], '9')
+            self.assertNotIn('--generation', cmd)
             other = self.vb.argument_parser().parse_args(['--state-dir', directory, '--session', 'kitchen'])
             self.assertIsNone(self.vb.owned_session(other), 'a record for another title is not used')
 
-    def test_gateway_interrupt_targets_only_the_given_generation(self):
-        import asyncio
-        helper = load_tool('voice_gateway_control', REPO / 'tools/voice-bridge/hermes-gateway-control.py')
-        client = mock.Mock()
-        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only', 'execution_generation': 9},
-                                                {'status': 'interrupted'}])
-        result = asyncio.run(helper.control(client, 'interrupt', 'house', '/workspace', owned='voice-only', generation=8))
-        self.assertEqual(result['status'], 'interrupted')
-        self.assertEqual(client.rpc.call_args.kwargs,
-                         {'session_id': 'voice-only', 'execution_generation': 8, '_timeout': 1},
-                         'the admitted generation, not whatever is current')
-        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only', 'execution_generation': 9},
-                                                RuntimeError('stale_generation')])
-        result = asyncio.run(helper.control(client, 'interrupt', 'house', '/workspace', owned='voice-only', generation=8))
-        self.assertEqual(result['status'], 'not_running')
-        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only'}])
-        with self.assertRaises(RuntimeError):
-            asyncio.run(helper.control(client, 'interrupt', 'house', '/workspace', owned='voice-only'))
+    def test_foreign_turn_after_ensure_is_never_interrupted(self):
+        """Another client claims the session between ensure (idle) and this CLI's turn; this
+        request then expires. The bridge must stop only its own process and send nothing to the
+        gateway that could land on the foreign turn."""
+        args = self.vb.argument_parser().parse_args([])
+        args._job = self.vb.RequestJob(RID, 'audio', time.monotonic() + 1)
+        proc = mock.Mock(pid=4242, returncode=-15)
+        proc.communicate.side_effect = [self.vb.subprocess.TimeoutExpired('fake-hermes', 1), ('', '')]
+        sent = []
+        fake = lambda a, action, *rest: (sent.append((action, rest)) or
+                                         {'status': 'ready', 'generation': 7, 'state': 'idle'})
+        with mock.patch.object(self.vb, 'validate_voice_policy'), \
+                mock.patch.object(self.vb, 'gateway_control', side_effect=fake), \
+                mock.patch.object(self.vb.subprocess, 'Popen', return_value=proc), \
+                mock.patch.object(self.vb.os, 'killpg'):
+            # the foreign client's turn (generation 8) starts here, before ours is accepted
+            text, reason, _ = self.vb.run_hermes(args, 'Fixture')
+        self.assertIsNone(text)
+        self.assertEqual(reason, 'request deadline exceeded')
+        self.assertEqual(sent, [('ensure', ())], 'only the metadata check, no interrupt of any generation')
+        helper = load_tool('voice_gateway_no_interrupt', REPO / 'tools/voice-bridge/hermes-gateway-control.py')
+        with self.assertRaises(SystemExit):
+            helper.main(['interrupt', '--profile-home', '/x/profiles/voice', '--session', 'house', '--cwd', '/w'])
 
     def test_gateway_refuses_an_existing_session_it_did_not_create(self):
         import asyncio
