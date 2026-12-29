@@ -143,7 +143,7 @@ class DevRelease(unittest.TestCase):
         (self.ui / 'content.txt').write_text('face v1, edited\n')
         rc, out = self.release(V1, 2)
         self.assertEqual(rc, 2)
-        self.assertIn('already exists with different contents', out)
+        self.assertIn('already exists with different or missing files', out)
         self.assertEqual((self.dest / 'ui/current').read_text(), '1\n')
         self.assertEqual(self.release(V2, 2)[0], 0)
 
@@ -202,11 +202,97 @@ class DevRelease(unittest.TestCase):
         for revision in (0, -3, 9007199254740992):
             self.assertEqual(self.release(V1, revision, '--init')[0], 2, revision)
         for server in ('http://build.local/', 'https://build.local/ui/', 'https://build.local',
-                       'https://u@build.local/', 'https://build.local/?x'):
+                       'https://u@build.local/', 'https://build.local/?x', 'https://Build.local/',
+                       'https://build.local:0/', 'https://build.local:65536/', 'https://build.local:443/',
+                       'https://build.local:08443/', 'https://build.local:/', 'https://build_local/',
+                       'https://[0:0::1]/', 'https://build.local/#', 'https://build.local%2f/'):
             with self.subTest(server=server):
                 with self.assertRaises(DR.Refused):
                     DR.check_server(server)
         self.assertFalse(self.dest.exists())
+
+    def test_canonical_servers_are_accepted(self):
+        for server in ('https://build.local/', 'https://192.168.1.50:8443/', 'https://[::1]:8443/'):
+            self.assertEqual(DR.check_server(server), server)
+
+    def test_a_second_publish_while_one_holds_the_lock_is_refused(self):
+        self.assertEqual(self.release(V1, 1, '--init')[0], 0)
+        # Interleave deterministically: publisher A takes the lock (as for rev 3), then B (rev 2) tries.
+        holder = DR.open_destination(self.dest.absolute(), False)
+        try:
+            rc, out = self.release(V2, 2)
+            self.assertEqual(rc, 2)
+            self.assertIn('another publish', out)
+        finally:
+            holder.close()
+        self.assertEqual((self.dest / 'ui/current').read_text(), '1\n')
+        self.assertFalse((self.dest / 'ui/revisions/2').exists())
+        # A publishes 3; B retried afterwards sees 3 and refuses the regression.
+        self.assertEqual(self.release(V2, 3)[0], 0)
+        rc, out = self.release(V2, 2)
+        self.assertIn('lower than the published revision 3', out)
+        self.assertEqual((self.dest / 'ui/current').read_text(), '3\n')
+
+    def test_no_op_and_reuse_check_the_whole_published_set(self):
+        self.assertEqual(self.release(V1, 1, '--init')[0], 0)
+        ui = self.dest / 'ui'
+        sig = ui / 'revisions/1/channel.json.sig'
+        good = sig.read_bytes()
+        sig.write_bytes(good.replace(b'A', b'B', 1))
+        rc, out = self.release(V1, 1)
+        self.assertEqual(rc, 2)
+        self.assertIn('does not verify', out)
+        sig.unlink()
+        self.assertEqual(self.release(V1, 1)[0], 2, 'missing signature is not a no-op')
+        sig.write_bytes(good)
+        archive = ui / 'builds' / V1 / f'lumenos-ui-{V1}.tar.gz'
+        data = archive.read_bytes()
+        archive.write_bytes(data + b'x')
+        rc, out = self.release(V1, 1)
+        self.assertEqual(rc, 2)
+        self.assertIn('different or missing files', out)
+        archive.unlink()
+        self.assertEqual(self.release(V1, 1)[0], 2, 'missing payload is not a no-op')
+        archive.write_bytes(data)
+        self.assertEqual(self.release(V1, 1)[0], 0)
+        # An interrupted earlier run left revisions/2 without a valid signature: refused, not reused.
+        self.assertEqual(self.release(V2, 2)[0], 0)
+        (ui / 'current').write_text('1\n')
+        (ui / 'revisions/2/channel.json.sig').write_bytes(good)
+        rc, out = self.release(V2, 2)
+        self.assertEqual(rc, 2)
+        self.assertIn('does not verify', out)
+        self.assertEqual((ui / 'current').read_text(), '1\n')
+
+    def test_planted_links_and_foreign_roots_are_never_written_through(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (outside / 'keep.txt').write_text('mine')
+        before = sorted(p.name for p in outside.iterdir())
+        self.assertEqual(self.release(V1, 1, '--init')[0], 0)
+        ui = self.dest / 'ui'
+        for name in ('builds', 'revisions'):
+            moved = ui / (name + '.real')
+            (ui / name).rename(moved)
+            (ui / name).symlink_to(outside, target_is_directory=True)
+            rc, out = self.release(V2, 2)
+            self.assertEqual(rc, 2, out)
+            self.assertIn('link', out)
+            (ui / name).unlink()
+            moved.rename(ui / name)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), before, 'outside tree untouched')
+        link = self.tmp / 'served-link'
+        link.symlink_to(self.dest, target_is_directory=True)
+        rc, out = self.release(V2, 2, dest=link)
+        self.assertEqual(rc, 2)
+        self.assertIn('must not be a link', out)
+        os.chmod(self.dest, 0o777)
+        try:
+            self.assertIn('not writable by others', self.release(V2, 2)[1])
+        finally:
+            os.chmod(self.dest, 0o755)
+        self.assertEqual((ui / 'current').read_text(), '1\n')
+        self.assertEqual(self.release(V2, 2)[0], 0)
 
     def test_refuses_a_marker_or_current_that_is_not_ours(self):
         self.assertEqual(self.release(V1, 1, '--init')[0], 0)

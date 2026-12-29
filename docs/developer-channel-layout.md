@@ -28,6 +28,18 @@ runs on the Mirror.
   version directory or revision directory with different bytes is refused, the
   same bytes are an idempotent no-op.
 - Private keys, PKI, `.git`, logs and source trees never live under `<root>`.
+- One publish at a time: the publisher holds an exclusive lock on `<root>` from
+  reading `current` to replacing it, so a slower publish of a lower revision
+  can never move `current` backwards. A second publish refuses while one runs.
+- `<root>`, `ui/`, `ui/builds/` and `ui/revisions/` must be real directories
+  owned by the publishing user and not writable by others. Every write and
+  check is made through handles opened without following links; a planted
+  link refuses the publish and nothing outside `<root>` is touched.
+- A re-run or a resumed publish is a no-op only after the whole published set
+  checks out: the revision directory holds exactly the same `channel.json` and
+  a signature that verifies under the developer key, and the build directory
+  holds exactly the same manifest and archive. Anything missing or different
+  refuses; the tools never repair it.
 
 ## URL map
 

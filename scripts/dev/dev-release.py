@@ -15,14 +15,22 @@ version or revision with different bytes is refused, identical bytes are a no-op
 Refuses: a key that is one of the official release keys, a key or source tree inside the
 destination, a destination that is not empty and has no marker, lower revisions, and
 non-ed25519 keys. The private key is only ever passed to ssh-keygen by path.
+
+Every write goes through a directory handle opened without following links and owned by
+the publishing user, under an exclusive lock on the served root, so two publishes cannot
+interleave and a planted link cannot redirect a write.
 """
 import argparse
 import datetime
+import errno
+import fcntl
+import ipaddress
 import hashlib
 import json
 import os
 import re
-import shutil
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +64,9 @@ def check_version(value):
         datetime.date(int(d[:4]), int(d[4:6]), int(d[6:]))
     except ValueError:
         raise Refused('version date is not a real date: ' + d) from None
+    # The Mirror's own bounds: at most 64 characters, core parts below 2^31, sequence at most 2^53-1.
+    if len(value) > 64 or any(int(n) > (1 << 31) - 1 for n in m.groups()[:3]) or int(m.group(5)) > MAX_REVISION:
+        raise Refused('version exceeds the Mirror\'s bounds (64 characters, core < 2^31, sequence <= 2^53-1)')
     return value
 
 
@@ -65,13 +76,35 @@ def check_revision(value):
     return value
 
 
+HOST_RE = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*')
+
+
 def check_server(value):
-    """https://host[:port]/ : the origin the Mirror is told to use, nothing after the slash."""
-    parts = urlsplit(value)
-    if (parts.scheme != 'https' or not value.startswith('https://') or not parts.hostname
-            or parts.username or parts.password or parts.query or parts.fragment
-            or parts.path != '/' or not value.isascii() or any(c.isspace() for c in value)):
-        raise Refused('--server must be https://HOST[:PORT]/ with nothing after the slash')
+    """https://host[:port]/ in the canonical form the Mirror's developer URL rules accept
+    (lower-case host or normalized IP, decimal port, no userinfo, %, query or fragment)."""
+    bad = Refused('--server must be canonical https://HOST[:PORT]/ (lower-case host, nothing after the slash)')
+    if (type(value) is not str or not 0 < len(value) <= 1024 or not value.isascii() or '%' in value
+            or '\\' in value or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)):
+        raise bad
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise bad from None
+    if (not value.startswith('https://') or parts.scheme != 'https' or not host or '@' in parts.netloc
+            or parts.query or parts.fragment or parts.path != '/' or value.endswith('?') or value.endswith('#')):
+        raise bad
+    try:
+        address = ipaddress.ip_address(host)
+        normal = '[%s]' % address.compressed if address.version == 6 else str(address)
+    except ValueError:
+        if len(host) > 253 or not HOST_RE.fullmatch(host):
+            raise bad from None
+        normal = host
+    if port is not None and not 1 <= port <= 65535 or port == 443:   # the Mirror drops :443; omit it
+        raise bad
+    if parts.netloc != normal + ('' if port is None else ':%d' % port):
+        raise bad
     return value
 
 
@@ -127,19 +160,107 @@ def check_layout(dest, key, ui_source):
         raise Refused('the served directory must not be the key directory')
 
 
+class Root:
+    """The served root, held open: no-follow, owner-checked directory handles under an
+    exclusive lock that lasts from the current-revision check to the pointer switch."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def close(self):
+        os.close(self.fd)
+
+
+def _own_dir(fd, what):
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        os.close(fd)
+        raise Refused('%s must be a directory owned by you and not writable by others' % what)
+    return fd
+
+
+def open_dir(parent_fd, name, what, create=False):
+    """A child directory, never through a link; created 0755 when asked and missing."""
+    if create:
+        try:
+            os.mkdir(name, 0o755, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Refused('%s is a link or not a directory; refusing to write through it' % what) from None
+        raise
+    return _own_dir(fd, what)
+
+
+def read_file(dir_fd, name, limit=1 << 27):
+    """Bytes of a regular file (no link), or None if absent; refuses anything else."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise Refused('%s is a link; refusing it' % name) from None
+        raise
+    with os.fdopen(fd, 'rb') as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise Refused('%s is not a regular file within bounds' % name)
+        return f.read(limit + 1)
+
+
+def fsync_fd(fd):
+    os.fsync(fd)
+
+
+def write_new(dir_fd, name, data):
+    """Create a file that must not exist yet, durably."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=dir_fd)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def open_destination(dest, init):
-    """The served root: an existing marked root, or (with --init) a new or empty directory."""
-    marker = dest / MARKER
-    if marker.exists():
-        if marker.is_symlink() or marker.read_bytes() != MARKER_BODY:
-            raise Refused('served directory marker is not ours: %s' % marker)
-        return
-    if dest.exists() and (dest.is_symlink() or not dest.is_dir() or any(dest.iterdir())):
-        raise Refused('%s is not a LumenOS developer channel and is not empty; refusing to write there' % dest)
-    if not init:
-        raise Refused('%s is not a developer channel yet; pass --init to create it' % dest)
-    dest.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write_new(marker, MARKER_BODY)
+    """Lock and return the served root: an existing marked root owned by you, or (with
+    --init) a new or empty directory. A link, a foreign owner or a foreign tree refuses."""
+    if dest.is_symlink():
+        raise Refused('the served directory must not be a link: %s' % dest)
+    if not dest.exists():
+        if not init:
+            raise Refused('%s is not a developer channel yet; pass --init to create it' % dest)
+        dest.mkdir(mode=0o755, parents=True)
+    try:
+        fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise Refused('cannot open the served directory %s: %s' % (dest, exc.strerror)) from None
+    _own_dir(fd, 'the served directory')
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused('another publish into %s is running; try again when it finishes' % dest) from None
+    try:
+        marker = read_file(fd, MARKER, 64)
+        if marker is None:
+            if os.listdir(fd):
+                raise Refused('%s is not a LumenOS developer channel and is not empty; refusing to write there' % dest)
+            if not init:
+                raise Refused('%s is not a developer channel yet; pass --init to create it' % dest)
+            write_new(fd, MARKER, MARKER_BODY)
+            fsync_fd(fd)
+        elif marker != MARKER_BODY:
+            raise Refused('served directory marker is not ours: %s' % (dest / MARKER))
+    except BaseException:
+        os.close(fd)
+        raise
+    return Root(fd)
 
 
 # ---------------------------------------------------------------- build and sign
@@ -171,14 +292,18 @@ def build_and_sign(ui_source, version, revision, build_url, key, pub, notes, wor
     return manifest, archive, channel
 
 
-def verify(channel, pub, work):
-    signers = work / 'allowed_signers'
+def verify_bytes(raw, sig, pub, work):
+    """True when sig is a developer signature over raw by this key."""
+    signers, sig_path = work / 'allowed_signers', work / 'check.sig'
     signers.write_text('%s namespaces="%s" %s\n' % (DEV_PRINCIPAL, DEV_NAMESPACE, pub))
-    with channel.open('rb') as body:
-        result = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', DEV_PRINCIPAL,
-                                 '-n', DEV_NAMESPACE, '-s', str(channel) + '.sig'],
-                                stdin=body, capture_output=True, timeout=30)
-    if result.returncode != 0:
+    sig_path.write_bytes(sig)
+    result = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', DEV_PRINCIPAL,
+                             '-n', DEV_NAMESPACE, '-s', str(sig_path)], input=raw, capture_output=True, timeout=30)
+    return result.returncode == 0
+
+
+def verify(channel, pub, work):
+    if not verify_bytes(channel.read_bytes(), Path(str(channel) + '.sig').read_bytes(), pub, work):
         raise Refused('the signature does not verify as a developer channel')
 
 
@@ -204,112 +329,152 @@ def check_pins(channel, manifest, archive, version, revision, build_url):
 
 # ---------------------------------------------------------------- publish
 
-def fsync_dir(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def same_files(dir_fd, files):
+    """True when the directory holds exactly these names with these bytes (no links)."""
+    return sorted(os.listdir(dir_fd)) == sorted(files) and all(
+        read_file(dir_fd, n) == data for n, data in files.items())
 
 
-def write_new(path, data):
-    """Create a file that must not exist yet, durably."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, 'wb') as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-
-
-def same_files(directory, files):
-    """True when directory holds exactly these names with these bytes."""
-    try:
-        names = sorted(p.name for p in directory.iterdir())
-    except FileNotFoundError:
-        return False
-    return names == sorted(files) and all(
-        not (directory / n).is_symlink() and (directory / n).read_bytes() == data for n, data in files.items())
-
-
-def publish_dir(parent, name, files):
+def publish_dir(parent_fd, name, files, label, may_create=True):
     """Publish an immutable directory: identical -> 'kept', absent -> 'published', else refuse."""
-    target = parent / name
-    if target.exists() or target.is_symlink():
-        if same_files(target, files):
-            return 'kept'
-        raise Refused('%s already exists with different contents; it is never replaced' % target.relative_to(parent.parent.parent))
-    parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix='.staging-', dir=parent))
+    existing = open_dir(parent_fd, name, label)
+    if existing is not None:
+        try:
+            if same_files(existing, files):
+                return 'kept'
+        finally:
+            os.close(existing)
+        raise Refused('%s already exists with different or missing files; it is never replaced' % label)
+    if not may_create:
+        raise Refused('%s is missing although ui/current names it; repair the served directory by hand' % label)
+    staging = '.staging-' + secrets.token_hex(8)
+    os.mkdir(staging, 0o700, dir_fd=parent_fd)
+    written = []
     try:
-        for n, data in files.items():
-            write_new(staging / n, data)
-        os.chmod(staging, 0o755)
-        fsync_dir(staging)
-        os.rename(staging, target)                    # fails if target appeared meanwhile
-        fsync_dir(parent)
+        sfd = open_dir(parent_fd, staging, label)
+        try:
+            for n, data in files.items():
+                write_new(sfd, n, data)
+                written.append(n)
+            os.chmod(sfd, 0o755)
+            fsync_fd(sfd)
+        finally:
+            os.close(sfd)
+        if open_dir(parent_fd, name, label) is not None:      # appeared meanwhile: never replace
+            raise Refused('%s appeared during publication' % label)
+        os.rename(staging, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        fsync_fd(parent_fd)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            sfd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            for n in written:
+                os.unlink(n, dir_fd=sfd)
+            os.close(sfd)
+            os.rmdir(staging, dir_fd=parent_fd)
+        except OSError:
+            pass
         raise
     return 'published'
 
 
-def read_current(ui_dir):
-    path = ui_dir / 'current'
-    if not path.exists():
+def read_current(ui_fd):
+    raw = read_file(ui_fd, 'current', 32)
+    if raw is None:
         return None
-    text = path.read_text()
-    if path.is_symlink() or not text.endswith('\n') or not REVISION_RE.fullmatch(text[:-1]):
+    text = raw.decode('ascii', 'replace')
+    if not text.endswith('\n') or not REVISION_RE.fullmatch(text[:-1]) or int(text[:-1]) > MAX_REVISION:
         raise Refused('ui/current is not a revision number; fix it by hand before publishing')
     return int(text[:-1])
 
 
-def point_current(ui_dir, revision):
+def point_current(ui_fd, revision):
     """The one atomic step that changes what the Mirror sees."""
-    fd, tmp = tempfile.mkstemp(prefix='.current-', dir=ui_dir)
+    tmp = '.current-' + secrets.token_hex(8)
+    write_new(ui_fd, tmp, b'%d\n' % revision)
     try:
-        with os.fdopen(fd, 'w') as f:
-            f.write('%d\n' % revision)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, ui_dir / 'current')
-        fsync_dir(ui_dir)
+        os.replace(tmp, 'current', src_dir_fd=ui_fd, dst_dir_fd=ui_fd)
+        fsync_fd(ui_fd)
     except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        try:
+            os.unlink(tmp, dir_fd=ui_fd)
+        except OSError:
+            pass
         raise
 
 
-def publish(dest, version, revision, manifest, archive, channel):
-    ui = dest / 'ui'
-    ui.mkdir(mode=0o755, exist_ok=True)
-    current = read_current(ui)
-    channel_bytes = channel.read_bytes()
-    if current is not None and revision < current:
-        raise Refused('revision %d is lower than the published revision %d' % (revision, current))
-    if current == revision:
-        published = ui / 'revisions' / str(revision) / 'channel.json'
-        if published.is_file() and published.read_bytes() == channel_bytes:
-            return {'build': 'kept', 'revision': 'kept', 'current': 'unchanged'}
-        raise Refused('revision %d is already published with different metadata; use %d' % (revision, revision + 1))
-    build = publish_dir(ui / 'builds', version, {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()})
-    rev_dir = ui / 'revisions' / str(revision)
-    if rev_dir.exists() and (rev_dir / 'channel.json').is_file() and (rev_dir / 'channel.json').read_bytes() == channel_bytes:
-        rev = 'kept'                                  # an earlier run stopped before pointing current here
-    else:
-        rev = publish_dir(ui / 'revisions', str(revision), {
-            'channel.json': channel_bytes, 'channel.json.sig': Path(str(channel) + '.sig').read_bytes()})
-    point_current(ui, revision)
-    return {'build': build, 'revision': rev, 'current': 'moved to %d' % revision}
+def check_revision_set(rev_fd, channel_bytes, pub, work, label):
+    """An existing revision directory is reused only if it is exactly this channel with a
+    signature that verifies under this developer key."""
+    if sorted(os.listdir(rev_fd)) != ['channel.json', 'channel.json.sig'] or read_file(rev_fd, 'channel.json') != channel_bytes:
+        return False
+    sig = read_file(rev_fd, 'channel.json.sig', 8192)
+    if not sig or not verify_bytes(channel_bytes, sig, pub, work):
+        raise Refused('%s has a signature that does not verify; repair it by hand' % label)
+    return True
 
 
-def inventory(dest, version, revision):
+def publish(root, version, revision, manifest, archive, channel, pub, work):
+    """Under the root lock: compare with current, publish build and revision, switch current.
+    A no-op or reuse happens only after the whole published set is checked."""
+    ui = open_dir(root.fd, 'ui', 'ui/', create=True)
+    try:
+        current = read_current(ui)
+        if current is not None and revision < current:
+            raise Refused('revision %d is lower than the published revision %d' % (revision, current))
+        channel_bytes = channel.read_bytes()
+        sig_bytes = Path(str(channel) + '.sig').read_bytes()
+        builds = open_dir(ui, 'builds', 'ui/builds', create=True)
+        revisions = open_dir(ui, 'revisions', 'ui/revisions', create=True)
+        try:
+            rev_label = 'ui/revisions/%d' % revision
+            rev_fd = open_dir(revisions, str(revision), rev_label)
+            if current == revision:
+                if rev_fd is None:
+                    raise Refused('%s is missing although ui/current names it; repair it by hand' % rev_label)
+                try:
+                    reusable = check_revision_set(rev_fd, channel_bytes, pub, work, rev_label)
+                finally:
+                    os.close(rev_fd)
+                if not reusable:
+                    raise Refused('revision %d is already published with different metadata; use %d' % (revision, revision + 1))
+                build = publish_dir(builds, version, {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()},
+                                    'ui/builds/' + version, may_create=False)
+                return {'build': build, 'revision': 'kept', 'current': 'unchanged'}
+            build = publish_dir(builds, version, {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()},
+                                'ui/builds/' + version)
+            if rev_fd is not None:                     # an earlier run stopped before pointing current here
+                try:
+                    if not check_revision_set(rev_fd, channel_bytes, pub, work, rev_label):
+                        raise Refused('%s already exists with different files; use %d' % (rev_label, revision + 1))
+                finally:
+                    os.close(rev_fd)
+                rev = 'kept'
+            else:
+                rev = publish_dir(revisions, str(revision), {'channel.json': channel_bytes, 'channel.json.sig': sig_bytes}, rev_label)
+            point_current(ui, revision)
+            return {'build': build, 'revision': rev, 'current': 'moved to %d' % revision}
+        finally:
+            os.close(builds)
+            os.close(revisions)
+    finally:
+        os.close(ui)
+
+
+def inventory(root, version, revision):
     rows = []
     for rel in ('ui/current', 'ui/revisions/%d/channel.json' % revision, 'ui/revisions/%d/channel.json.sig' % revision,
                 'ui/builds/%s/lumenos-ui-%s.manifest.json' % (version, version),
                 'ui/builds/%s/lumenos-ui-%s.tar.gz' % (version, version)):
-        p = dest / rel
-        rows.append((rel, p.stat().st_size, sha256(p)))
+        *dirs, name = rel.split('/')
+        fds = [root.fd]
+        try:
+            for d in dirs:
+                fds.append(open_dir(fds[-1], d, d))
+            data = read_file(fds[-1], name)
+        finally:
+            for fd in fds[1:]:
+                os.close(fd)
+        rows.append((rel, len(data), hashlib.sha256(data).hexdigest()))
     return rows
 
 
@@ -338,12 +503,15 @@ def main(argv=None):
         check_layout(dest, key, source)
         pub = public_key(key)
         check_not_release_key(pub, args.stable_signers or STABLE_SIGNERS)
-        open_destination(dest, args.init)
         build_url = server + 'ui/builds/%s/' % version
         with tempfile.TemporaryDirectory(prefix='lumenos-dev-release-') as work:
             built = build_and_sign(source, version, revision, build_url, key, pub, args.notes, Path(work))
-            outcome = publish(dest, version, revision, *built)
-        rows = inventory(dest, version, revision)
+            root = open_destination(dest, args.init)   # lock held from the current check to the switch
+            try:
+                outcome = publish(root, version, revision, *built, pub, Path(work))
+                rows = inventory(root, version, revision)
+            finally:
+                root.close()
     except Refused as exc:
         print('dev-release: refused: %s' % exc, file=sys.stderr)
         return 2
