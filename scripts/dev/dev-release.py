@@ -21,6 +21,7 @@ the publishing user, under an exclusive lock on the served root, so two publishe
 interleave and a planted link cannot redirect a write.
 """
 import argparse
+import contextlib
 import datetime
 import errno
 import fcntl
@@ -268,7 +269,8 @@ def open_destination(dest, init):
 def run(cmd, **kw):
     result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600, **kw)
     if result.returncode != 0:
-        raise Refused('%s failed:\n%s' % (Path(cmd[1] if cmd[0] in (sys.executable, 'sh') else cmd[0]).name,
+        script = next((c for c in cmd[1:] if c.endswith(('.py', '.sh'))), cmd[0])
+        raise Refused('%s failed:\n%s' % (Path(script).name,
                                          (result.stderr or result.stdout).strip()[-2000:]))
     return result
 
@@ -360,7 +362,9 @@ def publish_dir(parent_fd, name, files, label, may_create=True):
             fsync_fd(sfd)
         finally:
             os.close(sfd)
-        if open_dir(parent_fd, name, label) is not None:      # appeared meanwhile: never replace
+        appeared = open_dir(parent_fd, name, label)
+        if appeared is not None:                               # appeared meanwhile: never replace
+            os.close(appeared)
             raise Refused('%s appeared during publication' % label)
         os.rename(staging, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         fsync_fd(parent_fd)
@@ -415,49 +419,45 @@ def check_revision_set(rev_fd, channel_bytes, pub, work, label):
 
 def publish(root, version, revision, manifest, archive, channel, pub, work):
     """Under the root lock: compare with current, publish build and revision, switch current.
-    A no-op or reuse happens only after the whole published set is checked."""
-    ui = open_dir(root.fd, 'ui', 'ui/', create=True)
-    try:
-        current = read_current(ui)
-        if current is not None and revision < current:
-            raise Refused('revision %d is lower than the published revision %d' % (revision, current))
+    A no-op or reuse happens only after the whole published set is checked; a no-op
+    (revision == current) creates nothing at all."""
+    with contextlib.ExitStack() as fds:
+        def held(fd):
+            if fd is not None:
+                fds.callback(os.close, fd)
+            return fd
+
+        ui = held(open_dir(root.fd, 'ui', 'ui/'))
+        current = read_current(ui) if ui is not None else None
+        noop = current == revision
+        if ui is None:
+            ui = held(open_dir(root.fd, 'ui', 'ui/', create=True))
         channel_bytes = channel.read_bytes()
         sig_bytes = Path(str(channel) + '.sig').read_bytes()
-        builds = open_dir(ui, 'builds', 'ui/builds', create=True)
-        revisions = open_dir(ui, 'revisions', 'ui/revisions', create=True)
-        try:
-            rev_label = 'ui/revisions/%d' % revision
-            rev_fd = open_dir(revisions, str(revision), rev_label)
-            if current == revision:
-                if rev_fd is None:
-                    raise Refused('%s is missing although ui/current names it; repair it by hand' % rev_label)
-                try:
-                    reusable = check_revision_set(rev_fd, channel_bytes, pub, work, rev_label)
-                finally:
-                    os.close(rev_fd)
-                if not reusable:
-                    raise Refused('revision %d is already published with different metadata; use %d' % (revision, revision + 1))
-                build = publish_dir(builds, version, {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()},
-                                    'ui/builds/' + version, may_create=False)
-                return {'build': build, 'revision': 'kept', 'current': 'unchanged'}
-            build = publish_dir(builds, version, {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()},
-                                'ui/builds/' + version)
-            if rev_fd is not None:                     # an earlier run stopped before pointing current here
-                try:
-                    if not check_revision_set(rev_fd, channel_bytes, pub, work, rev_label):
-                        raise Refused('%s already exists with different files; use %d' % (rev_label, revision + 1))
-                finally:
-                    os.close(rev_fd)
-                rev = 'kept'
-            else:
-                rev = publish_dir(revisions, str(revision), {'channel.json': channel_bytes, 'channel.json.sig': sig_bytes}, rev_label)
-            point_current(ui, revision)
-            return {'build': build, 'revision': rev, 'current': 'moved to %d' % revision}
-        finally:
-            os.close(builds)
-            os.close(revisions)
-    finally:
-        os.close(ui)
+        build_files = {manifest.name: manifest.read_bytes(), archive.name: archive.read_bytes()}
+        rev_label, build_label = 'ui/revisions/%d' % revision, 'ui/builds/' + version
+        if current is not None and revision < current:
+            raise Refused('revision %d is lower than the published revision %d' % (revision, current))
+        builds = held(open_dir(ui, 'builds', 'ui/builds', create=not noop))
+        revisions = held(open_dir(ui, 'revisions', 'ui/revisions', create=not noop))
+        if noop:
+            rev_fd = held(open_dir(revisions, str(revision), rev_label)) if revisions is not None else None
+            if builds is None or rev_fd is None:
+                raise Refused('the files for revision %d are missing although ui/current names it; repair by hand' % revision)
+            if not check_revision_set(rev_fd, channel_bytes, pub, work, rev_label):
+                raise Refused('revision %d is already published with different metadata; use %d' % (revision, revision + 1))
+            build = publish_dir(builds, version, build_files, build_label, may_create=False)
+            return {'build': build, 'revision': 'kept', 'current': 'unchanged'}
+        build = publish_dir(builds, version, build_files, build_label)
+        rev_fd = held(open_dir(revisions, str(revision), rev_label))
+        if rev_fd is not None:                         # an earlier run stopped before pointing current here
+            if not check_revision_set(rev_fd, channel_bytes, pub, work, rev_label):
+                raise Refused('%s already exists with different files; use %d' % (rev_label, revision + 1))
+            rev = 'kept'
+        else:
+            rev = publish_dir(revisions, str(revision), {'channel.json': channel_bytes, 'channel.json.sig': sig_bytes}, rev_label)
+        point_current(ui, revision)
+        return {'build': build, 'revision': rev, 'current': 'moved to %d' % revision}
 
 
 def inventory(root, version, revision):
