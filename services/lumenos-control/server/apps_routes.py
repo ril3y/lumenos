@@ -39,7 +39,8 @@ CUSTODY_POLL_S = 0.5
 BAD_REQUEST = {'apps_request_invalid', 'app_id_invalid', 'app_args_invalid', 'app_verb_unknown', 'app_surface_invalid'}
 NOT_FOUND = {'app_not_installed', 'app_not_in_store', 'app_media_unknown'}
 CONFLICT = {'app_stage_unavailable', 'media_unretired', 'app_publisher_changed', 'apps_storage_full', 'app_action_invalid', 'app_action_expired', 'app_stop_unconfirmed', 'app_card_not_visible', 'display_not_awake', 'app_not_granted', 'app_not_pending', 'app_grant_stale', 'media_busy', 'store_not_checked', 'store_index_rollback',
-            'store_index_conflict', 'app_revision_rollback', 'app_revision_conflict', 'app_capability_missing'}
+            'store_index_conflict', 'app_revision_rollback', 'app_revision_conflict', 'app_capability_missing',
+            'app_grant_missing', 'app_consent_invalid', 'app_consent_dependency', 'app_consent_wording'}
 STOP_HINT = 'Stop it from the Apps page on your phone.'
 
 
@@ -83,7 +84,10 @@ def installed_view(row):
             'publisher': row['publisher']['name'], 'status': row['status'], 'capabilities': row['capabilities'],
             'limits': row['limits'], 'grant_revision': row['grant_revision'],
             'panel': row['panel'] if row['status'] == 'granted' else None,
-            'media': row.get('media', []), 'playing': row.get('playing')}
+            'media': row.get('media', []), 'playing': row.get('playing'),
+            # Tier-3 consent lines (each approved separately, password re-entered) and what the owner granted.
+            'exceptions': row.get('exceptions', []), 'consent_items': row.get('consent_items', []), 'granted': row.get('granted'),
+            'consent_wording': row.get('consent_wording')}
 
 
 def card_publisher(control, validate):
@@ -202,11 +206,23 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         return web.json_response({'installed': await one(value['id'])})
 
     async def consent(request):
-        await control.owner(request, True)
+        owner = await control.owner(request, True)
         target, value = app_id(request), await body(request)
-        need(set(value) == {'grant_revision'} and type(value['grant_revision']) is int, 400, 'apps_request_invalid')
+        need(type(value) is dict and {'grant_revision'} <= set(value) <= {'grant_revision', 'approved', 'password', 'wording'}
+             and type(value['grant_revision']) is int, 400, 'apps_request_invalid')
+        approved = value.get('approved', [])
+        need(type(approved) is list and len(approved) <= 8 and all(type(x) is str and len(x) <= 40 for x in approved), 400, 'apps_request_invalid')
+        need(approved or not {'password', 'wording'} & set(value), 400, 'apps_request_invalid')
+        # The consent wording version the page rendered; the store refuses any but the current one.
+        need(not approved or type(value.get('wording')) is int, 400, 'apps_request_invalid')
+        if approved:
+            # Tier 3 (stage, camera, exceptions): the owner re-enters the password, as for allowing a sensor.
+            need(type(value.get('password')) is str, 401, 'apps_password_required')
+            epoch = await control.password(value['password'], peer=request.remote or 'unknown', priority=owner.get('auth_ticket'), owner=True)
+            need(epoch == owner['epoch'] and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
         audit('apps.grant', target)
-        await helper({'op': 'consent', 'id': target, 'grant_revision': value['grant_revision']})
+        await helper({'op': 'consent', 'id': target, 'grant_revision': value['grant_revision'], 'approved': approved,
+                      **({'wording': value['wording']} if approved else {})})
         return web.json_response({'installed': await one(target)})
 
     # Stop, turn off and remove only reduce authority: a live cookie plus Origin/CSRF is enough

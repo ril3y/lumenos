@@ -12,7 +12,7 @@ if 'lumenos_apps_store'not in sys.modules:sys.modules['lumenos_apps_store']=A;s.
 need=A.need
 OPS={'status':set(),'store.refresh':set(),'store.install':{'id'},'consent':{'id','grant_revision'},'revoke':{'id'},'uninstall':{'id'},
      'prepare':{'id','args','session'},'commit':{'id','token','session'},'stop':{'id'},'renew':{'id','run'},'media_file':{'id','media','part'}}
-OPTIONAL={'stop':{'run'}}
+OPTIONAL={'stop':{'run'},'consent':{'approved','wording'}}
 SHARED={'status','media_file','prepare','renew'}
 def decode(raw):
  need(raw.endswith(b'\n')and raw.count(b'\n')==1,'apps_request_invalid');v=A.P.strict_json(raw[:-1],4096)
@@ -31,7 +31,7 @@ def run(store,v):
 def _run(store,v):
  op=v['op']
  if op=='status':return store.status()
- if op=='consent':return {'install':store.consent(v['id'],v['grant_revision'])}
+ if op=='consent':return {'install':store.consent(v['id'],v['grant_revision'],v.get('approved',[]),v.get('wording'))}
  if op=='revoke':return {'install':store.revoke(v['id'])}
  if op=='uninstall':return store.uninstall(v['id'])
  if op=='prepare':return {'action':store.prepare(v['id'],v['args'],v['session'])}

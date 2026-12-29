@@ -4,8 +4,9 @@ import { useRef, useState } from 'react';
 import { api, errorText, hasStatus } from '../../api/client';
 import { useOnShow } from '../../hooks/useOnShow';
 import { useSession } from '../../hooks/useSession';
+import { usePassword } from '../../hooks/usePassword';
 import type { Tone } from '../../status/StatusContext';
-import { appsErrorMessage } from './messages';
+import { appsErrorMessage, CONSENT_WORDING } from './messages';
 import { usePollWhile } from './usePollWhile';
 import { installedOf, isAppsReply, type AppVerb, type AppsReply, type InstalledApp } from './types';
 
@@ -22,6 +23,7 @@ function appPath(install: string, rest = ''): string {
 
 export function useApps() {
   const { signin } = useSession();
+  const { withPassword } = usePassword();
   const [reply, setReply] = useState<AppsReply | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<AppsResult>({ text: '', tone: undefined });
@@ -108,14 +110,37 @@ export function useApps() {
     return installed;
   }
 
-  async function consent(app: InstalledApp): Promise<boolean> {
-    return run(
-      () =>
-        changeApp(appPath(app.install, '/consent'), 'POST', {
-          grant_revision: app.grant_revision,
-        }),
-      app.title + ' is on.',
-    );
+  async function consent(app: InstalledApp, approved: string[] = []): Promise<boolean> {
+    // Keep only items the app really asks for, in the server's order (dependency closure is checked there).
+    const items = app.consent_items.filter((item) => approved.includes(item));
+    if (!items.length) {
+      return run(
+        () =>
+          changeApp(appPath(app.install, '/consent'), 'POST', {
+            grant_revision: app.grant_revision,
+          }),
+        app.title + ' is on.',
+      );
+    }
+    let cancelled = false;
+    const ok = await run(async () => {
+      const outcome = await withPassword(
+        {
+          why: 'Allowing ' + app.title + ' these permissions needs your Mirror password.',
+          verb: 'Allow',
+        },
+        (password) =>
+          changeApp(appPath(app.install, '/consent'), 'POST', {
+            grant_revision: app.grant_revision,
+            approved: items,
+            password,
+            wording: CONSENT_WORDING,
+          }),
+      );
+      if (!outcome.ok) cancelled = true;
+    }, app.title + ' is on.');
+    if (cancelled) setResult({ text: 'Nothing was changed.', tone: 'info' });
+    return ok && !cancelled;
   }
 
   async function revoke(app: InstalledApp): Promise<boolean> {

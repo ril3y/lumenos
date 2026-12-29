@@ -129,17 +129,25 @@ bundled items, or (installation, library item id, content sha256) for uploads. R
 file creates a new identity, so nothing that refers to the old one silently plays the new
 one.
 
-## 5. Proposed exceptions (policy exploration)
+## 5. Exceptions
 
-The owner asked for these. Each would need its own policy decision and review before it is
-built, and none is in the first slice. Each names exactly which default it removes; every
-other safeguard stays enforceable.
+The owner decided these on 2026-12-29 (contract: mirror-notes/contracts/apps-stage-camera-v1.md). Each
+exception removes exactly one default, and every other safeguard stays enforceable. The ids below are the
+only spellings. An exception must have its base capability declared, and at consent that capability must
+be granted. Each is its own checkbox, approved with the Mirror password.
 
-| Exception | Removes only | Scope if adopted |
+| Exception | Needs | Removes only |
 |---|---|---|
-| `sound-without-card` | The on-screen card that must accompany a sound | Owner-started platform actions only (§9) |
-| `record-without-indicator` | The camera indicator on the glass | Owner-started, per action; never hides microphone indication; the owner's policy decision |
-| `stage-breaks-calm` | The stage's fade-in and calm-motion rules, and any strobe or flash limit (**owner decision, 2026-12-28**) | Owner-started only. Volume, duration and resource ceilings (§7.1), the system stop control, system overlays and privacy controls all still apply |
+| `stage-without-card` | `display:stage` | The platform card over full-screen app video |
+| `sound-without-card` | `media:play` | The platform card for app audio (not the display-awake rule) |
+| `camera-without-indicator` | `camera:preview` or `camera:record` | The on-glass camera indicator, and the display-awake rule for camera use |
+
+Still only proposed: `stage-breaks-calm` (the stage's fade-in and calm-motion rules, and any strobe or
+flash limit; owner decision 2026-12-28). It is not built.
+
+The source accepts the three exceptions as of the consent slice. Their runtime effects (stage playback,
+no-card audio, camera) arrive with the later slices. Until then the platform still refuses what it cannot
+yet do.
 
 Rules that would hold for any adopted exception:
 
@@ -331,7 +339,7 @@ watch the live camera and record the reaction.
   "privacy": "very-high",
   "capabilities": ["display:stage", "media:play", "media:library", "presence:read",
                    "camera:preview", "camera:record", "mic:record", "panel"],
-  "exceptions": ["sound-without-card", "record-without-indicator", "stage-breaks-calm"],
+  "exceptions": ["stage-without-card", "sound-without-card", "camera-without-indicator"],
   "limits": {"stageMaxS": 15, "volumeMax": 0.8, "recordMaxS": 20, "keepDays": 14,
              "libraryMB": 200, "armMaxS": 3600},
   "media": {

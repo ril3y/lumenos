@@ -64,10 +64,11 @@ class FakeApps:
     def __init__(self, poster, clip):
         self.poster, self.clip, self.calls = poster, clip, []
         self.app = None
+        self.others = []   # other pending installs, to prove consent ticks never carry between proposals
         self.checked = '2026-12-28T21:05:00Z'
 
     def installed(self):
-        return [self.app] if self.app else []
+        return ([self.app] if self.app else []) + self.others
 
     def state(self):
         store_app = {'id': 'boo', 'title': 'Boo', 'summary': 'Spooky sounds and a face in the glass. Scare the family from your phone.',
@@ -93,7 +94,10 @@ class FakeApps:
         if parts == ['store', 'install'] and method == 'POST':
             assert body == {'id': 'boo'}, body
             self.app = {'install': 'boo', 'id': 'boo', 'title': 'Boo', 'version': '1.0.0', 'publisher': 'lumenos', 'status': 'pending_consent',
-                        'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 1, 'panel': PANEL, 'media': MEDIA, 'playing': None}
+                        'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 1, 'panel': PANEL, 'media': MEDIA, 'playing': None,
+                        'exceptions': ['stage-without-card', 'sound-without-card'],
+                        'consent_items': ['display:stage', 'stage-without-card', 'sound-without-card'], 'granted': None,
+                        'consent_wording': 1}
             return route.fulfill(json={'installed': self.app})
         if not self.app or parts[0] != 'boo':
             return route.fulfill(status=404, json={'error': 'app_not_found'})
@@ -102,8 +106,15 @@ class FakeApps:
             return route.fulfill(json={'removed': True})
         verb = parts[1] if len(parts) > 1 else ''
         if verb == 'consent':
-            assert body == {'grant_revision': 1}, body
+            # Tier-3 items need the password again (as the real route): the page sends what was ticked.
+            assert set(body) in ({'grant_revision'}, {'grant_revision', 'approved', 'password', 'wording'}) and body['grant_revision'] == 1, body
+            assert 'approved' not in body or body['wording'] == 1, body
+            if 'approved' in body and body['password'] != 'right':
+                return route.fulfill(status=401, json={'error': 'apps_password_required'})
+            self.consented = body
             self.app['status'] = 'granted'
+            caps = [c for c in CAPS if c != 'display:stage' or c in body.get('approved', [])]
+            self.app['granted'] = {'capabilities': caps, 'exceptions': [e for e in body.get('approved', []) if '-without-' in e]}
         elif verb == 'revoke':
             self.app['status'], self.app['playing'] = 'revoked', None
         elif verb == 'actions':
@@ -189,17 +200,63 @@ def main():
                     expect(view.locator('.apps-checked')).to_contain_text('Dec 29, 2026')
                     assert no_overflow(), name
                     shot('store')
-                    # Install -> consent
+                    # Install -> consent. Two other pending installs ride along: Zap (same items, current wording) and
+                    # Olde (a wording version this page does not render).
+                    other = lambda install, title, wording: {
+                        'install': install, 'id': install, 'title': title, 'version': '1.0.0', 'publisher': 'lumenos',
+                        'status': 'pending_consent', 'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 4,
+                        'panel': None, 'media': [], 'playing': None, 'exceptions': ['stage-without-card', 'sound-without-card'],
+                        'consent_items': ['display:stage', 'stage-without-card', 'sound-without-card'], 'granted': None,
+                        'consent_wording': wording}
+                    fake.others = [other('zap', 'Zap', 1), other('olde', 'Olde', 2)]
                     view.get_by_role('button', name='Install Boo', exact=True).click()
                     consent = view.locator('.apps-consent')
                     expect(consent).to_contain_text('Boo by lumenos asks to:')
-                    expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Take over the whole Mirror screen for up to 15 seconds',
-                                                                'Play its sounds and videos on the Mirror', 'Add a control tab here'])
+                    expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Play its sounds and videos on the Mirror', 'Add a control tab here'])
+                    # Sensitive items: one checkbox each, all off by default.
+                    checks = consent.locator('.apps-ask-check')
+                    expect(checks).to_have_text(['Take over the whole Mirror screen for up to 15 seconds',
+                                                 'Fill the screen without a sign saying Boo is playing',
+                                                 'Play sounds without a sign on the Mirror saying Boo is playing'])
+                    assert all(not c.is_checked() for c in consent.get_by_role('checkbox').all())
                     assert page.evaluate('location.hash') == '#apps/boo'
                     expect(view.get_by_role('tab', name='Boo needs OK')).to_have_attribute('aria-selected', 'true')
                     assert no_overflow(), name
                     shot('consent')
+                    consent.get_by_role('checkbox', name='Take over the whole Mirror screen for up to 15 seconds').check()
+                    consent.get_by_role('checkbox', name='Fill the screen without a sign saying Boo is playing').check()
+                    shot('consent-ticked')
+                    # Another proposal never inherits Boo's ticks.
+                    view.get_by_role('tab', name='Zap needs OK').click()
+                    zap = view.locator('.apps-consent')
+                    expect(zap).to_contain_text('Zap by lumenos asks to:')
+                    assert [c.is_checked() for c in zap.get_by_role('checkbox').all()] == [False, False, False]
+                    # A wording version this page cannot render: nothing can be ticked or sent.
+                    view.get_by_role('tab', name='Olde needs OK').click()
+                    olde = view.locator('.apps-consent')
+                    expect(olde).to_contain_text('This page is out of date for those')
+                    boxes = olde.get_by_role('checkbox').all()
+                    assert boxes and all(b.is_disabled() and not b.is_checked() for b in boxes)
+                    shot('consent-stale-wording')
+                    fake.others = []
+                    # Back on Boo the card is fresh too: tick again.
+                    view.get_by_role('tab', name='Boo needs OK').click()
+                    consent = view.locator('.apps-consent')
+                    expect(consent).to_contain_text('Boo by lumenos asks to:')
+                    assert all(not c.is_checked() for c in consent.get_by_role('checkbox').all())
+                    consent.get_by_role('checkbox', name='Take over the whole Mirror screen for up to 15 seconds').check()
+                    consent.get_by_role('checkbox', name='Fill the screen without a sign saying Boo is playing').check()
                     view.get_by_role('button', name='Allow', exact=True).click()
+                    # The shared password dialog: a wrong password reopens it; the right one sends exactly what was ticked.
+                    dialog = page.get_by_role('dialog', name='Confirm with your Mirror password')
+                    dialog.get_by_label('Mirror password').fill('wrong')
+                    dialog.get_by_role('button', name='Allow', exact=True).click()
+                    expect(dialog).to_contain_text('Try again')
+                    dialog.get_by_label('Mirror password').fill('right')
+                    dialog.get_by_role('button', name='Allow', exact=True).click()
+                    expect(dialog).to_have_count(0)
+                    expect(view.locator('.app-frame')).to_be_visible()
+                    assert getattr(fake, 'consented', None) == {'grant_revision': 1, 'approved': ['display:stage', 'stage-without-card'], 'password': 'right', 'wording': 1}, getattr(fake, 'consented', None)
                     # Scares, idle
                     frame = view.locator('.app-frame')
                     expect(frame.locator('.app-frame-head')).to_contain_text('by lumenos · an installed app, separate from LumenOS itself')

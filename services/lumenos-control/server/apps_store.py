@@ -326,6 +326,7 @@ class Store:
             'id': app_id, 'digest': pkg['digest'], 'declaration': pkg['declaration'], 'revision': manifest['revision'],
             'version': manifest['version'], 'name': manifest['name'], 'description': manifest['description'],
             'publisher': manifest['publisher'], 'capabilities': manifest['capabilities'], 'limits': manifest['limits'],
+            'exceptions': list(manifest['exceptions']),
             'panel': pkg['panel'], 'store_revision': fetched['store_revision'],
             'media': {m: dict({k: v for k, v in item.items() if k != 'stream'},
                               sha256={part: hashlib.sha256(pkg['files'][item[key]]).hexdigest()
@@ -360,16 +361,35 @@ class Store:
         need(type(app_id) is str and app_id in state['installs'], 'app_not_installed')
         return state['installs'][app_id]
 
-    def consent(self, app_id, grant_revision):
+    @staticmethod
+    def consent_items(app):
+        """Tier-3 items this install asks for: each needs its own owner approval with the password re-entered."""
+        return [c for c in app['capabilities'] if c in P.TIER3_CAPABILITIES] + list(app.get('exceptions', []))
+
+    def consent(self, app_id, grant_revision, approved=(), wording=None):
+        """Grant the install. Tier-1/2 capabilities come with the grant; tier-3 capabilities and exceptions only
+        if listed in approved (the route has re-checked the owner password for a non-empty list). The stored set
+        is exactly what was approved and is dependency-closed: an exception needs its base capability granted."""
         state = self.state()
         app = self._get(state, app_id)
         need(app['status'] in ('pending_consent', 'revoked'), 'app_not_pending')
         need(type(grant_revision) is int and grant_revision == app['grant_revision'], 'app_grant_stale')
-        self.audit('app.grant', app=app_id, digest=app['digest'], grant_revision=grant_revision, capabilities=app['capabilities'])
+        items = self.consent_items(app)
+        need(type(approved) in (list, tuple) and all(type(x) is str for x in approved) and len(set(approved)) == len(approved)
+             and all(x in items for x in approved), 'app_consent_invalid')
+        # Sensitive approvals are bound to the wording the owner actually saw: the page sends the version its
+        # copy renders, and anything but the version this platform defines is refused (never silently upgraded).
+        need(not approved or (type(wording) is int and wording == P.CONSENT_WORDING), 'app_consent_wording')
+        capabilities = [c for c in app['capabilities'] if c not in P.TIER3_CAPABILITIES or c in approved]
+        exceptions = [e for e in app.get('exceptions', []) if e in approved]
+        need(all(any(c in capabilities for c in P.EXCEPTIONS[e]) for e in exceptions), 'app_consent_dependency')
+        self.audit('app.grant', app=app_id, digest=app['digest'], grant_revision=grant_revision, capabilities=capabilities,
+                   exceptions=exceptions)
         app['status'] = 'granted'
         app['grant'] = {'store': 'lumenos', 'publisher': app['publisher']['id'], 'id': app_id, 'digest': app['digest'],
                         'declaration': app['declaration'], 'installation': app['installation'],
-                        'grant_revision': grant_revision, 'capabilities': list(app['capabilities']), 'limits': dict(app['limits'])}
+                        'grant_revision': grant_revision, 'capabilities': capabilities, 'exceptions': exceptions,
+                        'wording': wording if approved else None, 'limits': dict(app['limits'])}
         self._registry(state)
         self.save(state)
         return app
@@ -511,7 +531,9 @@ class Store:
         need(item is not None, 'app_media_unknown')
         surface = 'audio' if item['kind'] == 'audio' else 'stage'
         need(args['surface'] == surface, 'app_surface_invalid')
-        need(surface == 'audio' and 'display:card' in grant['capabilities'] or surface == 'stage' and 'display:stage' in grant['capabilities'], 'app_capability_missing')
+        needed = 'display:card' if surface == 'audio' else 'display:stage'
+        need(needed in app['capabilities'], 'app_capability_missing')
+        need(needed in grant['capabilities'], 'app_grant_missing')   # requested, but the owner did not approve it
         # A DOM card cannot be proven visible over a native scanout plane: stage playback waits
         # for media-v1's native presentation/overlay/retirement protocol.
         need(surface == 'audio', 'app_stage_unavailable')
@@ -661,6 +683,11 @@ class Store:
         installs = []
         for app_id, app in sorted(state['installs'].items()):
             row = {k: app[k] for k in ('id', 'version', 'name', 'description', 'publisher', 'status', 'capabilities', 'limits', 'panel', 'grant_revision')}
+            row['exceptions'] = list(app.get('exceptions', []))
+            row['consent_items'] = self.consent_items(app)
+            row['consent_wording'] = P.CONSENT_WORDING
+            grant = app['grant'] if app['status'] == 'granted' else None
+            row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
             row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
                             for m, i in app['media'].items()]
             row['playing'] = None
@@ -671,6 +698,7 @@ class Store:
             installs.append(row)
         store = {'revision': idx['revision'] if idx else None, 'checked': (state.get('index') or {}).get('checked'),
                  'apps': [{k: r[k] for k in ('id', 'title', 'summary', 'version', 'publisher', 'capabilities', 'limits')} |
+                          {'exceptions': list(r.get('exceptions', []))} |
                           {'installed': r['id'] in state['installs']} for r in (idx['apps'] if idx else [])]}
         return {'installs': installs, 'store': store}
 
