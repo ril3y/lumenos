@@ -108,13 +108,18 @@ class Client:
         except UnicodeError:raise Refused('invalid_config_encoding') from None
         return cls(config['base_url'],token,pem,allow_loopback=config.get('allow_loopback',False),**kwargs)
 
-    def request(self,method,path,body=None,key=None):
+    def request(self,method,path,body=None,key=None,timeout=None):
+        # timeout= can only shorten the per-operation socket timeout (connect, each send/recv);
+        # it is not a hard bound on the whole exchange.
         need(isinstance(path,str) and route(method,path),'operation_not_allowed')
+        need(timeout is None or isinstance(timeout,(int,float)) and not isinstance(timeout,bool)
+             and math.isfinite(timeout) and timeout>0,'invalid_timeout')
         need(key is None or isinstance(key,str) and re.fullmatch('[A-Za-z0-9_-]{1,64}',key),'invalid_idempotency_key')
         try:payload=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
         except (ValueError,UnicodeError,TypeError):raise Refused('invalid_request_body') from None
         need(payload is None or len(payload)<=(65536 if path=='/v1/show' else 16384),'request_too_large')
-        connection=self.connection_factory(self.host,self.port,context=self.context,timeout=30 if path.startswith('/v1/requests?') else 10)
+        limit=30 if path.startswith('/v1/requests?') else 10
+        connection=self.connection_factory(self.host,self.port,context=self.context,timeout=min(limit,timeout) if timeout is not None else limit)
         try:
             connection.connect()
             need(allowed_peer(connection.sock.getpeername()[0],self.allow_loopback),'non_lan_peer')

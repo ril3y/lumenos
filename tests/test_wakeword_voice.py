@@ -2,6 +2,7 @@
 no-truncation guarantee on Riley's real recordings, voice modal states over a fake indicator
 adapter (including fail-closed when not visible), the daemon's bridge wait mode, and the voice
 bridge's wait-mode replies. Needs numpy only."""
+import sys
 import argparse
 import io
 import json
@@ -634,7 +635,9 @@ class FakeCards:
     def __init__(self):
         self.shown = []
 
-    def show(self, title, body, ttl=60):
+    def show(self, title, body, ttl=60, deadline=None):
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
         self.shown.append((title, body))
         return True
 
@@ -711,22 +714,290 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         self.assertEqual(reply['reason'], 'exit 1: model offline')
         self.assertEqual(cards.shown, [])
 
-    def test_wait_limit_replies_error_and_answer_still_shows(self):
+    def test_wait_limit_cancels_and_suppresses_late_answer(self):
         def slow(a, p):
             time.sleep(0.6)
             return 'Late answer.', 'ok', 1
         bridge, cards, url, _ = self.serve(hermes=slow, wait_limit_s=0.2)
         outcome, reply = self.client(url).deliver(wav_bytes(tone(2)), RID, 0.8)
         self.assertEqual(outcome, 'error')
-        self.assertIn('still working', reply['reason'])
-        deadline = time.monotonic() + 3
-        while not cards.shown and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(cards.shown, [('Hermes', 'Late answer.')])
+        self.assertEqual(reply['reason'], 'request deadline exceeded')
         deadline = time.monotonic() + 3
         while bridge.busy.locked() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(bridge.busy.locked())
+        self.assertEqual(cards.shown, [])
+
+    def test_completed_request_retry_reuses_result(self):
+        _, cards, url, calls = self.serve()
+        audio = wav_bytes(tone(1))
+        first = self.client(url).deliver(audio, RID, 0.8)
+        second = self.client(url).deliver(audio, RID, 0.8)
+        self.assertEqual(first, second)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(cards.shown), 1)
+
+    def test_inflight_retry_joins_one_turn(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def slow(a, p):
+            calls.append(p)
+            entered.set()
+            release.wait(2)
+            return 'Once.', 'ok', 1
+        _, cards, url, _ = self.serve(hermes=slow)
+        audio = wav_bytes(tone(1))
+        replies = []
+        first = threading.Thread(target=lambda: replies.append(self.client(url).deliver(audio, RID, 0.8)))
+        first.start()
+        self.assertTrue(entered.wait(2))
+        second = threading.Thread(target=lambda: replies.append(self.client(url).deliver(audio, RID, 0.8)))
+        second.start()
+        release.set()
+        first.join(3)
+        second.join(3)
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual((len(calls), len(cards.shown)), (1, 1))
+
+    def test_request_id_cannot_be_reused_with_other_audio(self):
+        import http.client
+        from urllib.parse import urlsplit
+        _, _, url, calls = self.serve()
+        self.client(url).deliver(wav_bytes(tone(1)), RID, 0.8)
+        u = urlsplit(url)
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+        conn.request('POST', u.path, body=bytes(wav_bytes(tone(1, freq=200))),
+                     headers={'Content-Type': 'audio/wav', 'X-Lumen-Request-Id': RID,
+                              'Authorization': 'Bearer tok', 'X-Lumen-Wait': '1'})
+        response = conn.getresponse()
+        response.read()
+        conn.close()
+        self.assertEqual(response.status, 409)
+        self.assertEqual(len(calls), 1)
+
+    def test_result_cache_is_bounded_and_expires(self):
+        bridge, _, _, _ = self.serve()
+        for i in range(self.vb.RESULT_CACHE_SIZE + 3):
+            rid = '%016x' % i
+            job, fresh = bridge.admit(rid, 'audio', time.monotonic() + 2)
+            self.assertTrue(fresh)
+            job.finish({'status': 'answered'})
+            bridge.busy.release()
+        self.assertEqual(len(bridge.jobs), self.vb.RESULT_CACHE_SIZE)
+        job.finished_at -= self.vb.RESULT_TTL_S + 1
+        retry, fresh = bridge.admit(rid, 'audio', time.monotonic() + 2)
+        self.assertTrue(fresh)
+        self.assertIsNot(retry, job)
+        bridge.busy.release()
+
+    def test_deadline_after_stt_prevents_model_and_card(self):
+        class SlowSTT(FakeSTT):
+            def transcribe(self, pcm):
+                time.sleep(0.15)
+                return super().transcribe(pcm)
+        bridge, cards, url, calls = self.serve(stt=SlowSTT(), wait_limit_s=0.05)
+        result = self.client(url).deliver(wav_bytes(tone(1)), RID, 0.8)
+        self.assertEqual(result[0], 'error')
+        time.sleep(0.2)
+        self.assertEqual((calls, cards.shown), ([], []))
+        self.assertFalse(bridge.busy.locked())
+
+    def test_already_expired_upload_does_not_start_stt(self):
+        stt = mock.Mock(device='fake')
+        bridge, cards, _, calls = self.serve(stt=stt)
+        job, fresh = bridge.admit(RID, 'audio', time.monotonic() - 1)
+        self.assertTrue(fresh)
+        result = bridge.handle({'request_id': RID, '_t': time.monotonic()}, np.zeros(100, np.int16), True, job)
+        self.assertEqual(result['reason'], 'request deadline exceeded')
+        stt.transcribe.assert_not_called()
+        self.assertEqual((cards.shown, calls), ([], []))
+
+    def test_cpu_stt_default_and_deadline_flags(self):
+        args = self.vb.argument_parser().parse_args([])
+        self.assertEqual((args.stt_device, args.request_timeout, args.hermes_profile), ('cpu', 88.0, 'voice'))
+        selected = self.vb.argument_parser().parse_args(['--stt-device', 'cuda', '--gpu', '1', '--hermes-timeout', '40'])
+        self.assertEqual((selected.stt_device, selected.gpu, selected.request_timeout), ('cuda', 1, 40))
+        with self.assertRaises(argparse.ArgumentTypeError):
+            self.vb.timeout_seconds('120')
+
+    def test_gateway_creation_freezes_narrow_policy(self):
+        import asyncio
+        helper = load_tool('voice_gateway_create', REPO / 'tools/voice-bridge/hermes-gateway-control.py')
+        client = mock.Mock()
+        contract = {'session_create': {'parameters': ['title', 'toolsets', 'reasoning', 'max_turns', 'cwd'],
+                                       'sources': ['oneshot']}}
+        client.rpc = mock.AsyncMock(side_effect=[RuntimeError('not_found'), contract, {'stored_session_id': 'new'}])
+        self.assertEqual(asyncio.run(helper.control(client, 'ensure', 'house', '/workspace'))['status'], 'ready')
+        self.assertEqual(client.rpc.call_args.args, ('session.create',))
+        policy = client.rpc.call_args.kwargs
+        self.assertEqual((policy['toolsets'], policy['max_turns'], policy['reasoning']), (['mirror'], 4, 'none'))
+        self.assertNotIn('yolo', policy)
+        client.rpc = mock.AsyncMock(side_effect=[RuntimeError('not_found'), {'session_create': {'parameters': []}}])
+        with self.assertRaisesRegex(RuntimeError, 'cannot freeze'):
+            asyncio.run(helper.control(client, 'ensure', 'house', '/workspace'))
+
+    def test_hermes_deadline_stops_only_its_group_and_never_guesses_a_gateway_turn(self):
+        args = self.vb.argument_parser().parse_args([])
+        args._job = self.vb.RequestJob(RID, 'audio', time.monotonic() + 1)
+        proc = mock.Mock(pid=123456, returncode=-15)
+        proc.communicate.side_effect = [self.vb.subprocess.TimeoutExpired('fake-hermes', 1), ('', '')]
+        with mock.patch.object(self.vb.subprocess, 'Popen', return_value=proc) as popen, \
+                mock.patch.object(self.vb.os, 'killpg') as kill, \
+                mock.patch.object(self.vb, 'gateway_control', return_value={'status': 'interrupted'}) as control:
+            text, reason, _ = self.vb._hermes_once(args, [], 'Synthetic prompt.')
+        self.assertIsNone(text)
+        self.assertEqual(reason, 'request deadline exceeded')
+        self.assertTrue(args._job.cancelled.is_set())
+        self.assertTrue(all(call.args[0] == proc.pid for call in kill.call_args_list))
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[1:5], ['--profile', 'voice', '--reasoning', 'none'])
+        self.assertEqual(cmd[cmd.index('-t') + 1], 'mirror')
+        self.assertNotIn('--yolo', cmd)
+        self.assertTrue(popen.call_args.kwargs['env']['HERMES_HOME'].endswith('/profiles/voice'))
+        control.assert_not_called()   # no receipt for this turn: a gateway interrupt would target a guess
+
+    def test_turn_requires_owned_idle_session_and_records_next_generation(self):
+        args = self.vb.argument_parser().parse_args([])
+        with mock.patch.object(self.vb, 'validate_voice_policy'), \
+                mock.patch.object(self.vb, '_hermes_once', return_value=('Once.', 'ok', {'api_calls': 1})) as once, \
+                mock.patch.object(self.vb, 'gateway_control',
+                                  return_value={'status': 'ready', 'generation': 7, 'state': 'idle'}) as control:
+            self.assertEqual(self.vb.run_hermes(args, 'Fixture'), ('Once.', 'ok', 1))
+        control.assert_called_once_with(args, 'ensure')
+        self.assertFalse(hasattr(args, '_expected_generation'))
+        self.assertEqual(once.call_args.args[1], ['--continue', 'house'])
+        for state, reason in (({'status': 'session_not_owned'}, 'not created by this bridge'),
+                              ({'status': 'control_failed'}, 'could not be frozen'),
+                              ({'status': 'ready', 'generation': 7, 'state': 'running'}, 'busy'),
+                              ({'status': 'ready', 'state': None}, 'busy'),
+                              ({'status': 'ready'}, 'busy')):
+            with mock.patch.object(self.vb, 'validate_voice_policy'), \
+                    mock.patch.object(self.vb, '_hermes_once') as once, \
+                    mock.patch.object(self.vb, 'gateway_control', return_value=state):
+                text, why, _ = self.vb.run_hermes(args, 'Fixture')
+            self.assertIsNone(text)
+            self.assertIn(reason, why)
+            once.assert_not_called()
+
+    def test_created_session_is_recorded_and_passed_as_owned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.vb.argument_parser().parse_args(['--state-dir', directory, '--hermes-python', sys.executable])
+            done = lambda out: mock.Mock(stdout=json.dumps(out))
+            with mock.patch.object(self.vb.subprocess, 'run',
+                                   return_value=done({'status': 'ready', 'created': True, 'session_id': 'voice-1',
+                                                      'generation': 0, 'state': 'idle'})) as run:
+                self.vb.gateway_control(args, 'ensure')
+            self.assertNotIn('--owned', run.call_args.args[0])
+            self.assertEqual(self.vb.owned_session(args), 'voice-1')
+            self.assertEqual(oct(Path(directory, 'voice-session.json').stat().st_mode & 0o777), '0o600')
+            with mock.patch.object(self.vb.subprocess, 'run', return_value=done({'status': 'ready', 'state': 'idle'})) as run:
+                self.vb.gateway_control(args, 'ensure')
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('--owned') + 1], 'voice-1')
+            self.assertNotIn('--generation', cmd)
+            other = self.vb.argument_parser().parse_args(['--state-dir', directory, '--session', 'kitchen'])
+            self.assertIsNone(self.vb.owned_session(other), 'a record for another title is not used')
+
+    def test_foreign_turn_after_ensure_is_never_interrupted(self):
+        """Another client claims the session between ensure (idle) and this CLI's turn; this
+        request then expires. The bridge must stop only its own process and send nothing to the
+        gateway that could land on the foreign turn."""
+        args = self.vb.argument_parser().parse_args([])
+        args._job = self.vb.RequestJob(RID, 'audio', time.monotonic() + 1)
+        proc = mock.Mock(pid=4242, returncode=-15)
+        proc.communicate.side_effect = [self.vb.subprocess.TimeoutExpired('fake-hermes', 1), ('', '')]
+        sent = []
+        fake = lambda a, action, *rest: (sent.append((action, rest)) or
+                                         {'status': 'ready', 'generation': 7, 'state': 'idle'})
+        with mock.patch.object(self.vb, 'validate_voice_policy'), \
+                mock.patch.object(self.vb, 'gateway_control', side_effect=fake), \
+                mock.patch.object(self.vb.subprocess, 'Popen', return_value=proc), \
+                mock.patch.object(self.vb.os, 'killpg'):
+            # the foreign client's turn (generation 8) starts here, before ours is accepted
+            text, reason, _ = self.vb.run_hermes(args, 'Fixture')
+        self.assertIsNone(text)
+        self.assertEqual(reason, 'request deadline exceeded')
+        self.assertEqual(sent, [('ensure', ())], 'only the metadata check, no interrupt of any generation')
+        helper = load_tool('voice_gateway_no_interrupt', REPO / 'tools/voice-bridge/hermes-gateway-control.py')
+        with self.assertRaises(SystemExit):
+            helper.main(['interrupt', '--profile-home', '/x/profiles/voice', '--session', 'house', '--cwd', '/w'])
+
+    def test_gateway_refuses_an_existing_session_it_did_not_create(self):
+        import asyncio
+        helper = load_tool('voice_gateway_owned', REPO / 'tools/voice-bridge/hermes-gateway-control.py')
+        for owned in (None, 'someone-else'):
+            client = mock.Mock()
+            client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only', 'execution_generation': 3}])
+            with self.assertRaises(helper.NotOwned):
+                asyncio.run(helper.control(client, 'ensure', 'house', '/workspace', owned=owned))
+            self.assertEqual(client.rpc.call_count, 1, 'nothing after the refused resume')
+        client = mock.Mock()
+        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only', 'execution_generation': 3,
+                                                  'execution_state': 'idle'}])
+        self.assertEqual(asyncio.run(helper.control(client, 'ensure', 'house', '/workspace', owned='voice-only')),
+                         {'status': 'ready', 'session_id': 'voice-only', 'created': False, 'state': 'idle'})
+        client.rpc = mock.AsyncMock(side_effect=[{'stored_session_id': 'voice-only'}])
+        self.assertIsNone(asyncio.run(helper.control(client, 'ensure', 'house', '/workspace', owned='voice-only'))['state'],
+                          'a missing state is not proof of idle')
+
+    def test_slow_upload_cannot_outlast_the_request_deadline(self):
+        import socket
+        from urllib.parse import urlsplit
+        _, cards, url, calls = self.serve(wait_limit_s=0.3)
+        u = urlsplit(url)
+        body = bytes(wav_bytes(tone(1)))
+        sock = socket.create_connection((u.hostname, u.port), timeout=5)
+        head = ('POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: audio/wav\r\nContent-Length: %d\r\n'
+                'X-Lumen-Request-Id: %s\r\nAuthorization: Bearer tok\r\nX-Lumen-Wait: 1\r\n\r\n'
+                % (u.path, len(body), RID)).encode()
+        start = time.monotonic()
+        sock.sendall(head)
+        reply = b''
+        try:
+            for i in range(0, len(body), 40):           # 40 bytes every 25 ms: each gap far below any socket timeout
+                sock.sendall(body[i:i + 40])
+                time.sleep(0.025)
+                if time.monotonic() - start > 2:
+                    break
+        except OSError:
+            pass                                        # the bridge closed the connection at the deadline
+        sock.settimeout(3)
+        try:
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+        except OSError:
+            pass
+        sock.close()
+        self.assertTrue(reply.startswith(b'HTTP/1.1 408') or reply.startswith(b'HTTP/1.0 408'), reply[:80])
+        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertEqual((calls, cards.shown), ([], []))
+
+    def test_voice_profile_rejects_unbounded_policy(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.vb.argument_parser().parse_args(['--hermes-home', directory])
+            home = Path(directory) / 'profiles' / 'voice'
+            home.mkdir(parents=True)
+            config = {'model': {'default': 'qwen', 'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1',
+                                'streaming': True},
+                      'agent': {'max_turns': 4, 'run_budget_seconds': 80, 'reasoning_effort': 'none'},
+                      'mcp_servers': {'mirror': {}},
+                      'custom_providers': [{'model': 'qwen', 'base_url': 'http://127.0.0.1:1/v1',
+                                            'extra_body': {'max_tokens': 384, 'thinking_budget_tokens': 0,
+                                                           'chat_template_kwargs': {'enable_thinking': False}}}]}
+            path = home / 'config.yaml'
+            path.write_text(yaml.safe_dump(config))
+            self.assertEqual(self.vb.validate_voice_policy(args), home)
+            for value in (None, 0, 385, True):
+                config['custom_providers'][0]['extra_body']['max_tokens'] = value
+                path.write_text(yaml.safe_dump(config))
+                with self.assertRaises(ValueError):
+                    self.vb.validate_voice_policy(args)
 
     def test_duration_limit(self):
         _, _, url, _ = self.serve()
@@ -757,6 +1028,33 @@ class VoiceBridgeWaitTests(unittest.TestCase):
         long = self.vb.Cards.message('Hermes', 'word ' * 100, 60)
         self.assertEqual(long['size'], 'read')
         contract.validate_display(long)
+
+    def test_markdown_answers(self):
+        contract = load_tool('lumenos_contract', REPO / 'services/lumenos-control/contract.py')
+        table = '| Day | High |\n|:--|--:|\n| Sat | 24 |\n| Sun | 26 |'
+        for body in ('- milk\n- eggs', '1. first\n2. second', table, '## Today\nSunny'):
+            card = self.vb.Cards.message('Hermes', body, 60)
+            self.assertEqual((card['size'], card['content']['format']), ('read', 'markdown'), body)
+            contract.validate_display(card)
+        self.assertEqual(self.vb.Cards.message('Hermes', 'It is **three**.', 60)['size'], 'glance')
+        self.assertEqual(self.vb.unfence('```markdown\n- a\n- b\n```'), '- a\n- b')
+        self.assertEqual(self.vb.unfence('Run `ls`.'), 'Run `ls`.')
+        self.assertEqual(self.vb.unfence('```\na\n```\ntext\n```\nb\n```'), '```\na\n```\ntext\n```\nb\n```')
+        self.assertIn('Markdown', self.vb.PROMPT_BRIDGE)
+
+    def test_markdown_table_becomes_a_table_card(self):
+        contract = load_tool('lumenos_contract', REPO / 'services/lumenos-control/contract.py')
+        reply = '## Week **ahead**\n\n| Day | Temp | Sky |\n|------|:--:|--:|\n| Sun | **4 C** | Snow |\n| Mon | 2 C |\n\nStay warm.'
+        card = self.vb.Cards.table_message('Hermes', reply, 60)
+        self.assertEqual((card['type'], card['title'], card['size'], card['placement']), ('table', 'Week ahead', 'read', 'card'))
+        self.assertEqual([c['label'] for c in card['content']['columns']], ['Day', 'Temp', 'Sky'])
+        self.assertEqual(card['content']['rows'], [['Sun', '4 C', 'Snow'], ['Mon', '2 C', '']])
+        contract.validate_display(card)
+        bare = self.vb.Cards.table_message('Hermes', 'a | b\n--|--\n1 | 2', 60)
+        self.assertEqual((bare['title'], bare['content']['rows']), ('Hermes', [['1', '2']]))
+        contract.validate_display(bare)
+        for text in ('- milk\n- eggs', 'Use a | b to pipe.', 'One\n---\nTwo', '| only | head |\n|--|--|'):
+            self.assertIsNone(self.vb.Cards.table_message('Hermes', text, 60), text)
 
 
 if __name__ == '__main__':
