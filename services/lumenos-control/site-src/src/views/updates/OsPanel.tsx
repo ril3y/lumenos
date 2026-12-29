@@ -4,6 +4,7 @@ import { Fact } from '../../components/Fact';
 import { checkedAt, OS_REASONS, OS_RUNNING_STATES, OS_STATE_LABELS } from './messages';
 import type { OsUpdateStatus, UpdateOp } from './types';
 import { UpdateDetails } from './UpdateDetails';
+import { offeredVersion } from './presentation';
 
 interface Props {
   os: OsUpdateStatus;
@@ -21,12 +22,16 @@ function layoutText(os: OsUpdateStatus): string {
 export function OsPanel({ os, locked, onRequest }: Props) {
   const state = os.state ?? 'unavailable';
   const running = OS_RUNNING_STATES.includes(state);
+  const installed = os.installed ?? os.version;
+  const ahead = Boolean(installed && os.available && installed !== os.available && !os.has_update);
   if (!os.admitted) {
     return (
       <article className="upd-panel" data-component="os" aria-label="Operating system">
         <h2>Operating system</h2>
         <p className="upd-state" data-tone="quiet">
-          {OS_STATE_LABELS.unavailable}
+          {os.reason === 'boot_check_pending'
+            ? 'Confirming this system boot…'
+            : OS_STATE_LABELS.unavailable}
         </p>
         <dl className="facts">
           <Fact label="Installed" value={os.version} />
@@ -44,29 +49,18 @@ export function OsPanel({ os, locked, onRequest }: Props) {
   return (
     <article className="upd-panel" data-component="os" aria-label="Operating system">
       <h2>Operating system</h2>
-      <p className="upd-state">{OS_STATE_LABELS[state] || 'Check the update status'}</p>
+      <p className="upd-state">
+        {state === 'up-to-date' && ahead
+          ? 'A newer build is installed'
+          : OS_STATE_LABELS[state] || 'Check the update status'}
+      </p>
       <dl className="facts">
         <Fact label="Installed" value={os.installed ?? os.version} />
         <Fact
           label="Available"
-          value={
-            os.has_update && os.progress?.known_bad
-              ? os.available + ' (failed earlier; not offered)'
-              : os.has_update
-                ? os.available
-                : os.available
-                  ? 'Up to date'
-                  : null
-          }
-        />
-        <Fact label="Last checked" value={checkedAt(os.last_check)} />
-        <Fact label="Install layout" value={layoutText(os)} />
-        <Fact
-          label="Hardware qualification"
-          value={os.hardware_qualified ? 'Passed' : 'Not yet qualified'}
+          value={offeredVersion(installed, os.available, os.has_update, os.progress?.known_bad)}
         />
       </dl>
-      {os.channel ? <p className="upd-channel">{os.channel}</p> : null}
       <UpdateDetails
         progress={os.progress}
         offered={Boolean(os.has_update && !os.progress?.known_bad)}
@@ -86,16 +80,30 @@ export function OsPanel({ os, locked, onRequest }: Props) {
         </p>
       ) : null}
       <p className="hint">
-        Only signed system releases are installed. Install now downloads the new system next to the
-        current one and verifies every byte, then restarts the Mirror to try it. If the new system
-        is not healthy, the Mirror rolls back to the current one automatically.
+        Installing restarts the Mirror. This page reconnects when it is back; sign in again if
+        prompted.
       </p>
+      <details className="upd-details">
+        <summary>Details</summary>
+        <dl className="facts">
+          <Fact label="Last checked" value={checkedAt(os.last_check)} />
+          <Fact label="Install layout" value={layoutText(os)} />
+          <Fact
+            label="Hardware qualification"
+            value={os.hardware_qualified ? 'Recorded' : 'Not recorded'}
+          />
+        </dl>
+        {os.channel ? <p className="upd-channel">Default stable channel: {os.channel}</p> : null}
+        <p className="hint">
+          Signed system files are verified in the inactive slot. A healthy trial is kept; an
+          unhealthy trial falls back to the current system.
+        </p>
+      </details>
       {!os.hardware_qualified ? (
         <p className="hint upd-qualification" data-testid="os-qualification">
-          This boot confirmed the A/B layout: the running slot is active and no trial is pending.
-          That is not hardware qualification. The trial-boot writes and automatic rollback have not
-          yet passed hardware tests on this Mirror, so install only if you can recover it with
-          lemonshatter.
+          Hardware qualification is not recorded: this software has no reviewed confirmation of
+          trial-boot writes and automatic rollback on hardware. Install only if you can recover the
+          Mirror with lemonshatter.
         </p>
       ) : null}
       <div className="actions">

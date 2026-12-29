@@ -96,6 +96,20 @@ class MakeOsChannel(device.OsUpdate):
         (slot_dir / 'slot.json').write_text(json.dumps(slot, indent=2, sort_keys=True) + '\n')
         return slot_dir, files
 
+    def test_kernel_build_number_comes_from_the_built_image_without_new_wire_fields(self):
+        folder,files=self.make_slot()
+        image=files['Image']+b'\x00Linux version 6.18.3-lumenos-ab1 (builder) #2 SMP PREEMPT\x00'
+        (folder/'Image').write_bytes(image)
+        slot=json.loads((folder/'slot.json').read_bytes())
+        slot['files']['Image']={'bytes':len(image),'sha256':hashlib.sha256(image).hexdigest()}
+        (folder/'slot.json').write_text(json.dumps(slot))
+        channel,_=MAKE.build(folder,'1.1.0',BASE)
+        self.assertEqual(channel['components']['kernel'],'6.18.3-lumenos-ab1+build.2')
+        self.assertEqual(set(channel['components']),{'kernel','rootfs'})
+        self.assertEqual(MAKE.U.release_components(channel['components']),channel['components'])
+        with self.assertRaisesRegex(MAKE.U.UpdateError,'banner differs'):
+            MAKE.image_kernel_component(folder/'Image','6.18.4-lumenos-ab1')
+
     def run_make(self, *args):
         err = io.StringIO()
         real, sys.stderr = sys.stderr, err

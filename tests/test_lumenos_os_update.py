@@ -43,6 +43,8 @@ def load(tmp):
         spec = importlib.util.spec_from_loader(loader.name, loader)
         module = importlib.util.module_from_spec(spec)
         loader.exec_module(module)
+        from developer_updater_fixture import install_context
+        install_context(module.U, tmp)
         return module
     finally:
         for k, v in old.items():
@@ -64,6 +66,7 @@ class OsUpdate(unittest.TestCase):
         (self.tmp / 'boot_id').write_text('11111111-2222-3333-4444-555555555555\n')
         (self.tmp / 'defaults.conf').write_text('OS_CHANNEL_URL=%s\n' % CHANNEL)
         (self.tmp / 'userdata/slots/a').mkdir(parents=True)
+        for path in ('userdata','userdata/slots','userdata/slots/a'):(self.tmp/path).chmod(0o755)
         self.m = load(self.tmp)
         self.A = self.m.A
         self.set_control(self.A.pack(b'a', b'\0', 0, 1))
@@ -117,7 +120,7 @@ class OsUpdate(unittest.TestCase):
                 'files': {n: {'sha256': hashlib.sha256(d).hexdigest(), 'bytes': len(d)} for n, d in files.items()},
                 **({'version': slot_version} if slot_version else {})}
         slot_bytes = json.dumps(slot).encode()
-        channel = json.dumps({'schema': 1, 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
+        channel = json.dumps({'schema': 1, 'channel': 'stable', 'component': 'os', 'version': version, 'layout': layout, 'tag': tag,
                               'base_url': BASE,
                               'slot': {'url': BASE + 'slot.json', 'sha256': hashlib.sha256(slot_bytes).hexdigest()},
                               **extra}).encode()
@@ -154,6 +157,79 @@ class OsUpdate(unittest.TestCase):
         return slot.decode()
 
     # -- tests ---------------------------------------------------------------
+    def test_scheduled_os_default_off_with_independent_opt_in_and_manual_install(self):
+        self.publish('1.1.0')
+        for flags in ({}, {'OS_AUTO_INSTALL':'0'}, {'UI_AUTO_INSTALL':'1'}):
+            self.assertEqual(self.m.apply({**self.conf(), **flags}, False, reboot=False,
+                fetcher=self.fetch, opener=self.opener, signers=self.tmp/'allowed_signers',
+                systemctl=self.systemctl), 'deferred')
+            self.assertIsNone(self.control()['trial'])
+        self.assertEqual(self.m.apply({**self.conf(), 'OS_AUTO_INSTALL':'1'}, False, reboot=False,
+            fetcher=self.fetch, opener=self.opener, signers=self.tmp/'allowed_signers',
+            systemctl=self.systemctl), 'staged')
+        with self.assertRaises(SystemExit): self.m.main(['scheduled', '--now'])
+
+    def test_developer_os_stream_uses_private_source_and_records_exact_origin(self):
+        from developer_updater_fixture import configure_developer
+        P, S, T, R, store, key, endpoint = configure_developer(
+            self.m.U, self.tmp, 'os', 'https://dev.example/dev/image-dev.json')
+        self.addCleanup(store.close)
+        version = '1.1.0-dev.20261228.1'
+        files = self.publish(version, channel='dev', development={'schema': 1, 'revision': 9})
+        body = self.blobs[CHANNEL].replace(b'https://example.test/', b'https://dev.example/dev/')
+        self.blobs.update({url.replace('https://example.test/', 'https://dev.example/dev/'): data
+                           for url, data in list(self.blobs.items()) if url.startswith(BASE)})
+        self.blobs[endpoint['url']] = body
+        source = self.tmp / 'dev-channel-to-sign'; source.write_bytes(body)
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-q', '-f', str(key), '-n', 'lumenos-os-update-dev',
+                        str(source)], check=True)
+        self.blobs[endpoint['url']+'.sig'] = Path(str(source)+'.sig').read_bytes()
+        streams = []; outer = self
+        class Private:
+            def __init__(self, policy, selected, check, **kwargs):
+                self.origin = ('dev.example', 443); self.check = check
+            def fetch(self, url, limit, progress=None):
+                outer.assertTrue(url.startswith('https://dev.example/dev/'))
+                self.check(); value = outer.fetch(url, limit); self.check()
+                return value
+            def chunks(self, url, limit):
+                streams.append(url)
+                value = self.fetch(url, limit)
+                for offset in range(0, len(value), 97): yield value[offset:offset+97]
+        def forbidden_stable_opener(url):
+            raise AssertionError('developer payload escaped to stable/public transport')
+        with mock.patch.object(T, 'HttpsTransport', Private):
+            self.assertEqual(self.m.apply({**self.conf(), 'OS_AUTO_INSTALL':'1'}, False, fetcher=self.fetch,
+                opener=forbidden_stable_opener, signers=self.tmp/'allowed_signers', systemctl=self.systemctl), 'deferred')
+            self.assertEqual(self.control()['trial'], None)
+            self.assertEqual(self.m.apply(self.conf(), True, reboot=False, fetcher=self.fetch,
+                opener=forbidden_stable_opener, signers=self.tmp/'allowed_signers', systemctl=self.systemctl), 'staged')
+        self.assertEqual(len(streams), 4)
+        target = self.tmp/'userdata/slots/b'
+        for name, value in files.items(): self.assertEqual((target/name).read_bytes(), value)
+        origin = json.loads((target/'origin.json').read_bytes())
+        self.assertEqual(origin['role'], 'developer')
+        self.assertEqual(origin['namespace'], 'lumenos-os-update-dev')
+        self.assertEqual(origin['signer'], P.public_key(endpoint['key']).fingerprint)
+        self.assertEqual(origin['raw_sha256'], hashlib.sha256(body).hexdigest())
+        self.assertEqual(R.Floors(P, store).get(origin['source_id']).revision, 9)
+        self.assertEqual(self.uboot(),'b')
+        self.assertEqual(self.boot_ok(),'committed')
+        state=json.loads((self.tmp/'userdata/os-update/state.json').read_bytes())
+        self.assertEqual(state['installed_release']['origin'],origin)
+        store.save({'enabled':False,'components':{'ui':None,'os':endpoint}},store.load().policy.revision)
+        self.assertEqual(self.m.slot_release(b'b')['origin'],origin,
+                         'OS commit and later Off retain the actual staged signer origin')
+
+    def test_staged_public_payload_modes_are_independent_of_worker_umask(self):
+        self.publish('1.1.0')
+        old=os.umask(0o077)
+        try:self.assertEqual(self.apply(reboot=False),'staged')
+        finally:os.umask(old)
+        import stat
+        for name in (*self.m.SLOT_FILES,'slot.json','channel.json','channel.json.sig','origin.json'):
+            self.assertEqual(stat.S_IMODE((self.tmp/'userdata/slots/b'/name).stat().st_mode),0o644)
+
     def test_stage_trial_commit(self):
         files = self.publish('1.1.0')
         self.assertEqual(self.apply(), 'staged')
@@ -373,7 +449,7 @@ class OsUpdate(unittest.TestCase):
         self.assertIsNone(self.control()['trial'])
         self.assertNotIn(('reboot',), self.calls)
         self.publish('1.1.0', grow='initrd')
-        with self.assertRaisesRegex(self.m.UpdateError, 'initrd is larger'):
+        with self.assertRaisesRegex(self.m.UpdateError, 'payload stream exceeds its bound'):
             self.apply()
         self.assertEqual(sorted(p.name for p in (self.tmp / 'userdata/slots').iterdir()), ['a'])
 
@@ -438,6 +514,35 @@ class OsUpdate(unittest.TestCase):
         self.boot_into('b')
         with self.assertRaisesRegex(self.m.UpdateError, 'not the active slot'):
             self.apply()
+
+    def test_factory_boot_records_observed_components_without_an_ota_channel(self):
+        self.factory('0.6.0')
+        self.m.U.running_components=lambda version:{'kernel':'6.18.60-lumenos-cma256-ab1+build.1','rootfs':version}
+        self.assertEqual(self.boot_ok(),'unchanged')
+        path=self.tmp/'userdata/os-update/state.json';first=path.stat().st_ino
+        record=json.loads(path.read_bytes())['installed_release']
+        self.assertEqual(record['version'],'0.6.0')
+        self.assertEqual(record['components'],{'kernel':'6.18.60-lumenos-cma256-ab1+build.1','rootfs':'0.6.0'})
+        self.assertFalse((self.tmp/'userdata/slots/a/channel.json').exists())
+        self.assertEqual(self.boot_ok(),'unchanged');self.assertEqual(path.stat().st_ino,first)
+        self.publish('0.6.1',components={'kernel':'6.18.60-lumenos-cma256-ab1+build.2','rootfs':'0.6.1'})
+        self.m.check(self.conf(),self.fetch,signers=self.tmp/'allowed_signers')
+        changes=self.status_doc()['components']
+        self.assertIn({'name':'kernel','from':'6.18.60-lumenos-cma256-ab1+build.1','to':'6.18.60-lumenos-cma256-ab1+build.2'},changes)
+    def test_inactive_factory_slot_does_not_inherit_the_running_kernel(self):
+        (self.tmp/'userdata/slots/b').mkdir(mode=0o755)
+        self.factory('0.5.0',slot='b')
+        with mock.patch.object(self.m.U,'running_components',side_effect=AssertionError('wrong slot')):
+            self.assertEqual(self.m.slot_release(b'b')['components'],{'rootfs':'0.5.0'})
+
+    def test_inventory_failure_does_not_prevent_boot_admission(self):
+        self.factory('0.6.0')
+        before=(self.tmp/'control').read_bytes()
+        with mock.patch.object(self.m,'save_state',side_effect=OSError('no space left')):
+            self.assertEqual(self.boot_ok(),'unchanged')
+        self.assertEqual((self.tmp/'control').read_bytes(),before)
+        receipt=json.loads((self.tmp/'run/layout.json').read_bytes())
+        self.assertEqual((receipt['booted'],receipt['control']['active']),('a','a'))
 
     def test_boot_ok_on_a_plain_boot_changes_nothing(self):
         before = (self.tmp / 'control').read_bytes()
@@ -589,8 +694,11 @@ class OsUpdate(unittest.TestCase):
         result = self.m.check(self.conf(), fetcher=self.fetch, signers=self.tmp / 'allowed_signers')
         self.assertEqual(result, {'installed': '1.0.0', 'available': '1.1.0'})
         state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
-        self.assertEqual(state['available_release'], {'version': '1.1.0', 'notes': self.NOTES,
-                                                      'components': self.PARTS})
+        offered = state['available_release']
+        self.assertEqual({k: offered[k] for k in ('version', 'notes', 'components')},
+                         {'version': '1.1.0', 'notes': self.NOTES, 'components': self.PARTS})
+        self.assertEqual(offered['origin']['role'], 'stable')
+        self.assertEqual(offered['origin']['raw_sha256'], hashlib.sha256(self.blobs[CHANNEL]).hexdigest())
         doc = self.status_doc()
         self.assertEqual((doc['phase'], doc['current'], doc['available'], doc['notes']),
                          ('available', '1.0.0', '1.1.0', self.NOTES))
@@ -608,7 +716,8 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual((doc['current'], doc['installed_notes'], doc['last_error']), ('1.1.0', self.NOTES, None))
         self.assertEqual(doc['components'][0], {'name': 'kernel', 'from': '6.18.2-lumenos-ab1', 'to': '6.18.3-lumenos-ab1'})
         state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
-        self.assertEqual(state['installed_release'], {'version': '1.1.0', 'notes': self.NOTES, 'components': self.PARTS})
+        self.assertEqual(state['installed_release'], offered)
+        self.assertEqual(state['installed_release']['origin']['role'], 'stable')
 
     def test_old_channel_without_notes_or_components_still_installs(self):
         self.publish('1.1.0')

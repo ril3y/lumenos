@@ -26,6 +26,8 @@ class Backend:
  def __init__(self):
   self.calls=[];self.active=False;self.busy=False;self.os_busy=False;self.mutation_busy=False;self.result='installed';self.available='0.4.0';self.installed='0.4.0-dev.1';self.record={}
   self.layout={'layout':'single-root','admitted':False,'hardware_qualified':False,'reason':'single_root','slot':None,'control':None};self.os_doc=None;self.ui_doc=doc('ui');self.os_result='staged'
+ def settings(self,op='settings',value=None):
+  self.calls.append((op,value));return {'schema':1,'automatic':{},'developer':{},'fingerprints':{},'installed_origin':{}}
  def status(self):return {'installed':self.installed,'state':dict(self.record)}
  def ui_document(self):
   if self.ui_doc is None:raise P.UpdateError('update_command_failed')
@@ -67,6 +69,17 @@ class Jobs(Fixture):
   self.tick=[1000.]
   self.c=P.Controller(backend=self.backend,state=self.base/'state',owner=os.getuid(),boot=lambda:BOOT,now=lambda:2000000000.,monotonic=lambda:self.tick[0])
 class Updates(Jobs):
+ def test_settings_do_not_start_jobs_and_queued_or_busy_updates_refuse_mutation(self):
+  self.assertEqual(self.c.dispatch({'op':'settings'})['schema'],1)
+  value={'op':'settings-automatic','expected_revision':0,'components':{'ui':{},'os':{}}}
+  self.assertEqual(self.c.dispatch(value)['schema'],1)
+  self.assertNotIn(('start','settings-automatic'),self.backend.calls)
+  self.backend.mutation_busy=True
+  with self.assertRaisesRegex(P.UpdateError,'update_busy'):self.c.dispatch(value)
+  self.backend.mutation_busy=False;self.c.dispatch({'op':'check'})
+  with self.assertRaisesRegex(P.UpdateError,'update_busy'):self.c.dispatch(value)
+  for bad in (value|{'url':'x'},value|{'expected_revision':True},value|{'components':{'ui':{}}}):
+   with self.assertRaises(P.UpdateError):self.c.dispatch(bad)
  def test_status_is_passive_and_older_channel_is_not_an_update(self):
   self.backend.record={'available':'0.1.0','last_check':1999999000}
   state=self.c.status();self.assertFalse(state['ui']['has_update']);self.assertEqual(state['ui']['state'],'up-to-date');self.assertEqual(state['apps'],[]);self.assertFalse(state['os']['admitted']);self.assertFalse(state['os']['hardware_qualified']);self.assertEqual(self.backend.calls,[])
@@ -356,14 +369,14 @@ class RootFacts(Fixture):
    seen['bytes']=[Path('/proc/self/fd/'+str(f)).read_bytes()for f in kw['pass_fds']]
    return subprocess.CompletedProcess(args,0,b'{"x":1}',b'')
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertEqual(self.backend.os_cli('status-json'),(0,{'x':1}))
-  self.assertEqual(seen['args'][:2],['/usr/bin/python3','-I']);self.assertEqual(seen['args'][3:],['status','--json'])
+  self.assertEqual(seen['args'][:5],['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null']);self.assertEqual(seen['args'][6:],['status','--json'])
   self.assertEqual(seen['bytes'],[self.osu.read_bytes(),self.ui.read_bytes(),self.abctl.read_bytes()])
   self.assertEqual(seen['env']['LUMENOS_UPDATE_LIB'],'/proc/self/fd/'+str(seen['fds'][1]));self.assertEqual(seen['env']['LUMENOS_ABCTL_LIB'],'/proc/self/fd/'+str(seen['fds'][2]))
   self.assertEqual(set(seen['env']),{'PATH','LANG','LUMENOS_UPDATE_LIB','LUMENOS_ABCTL_LIB'},'no device, userdata or channel override reaches the updater')
   for f in seen['fds']:
    with self.assertRaises(OSError):os.fstat(f)
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.backend.os_cli('install')
-  self.assertEqual(seen['args'][3:],['apply','--now'])
+  self.assertEqual(seen['args'][6:],['apply','--now'])
   self.abctl.write_bytes(b'# swapped\n')
   with mock.patch.object(P.subprocess,'run')as command:
    with self.assertRaisesRegex(P.UpdateError,'update_backend_mismatch'):self.backend.os_cli('status-json')
@@ -383,16 +396,38 @@ class RootFacts(Fixture):
   manifest=self.base/'backend.json';manifest.write_text(json.dumps({'schema':1,'bytes':updater.stat().st_size,'sha256':hashlib.sha256(updater.read_bytes()).hexdigest()}));manifest.chmod(0o644)
   backend=P.Backend(updater=updater,metadata=manifest,owner=os.getuid());seen=[]
   def run(args,**kw):
-   self.assertEqual(args[:2],['/usr/bin/python3','-I']);self.assertEqual(args[3:],['status','--component','ui']);self.assertFalse(kw.get('shell',False));seen.append(kw['pass_fds'][0]);self.assertEqual(Path(args[2]).read_bytes(),updater.read_bytes());return subprocess.CompletedProcess(args,0,b'{"installed":null,"state":{}}',b'')
+   self.assertEqual(args[:5],['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null']);self.assertEqual(args[6:],['status','--component','ui']);self.assertFalse(kw.get('shell',False));seen.append(kw['pass_fds'][0]);self.assertEqual(Path(args[5]).read_bytes(),updater.read_bytes());return subprocess.CompletedProcess(args,0,b'{"installed":null,"state":{}}',b'')
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertIsNone(backend.status()['installed'])
   with self.assertRaises(OSError):os.fstat(seen[0])
   updater.write_bytes(b'# changed updater\n')
   with mock.patch.object(P.subprocess,'run')as command:
    with self.assertRaisesRegex(P.UpdateError,'update_backend_mismatch'):backend.status()
    command.assert_not_called()
+ def test_settings_use_fixed_argv_bounded_stdin_and_honest_error_category(self):
+  value={'expected_revision':0,'components':{'ui':{'auto_install':False,'install_hours':'02-05'},'os':{'auto_install':False,'install_hours':'02-05'}}}
+  reply={'schema':1,'automatic':{},'developer':{},'fingerprints':{},'installed_origin':{}}
+  raw=('import sys,json\nassert sys.argv[1:]==["settings-automatic"]\n'
+       'assert json.load(sys.stdin)=='+repr(value)+'\nprint('+repr(json.dumps(reply))+')\n').encode()
+  updater=write(self.base/'settings-updater',raw)
+  meta=write(self.base/'settings-pins.json',json.dumps({'schema':1,**pin(updater)}).encode())
+  backend=P.Backend(updater=updater,metadata=meta,owner=os.getuid())
+  self.assertEqual(backend.settings('settings-automatic',value),reply)
+  updater.write_bytes(b'import json,sys\nprint(json.dumps({"error":"update_settings_conflict"}))\nsys.exit(1)\n')
+  meta.write_text(json.dumps({'schema':1,**pin(updater)}))
+  with self.assertRaisesRegex(P.UpdateError,'update_settings_conflict'):backend.settings('settings-automatic',value)
+ def test_rejected_settings_input_closes_owned_script_fd_without_spawning(self):
+  fd=self.backend.held(self.ui,self.backend.pins())
+  with mock.patch.object(P.subprocess,'run')as run:
+   with self.assertRaises(P.UpdateError):self.backend.execute(fd,{},['settings-automatic'],15,(0,),input_raw=b'x'*32769)
+   run.assert_not_called()
+  with self.assertRaises(OSError):os.fstat(fd)
  def test_peer_and_protocol_reject_untrusted_uid_and_extra_fields(self):
   H=load('updates_helper_test',BASE/'update-helper.py');self.assertFalse(H.peer_allowed(0,1000));self.assertTrue(H.peer_allowed(1000,1000))
   for op in ('status','check','install','os-check','os-install'):self.assertEqual(H.decode(json.dumps({'op':op}).encode()+b'\n'),{'op':op})
+  settings={'op':'settings-developer','expected_revision':0,'enabled':True,'components':{'ui':{'ca':'x'*1500},'os':None}}
+  self.assertEqual(H.decode(json.dumps(settings).encode()+b'\n'),settings)
+  for bad in (settings|{'namespace':'other'},settings|{'expected_revision':True},settings|{'enabled':1}):
+   with self.assertRaises(H.P.UpdateError):H.decode(json.dumps(bad).encode()+b'\n')
   for value in (b'{"op":"check","op":"install"}\n',b'{"op":"check","url":"x"}\n',b'{}\n',b'x'*1025,b'{"op":"os-install","unit":"x"}\n',b'{"op":"reboot"}\n'):
    with self.assertRaises(H.P.UpdateError):H.decode(value)
  def test_units_are_fixed_and_os_units_need_the_ab_marker(self):

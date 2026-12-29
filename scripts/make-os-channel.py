@@ -35,6 +35,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -113,7 +114,7 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
             raise U.UpdateError('%s does not match slot.json' % name)
     target = {'rootfs': version}
     if isinstance(slot.get('kernel_release'), str):
-        target['kernel'] = slot['kernel_release']
+        target['kernel'] = image_kernel_component(slot_dir/'Image',slot['kernel_release'])
     target.update(components or {})
     channel = {
         'schema': 1,
@@ -134,6 +135,22 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     S.validate_slot_manifest(slot_bytes, channel['tag'], channel['version'])
     return channel, slot_bytes
 
+
+
+def image_kernel_component(path, release):
+    """The built Image's banner, streamed without changing slot.json or channel schema."""
+    banners=set();carry=b''
+    with open(path,'rb') as source:
+        while True:
+            chunk=source.read(1<<20)
+            if not chunk:break
+            window=carry+chunk
+            banners.update(m.decode('ascii','replace') for m in re.findall(rb'Linux version ([^\x00\n]{1,1024})[\x00\n]',window))
+            carry=window[-1100:]
+    banner=next(iter(banners)) if len(banners)==1 else ''
+    if banner and banner.split()[0]!=release:
+        raise U.UpdateError('Image kernel banner differs from slot.json kernel_release')
+    return U.kernel_component(release,banner)
 
 def serialize(channel):
     return (json.dumps(channel, indent=1, sort_keys=True) + '\n').encode()

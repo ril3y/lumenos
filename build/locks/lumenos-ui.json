@@ -4,19 +4,19 @@
  "project": "lumenos-ui",
  "release": {
   "archive": {
-   "bytes": 177526,
-   "sha256": "78854c37c619b08e8581b862c61f08ce92b69e64c2bdd174c0d7445f0bca5e38",
-   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.5.2-rc.1/lumenos-ui-0.5.2-rc.1.tar.gz"
+   "bytes": 194491,
+   "sha256": "3454b794a4782dc4e57051808866fcb4468f3e7b469513db3191c7ac2e0834d8",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.6.0/lumenos-ui-0.6.0.tar.gz"
   },
   "manifest": {
-   "bytes": 9466,
-   "sha256": "58a965913ee1f7252f446378e99a74b9785907a1873eddb4ee5bbf4f0c8ef6b2",
-   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.5.2-rc.1/lumenos-ui-0.5.2-rc.1.manifest.json"
+   "bytes": 10288,
+   "sha256": "0aabb884bd6b8ee21676651446e3a8b7bdb7137c628eeec5f54edacc81ac7dcf",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.6.0/lumenos-ui-0.6.0.manifest.json"
   },
   "platform_api": 4,
-  "source_commit": "ef935c533263b21c060a1d2bfb4cf6e28c850818",
-  "tag": "v0.5.2-rc.1",
-  "version": "0.5.2-rc.1"
+  "source_commit": "baed74fec23a5bea4c3574d95bdd00d5e4e17bba",
+  "tag": "v0.6.0",
+  "version": "0.6.0"
  },
  "schema": 2,
  "status": "pinned"

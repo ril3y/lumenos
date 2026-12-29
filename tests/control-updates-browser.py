@@ -74,6 +74,10 @@ class Backend:
             'can_install':newer and not busy and phase not in ('rebooting','trial','rolled_back'),'channel':'https://example.test/image-stable.json','last_check':self.os_checked,'state':state,'job':None,'progress':progress,'progress_withheld':withheld}
     async def request(self,op):
         self.calls.append(op)
+        if op=='settings':
+            return {'schema':1,'automatic':{'revision':0,'components':{c:{'auto_install':False,'install_hours':'02-05'}for c in ('ui','os')}},
+                'developer':{'schema':1,'revision':0,'enabled':False,'components':{'ui':None,'os':None}},
+                'fingerprints':{'ui':None,'os':None},'installed_origin':{'ui':None,'os':None}}
         if self.down:
             self.down+=1
             if self.down<=3:raise OSError('the Mirror is restarting')
@@ -116,7 +120,7 @@ def main():
                     look=lambda b:b.evaluate('e=>{const s=getComputedStyle(e);return [s.borderTopStyle,s.backgroundColor,s.cursor,s.opacity]}')
                     # Single-root: OS updates are plainly not available on this layout, with no buttons and no error.
                     expect(osp).to_contain_text('Not available on this install layout');expect(osp).to_contain_text('single-system layout');expect(osp).to_contain_text('Single system')
-                    expect(osp.get_by_role('button')).to_have_count(0);expect(view.locator('.upd-feedback')).to_be_hidden()
+                    expect(osp.get_by_role('button')).to_have_count(0);expect(view.locator('.upd-feedback').first).to_be_hidden()
                     expect(ui).to_contain_text('it will not be downgraded.');expect(ui.get_by_role('button',name='Install now',exact=True)).to_be_disabled()
                     assert page.locator('#view-updates input[type=password]').count()==0
                     page.screenshot(path=str(args.out/('updates-single-root-%s-dpr%s.png'%(width,scale))),full_page=True)
@@ -126,7 +130,7 @@ def main():
                     expect(ui.locator('.upd-notes')).to_contain_text('Calmer clock')
                     page.screenshot(path=str(args.out/('updates-available-%s-dpr%s.png'%(width,scale))),full_page=True)
                     ui.get_by_role('button',name='Install now',exact=True).click();expect(dialog).to_be_visible();expect(dialog).to_contain_text('Installs display software 0.4.0')
-                    dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(view.locator('.upd-feedback')).to_contain_text('Install cancelled');assert 'install'not in backend.calls
+                    dialog.get_by_role('button',name='Cancel',exact=True).click();expect(dialog).to_be_hidden();expect(view.locator('.upd-feedback').first).to_contain_text('Install cancelled');assert 'install'not in backend.calls
                     ui.get_by_role('button',name='Install now',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('wrong');dialog.get_by_role('button',name='Install',exact=True).click()
                     expect(dialog).to_contain_text('Password not confirmed');assert 'install'not in backend.calls
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install',exact=True).click();expect(dialog).to_be_hidden()
@@ -134,22 +138,35 @@ def main():
                     expect(ui.locator('.upd-state')).to_have_text('Up to date',timeout=8000);expect(ui.locator('.upd-progress')).to_have_count(0)
                     # Unreadable status: say so and lock, then recover on Refresh.
                     page.route('**/owner/updates',lambda r:r.fulfill(status=503,json={'error':'update_unavailable'}))
-                    view.get_by_role('button',name='Refresh status',exact=True).click();expect(view.locator('.upd-feedback')).to_contain_text('unavailable')
+                    view.get_by_role('button',name='Refresh status',exact=True).click();expect(view.locator('.upd-feedback').first).to_contain_text('unavailable')
                     expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_disabled()
                     page.unroute('**/owner/updates');view.get_by_role('button',name='Refresh status',exact=True).click();expect(ui.get_by_role('button',name='Check now',exact=True)).to_be_enabled()
                     # A/B: check, the signed notes and components, then install and follow it through the restart.
                     fresh();backend.reset('ab-1',trial_ok=index!=1);view.get_by_role('button',name='Refresh status',exact=True).click()
                     expect(osp.locator('.upd-state')).to_have_text('Not checked yet');expect(osp).to_contain_text('A/B · running slot A')
+                    for reason in ('updater_missing','updater_mismatch','layout_unverified','boot_check_pending'):
+                        blocked={**backend.os(),'admitted':False,'reason':reason,'can_check':False,'can_install':False}
+                        page.route('**/owner/updates',lambda r,_request,doc=blocked:r.fulfill(json={'ui':backend.ui(),'os':doc,'apps':[]}))
+                        view.get_by_role('button',name='Refresh status',exact=True).click()
+                        expect(osp.locator('.upd-state')).to_have_text('Confirming this system boot…'if reason=='boot_check_pending'else 'Not available on this install layout')
+                        expect(osp.get_by_role('button')).to_have_count(0)
+                        page.unroute('**/owner/updates')
+                    view.get_by_role('button',name='Refresh status',exact=True).click()
                     # Admission (this boot's layout) is not hardware qualification, and the page says so.
-                    expect(osp).to_contain_text('Not yet qualified');expect(osp.get_by_test_id('os-qualification')).to_contain_text('That is not hardware qualification')
+                    expect(osp.get_by_test_id('os-qualification')).to_be_visible()
+                    expect(osp.get_by_test_id('os-qualification')).to_contain_text('Install only if you can recover')
+                    osp.locator('.upd-details > summary').click()
+                    expect(osp).to_contain_text('Hardware qualification');expect(osp).to_contain_text('Not recorded')
+                    osp.locator('.upd-details > summary').click()
                     osp.get_by_role('button',name='Check now',exact=True).click();expect(osp.get_by_role('button',name='Install and restart',exact=True)).to_be_enabled(timeout=8000)
                     enabled=look(osp.get_by_role('button',name='Install and restart',exact=True));assert enabled[0]!='dashed'and enabled[1]!='rgba(0, 0, 0, 0)'and enabled[2]=='pointer',enabled
                     changes=osp.locator('.upd-changes');expect(changes).to_contain_text('What’s updating')
-                    for row in ('Kernel6.18.2-lumenos-ab1 → 6.18.3-lumenos-ab1','System1.0.0 → 1.1.0','Display softwareUnknown → 0.4.0'):expect(changes).to_contain_text(row,use_inner_text=False)
-                    notes=osp.locator('.upd-notes');expect(notes).to_contain_text('Changes in 1.1.0');expect(notes).to_contain_text('Kernel 6.18.3');expect(notes).to_contain_text('<b>Camera</b> starts faster')
+                    for row in ('Kernel6.18.2-lumenos-ab1 → 6.18.3-lumenos-ab1','System1.0.0 → 1.1.0','Display softwareNot recorded → 0.4.0'):expect(changes).to_contain_text(row,use_inner_text=False)
+                    notes=osp.locator('.upd-notes');expect(notes).to_contain_text('Changes in 1.1.0');expect(notes).to_contain_text('Kernel 6.18.3')
+                    expect(notes.locator('ul')).to_be_hidden();notes.locator('summary').click();expect(notes).to_contain_text('<b>Camera</b> starts faster')
                     assert notes.locator('b').count()==0,'notes are text, never markup'
                     page.screenshot(path=str(args.out/('updates-os-available-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically');expect(dialog).to_contain_text('have not yet passed hardware tests')
+                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically');expect(dialog).to_contain_text('Install only if you can recover the Mirror with lemonshatter')
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_be_hidden()
                     expect(osp).to_contain_text('Waiting for the system updater’s first report',timeout=4000);expect(osp.locator('.upd-banner')).to_have_count(0)
                     expect(osp.locator('.upd-progress')).to_contain_text('Downloading',timeout=8000);expect(osp.locator('.upd-progress')).to_contain_text('of 581.4 MB')
@@ -161,7 +178,7 @@ def main():
                     page.screenshot(path=str(args.out/('updates-os-downloading-%s-dpr%s.png'%(width,scale))),full_page=True)
                     expect(osp.locator('.upd-progress')).to_contain_text('Verifying every file',timeout=8000)
                     expect(osp.locator('.upd-state')).to_have_text('Restarting into the new system…',timeout=8000)
-                    expect(view.locator('.upd-feedback')).to_contain_text('The Mirror is restarting',timeout=12000)
+                    expect(view.locator('.upd-feedback').first).to_contain_text('The Mirror is restarting',timeout=12000)
                     page.screenshot(path=str(args.out/('updates-os-restarting-%s-dpr%s.png'%(width,scale))),full_page=True)
                     expect(page.locator('#login').get_by_label('Mirror password',exact=True)).to_be_visible(timeout=25000);signin(page)  # the restart ended the session
                     if index!=1:
