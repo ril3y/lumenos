@@ -28,8 +28,10 @@ def _shared(name, file):
 
 
 M = _shared('lumenos_apps_media', 'apps_media.py')
+A = _shared('lumenos_apps_admission', 'apps_admission.py')
 
 PACKAGE_MAX = 64 * 1024 * 1024
+MEDIA_KINDS = {'audio': '.wav', 'video': '.mp4', 'overlay': '.png'}
 MEMBERS_MAX = 64
 META_MAX = 65536
 NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}')
@@ -223,8 +225,10 @@ def parse_manifest(raw):
     for row in media['bundled']:
         need(type(row) is dict and {'id', 'kind', 'file', 'title'} <= set(row) <= {'id', 'kind', 'file', 'title', 'seconds', 'poster'}, 'app_media_invalid')
         need(type(row['id']) is str and MEDIA_ID.fullmatch(row['id']) is not None and row['id'] not in seen, 'app_media_invalid')
-        need(row['kind'] in ('audio', 'video') and text(row['title'], 1, 40), 'app_media_invalid')
-        suffix = '.wav' if row['kind'] == 'audio' else '.mp4'
+        need(type(row['kind']) is str and row['kind'] in MEDIA_KINDS and text(row['title'], 1, 40), 'app_media_invalid')
+        suffix = MEDIA_KINDS[row['kind']]
+        # An overlay is a still image for full-screen video: no poster, no duration, needs the stage.
+        need(row['kind'] != 'overlay' or ({'poster', 'seconds'}.isdisjoint(row) and 'display:stage' in caps), 'app_media_invalid')
         for key in ('file', 'poster'):
             if key in row:
                 need(type(row[key]) is str and NAME.fullmatch(row[key]) is not None and row[key].startswith('media/') and row[key] not in files, 'app_media_invalid')
@@ -268,11 +272,14 @@ def parse_panel(raw, manifest):
 
 # ---------------------------------------------------------------- package admission
 
-def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN):
+def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN, admission=None):
     """Verify and admit one package. `expect` is the store index entry (sha256,
     declaration_sha256, id, version, revision, publisher). Returns
     {'digest','declaration','manifest','panel','files':{name:bytes},'media':{id:{...}}}.
     """
+    # Video and overlay media are parsed by `admission`: the helper passes the sandboxed worker's client;
+    # the default runs in-process, for publisher tools and tests.
+    admission = admission or A.LocalAdmission()
     digest = sha256(blob)
     if expect is not None:
         need(len(blob) == expect['bytes'] and digest == expect['sha256'], 'package_digest_mismatch')
@@ -311,14 +318,20 @@ def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN)
                 item['seconds'] = M.wav_seconds(data)
                 need(item['seconds'] <= stage_max + 1e-9, 'app_media_refused:%s:audio_too_long' % row['id'])
                 item['stream'] = M.scaled_wav(data, manifest['limits']['volumeMax'])
-            else:
-                item['seconds'], item['frames'], item['stream'] = M.check_mp4(data, stage_max)
+            elif row['kind'] == 'video':
+                item['seconds'], item['frames'], item['stream'] = admission.video(data, stage_max)
+            else:  # overlay: drawn over full-screen app video (stage slices); stored decoded, not playable
+                item['stream'] = admission.overlay(data)
             if 'poster' in row:
                 need(row['poster'] in members, 'package_media_missing')
                 item['poster'], item['poster_type'] = row['poster'], M.check_poster(members[row['poster']])
                 referenced.add(row['poster'])
+        except M.Unqualified as exc:
+            raise PackageError('app_media_unqualified:%s:%s' % (row['id'], exc)) from None
         except M.MediaError as exc:
             raise PackageError('app_media_refused:%s:%s' % (row['id'], exc)) from None
+        except A.AdmissionUnavailable:
+            raise PackageError('app_admission_unavailable') from None
         need('seconds' not in row or abs(row['seconds'] - item['seconds']) <= 0.5, 'app_media_refused:%s:seconds_mismatch' % row['id'])
         referenced.add(row['file'])
         media[row['id']] = item

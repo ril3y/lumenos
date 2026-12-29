@@ -124,6 +124,21 @@ An exception would switch off one named default protection for one app. They are
 }
 ```
 
+Kinds: `audio` (`.wav`), `video` (`.mp4`) and `overlay` (`.png`).
+
+- An **overlay** is a still image the Mirror draws over the app's full-screen video, for text or
+  graphics. It needs `display:stage`, has no poster or duration, and never plays on its own.
+- The qualified overlay is a full 1080x1920 canvas, PNG RGBA 8-bit, not interlaced, with every row
+  filtered None or Up (`apps_media.encode_overlay` writes exactly this).
+- The Mirror keeps it as premultiplied ARGB8888. The bottom band where the Mirror's own indicator
+  sits (y 1836-1920) is cleared, so an app can never draw there.
+- **Admission runs in a sandbox.** The Apps helper never parses video or decodes overlay pixels
+  itself. `lumenos-apps-admission` does it: a fresh dynamic user per run, no groups, no network, with
+  memory and CPU limits. It receives the bytes as a sealed memfd over a root-only socket.
+- Video must be the media-v1 qualified profile in every access unit: SPS, PPS and each slice
+  header. Anything the parser cannot prove is refused as `app_media_unqualified:<id>:<reason>`.
+  If the sandbox cannot be reached the install fails with `app_admission_unavailable` (503).
+
 Each media item has an **immutable identity**: (installation, package digest, media id) for
 bundled items, or (installation, library item id, content sha256) for uploads. Replacing a
 file creates a new identity, so nothing that refers to the old one silently plays the new

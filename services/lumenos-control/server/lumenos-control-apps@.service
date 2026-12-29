@@ -1,5 +1,8 @@
 [Unit]
 Description=LumenOS owner Apps request
+# Untrusted video and overlay parsing runs in the sandboxed admission worker, never in this helper.
+Wants=lumenos-apps-admission.socket
+After=lumenos-apps-admission.socket
 [Service]
 Type=exec
 User=root

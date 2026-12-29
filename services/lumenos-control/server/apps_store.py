@@ -7,7 +7,7 @@ media by its id inside a granted install.
 Layout (/var/lib/lumenos/apps, root 0755; files root 0644 unless noted):
   state.json                   installs, grants, index floor
   index.json, index.json.sig   last accepted store index
-  installed/<id>/<digest>/...  admitted package files, plus stream/<media>.h264
+  installed/<id>/<digest>/...  admitted package files, plus stream/<media>.h264|.wav|.argb (derived)
   media.json                   registry for lumenos-media (granted installs only)
   audit.jsonl                  0600; an action is refused when its audit line cannot be written
 """
@@ -37,6 +37,7 @@ def _shared(name, file):
 
 
 P = _shared('lumenos_apps_package', 'apps_package.py')
+STREAM_EXT = {'audio': 'wav', 'video': 'h264', 'overlay': 'argb'}
 PackageError, need = P.PackageError, P.need
 
 ROOT = Path('/var/lib/lumenos/apps')
@@ -123,10 +124,12 @@ class _Lock:
 class Store:
     def __init__(self, root=ROOT, signers=SIGNERS, fetcher=fetch, media=media_request,
                  clock=time.time, ssh_keygen=P.SSH_KEYGEN, actions=ACTIONS, monotonic=time.monotonic,
-                 sleep=time.sleep, boot_id=lambda: BOOT_ID.read_text().strip()):
+                 sleep=time.sleep, boot_id=lambda: BOOT_ID.read_text().strip(), admission=None):
         self.root, self.signers, self.actions = Path(root), Path(signers), Path(actions)
         self.fetch, self.media, self.clock, self.ssh_keygen = fetcher, media, clock, ssh_keygen
         self.monotonic, self.sleep, self.boot_id = monotonic, sleep, boot_id
+        # Untrusted video/overlay parsing happens in the sandboxed worker (lumenos-apps-admission), never here.
+        self.admission = admission or P.A.SocketAdmission()
 
     def locked(self, exclusive):
         """One flock across every helper process (socket Accept=yes runs one per request)."""
@@ -286,7 +289,8 @@ class Store:
             return old
         self._check_space(row)
         blob = self.fetch(row['url'], row['bytes'])
-        pkg = P.admit(blob, idx['publishers'][row['publisher']], row['publisher'], expect=row, ssh_keygen=self.ssh_keygen)
+        pkg = P.admit(blob, idx['publishers'][row['publisher']], row['publisher'], expect=row, ssh_keygen=self.ssh_keygen,
+                      admission=self.admission)
         return {'row': row, 'store_revision': idx['revision'], 'pkg': pkg}
 
     def install_commit(self, app_id, fetched):
@@ -307,7 +311,7 @@ class Store:
         for stale in base.glob('.*.tmp'):
             shutil.rmtree(stale, ignore_errors=True)
         tmp.mkdir(mode=0o755)
-        derived = [('stream/%s.%s' % (m, 'h264' if item['kind'] == 'video' else 'wav'), item['stream']) for m, item in pkg['media'].items()]
+        derived = [('stream/%s.%s' % (m, STREAM_EXT[item['kind']]), item['stream']) for m, item in pkg['media'].items()]
         for name, data in list(pkg['files'].items()) + derived:
             path = tmp / name
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -451,6 +455,8 @@ class Store:
                 continue
             base = self.root / 'installed' / app_id / app['digest']
             for media_id, item in app['media'].items():
+                if item['kind'] == 'overlay':
+                    continue  # composed by the stage player (later slices), never a playable asset
                 if item['kind'] == 'audio':
                     # The volume-scaled copy, never the package's original samples.
                     assets[asset_id(app_id, media_id)] = {'audio': str(base / 'stream' / (media_id + '.wav'))}
@@ -528,7 +534,7 @@ class Store:
         need(set(args) == {'media', 'surface'} and type(args['media']) is str, 'app_args_invalid')
         need('media:play' in grant['capabilities'], 'app_capability_missing')
         item = app['media'].get(args['media'])
-        need(item is not None, 'app_media_unknown')
+        need(item is not None and item['kind'] != 'overlay', 'app_media_unknown')
         surface = 'audio' if item['kind'] == 'audio' else 'stage'
         need(args['surface'] == surface, 'app_surface_invalid')
         needed = 'display:card' if surface == 'audio' else 'display:stage'
@@ -689,7 +695,7 @@ class Store:
             grant = app['grant'] if app['status'] == 'granted' else None
             row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
             row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
-                            for m, i in app['media'].items()]
+                            for m, i in app['media'].items() if i['kind'] != 'overlay']
             row['playing'] = None
             play = self._current_play(state, app_id, media_status) if media_status else None
             if play and play['media'] in app['media']:
@@ -708,7 +714,7 @@ class Store:
         app = self._get(state, app_id)
         need(app['status'] == 'granted', 'app_not_granted')
         item = app['media'].get(media_id)
-        need(item is not None and part in ('clip', 'poster'), 'app_media_unknown')
+        need(item is not None and item['kind'] != 'overlay' and part in ('clip', 'poster'), 'app_media_unknown')
         if part == 'poster':
             need('poster' in item, 'app_media_unknown')
             name, kind = item['poster'], item['poster_type']
