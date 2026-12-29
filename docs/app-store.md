@@ -25,7 +25,8 @@ packages. Anyone can run a store, and a Mirror only trusts the stores its owner 
 
 1. **Manifest = request. Grant = consent.** The owner's consent is the grant record, created
    by the platform when the owner approves the prompt. It is bound to the installation
-   (store key, verified publisher, app id, exact package digest, grant revision) and is
+   (store identity or local signer, verified publisher, app id, exact package digest, grant
+   revision) and is
    revocable at any time in **Apps**.
 2. **Undeclared or ungranted is refused at the resource.** Enforcement lives in the media
    manager, the camera broker, the display core, the egress proxy and the owner site router,
@@ -42,10 +43,12 @@ packages. Anyone can run a store, and a Mirror only trusts the stores its owner 
 ## 3. Packages
 
 The package format is the apps skill's: `<id>-<version>.lmapp` (ustar, regular files and
-directories only), `app.json`, `files.json` (sha256 and size for **every** other file,
-manifest and panel included), and `files.json.sig` (`ssh-keygen -Y sign -n lumenos-app`).
-Install extracts only the listed files, with exact sizes, no links, devices, absolute paths
-or `..`, and a bounded file count and total size. A valid signature proves who published the
+directories only), `app.json`, `files.json` and `files.json.sig` (`ssh-keygen -Y sign -n
+lumenos-app`, signing `files.json`). `files.json` has a sha256 and size row for every payload
+file, `app.json` and `panel.json` included, and no rows for `files.json` or `files.json.sig`
+themselves. The archive must contain exactly those two metadata files plus the listed payload
+files; anything else is refused. Install extracts with exact sizes, no links, devices,
+absolute paths or `..`, and a bounded file count and total size. A valid signature proves who published the
 bytes, not that a decoder or a script is safe, so media is validated separately (§7.3) and no
 service runs before its sandbox exists (§12).
 
@@ -200,8 +203,12 @@ The apps skill's camera rules stay. This design adds the following:
 
 Fixed by the platform, not by publishers, and not lifted by any exception: maximum audio
 output, maximum stage duration, CPU and memory per app, simultaneous sessions (one stage at a
-time), per-app and per-device storage, and an always-available stop (a system gesture or
-voice command and an owner site button) that ends any stage or playback at once.
+time), per-app and per-device storage, and an always-available stop that ends any stage or
+playback at once. The stop must work with the camera and microphones paused and with no
+network, so it cannot rely only on gesture, voice or the owner site. The stage duration
+ceiling always ends playback locally, whatever else has failed; the implementation must name
+which further local stop paths exist on the hardware and test each with sensors paused and
+the network down.
 
 ### 7.2 Library and capture quotas
 
@@ -367,8 +374,9 @@ channel's Latest never moves.
 
 ### 11.2 Trust
 
-- **One trust root per store.** The owner adds a store as a URL plus its public key, shown as a
-  fingerprint. The index is signed with that key (namespace `lumenos-store`). The publisher
+- **Stable store identity.** The owner adds a store as a URL plus its public key, shown as a
+  fingerprint. The Mirror then assigns the store a stable local identity, and the store's
+  name, current key and replay floor are attached to that identity, not to the key or URL. The index is signed with that key (namespace `lumenos-store`). The publisher
   keys are **inside the signed index**, so `publishers.json` in the repository is only an
   input to CI and no mutable file acts as a trust root.
 - **Packages.** The package signature must verify against the key the index lists for that
@@ -380,21 +388,29 @@ channel's Latest never moves.
   prompt cannot disagree.
 - **Admission.** Parsing is strict and bounded. A higher `revision` with a valid signature is
   admitted. The same revision with the same bytes is a no-op. The same revision with
-  different bytes is refused. A lower revision is refused. Replay state is kept per store key,
-  not per URL, so it survives a restart and an OS rollback.
+  different bytes is refused. A lower revision is refused. Replay state belongs to the store
+  identity, not the key or the URL, so it survives a restart, an OS rollback, a move and a key
+  rotation.
 - **Moving a store** (for example from `apps/` to its own repository) keeps its key, identity
   and replay floor. The owner's Mirror follows a signed index that names the new URL; a new
   URL is never new authority.
 - **Rotation and revocation.** A store key rotates by an index signed with the old key that
-  names the new one. A publisher key is revoked by removing it from the index. Installed apps
+  names the new one; the switch to the new key happens atomically with admitting that index.
+  The store identity, its replay floor and every installation and grant from it carry over
+  unchanged: a new key never resets revisions, never creates new apps, and never moves grants
+  between apps. A publisher key is revoked by removing it from the index. Installed apps
   from a revoked key keep running but receive no updates, and Apps marks them.
-- **Namespacing.** An installation is identified by (store key, publisher, app id). Another
+- **Namespacing.** An installation from a store is identified by (store identity, publisher,
+  app id). Another
   store's or publisher's `boo` is a different app: it cannot replace it, update it, or inherit
   its data or grants. A store cannot claim the LumenOS release publisher or any OS, UI or
   installer authority by choosing a name.
 - **Local and developer installs.** The owner can install a package signed by a key they added
-  in Apps (for example their development key), with no store. It is still signature-verified
-  and goes through the same prompt and grants. There is no unsigned path.
+  in Apps (for example their development key), with no store. Such installations live in a
+  separate local namespace identified by (the trusted signer key that verified the package,
+  app id), never by a missing store plus a claimed publisher string, so a local `boo` can't
+  take over a store's `boo` or the reverse. It is still signature-verified and goes through
+  the same prompt and grants. There is no unsigned path.
 
 ### 11.3 Review
 
@@ -407,9 +423,9 @@ capability or any exception needs maintainer review (Codex) before the index inc
 |---|---|---|---|
 | 1 | Grant authority (grant records, revisions, revoke) | design | everything |
 | 2 | Package admission: local signed package, strict parse, exact file set, immutable media ids | design | installing |
-| 3 | Media validation sandbox and per-app registry entries | media manager plays a root registry; video not yet qualified on the glass | `media:play` |
+| 3 | Media validation sandbox and per-app registry entries | media manager plays a root-owned registry; the fixture assets have passed hardware playback; an arbitrary per-app asset pipeline is unqualified | `media:play` |
 | 4 | Action broker (platform actions, §9) and the `media-grid` panel block | design; only a placeholder Apps panel exists | Boo 1 |
-| 5 | Bounded stage with the system stop control | display core has cards; no stage | `display:stage` |
+| 5 | App-scoped stage with the system stop control | card and stage rendering (`placement=stage`) exist and are reusable; app-scoped action and playback lifetime and stop enforcement remain to build | `display:stage` |
 | 6 | Lifecycle cleanup (revoke, update, uninstall, crash) and audit | design | Boo 1 |
 | 7 | Service sandbox and egress proxy | design | apps with services |
 | 8 | Camera broker preview and record paths, broker-private storage, leases | camhub serves presence and light only | `camera:*` |
