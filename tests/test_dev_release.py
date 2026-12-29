@@ -253,6 +253,11 @@ class DevRelease(unittest.TestCase):
         self.assertIn('different or missing files', out)
         archive.unlink()
         self.assertEqual(self.release(V1, 1)[0], 2, 'missing payload is not a no-op')
+        self.assertFalse(archive.exists(), 'a no-op never recreates files')
+        (ui / 'builds').rename(self.tmp / 'builds-aside')
+        self.assertIn('missing although ui/current names it', self.release(V1, 1)[1])
+        self.assertFalse((ui / 'builds').exists(), 'a no-op never recreates containers')
+        (self.tmp / 'builds-aside').rename(ui / 'builds')
         archive.write_bytes(data)
         self.assertEqual(self.release(V1, 1)[0], 0)
         # An interrupted earlier run left revisions/2 without a valid signature: refused, not reused.
@@ -293,6 +298,18 @@ class DevRelease(unittest.TestCase):
             os.chmod(self.dest, 0o755)
         self.assertEqual((ui / 'current').read_text(), '1\n')
         self.assertEqual(self.release(V2, 2)[0], 0)
+
+    def test_refusals_leave_no_open_descriptors(self):
+        self.assertEqual(self.release(V1, 1, '--init')[0], 0)
+        before = len(os.listdir('/proc/self/fd'))
+        (self.dest / 'ui/revisions').rename(self.dest / 'ui/revisions.real')
+        (self.dest / 'ui/revisions').symlink_to(self.tmp, target_is_directory=True)
+        self.assertEqual(self.release(V2, 2)[0], 2)
+        (self.dest / 'ui/revisions').unlink()
+        (self.dest / 'ui/revisions.real').rename(self.dest / 'ui/revisions')
+        (self.ui / 'content.txt').write_text('changed\n')
+        self.assertEqual(self.release(V1, 2)[0], 2)          # build refusal after revisions opened
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
     def test_refuses_a_marker_or_current_that_is_not_ours(self):
         self.assertEqual(self.release(V1, 1, '--init')[0], 0)
