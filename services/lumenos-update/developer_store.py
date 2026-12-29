@@ -36,6 +36,11 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid
 
 
+def component(name):
+    require(type(name) is str and name not in ('', '.', '..')
+            and not any(c in name for c in ('/', '\\', '\x00')), 'invalid settings path component')
+
+
 def document(policy):
     components = {}
     for name, endpoint in zip(('ui', 'os'), policy.endpoints):
@@ -84,19 +89,22 @@ class Store:
                 'developer settings file must be a private owned single-link regular file')
 
     @contextmanager
-    def _walk(self, create=False):
+    def _walk(self, create=False, parts=PARTS):
+        require(type(parts) is tuple and 0 < len(parts) <= 8, 'invalid settings directory chain')
+        for name in parts:
+            component(name)
         require(self.base is not None, 'developer settings store is closed')
         opened, before = [], []
         self._directory(os.fstat(self.base))
         try:
-            for index, name in enumerate(PARTS):
+            for index, name in enumerate(parts):
                 parent = opened[-1] if opened else self.base
                 flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-                flags |= os.O_RDONLY if index == len(PARTS) - 1 else os.O_PATH
+                flags |= os.O_RDONLY if index == len(parts) - 1 else os.O_PATH
                 try:
                     child = os.open(name, flags, dir_fd=parent)
                 except FileNotFoundError:
-                    if create and index == len(PARTS) - 1:
+                    if create and index == len(parts) - 1:
                         os.mkdir(name, 0o700, dir_fd=parent)
                         child = os.open(name, flags, dir_fd=parent)
                         os.fsync(child)
@@ -117,7 +125,7 @@ class Store:
                 before.append(identity(info))
             yield opened[-1]
             parent = self.base
-            for index, name in enumerate(PARTS):
+            for index, name in enumerate(parts):
                 current = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                                   dir_fd=parent)
                 try:
@@ -132,7 +140,10 @@ class Store:
             for fd in reversed(opened):
                 os.close(fd)
 
-    def _read(self, directory, name=NAME):
+    def _read(self, directory, name=NAME, limit=None):
+        component(name)
+        limit = self.policy.MAX_POLICY if limit is None else limit
+        require(type(limit) is int and 0 < limit <= 128 * 1024, 'invalid settings read bound')
         try:
             pin = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
         except FileNotFoundError:
@@ -140,7 +151,7 @@ class Store:
         try:
             before = os.fstat(pin)
             self._file(before)
-            require(0 < before.st_size <= self.policy.MAX_POLICY, 'developer settings size is invalid')
+            require(0 < before.st_size <= limit, 'developer settings size is invalid')
             reader = os.open('/proc/self/fd/' + str(pin), os.O_RDONLY | os.O_CLOEXEC)
             try:
                 require(stamp(os.fstat(reader)) == stamp(before), 'developer settings changed at reopen')
@@ -205,7 +216,11 @@ class Store:
         finally:
             os.close(file)
 
-    def _publish(self, directory, raw):
+    def _publish(self, directory, raw, destination=NAME, limit=None):
+        component(destination)
+        limit = self.policy.MAX_POLICY if limit is None else limit
+        require(type(limit) is int and 0 < limit <= 128 * 1024
+                and type(raw) is bytes and 0 < len(raw) <= limit, 'invalid settings write bound')
         name = '.developer-' + secrets.token_hex(16) + '.tmp'
         file = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                        0o600, dir_fd=directory)
@@ -220,10 +235,10 @@ class Store:
             os.fsync(file)
             require(stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) == stamp(os.fstat(file)),
                     'developer temporary settings were replaced')
-            os.replace(name, NAME, src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(name, destination, src_dir_fd=directory, dst_dir_fd=directory)
             published = True
             os.fsync(directory)
-            require(self._read(directory) == raw, 'developer settings readback differs')
+            require(self._read(directory, destination, limit) == raw, 'developer settings readback differs')
         finally:
             if not published:
                 try:

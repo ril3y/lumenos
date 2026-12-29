@@ -140,9 +140,7 @@ class PublicKey:
                 + '" ' + self.text + '\n').encode('ascii')
 
 
-def public_key(value, reserved=()):
-    require(type(reserved) in (tuple, list, frozenset, set), 'reserved signer set is invalid')
-    reserved = tuple(reserved)
+def decode_public_key(value):
     require(type(value) is str and len(value) <= 128, 'developer public key is invalid')
     fields = value.split(' ')
     require(len(fields) == 2 and fields[0] == 'ssh-ed25519',
@@ -155,11 +153,18 @@ def public_key(value, reserved=()):
             and any(raw[19:]) and base64.b64encode(raw).decode('ascii') == fields[1],
             'developer public key wire encoding is invalid')
     fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(raw).digest()).decode('ascii').rstrip('=')
+    return PublicKey(value, fingerprint)
+
+
+def public_key(value, reserved=()):
+    require(type(reserved) in (tuple, list, frozenset, set), 'reserved signer set is invalid')
+    reserved = tuple(reserved)
+    parsed = decode_public_key(value)
     require(all(type(fp) is str and FP.fullmatch(fp) for fp in reserved),
             'reserved signer set is invalid')
-    require(fingerprint not in (OFFICIAL_FINGERPRINT, *reserved),
+    require(parsed.fingerprint not in (OFFICIAL_FINGERPRINT, *reserved),
             'a stable signing key cannot also be a developer key')
-    return PublicKey(value, fingerprint)
+    return parsed
 
 
 @dataclass(frozen=True)
