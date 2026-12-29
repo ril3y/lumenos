@@ -47,6 +47,7 @@ SOCKET = '/run/lumenos-apps-admission.sock'
 CHUNK = 64 * 1024
 HEADER_MAX = 1024
 TIMEOUT_S = 120
+MAX_SECONDS = 60  # the largest max_seconds a request may carry
 REASON = re.compile(r'[a-z0-9_]{1,80}')
 SEALS = 0x0001 | 0x0002 | 0x0004 | 0x0008  # F_SEAL_SEAL | SHRINK | GROW | WRITE
 LIMITS = {'video': (M.VIDEO_MAX, M.STREAM_MAX), 'overlay': (M.OVERLAY_MAX, M.WIDTH * M.HEIGHT * 4)}
@@ -197,8 +198,12 @@ def _check_reply(op, reply, need_out):
     if set(reply) != {'ok', 'bytes', 'seconds', 'frames'}:
         raise ValueError('admission reply')
     seconds, frames = reply['seconds'], reply['frames']
-    if type(frames) is not int or type(seconds) not in (int, float) or not math.isfinite(seconds) \
-            or frames <= 0 or abs(seconds - frames / M.FPS) > 1e-9:
+    # Bound both to the protocol maximum (60 s) before any float conversion or division: JSON integers
+    # are unbounded and 10**400 would overflow instead of being refused.
+    if type(frames) is not int or not 0 < frames <= MAX_SECONDS * M.FPS:
+        raise ValueError('admission reply')
+    if type(seconds) not in (int, float) or not (0 < seconds <= MAX_SECONDS) or not math.isfinite(seconds) \
+            or abs(seconds - frames / M.FPS) > 1e-9:
         raise ValueError('admission reply')
 
 
@@ -241,7 +246,7 @@ def serve(sock):
             op = request.get('op') if type(request) is dict else None
             if op == 'video':
                 max_seconds = request.get('max_seconds')
-                if set(request) != {'op', 'max_seconds'} or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 60:
+                if set(request) != {'op', 'max_seconds'} or type(max_seconds) not in (int, float) or not 0 < max_seconds <= MAX_SECONDS:
                     raise M.MediaError('admission_request')
             elif op == 'overlay':
                 max_seconds = None

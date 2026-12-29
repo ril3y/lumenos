@@ -467,7 +467,10 @@ class Worker(unittest.TestCase):
                  [ok(1, b'0.1', 6, ) [:-1] + b',"extra":1}', b'x'],
                  [b'{"ok":false,"error":"video_size"}'], [b'{"ok":false,"error":"video_size","unqualified":"yes"}'],
                  [b'{"ok":false,"error":"Video Size","unqualified":false}'],
-                 [ok(ADM.CHUNK, b'0.1', 6), b'z' * (ADM.CHUNK + 1)])
+                 [ok(ADM.CHUNK, b'0.1', 6), b'z' * (ADM.CHUNK + 1)],
+                 [b'{"ok":true,"bytes":1,"seconds":1' + b'0' * 400 + b',"frames":6}', b'x'],
+                 [b'{"ok":true,"bytes":1,"seconds":0.1,"frames":1' + b'0' * 400 + b'}', b'x'],
+                 [b'{"ok":true,"bytes":1,"seconds":1e400,"frames":6}', b'x'])
         # The truncated CHUNK+1 packet is the reviewer's case: never accepted as a CHUNK-byte prefix.
         for script in cases:
             with self.assertRaises(ADM.AdmissionUnavailable, msg=script):
