@@ -357,7 +357,10 @@ def create_kiosk_app(control,*,uid):
         version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),**indicator.feed()},headers={'Cache-Control':'no-store'})
+        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),
+            # What /ack accepts beyond the four legacy keys. A renderer sends the optional card receipt only while
+            # the latest feed advertises it, so a newer UI on an older control keeps the legacy ACK shape.
+            'ack':{'card':True},**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):
         # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
         need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})

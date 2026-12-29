@@ -325,6 +325,8 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     async def test_unix_negotiation_and_refusals(self):
         self.service.save_face(self.service.owner_principal,THREE,0)
         status,body,_=await self.unix('/display');self.assertEqual((status,body['face_tag']),(200,'r1'))
+        # Card receipts in /ack are advertised, so a newer renderer never sends them to an older control.
+        self.assertEqual(body['ack'],{'card':True})
         status,body,_=await self.unix('/display?schema=2');self.assertEqual((status,body['face_tag']),(200,'r1'))
         self.epoch=EPOCH['tue-2300']
         status,body,_=await self.unix('/display');self.assertEqual(body['face_tag'],'r2')
