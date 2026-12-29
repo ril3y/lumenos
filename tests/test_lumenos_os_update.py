@@ -515,6 +515,26 @@ class OsUpdate(unittest.TestCase):
         with self.assertRaisesRegex(self.m.UpdateError, 'not the active slot'):
             self.apply()
 
+    def test_factory_boot_records_observed_components_without_an_ota_channel(self):
+        self.factory('0.6.0')
+        self.m.U.running_components=lambda version:{'kernel':'6.18.60-lumenos-cma256-ab1+build.1','rootfs':version}
+        self.assertEqual(self.boot_ok(),'unchanged')
+        path=self.tmp/'userdata/os-update/state.json';first=path.stat().st_ino
+        record=json.loads(path.read_bytes())['installed_release']
+        self.assertEqual(record['version'],'0.6.0')
+        self.assertEqual(record['components'],{'kernel':'6.18.60-lumenos-cma256-ab1+build.1','rootfs':'0.6.0'})
+        self.assertFalse((self.tmp/'userdata/slots/a/channel.json').exists())
+        self.assertEqual(self.boot_ok(),'unchanged');self.assertEqual(path.stat().st_ino,first)
+        self.publish('0.6.1',components={'kernel':'6.18.60-lumenos-cma256-ab1+build.2','rootfs':'0.6.1'})
+        self.m.check(self.conf(),self.fetch,signers=self.tmp/'allowed_signers')
+        changes=self.status_doc()['components']
+        self.assertIn({'name':'kernel','from':'6.18.60-lumenos-cma256-ab1+build.1','to':'6.18.60-lumenos-cma256-ab1+build.2'},changes)
+    def test_inactive_factory_slot_does_not_inherit_the_running_kernel(self):
+        (self.tmp/'userdata/slots/b').mkdir(mode=0o755)
+        self.factory('0.5.0',slot='b')
+        with mock.patch.object(self.m.U,'running_components',side_effect=AssertionError('wrong slot')):
+            self.assertEqual(self.m.slot_release(b'b')['components'],{'rootfs':'0.5.0'})
+
     def test_boot_ok_on_a_plain_boot_changes_nothing(self):
         before = (self.tmp / 'control').read_bytes()
         self.assertEqual(self.boot_ok(), 'unchanged')

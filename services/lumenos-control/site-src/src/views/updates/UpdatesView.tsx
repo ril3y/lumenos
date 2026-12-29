@@ -39,7 +39,18 @@ export function UpdatesView() {
             <AppsPanel />
           </>
         ) : (
-          <p role="status">Checking update status…</p>
+          <>
+            <article className="upd-panel" aria-label="Mirror display software">
+              <h2>Mirror display software</h2>
+              <p role="status">Reading update status…</p>
+              <progress aria-label="Reading display update status" />
+            </article>
+            <article className="upd-panel" aria-label="Operating system">
+              <h2>Operating system</h2>
+              <p role="status">Reading update status…</p>
+              <progress aria-label="Reading system update status" />
+            </article>
+          </>
         )}
         <UpdateSettingsPanel refresh={settled} />
       </div>

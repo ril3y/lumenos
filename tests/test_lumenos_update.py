@@ -465,6 +465,12 @@ class UpdaterTests(unittest.TestCase):
         v=self.m.parse_version
         self.assertLess(v('0.4.0-dev.2'),v('0.4.0-dev.10'))
         self.assertLess(v('0.4.0-dev.10'),v('0.4.0'))
+    def test_kernel_component_preserves_the_build_number_in_legacy_component_text(self):
+        release='6.18.60-lumenos-cma256-ab1'
+        self.assertEqual(self.m.kernel_component(release,'Linux version '+release+' (builder) #4 SMP PREEMPT'),release+'+build.4')
+        self.assertEqual(self.m.kernel_component(release,'#2 SMP #3 SMP'),release)
+        self.assertIsNone(self.m.kernel_component('bad\nrelease','#4 SMP'))
+        self.assertEqual(self.m.release_components({'kernel':release+'+build.4'}),{'kernel':release+'+build.4'})
     def test_version_order(self):
         v = self.m.parse_version
         self.assertLess(v('1.0.0-beta.1'), v('1.0.0'))

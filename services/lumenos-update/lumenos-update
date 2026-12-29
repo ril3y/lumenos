@@ -360,6 +360,27 @@ def release_components(value):
     return {name: value[name] for name in COMPONENT_NAMES if name in value}
 
 
+
+def kernel_component(release, banner):
+    """Display identity within the existing component string contract (old updaters accept it)."""
+    if not isinstance(release,str) or not COMPONENT_VERSION.fullmatch(release): return None
+    matches=re.findall(r'(?:^|\s)#([1-9][0-9]{0,8})(?=\s|$)',banner) if isinstance(banner,str) else []
+    value=release+'+build.'+matches[0] if len(matches)==1 else release
+    return value if COMPONENT_VERSION.fullmatch(value) else release
+
+
+def running_components(version):
+    """Current kernel facts, never applied to an inactive slot."""
+    result={}
+    try:
+        with open('/proc/version','rb') as source:raw=source.read(4097)
+        banner=raw.decode('ascii','replace') if len(raw)<=4096 else ''
+        kernel=kernel_component(os.uname().release,banner)
+        if kernel:result['kernel']=kernel
+    except OSError:pass
+    if isinstance(version,str) and COMPONENT_VERSION.fullmatch(version):result['rootfs']=version
+    return result
+
 def component_changes(target, installed=None):
     """[{name, from, to}] in display order; `from` is null when the installed side is unknown."""
     installed = installed or {}

@@ -206,7 +206,9 @@ def slot_release(slot):
     staged (re-validated; unreadable notes show as none rather than failing)."""
     path = slots_dir() / slot.decode() / 'channel.json'
     if not path.exists():
-        return {'version': factory_version(slot), 'notes': None, 'components': None}
+        version=factory_version(slot)
+        components=U.running_components(version) if slot==A.booted_slot(CMDLINE) else ({'rootfs':version}if version else None)
+        return {'version':version,'notes':None,'components':components or None}
     try:
         channel = U.strict_json(path.read_bytes(), 'installed channel')
     except (OSError, UpdateError):
@@ -217,6 +219,8 @@ def slot_release(slot):
             out[key] = check(channel.get(key))
         except UpdateError:
             out[key] = None
+    if slot==A.booted_slot(CMDLINE):
+        out['components']={**(out['components']or{}),**U.running_components(out['version'])}or None
     origin=U._recorded_origin(path.with_name('origin.json'),'os')
     if origin is not None:
         if origin['version']!=out['version']:raise UpdateError('installed OS origin version differs')
@@ -616,6 +620,13 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         status.set(phase='failed', result='interrupted', current=running['version'],
                    installed_notes=running['notes'],
                    last_error='the last update step was interrupted (restart or power loss)')
+    if state.get('installed_release')!=running or state.get('version')!=running['version']:
+        # Factory slots have no saved channel. Record observed installed components on
+        # their first normal boot too; this is inventory, not a health/qualification claim.
+        state.update(installed_release=running,version=running['version'])
+        save_state(state)
+    if outcome=='unchanged' and status.doc['phase']=='idle':
+        status.set(current=running['version'],installed_notes=running['notes'])
     write_layout_receipt(booted)
     return outcome
 

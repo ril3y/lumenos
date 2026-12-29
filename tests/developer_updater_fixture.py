@@ -24,6 +24,9 @@ def install_context(updater, root):
         try: return R.Context(P, store, T, component, url, Path(signers).read_bytes(), fetcher)
         except BaseException: store.close(); raise
     updater._developer_context = context
+    # Synthetic devices have no relation to this host's running kernel. Each test
+    # opts into explicit kernel facts when it exercises that inventory path.
+    updater.running_components = lambda version: {'rootfs':version} if version else {}
     updater._image_developer_modules = lambda: tuple(modules)
     raw_reader = getattr(updater, '_fixture_raw_origin_reader', updater._recorded_origin)
     updater._fixture_raw_origin_reader = raw_reader
