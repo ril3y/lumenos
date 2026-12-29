@@ -1,15 +1,18 @@
 // State and server calls for the update settings panel. Read on show and after every save
 // attempt; nothing polls. A save never starts an update, and every success message is built from
 // the document root returned, not from what was sent.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, hasStatus } from '../../../api/client';
+import { useLatest } from '../../../hooks/useLatest';
 import { useOnShow } from '../../../hooks/useOnShow';
 import { usePassword } from '../../../hooks/usePassword';
 import { useSession } from '../../../hooks/useSession';
 import type { Tone } from '../../../status/StatusContext';
 import {
   automaticBody,
+  afterRefusal,
   automaticSaved,
+  createFence,
   developerBody,
   developerSaved,
   parseSettings,
@@ -31,7 +34,8 @@ const NONE: SettingsFeedback = { text: '', tone: undefined };
 const UNREADABLE =
   'The Mirror returned update settings this page does not understand. Nothing was changed; refresh to try again.';
 
-export function useUpdateSettings() {
+/** `refresh` changes when an update finished on this page: re-read the installed origin then. */
+export function useUpdateSettings(refresh: number) {
   const { signin } = useSession();
   const { withPassword } = usePassword();
   const [value, setValue] = useState<UpdateSettings | null>(null);
@@ -39,11 +43,19 @@ export function useUpdateSettings() {
   const [feedback, setFeedback] = useState<SettingsFeedback>(NONE);
   const [locked, setLocked] = useState(false);
   const busy = useRef(false);
+  const [fence] = useState(createFence);
 
-  /** Fresh settings from root; returns them, or null when they could not be read. */
-  async function read(): Promise<UpdateSettings | null> {
+  /**
+   * Fresh settings from root; returns them, or null when they could not be read or were
+   * overtaken. Outside a save, nothing is read while a save runs: the save re-reads itself.
+   */
+  async function read(fromSave = false): Promise<UpdateSettings | null> {
+    if (busy.current && !fromSave) return null;
+    const ticket = fence.take();
     try {
-      const next = parseSettings(await api(PATH));
+      const reply = await api(PATH);
+      if (!fence.isLatest(ticket)) return null;
+      const next = parseSettings(reply);
       if (!next) {
         setReadError(UNREADABLE);
         return null;
@@ -52,6 +64,7 @@ export function useUpdateSettings() {
       setReadError('');
       return next;
     } catch (error) {
+      if (!fence.isLatest(ticket)) return null;
       if (hasStatus(error, 401)) signin(errorText(error));
       else setReadError('Update settings could not be read. ' + errorText(error));
       return null;
@@ -65,18 +78,19 @@ export function useUpdateSettings() {
   ): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    const ticket = fence.take(); // any GET still in flight can no longer apply
     setLocked(true);
     setFeedback({ text: 'Saving…', tone: undefined });
     try {
       const outcome = await withPassword(prompt, send);
       if (!outcome.ok) {
-        if (outcome.retried) await read();
+        if (outcome.retried) await read(true);
         setFeedback({ text: 'Cancelled. Nothing was changed.', tone: undefined });
         return;
       }
       const saved = parseSettings(outcome.value);
       // The POST reached root; an unreadable reply means re-read rather than guess.
-      const current = saved ?? (await read());
+      const current = saved ?? (await read(true));
       if (!saved) {
         setFeedback({
           text: current
@@ -86,6 +100,7 @@ export function useUpdateSettings() {
         });
         return;
       }
+      if (!fence.isLatest(ticket)) return;
       setValue(saved);
       setReadError('');
       setFeedback({ text: done(saved), tone: 'info' });
@@ -94,9 +109,14 @@ export function useUpdateSettings() {
         signin(errorText(error));
         return;
       }
-      await read();
+      const refreshed = (await read(true)) !== null;
+      const refused =
+        refusalText(errorCode(error)) ??
+        (hasStatus(error, 409) || hasStatus(error, 422)
+          ? 'Not saved: the Mirror refused this change.'
+          : null);
       setFeedback({
-        text: hasStatus(error, 409) ? refusalText(errorCode(error)) : errorText(error),
+        text: refused ? refused + afterRefusal(refreshed) : errorText(error),
         tone: 'error',
       });
     } finally {
@@ -143,6 +163,11 @@ export function useUpdateSettings() {
   }
 
   useOnShow(() => void read());
+
+  const readLatest = useLatest(read);
+  useEffect(() => {
+    if (refresh > 0) void readLatest.current();
+  }, [refresh, readLatest]);
 
   return { value, readError, feedback, locked, read, saveAutomatic, saveDeveloper };
 }

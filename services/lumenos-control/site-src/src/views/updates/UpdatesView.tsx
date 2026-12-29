@@ -3,11 +3,14 @@ import { ViewSection } from '../../shell/ViewSection';
 import { AppsPanel } from './AppsPanel';
 import { OsPanel } from './OsPanel';
 import { UpdateSettingsPanel } from './settings/UpdateSettingsPanel';
+import { useSettled } from './settings/useSettled';
+import { updatesRunning } from './messages';
 import { UiPanel } from './UiPanel';
 import { useUpdates } from './useUpdates';
 
 export function UpdatesView() {
   const { value, feedback, bodyLocked, refreshLocked, read, request } = useUpdates();
+  const settled = useSettled(value ? updatesRunning(value.ui, value.os) : false);
   return (
     <ViewSection aria-label="Updates">
       <header className="view-head">
@@ -38,7 +41,7 @@ export function UpdatesView() {
         ) : (
           <p role="status">Checking update status…</p>
         )}
-        <UpdateSettingsPanel />
+        <UpdateSettingsPanel refresh={settled} />
       </div>
     </ViewSection>
   );

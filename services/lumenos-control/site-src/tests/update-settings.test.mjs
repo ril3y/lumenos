@@ -190,11 +190,36 @@ test('messages come from the returned document; 409s never claim a save', () => 
   );
   assert.match(M.developerSaved(dev), /revision 9.*display software/);
   for (const code of [
-    'settings_revision_changed',
+    'update_settings_conflict',
     'update_busy',
-    'ab_trial_active',
-    undefined,
-    'other',
+    'update_developer_manual_only',
+    'update_settings_invalid',
   ])
     assert.match(M.refusalText(code), /^Not saved/);
+  for (const code of [undefined, 'other', 'settings_revision_changed', 'toString', '__proto__'])
+    assert.equal(M.refusalText(code), undefined, String(code));
+});
+
+test('a GET that started before a save cannot overwrite the saved document', () => {
+  const fence = M.createFence();
+  const staleGet = fence.take(); // OnShow / Try again
+  const save = fence.take(); // save starts while the GET is still in flight
+  assert.equal(fence.isLatest(save), true, 'the POST reply applies');
+  assert.equal(fence.isLatest(staleGet), false, 'the late GET reply is dropped');
+  const reread = fence.take(); // the save's own re-read after a refusal
+  assert.equal(fence.isLatest(save), false);
+  assert.equal(fence.isLatest(reread), true);
+});
+
+test('refusal follow-up only claims fresh settings when the re-read worked', () => {
+  assert.match(M.afterRefusal(true), /now in force/);
+  assert.doesNotMatch(M.afterRefusal(false), /now in force|shown/);
+  assert.match(M.afterRefusal(false), /Refresh/);
+  for (const code of [
+    'update_settings_conflict',
+    'update_busy',
+    'update_developer_manual_only',
+    'update_settings_invalid',
+  ])
+    assert.doesNotMatch(M.refusalText(code), /shown|in force/, code);
 });

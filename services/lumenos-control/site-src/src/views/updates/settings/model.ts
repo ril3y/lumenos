@@ -294,14 +294,39 @@ export function developerSaved(s: UpdateSettings): string {
   return `Saved, developer revision ${s.developer.revision}. ${body}`;
 }
 
-/** Owner text for a 409: never announces a save. */
-export function refusalText(code: string | undefined): string {
-  const c = code ?? '';
-  if (/revision/.test(c))
-    return 'Not saved: these settings changed in another window. The current settings are shown again; check them and save once more.';
-  if (/trial/.test(c))
-    return 'Not saved: the Mirror is trying a new system build. Wait until it has restarted and kept or rolled back the build.';
-  if (/busy|running|queued|locked/.test(c))
-    return 'Not saved: an update is queued or running. Wait until it finishes, then save again.';
-  return 'Not saved: the Mirror refused this change right now. The current settings are shown again.';
+/** Root's refusal codes for these routes (contract v1). */
+const REFUSALS: Readonly<Record<string, string>> = {
+  // 409
+  update_settings_conflict: 'Not saved: these settings changed in another window.',
+  update_busy:
+    'Not saved: an update is queued or running, or the Mirror is trying a new system build. Wait until it finishes, then save again.',
+  // 422
+  update_developer_manual_only:
+    'Not saved: a part that takes builds from your build server can only be installed by hand, so it cannot install automatically.',
+  update_settings_invalid: 'Not saved: the Mirror did not accept these values.',
+};
+
+/** Owner text for a refused save, or undefined when the code is not one of ours. Never announces a save. */
+export function refusalText(code: string | undefined): string | undefined {
+  return code !== undefined && Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : undefined;
+}
+
+/** What follows a refusal, depending on whether the settings could be read again afterwards. */
+export function afterRefusal(refreshed: boolean): string {
+  return refreshed
+    ? ' The settings shown are the ones now in force; check them before saving again.'
+    : ' The current settings could not be read. Refresh before another change.';
+}
+
+/**
+ * Orders reads and saves: every read or save takes a ticket, and only the newest ticket may
+ * apply its result. A GET that started before a save and answers after it is dropped instead
+ * of overwriting the document the save confirmed.
+ */
+export function createFence() {
+  let latest = 0;
+  return {
+    take: (): number => ++latest,
+    isLatest: (ticket: number): boolean => ticket === latest,
+  };
 }

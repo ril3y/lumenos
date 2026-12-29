@@ -5,10 +5,13 @@ import { DeveloperBadge } from './DeveloperBadge';
 import { DeveloperForm } from './DeveloperForm';
 import { useUpdateSettings } from './useUpdateSettings';
 
-export function UpdateSettingsPanel() {
+/** `refresh` changes when an update finished or rolled back on this page. */
+export function UpdateSettingsPanel({ refresh }: { refresh: number }) {
   const { value, readError, feedback, locked, read, saveAutomatic, saveDeveloper } =
-    useUpdateSettings();
+    useUpdateSettings(refresh);
   // Forms re-mount on each new root revision, so drafts always start from what is in force.
+  // Saving stays off until a failed read is resolved, so nothing is saved over unknown state.
+  const saveLocked = locked || readError !== '';
   const key = value ? `${value.automatic.revision}:${value.developer.revision}` : 'none';
   return (
     <article className="upd-panel" data-component="settings" aria-label="Update settings">
@@ -31,12 +34,12 @@ export function UpdateSettingsPanel() {
         <div className="upd-settings" key={key}>
           <AutomaticForm
             settings={value}
-            locked={locked}
+            locked={saveLocked}
             onSave={(revision, components) => void saveAutomatic(revision, components)}
           />
           <DeveloperForm
             settings={value}
-            locked={locked}
+            locked={saveLocked}
             onSave={(revision, enabled, components) =>
               void saveDeveloper(revision, enabled, components)
             }
