@@ -219,13 +219,13 @@ def main():
     proc, first = start_capture(pipeline, fsz)
     if proc is None:
         sys.exit(1)
-    prev = None
-    n = 0
-    score_ok = True
-    gate = AmbientGate(DARK_BELOW, LIT_ABOVE, DARK_HOLD)
-    if not write_presence(0, AFILE, "0\n"):
-        raise RuntimeError('cannot publish ambient state')
-    try:
+    try:                                                 # from here the capture is always reaped
+        prev = None
+        n = 0
+        score_ok = True
+        gate = AmbientGate(DARK_BELOW, LIT_ABOVE, DARK_HOLD)
+        if not write_presence(0, AFILE, "0\n"):
+            raise RuntimeError('cannot publish ambient state')
         while True:
             buf, first = (first, None) if first is not None else (proc.stdout.read(fsz), None)
             if not buf or len(buf) < fsz:
@@ -256,9 +256,7 @@ def main():
                     "ambient": round(ambient, 1), "dark": gate.dark, "ts": round(time.time(), 2)}) + "\n")
     finally:
         try:
-            proc.terminate()
-            try:proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=2)
+            _reap(proc)
         finally:
             for stale in (HFILE, SFILE, AFILE):
                 try:os.unlink(stale)

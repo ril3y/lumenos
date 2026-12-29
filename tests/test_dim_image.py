@@ -238,6 +238,19 @@ class DimImage(unittest.TestCase):
         try:self.assertEqual(first,b''.join(bytes([i])*48 for i in range(36)))
         finally:CAM._reap(proc)
 
+    def test_initial_ambient_failure_after_startup_reaps_capture(self):
+        import subprocess
+        procs=[]
+        def started(pipeline,fsz):
+            p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            procs.append(p);return p,bytes(fsz)
+        def write(ts,path=None,text=None):return path!=CAM.AFILE
+        with patch.object(CAM,'start_capture',started),patch.object(CAM,'write_presence',write),\
+             patch.object(CAM,'HFILE',str(self.root/'h')),patch.object(CAM,'SFILE',str(self.root/'s')),\
+             patch.object(CAM,'AFILE',str(self.root/'a')),patch.object(CAM.signal,'signal'):
+            with self.assertRaisesRegex(RuntimeError,'ambient'):CAM.main()
+        self.assertIsNotNone(procs[0].returncode,'capture child reaped');self.assertTrue(procs[0].stdout.closed)
+
     def test_camera_startup_rejects_unbounded_settings(self):
         for wait,retry in ((-1,2),(601,2),(30,0),(float('nan'),2)):
             with self.assertRaises(ValueError):CAM.start_capture(['gst'],4,wait,retry,popen=None)
