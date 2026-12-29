@@ -9,7 +9,17 @@ import sys
 import uuid
 
 
-async def control(client, action, title, cwd, error_type=RuntimeError):
+class NotOwned(RuntimeError):
+    """The named session exists but is not the one this bridge created and recorded."""
+
+
+async def control(client, action, title, cwd, error_type=RuntimeError, owned=None, generation=None):
+    """ensure: create the bounded voice session if missing, else require it to be the recorded
+    bridge-created session (an existing session's frozen policy is not readable here, so only
+    the bridge's own creation is trusted), and report its execution generation and state.
+    interrupt: stop exactly the given execution generation of the recorded session; the gateway
+    refuses any other generation (stale_generation), so a newer or foreign turn is never stopped."""
+    created = False
     try:
         snapshot = await client.rpc('session.resume', title=title, _timeout=1)
     except error_type as error:
@@ -23,17 +33,31 @@ async def control(client, action, title, cwd, error_type=RuntimeError):
         source = 'oneshot' if 'oneshot' in contract.get('sources', []) else 'cli'
         snapshot = await client.rpc('session.create', request_id=uuid.uuid4().hex, source=source,
                                     _timeout=1, **policy)
+        created = True
     sid = snapshot['stored_session_id']
+    if not created and (owned is None or sid != owned):
+        raise NotOwned('session_not_owned')
     if action == 'interrupt':
-        reply = await client.rpc('session.interrupt', session_id=sid,
-                                 execution_generation=snapshot.get('execution_generation', 0), _timeout=1)
-        return {'status': reply.get('status'), 'session_id': sid}
-    return {'status': 'ready', 'session_id': sid}
+        if type(generation) is not int or generation < 0:
+            raise RuntimeError('an exact execution generation is required')
+        try:
+            reply = await client.rpc('session.interrupt', session_id=sid, execution_generation=generation,
+                                     _timeout=1)
+        except error_type as error:
+            if str(error) == 'stale_generation':
+                return {'status': 'not_running', 'session_id': sid}
+            raise
+        return {'status': reply.get('status', 'interrupted'), 'session_id': sid}
+    return {'status': 'ready', 'session_id': sid, 'created': created,
+            'generation': snapshot.get('execution_generation', 0),
+            'state': snapshot.get('execution_state', 'idle')}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['ensure', 'interrupt'])
+    parser.add_argument('--owned', help='stored session id this bridge created and recorded')
+    parser.add_argument('--generation', type=int, help='interrupt: the exact execution generation')
     parser.add_argument('--profile-home', type=Path, required=True)
     parser.add_argument('--session', required=True)
     parser.add_argument('--cwd', required=True)
@@ -55,15 +79,19 @@ def main(argv=None):
 
     async def run():
         async with connect_gateway(endpoint) as client:
-            return await control(client, args.action, args.session, args.cwd, GatewayClientError)
+            return await control(client, args.action, args.session, args.cwd, GatewayClientError,
+                                 owned=args.owned, generation=args.generation)
     try:
         result = asyncio.run(run())
+    except NotOwned:
+        print(json.dumps({'status': 'session_not_owned'}))
+        return 2
     except Exception as error:
         # No endpoint, transcript or credential data enters the bridge log.
         print(json.dumps({'status': 'control_failed', 'error_class': type(error).__name__}))
         return 2
     print(json.dumps(result))
-    return 0 if result['status'] in ('ready', 'interrupted') else 2
+    return 0 if result['status'] in ('ready', 'interrupted', 'not_running') else 2
 
 
 if __name__ == '__main__':

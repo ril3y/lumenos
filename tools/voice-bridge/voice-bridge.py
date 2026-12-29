@@ -17,8 +17,9 @@ contract section 4):
   X-Lumen-Wait: 1 (or ?wait=1)    reply when done, within WAIT_LIMIT_S (90 s):
   -> 200 {"status":"answered"|"not_understood"|"busy"|"error","request_id","transcript","reason"}
      The Mirror's own voice modal shows listening/thinking/errors, so the bridge shows ONLY the
-     answer card (title Hermes, in the agents area). One deadline covers the request;
-     expired turns are cancelled and later bridge cards are suppressed.
+     answer card (title Hermes, in the agents area). One deadline covers upload, STT, the
+     Hermes turn and the card: an expired turn is cancelled and no new card is sent after
+     expiry (a card request already in flight is bounded per I/O, not as a whole).
   Without wait (legacy):
   -> 202 {"status":"accepted","request_id":...}; the bridge shows "Asking Hermes..." and then
      the answer (or the error) as cards.
@@ -328,18 +329,53 @@ def resolve_hermes_python(args):
     return args.hermes_python
 
 
-def gateway_control(args, action):
-    """Control the existing owner explicitly: CLI disconnect alone leaves accepted work running."""
+def session_record(args):
+    return Path(args.state_dir).expanduser() / 'voice-session.json'
+
+
+def owned_session(args):
+    """The stored session id this bridge created for --session, or None."""
+    try:
+        record = json.loads(session_record(args).read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(record, dict) and record.get('title') == args.session and isinstance(record.get('session_id'), str):
+        return record['session_id']
+    return None
+
+
+def record_session(args, session_id):
+    path = session_record(args)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps({'title': args.session, 'session_id': session_id}))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def gateway_control(args, action, generation=None):
+    """Control the existing owner explicitly: CLI disconnect alone leaves accepted work running.
+    Only the session this bridge created (recorded in --state-dir) is ever resumed or stopped."""
     command = [resolve_hermes_python(args), '-I', str(HERE / 'hermes-gateway-control.py'), action,
                '--profile-home', str(Path(args.hermes_home).expanduser() / 'profiles' / args.hermes_profile),
                '--session', args.session, '--cwd', args.workdir]
+    owned = owned_session(args)
+    if owned:
+        command += ['--owned', owned]
+    if generation is not None:
+        command += ['--generation', str(generation)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=True)
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=max(0.5, min(3, time_left(args))) if action == 'ensure' else 3)
         outcome = json.loads(result.stdout)
+        if not isinstance(outcome, dict):
+            raise ValueError
     except (OSError, ValueError, subprocess.SubprocessError):
         outcome = {'status': 'control_failed'}
+    if action == 'ensure' and outcome.get('status') == 'ready' and outcome.get('created'):
+        record_session(args, outcome['session_id'])
     if action == 'interrupt':
-        log({'event': 'gateway_interrupt', 'confirmed': outcome.get('status') == 'interrupted'})
+        log({'event': 'gateway_interrupt', 'generation': generation, 'status': outcome.get('status')})
     return outcome
 
 
@@ -349,18 +385,33 @@ def run_hermes(args, prompt):
     `hermes -z` auto-bypasses approvals, so the session must be limited to --toolsets. Hermes
     freezes a session's toolsets when it is created and refuses a resume whose -t differs, so
     passing -t on every turn fails closed if the session was ever created with more tools.
-    A missing session is created by a metadata-only gateway call with a frozen mirror-only policy.
+    Before each turn a metadata-only gateway call either creates the session with a frozen
+    mirror-only policy (max 4 turns, no reasoning) or confirms it is the session this bridge
+    created; any other existing session of that name is refused. The turn must find the session
+    idle, so the turn it starts is the next execution generation, and only that generation is
+    ever interrupted on expiry.
     """
     validate_voice_policy(args)
+    if time_left(args) <= 0:
+        return None, 'request deadline exceeded', None
+    state = gateway_control(args, 'ensure')
+    if state.get('status') == 'session_not_owned':
+        return None, 'voice session was not created by this bridge', None
+    if state.get('status') != 'ready':
+        return None, 'voice session policy could not be frozen', None
+    if state.get('state') != 'idle' or type(state.get('generation')) is not int:
+        return None, 'voice session is busy', None
+    args._expected_generation = state['generation'] + 1
     reply, reason, usage = _hermes_once(args, ['--continue', args.session], prompt)
-    if reply is None and NO_SESSION in reason:
-        log({'event': 'session_create', 'session': args.session, 'toolsets': args.toolsets})
-        if time_left(args) <= 0:
-            return None, 'request deadline exceeded', usage.get('api_calls')
-        if gateway_control(args, 'ensure').get('status') != 'ready':
-            return None, 'voice session policy could not be frozen', usage.get('api_calls')
-        reply, reason, usage = _hermes_once(args, ['--continue', args.session], prompt)
     return reply, reason, usage.get('api_calls')
+
+
+def interrupt_own_turn(args):
+    generation = getattr(args, '_expected_generation', None)
+    if generation is None:
+        log({'event': 'gateway_interrupt', 'generation': None, 'status': 'skipped'})
+        return
+    gateway_control(args, 'interrupt', generation)
 
 
 def _hermes_once(args, extra, prompt):
@@ -388,7 +439,7 @@ def _hermes_once(args, extra, prompt):
         if job is not None:
             job.expire()
         stop_process(proc)
-        gateway_control(args, 'interrupt')
+        interrupt_own_turn(args)
         return None, 'request deadline exceeded', usage
     finally:
         if job is not None:
@@ -403,7 +454,7 @@ def _hermes_once(args, extra, prompt):
         except OSError:
             pass
     if time_left(args) <= 0:
-        gateway_control(args, 'interrupt')
+        interrupt_own_turn(args)
         return None, 'request deadline exceeded', usage
     reply = unfence(clean_text(out, REPLY_LIMIT))
     if proc.returncode != 0:
@@ -416,6 +467,28 @@ def _hermes_once(args, extra, prompt):
 
 
 # ----------------------------------------------------------------------------- pipeline
+def read_body(rfile, connection, length, deadline):
+    """Exactly `length` bytes (or fewer at EOF) read in bounded chunks, with the socket timeout
+    set to the remaining request budget before every blocking read; None once it is spent, so
+    a client trickling bytes cannot keep an upload alive past the request deadline."""
+    raw = bytearray()
+    while len(raw) < length:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raw[:] = bytes(len(raw))
+            return None
+        connection.settimeout(remaining)
+        try:
+            chunk = rfile.read1(min(65536, length - len(raw)))
+        except (TimeoutError, OSError):
+            raw[:] = bytes(len(raw))
+            return None
+        if not chunk:
+            break
+        raw += chunk
+    return raw
+
+
 class RequestJob:
     def __init__(self, rid, fingerprint, deadline):
         self.rid, self.fingerprint, self.deadline = rid, fingerprint, deadline
@@ -646,8 +719,16 @@ def make_handler(bridge, path, token, wait_limit_s=WAIT_LIMIT_S):
                     entry['result'] = 'bad_length'
                     return self.reply(413, {'error': 'length'})
                 deadline = entry['_t'] + min(wait_limit_s, getattr(bridge.args, 'request_timeout', WAIT_LIMIT_S))
-                self.connection.settimeout(max(0.001, deadline - time.monotonic()))
-                raw = bytearray(self.rfile.read(length))
+                raw = read_body(self.rfile, self.connection, length, deadline)
+                if raw is None:
+                    entry['result'] = 'request_deadline'
+                    self.close_connection = True
+                    return self.reply(408, {'error': 'request_deadline_exceeded'})
+                if len(raw) != length:
+                    raw[:] = bytes(len(raw))
+                    entry['result'] = 'short_body'
+                    self.close_connection = True
+                    return self.reply(400, {'error': 'incomplete_body'})
                 try:
                     fingerprint = hashlib.sha256(raw).hexdigest()
                     meta, frames = inspect_wav(bytes(raw))
@@ -724,6 +805,8 @@ def argument_parser():
     p.add_argument('--hermes-home', default=str(Path.home() / '.hermes'), help='root containing the bounded voice profile')
     p.add_argument('--hermes-profile', default='voice', help='dedicated bounded Hermes profile')
     p.add_argument('--session', default='house', help='Hermes session name (created if missing)')
+    p.add_argument('--state-dir', default=str(Path.home() / '.local/state/lumenos-voice-bridge'),
+                   help='records the session id this bridge created; only that session is used')
     p.add_argument('--toolsets', default='mirror', help='toolsets Hermes may use in a voice turn (-z bypasses approvals)')
     p.add_argument('--workdir', default=str(Path.home() / '.lumenos-voice-bridge'),
                    help='cwd for hermes (keeps the session workspace fixed; no AGENTS.md picked up)')

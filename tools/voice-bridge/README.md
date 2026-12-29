@@ -19,11 +19,11 @@ Spec: `hermes-voice-handoff.md` (Option B, one `hermes -z` turn per request).
 |---|---|
 | Request | `POST /utterance`, `Content-Type: audio/wav`, 16 kHz mono s16le, <= 20.5 s, <= 1 MiB |
 | Headers | `X-Lumen-Request-Id` (16 lowercase hex), `X-Lumen-Wake-Score`, `X-Lumen-Source`, `Authorization: Bearer <token>` (when `--token-file`), `X-Lumen-Wait: 1` (or `?wait=1`) |
-| 200 (wait) | when done, within 90 s: `{"status":"answered"\|"not_understood"\|"busy"\|"error","request_id","transcript"(<=300),"reason"(<=120)}`. At the one 88 s deadline: `error` "request deadline exceeded"; Hermes' process group is cancelled and later bridge cards are suppressed |
+| 200 (wait) | when done, within 90 s: `{"status":"answered"\|"not_understood"\|"busy"\|"error","request_id","transcript"(<=300),"reason"(<=120)}`. At the one 88 s deadline: `error` "request deadline exceeded"; Hermes' process group is cancelled, the bridge's own turn (exact execution generation) is interrupted, and no new card is sent after expiry. A card request already in flight may still complete: the Display API client bounds each connect, send and read to the remaining budget, not the whole exchange |
 | 202 (no wait) | `{"status":"accepted","request_id":...}`; the answer arrives on the glass |
 | 429 (no wait) | `{"error":"busy"}`: one request at a time; nothing is shown (wait mode: 200 `busy`) |
 | 400/401/404/413/415/422 | as the stub (bad id, token, path, length, type, format) |
-| 408/409 | upload deadline exceeded / request id reused with different audio |
+| 408/409 | upload deadline exceeded (the body is read in chunks against the remaining budget, so a slow sender cannot outlast it) / request id reused with different audio |
 | `GET /health` | `{"status":"ok","busy":bool,"stt":...}` |
 
 ## Run
@@ -146,3 +146,16 @@ toolset list on purpose (`--session` / `--toolsets`); do not widen `house` silen
 Audio stays in memory and is zeroed after decoding; nothing is written to disk. The log is one JSON
 line per request: request id, peer, wake score, source, durations, STT quality, word count, Hermes
 latency, model-call count, result. No words, unless `--debug` (stdout only).
+
+### The voice session
+
+The bridge only uses a Hermes session it created itself. On first use it creates `--session`
+through the gateway with a frozen policy (mirror toolset only, at most 4 turns, no reasoning) and
+records the stored session id in `--state-dir/voice-session.json`. An existing session with that
+name that the bridge did not create is refused ("voice session was not created by this bridge"),
+because its frozen policy cannot be read back and checked. To adopt a fresh session, end or rename
+the old one in Hermes and let the bridge create it again.
+
+Each turn must find the session idle. The turn the bridge starts is then the next execution
+generation. On expiry the bridge interrupts only that generation, and the gateway refuses any other
+(`stale_generation`), so a newer turn or anyone else's turn is never stopped.

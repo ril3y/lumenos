@@ -109,6 +109,8 @@ class Client:
         return cls(config['base_url'],token,pem,allow_loopback=config.get('allow_loopback',False),**kwargs)
 
     def request(self,method,path,body=None,key=None,timeout=None):
+        # timeout= can only shorten the per-operation socket timeout (connect, each send/recv);
+        # it is not a hard bound on the whole exchange.
         need(isinstance(path,str) and route(method,path),'operation_not_allowed')
         need(timeout is None or isinstance(timeout,(int,float)) and not isinstance(timeout,bool)
              and math.isfinite(timeout) and timeout>0,'invalid_timeout')
