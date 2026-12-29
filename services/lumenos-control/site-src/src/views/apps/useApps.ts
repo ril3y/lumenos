@@ -6,7 +6,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { useSession } from '../../hooks/useSession';
 import { usePassword } from '../../hooks/usePassword';
 import type { Tone } from '../../status/StatusContext';
-import { appsErrorMessage } from './messages';
+import { appsErrorMessage, CONSENT_WORDING } from './messages';
 import { usePollWhile } from './usePollWhile';
 import { installedOf, isAppsReply, type AppVerb, type AppsReply, type InstalledApp } from './types';
 
@@ -134,6 +134,7 @@ export function useApps() {
             grant_revision: app.grant_revision,
             approved: items,
             password,
+            wording: CONSENT_WORDING,
           }),
       );
       if (!outcome.ok) cancelled = true;

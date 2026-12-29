@@ -83,6 +83,8 @@ export interface InstalledApp {
   consent_items: string[];
   /** What the owner granted (null unless granted). */
   granted: { capabilities: string[]; exceptions: string[] } | null;
+  /** The consent wording version the Mirror defines (null on an older Mirror). */
+  consent_wording: number | null;
 }
 
 export interface AppsReply {
@@ -157,6 +159,7 @@ export function isInstalledApp(value: unknown): value is InstalledApp {
     value.media.every(isMedia) &&
     isPlaying(value.playing) &&
     isStrings(value.exceptions) &&
+    (value.consent_wording === null || typeof value.consent_wording === 'number') &&
     isStrings(value.consent_items) &&
     (value.granted === null ||
       (isObject(value.granted) &&

@@ -90,6 +90,10 @@ export function capabilitySentence(capability: string, limits: AppLimits): strin
 
 /** Tier-3 consent items (display:stage, camera, exceptions): fixed platform wording, version 1 (server
  * CONSENT_WORDING). Each is its own checkbox; any ticked item needs the Mirror password. */
+/** The consent wording version consentItemSentence renders. Sent with every sensitive approval; the Mirror
+ * refuses any but its own version, so change this together with the server's CONSENT_WORDING and the copy. */
+export const CONSENT_WORDING = 1;
+
 export const TIER3_CAPABILITIES: readonly string[] = [
   'display:stage',
   'camera:preview',

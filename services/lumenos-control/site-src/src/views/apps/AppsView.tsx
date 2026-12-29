@@ -2,7 +2,7 @@
 // card until the owner allows it, then the app's own panel inside a visibly separate frame.
 import { ViewSection } from '../../shell/ViewSection';
 import { AppFrame } from './AppFrame';
-import { ConsentCard } from './ConsentCard';
+import { ConsentCard, consentKey } from './ConsentCard';
 import { InstalledPanel } from './InstalledPanel';
 import { StorePanel } from './StorePanel';
 import { Tabs, type TabItem } from './Tabs';
@@ -100,6 +100,7 @@ export function AppsView() {
             />
           ) : (
             <ConsentCard
+              key={consentKey(app)}
               app={app}
               busy={apps.busy}
               onAllow={(approved) => void apps.consent(app, approved)}

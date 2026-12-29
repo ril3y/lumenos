@@ -200,8 +200,10 @@ def parse_manifest(raw):
         need(cap in KNOWN_CAPABILITIES, 'app_capability_unknown')
         need(cap in CAPABILITIES, 'app_capability_unavailable')
     exceptions = m.get('exceptions', [])
-    need(type(exceptions) is list and len(exceptions) <= len(EXCEPTIONS) and len(set(exceptions)) == len(exceptions)
-         and all(type(e) is str and e in EXCEPTIONS and any(c in caps for c in EXCEPTIONS[e]) for e in exceptions),
+    # Element types first: set() of a list/dict element would raise TypeError instead of refusing.
+    need(type(exceptions) is list and len(exceptions) <= len(EXCEPTIONS) and all(type(e) is str for e in exceptions)
+         and len(set(exceptions)) == len(exceptions)
+         and all(e in EXCEPTIONS and any(c in caps for c in EXCEPTIONS[e]) for e in exceptions),
          'app_exception_invalid')
     m['exceptions'] = list(exceptions)
     limits = m.get('limits', {})
@@ -341,8 +343,9 @@ def parse_index(raw):
     optional = {'exceptions'}
     for row in apps:
         need(type(row) is dict and fields <= set(row) <= fields | optional, 'store_index_invalid')
-        need(type(row.get('exceptions', [])) is list and len(set(row.get('exceptions', []))) == len(row.get('exceptions', []))
-             and all(type(e) is str and e in EXCEPTIONS for e in row.get('exceptions', [])), 'store_index_invalid')
+        exc = row.get('exceptions', [])
+        need(type(exc) is list and all(type(e) is str for e in exc) and len(set(exc)) == len(exc)
+             and all(e in EXCEPTIONS for e in exc), 'store_index_invalid')
         need(type(row['id']) is str and APP_ID.fullmatch(row['id']) is not None and row['id'] not in RESERVED_IDS and row['id'] not in ids, 'store_index_invalid')
         ids.add(row['id'])
         need(type(row['version']) is str and VERSION.fullmatch(row['version']) is not None and type(row['revision']) is int and row['revision'] >= 1, 'store_index_invalid')

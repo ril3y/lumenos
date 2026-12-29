@@ -214,6 +214,8 @@ class Package(Keys):
                  ('app_exception_invalid', dict(manifest(), exceptions=['sound-without-card', 'sound-without-card'])),
                  ('app_exception_invalid', dict(manifest(capabilities=['display:card', 'media:play', 'panel']), exceptions=['stage-without-card'])),
                  ('app_exception_invalid', dict(manifest(), exceptions='stage-without-card')),
+                 ('app_exception_invalid', dict(manifest(), exceptions=[[]])),
+                 ('app_exception_invalid', dict(manifest(), exceptions=[{}])),
                  ('app_limits_invalid', manifest(limits={'stageMaxS': 15, 'volumeMax': 0.8, 'clipsMax': 20})),
                  ('app_api_unsupported', manifest(platform_api={'app_api': [1, 2]})),
                  ('package_publisher_mismatch', manifest(publisher={'id': 'someone', 'name': 'X'}))]
@@ -390,8 +392,9 @@ class Store(StoreCase):
         app = self.exceptional()
         row = self.store.status()['installs'][0]
         self.assertEqual(row['consent_items'], ['display:stage', 'stage-without-card', 'sound-without-card'])
+        self.assertEqual(row['consent_wording'], P.CONSENT_WORDING)
         self.assertIsNone(row['granted'])
-        self.store.consent('boo', app['grant_revision'], ['sound-without-card'])
+        self.store.consent('boo', app['grant_revision'], ['sound-without-card'], P.CONSENT_WORDING)
         grant = self.store.state()['installs']['boo']['grant']
         self.assertEqual(grant['capabilities'], ['display:card', 'media:play', 'panel'])
         self.assertEqual((grant['exceptions'], grant['wording']), (['sound-without-card'], P.CONSENT_WORDING))
@@ -399,12 +402,18 @@ class Store(StoreCase):
 
     def test_consent_is_dependency_closed_and_exact(self):
         app = self.exceptional()
-        self.refused('app_consent_dependency', self.store.consent, 'boo', app['grant_revision'], ['stage-without-card'])
-        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['camera:record'])
-        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['display:stage', 'display:stage'])
-        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], 'display:stage')
+        self.refused('app_consent_dependency', self.store.consent, 'boo', app['grant_revision'], ['stage-without-card'], P.CONSENT_WORDING)
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['camera:record'], P.CONSENT_WORDING)
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['display:stage', 'display:stage'], P.CONSENT_WORDING)
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], 'display:stage', P.CONSENT_WORDING)
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], [[]], P.CONSENT_WORDING)
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], [{}], P.CONSENT_WORDING)
+        # Sensitive approvals are bound to the wording version the page rendered.
+        self.refused('app_consent_wording', self.store.consent, 'boo', app['grant_revision'], ['display:stage'])
+        self.refused('app_consent_wording', self.store.consent, 'boo', app['grant_revision'], ['display:stage'], P.CONSENT_WORDING + 1)
+        self.refused('app_consent_wording', self.store.consent, 'boo', app['grant_revision'], ['display:stage'], str(P.CONSENT_WORDING))
         self.assertEqual(self.store.state()['installs']['boo']['status'], 'pending_consent', 'a refused consent grants nothing')
-        self.store.consent('boo', app['grant_revision'], ['display:stage', 'stage-without-card'])
+        self.store.consent('boo', app['grant_revision'], ['display:stage', 'stage-without-card'], P.CONSENT_WORDING)
         grant = self.store.state()['installs']['boo']['grant']
         self.assertIn('display:stage', grant['capabilities']);self.assertEqual(grant['exceptions'], ['stage-without-card'])
 
@@ -425,6 +434,11 @@ class Store(StoreCase):
         raw = self.publish(self.good, 1)
         self.remote[A.INDEX_URL + 'index.json.sig'] = sign(self.store_key, raw, 'lumenos-app')
         self.refused('store_signature_invalid', self.store.refresh)
+
+    def test_index_exceptions_are_checked_before_use(self):
+        for bad in ([[]], [{}], ['nope'], ['sound-without-card', 'sound-without-card'], 'sound-without-card'):
+            self.publish(self.good, 1, exceptions=bad)
+            self.refused('store_index_invalid', self.store.refresh)
 
     def test_index_cannot_roll_back_or_change_under_the_same_revision(self):
         self.publish(self.good, 5)
@@ -461,7 +475,7 @@ class Store(StoreCase):
         # display:stage is tier 3: a plain consent does not grant it.
         self.refused('app_grant_missing', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
         self.store.revoke('boo')
-        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'])
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
         self.refused('app_stage_unavailable', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
         prepared, started = self.play('creak', 'audio')
         seconds = M.wav_seconds(WAV)
@@ -834,16 +848,25 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         await self.post('/owner/apps/store/refresh', {}, h)
         app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
         rev = app['grant_revision']
-        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage']}, h)
+        W = P.CONSENT_WORDING
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'wording': W}, h)
         self.assertEqual((status, value['error']), (401, 'apps_password_required'))
-        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'wrong'}, h)
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'right'}, h)
+        self.assertEqual((status, value['error']), (400, 'apps_request_invalid'), 'no rendered wording version')
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'wording': W}, h)
+        self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'right', 'wording': W + 1}, h)
+        self.assertEqual((status, value['error']), (409, 'app_consent_wording'))
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': [[]], 'password': 'right', 'wording': W}, h)
+        self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'wrong', 'wording': W}, h)
         self.assertEqual(status, 401)
         status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'password': 'right'}, h)
         self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
-        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': 'display:stage', 'password': 'right'}, h)
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': 'display:stage', 'password': 'right', 'wording': W}, h)
         self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
-        self.assertFalse([c for c in self.helper.calls if c.get('op') == 'consent'], 'nothing reached the helper')
-        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'right'}, h)
+        self.assertFalse([c for c in self.helper.calls if c.get('op') == 'consent' and 'wording' not in c], 'nothing unbound reached the helper')
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'right', 'wording': W}, h)
         self.assertEqual((status, value['installed']['status'], value['installed']['granted']['capabilities']),
                          (200, 'granted', ['display:card', 'display:stage', 'media:play', 'panel']))
 

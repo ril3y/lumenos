@@ -366,7 +366,7 @@ class Store:
         """Tier-3 items this install asks for: each needs its own owner approval with the password re-entered."""
         return [c for c in app['capabilities'] if c in P.TIER3_CAPABILITIES] + list(app.get('exceptions', []))
 
-    def consent(self, app_id, grant_revision, approved=()):
+    def consent(self, app_id, grant_revision, approved=(), wording=None):
         """Grant the install. Tier-1/2 capabilities come with the grant; tier-3 capabilities and exceptions only
         if listed in approved (the route has re-checked the owner password for a non-empty list). The stored set
         is exactly what was approved and is dependency-closed: an exception needs its base capability granted."""
@@ -375,8 +375,11 @@ class Store:
         need(app['status'] in ('pending_consent', 'revoked'), 'app_not_pending')
         need(type(grant_revision) is int and grant_revision == app['grant_revision'], 'app_grant_stale')
         items = self.consent_items(app)
-        need(type(approved) in (list, tuple) and len(set(approved)) == len(approved)
-             and all(type(x) is str and x in items for x in approved), 'app_consent_invalid')
+        need(type(approved) in (list, tuple) and all(type(x) is str for x in approved) and len(set(approved)) == len(approved)
+             and all(x in items for x in approved), 'app_consent_invalid')
+        # Sensitive approvals are bound to the wording the owner actually saw: the page sends the version its
+        # copy renders, and anything but the version this platform defines is refused (never silently upgraded).
+        need(not approved or (type(wording) is int and wording == P.CONSENT_WORDING), 'app_consent_wording')
         capabilities = [c for c in app['capabilities'] if c not in P.TIER3_CAPABILITIES or c in approved]
         exceptions = [e for e in app.get('exceptions', []) if e in approved]
         need(all(any(c in capabilities for c in P.EXCEPTIONS[e]) for e in exceptions), 'app_consent_dependency')
@@ -386,7 +389,7 @@ class Store:
         app['grant'] = {'store': 'lumenos', 'publisher': app['publisher']['id'], 'id': app_id, 'digest': app['digest'],
                         'declaration': app['declaration'], 'installation': app['installation'],
                         'grant_revision': grant_revision, 'capabilities': capabilities, 'exceptions': exceptions,
-                        'wording': P.CONSENT_WORDING, 'limits': dict(app['limits'])}
+                        'wording': wording if approved else None, 'limits': dict(app['limits'])}
         self._registry(state)
         self.save(state)
         return app
@@ -682,6 +685,7 @@ class Store:
             row = {k: app[k] for k in ('id', 'version', 'name', 'description', 'publisher', 'status', 'capabilities', 'limits', 'panel', 'grant_revision')}
             row['exceptions'] = list(app.get('exceptions', []))
             row['consent_items'] = self.consent_items(app)
+            row['consent_wording'] = P.CONSENT_WORDING
             grant = app['grant'] if app['status'] == 'granted' else None
             row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
             row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
