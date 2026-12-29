@@ -10,7 +10,10 @@ Output, exactly what goes into /slots/<x>/ on the unit's userdata:
 No mounts, no root, no target code run:
  1. Verify the root image bytes (sha256 of the uncompressed ext4).
  2. Extract it with debugfs rdump under fakeroot (owners kept) and read every
-    extended attribute with debugfs ea_list (rdump drops them).
+    extended attribute with debugfs ea_list (rdump drops them). rdump also keeps only the
+    permission bits (mode & 0777): every entry's mode is read with debugfs ls -p, the
+    setuid, setgid and sticky bits are put back (sudo, su, passwd, /tmp), and the extracted
+    tree must then carry exactly the image's modes.
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
@@ -31,6 +34,7 @@ import lzma
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -91,6 +95,54 @@ def read_xattrs(image, paths):
         raise ValueError('debugfs answered %d of %d xattr queries' % (seen, len(paths)))
     return found
 
+
+
+def read_modes(image, dirs):
+    """{path: st_mode} for every entry of the given directories, as the ext4 image stores it."""
+    commands = Path(str(image) + '.ls-commands')
+    bad = [p for p in dirs if '"' in p or '\n' in p]
+    if bad:
+        raise ValueError('path debugfs cannot quote: %r' % bad[:3])
+    commands.write_text(''.join('ls -p "/%s"\n' % p for p in dirs))
+    out = run(DEBUGFS, '-f', commands, image, capture_output=True, text=True).stdout
+    commands.unlink()
+    modes, current, seen = {}, None, 0
+    for line in out.splitlines():
+        if line.startswith('debugfs: ls -p "'):
+            current = line[len('debugfs: ls -p "/'):-1]
+            seen += 1
+            continue
+        if not line.startswith('/'):
+            continue
+        fields = line.split('/')   # /inode/mode/uid/gid/name/size/ ; a name has no '/'
+        if len(fields) != 8 or current is None:
+            raise ValueError('unparsed debugfs ls line under %r: %r' % (current, line))
+        name = fields[5]
+        if name in ('.', '..') or (fields[1] == '0' and not name):
+            continue   # lost+found holds empty (inode 0) slots
+        modes[(current + '/' + name) if current else name] = int(fields[2], 8)
+    if seen != len(dirs):
+        raise ValueError('debugfs answered %d of %d directory listings' % (seen, len(dirs)))
+    return modes
+
+
+def restore_special_modes(root, modes):
+    """Runs under fakeroot: put back the setuid, setgid and sticky bits rdump drops."""
+    root = Path(root)
+    for rel, mode in sorted(json.loads(Path(modes).read_text()).items()):
+        os.chmod(root / rel, mode & 0o7777)
+
+
+def mode_mismatches(tree, modes):
+    """Paths whose extracted type or mode differs from the image (symlink modes are not kept)."""
+    bad = sorted(tree.keys() ^ modes.keys())
+    for p in sorted(tree.keys() & modes.keys()):
+        if 'link' in tree[p]:
+            if not stat.S_ISLNK(modes[p]):
+                bad.append(p)
+        elif tree[p]['mode'] != modes[p]:
+            bad.append(p)
+    return bad
 
 CONTROL_BACKEND = 'usr/local/lib/lumenos-control/updates-backend.json'
 # The control backend (services/lumenos-control/server/stage-control.py) pins the OS updater
@@ -180,6 +232,9 @@ def pseudo_file(xattrs, path):
 
 
 def main(argv=None):
+    if argv is None and len(sys.argv) > 1 and sys.argv[1] == '_modes':
+        restore_special_modes(*sys.argv[2:4])
+        return 0
     if argv is None and len(sys.argv) > 1 and sys.argv[1] == '_adapt':
         adapt(*sys.argv[2:5])
         return 0
@@ -229,6 +284,16 @@ def main(argv=None):
     before = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                     capture_output=True).stdout)
     xattrs = read_xattrs(image, sorted(before))
+    modes = read_modes(image, [''] + sorted(p for p, r in before.items()
+                                            if 'link' not in r and stat.S_ISDIR(r['mode'])))
+    special = {p: m for p, m in modes.items() if not stat.S_ISLNK(m) and m & 0o7000}
+    (work / 'special-modes.json').write_text(json.dumps(special, sort_keys=True))
+    in_fakeroot(state, sys.executable, '-I', __file__, '_modes', stage, work / 'special-modes.json', save=True)
+    before = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
+                                    capture_output=True).stdout)
+    bad = mode_mismatches(before, modes)
+    if bad:
+        raise SystemExit('extracted tree differs from the image modes at %d paths, e.g. %s' % (len(bad), bad[:5]))
     in_fakeroot(state, sys.executable, '-I', __file__, '_adapt', stage, kdist, kver, save=True)
     tree = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                   capture_output=True).stdout)

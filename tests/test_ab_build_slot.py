@@ -45,6 +45,13 @@ class BuildSlot(unittest.TestCase):
         helper = src / 'usr/local/sbin/helper'
         helper.write_bytes(b'#!/bin/sh\n')
         os.setxattr(helper, 'user.lumenos-test', bytes.fromhex('01000002'))
+        # rdump keeps only mode & 0777: the setuid, setgid and sticky bits must survive anyway.
+        (src / 'usr/local/sbin/suid').write_bytes(b'suid')
+        (src / 'usr/local/sbin/suid').chmod(0o4755)
+        (src / 'usr/local/sbin/sgid').write_bytes(b'sgid')
+        (src / 'usr/local/sbin/sgid').chmod(0o2711)
+        (src / 'sticky').mkdir()
+        (src / 'sticky').chmod(0o1777)
         ext4 = tmp / 'rootfs.img'
         with open(ext4, 'wb') as f:
             f.truncate(64 << 20)
@@ -78,6 +85,10 @@ class BuildSlot(unittest.TestCase):
         self.assertEqual(owner('usr/local/sbin/helper'), '%d/%d' % (os.getuid(), os.getgid()), 'owners kept')
         self.assertEqual(owner('usr/lib/modules/%s/extra/mirror_reset_now.ko' % KVER), '0/0')
         self.assertEqual(owner('lumenos/userdata'), '0/0')
+        perms = lambda path: next(l.split()[0] for l in listing.splitlines() if l.endswith('squashfs-root/' + path))
+        self.assertEqual(perms('usr/local/sbin/suid'), '-rwsr-xr-x')
+        self.assertEqual(perms('usr/local/sbin/sgid'), '-rwx--s--x')
+        self.assertEqual(perms('sticky'), 'drwxrwxrwt')
         cat = lambda p: subprocess.run(['unsquashfs', '-cat', str(out / 'root.img'), p], capture_output=True,
                                        check=True).stdout
         self.assertNotIn(b'MIRRORROOT', cat('etc/fstab'))
