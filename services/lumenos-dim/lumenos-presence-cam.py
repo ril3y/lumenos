@@ -29,6 +29,7 @@ state) and supersede this feeder — at which point this unit is disabled.
 """
 import json
 import os
+import select
 import statistics
 import sys
 import time
@@ -130,21 +131,47 @@ def write_presence(ts,path=PFILE,text=None):
 
 
 def _reap(proc):
-    """Stop one capture process and return its exit status."""
-    proc.terminate()
+    """Stop one capture process, close its pipe and return its exit status."""
     try:
-        return proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        return proc.wait(timeout=2)
+        proc.terminate()
+        try:
+            return proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return proc.wait(timeout=2)
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+
+
+def _read_frame(proc, fsz, deadline, clock):
+    """Read exactly one frame from proc's stdout before `deadline`, else None.
+
+    select() bounds every wait, so a capture that stays alive without writing (or
+    writes part of a frame and stalls) cannot hold the startup wait open. Raw
+    os.read() leaves the buffered proc.stdout empty for the main loop."""
+    fd = proc.stdout.fileno()
+    buf = bytearray()
+    while len(buf) < fsz:
+        left = deadline - clock()
+        if left <= 0:
+            return None
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            return None
+        chunk = os.read(fd, fsz - len(buf))
+        if not chunk:                                    # capture ended
+            return None
+        buf += chunk
+    return bytes(buf)
 
 
 def start_capture(pipeline, fsz, wait=None, retry=None, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
     """Start the pipeline and return (proc, first_frame) once a whole frame arrives.
 
-    Retries a pipeline that ends before its first frame until `wait` seconds have
-    passed, then returns (None, None). Each attempt's process is reaped before the next.
-    """
+    Every attempt, including its reads, ends by `wait` seconds after the call. A
+    failed or stalled attempt is reaped and its pipe closed before the next one; on
+    timeout returns (None, None)."""
     wait = STARTUP_WAIT if wait is None else wait
     retry = STARTUP_RETRY if retry is None else retry
     if not (0 <= wait <= 600 and 0 < retry <= 60):
@@ -155,14 +182,14 @@ def start_capture(pipeline, fsz, wait=None, retry=None, *, popen=subprocess.Pope
         attempt += 1
         proc = popen(pipeline, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
-            buf = proc.stdout.read(fsz)
+            frame = _read_frame(proc, fsz, deadline, clock)
         except BaseException:                            # SIGTERM while waiting: leave no gst behind
             _reap(proc)
             raise
-        if buf and len(buf) == fsz:
+        if frame is not None:
             if attempt > 1:
                 print(f"[presence-cam] camera ready after {attempt} attempts", flush=True)
-            return proc, buf
+            return proc, frame
         rc = _reap(proc)
         if clock() + retry > deadline:
             print(f"[presence-cam] camera not ready after {wait:g} s ({attempt} attempts, last gst rc={rc})", file=sys.stderr)
@@ -184,7 +211,9 @@ def main():
     ]
     fsz = W * H
     print(f"[presence-cam] dev={DEV} {W}x{H}@{FPS}fps changed-cells>={THRESH}% per-cell>{PER_CELL} dark<={DARK_BELOW}% lit>={LIT_ABOVE}% -> {PFILE}", flush=True)
-    if not write_presence(time.time()):                  # seed: start bright
+    # Deliberate start-bright seed, NOT evidence of a frame: the dimmer stays awake
+    # while the camera comes up. Only real frames refresh the heartbeat (HFILE).
+    if not write_presence(time.time()):
         raise RuntimeError('cannot publish initial presence')
 
     proc, first = start_capture(pipeline, fsz)
