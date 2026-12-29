@@ -13,8 +13,11 @@ Layout (/var/lib/lumenos/apps, root 0755; files root 0644 unless noted):
 """
 import hashlib
 import importlib.util
+import fcntl
 import json
 import os
+import re
+import secrets
 from pathlib import Path
 import shutil
 import socket
@@ -42,6 +45,14 @@ MEDIA_SOCKET = Path('/run/lumenos-media/control')
 INDEX_URL = 'https://github.com/ril3y/lumenos/releases/download/app-index/'
 REDIRECT_HOSTS = {'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'}
 CARD_GRACE_S = 2
+ACTIONS = Path('/run/lumenos-apps/actions')
+PREPARE_TTL_S = 10
+RETIRE_WAIT_S = 15
+STATE_MAX = 1024 * 1024
+AUDIT_MAX = 1024 * 1024
+INSTALLED_MAX = 512 * 1024 * 1024   # every installed app together
+FREE_RESERVE = 256 * 1024 * 1024    # never fill the data partition
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 
 
 class _Redirects(urllib.request.HTTPRedirectHandler):
@@ -95,25 +106,58 @@ def asset_id(app, media):
     return 'app_%s_%s' % (app, media)
 
 
+class _Lock:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+
 class Store:
     def __init__(self, root=ROOT, signers=SIGNERS, fetcher=fetch, media=media_request,
-                 clock=time.time, ssh_keygen=P.SSH_KEYGEN):
-        self.root, self.signers = Path(root), Path(signers)
+                 clock=time.time, ssh_keygen=P.SSH_KEYGEN, actions=ACTIONS, monotonic=time.monotonic,
+                 sleep=time.sleep, boot_id=lambda: BOOT_ID.read_text().strip()):
+        self.root, self.signers, self.actions = Path(root), Path(signers), Path(actions)
         self.fetch, self.media, self.clock, self.ssh_keygen = fetcher, media, clock, ssh_keygen
+        self.monotonic, self.sleep, self.boot_id = monotonic, sleep, boot_id
+
+    def locked(self, exclusive):
+        """One flock across every helper process (socket Accept=yes runs one per request)."""
+        self._ensure()
+        fd = os.open(self.root / '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        return _Lock(fd)
 
     # ------------------------------------------------------------ files
     def _write(self, path, data, mode=0o644):
-        tmp = path.with_name('.' + path.name + '.tmp')
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+        tmp = path.with_name('.%s.%s.tmp' % (path.name, secrets.token_hex(6)))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
         try:
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
             os.fchmod(fd, mode)
             os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            tmp.unlink(missing_ok=True)
+            raise
+        os.close(fd)
+        os.replace(tmp, path)
+        self._fsync_dir(path.parent)
+
+    @staticmethod
+    def _fsync_dir(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp, path)
 
     def _json(self, path, value, mode=0o644):
         self._write(path, (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode(), mode)
@@ -129,8 +173,13 @@ class Store:
         path = self.root / 'state.json'
         if not path.exists():
             return {'schema': 1, 'index': None, 'installs': {}}
-        value = json.loads(path.read_text())
-        need(type(value) is dict and value.get('schema') == 1, 'apps_state_invalid')
+        try:
+            value = json.loads(path.read_bytes()[:STATE_MAX + 1][:STATE_MAX])
+        except ValueError:
+            raise PackageError('apps_state_invalid') from None
+        need(type(value) is dict and value.get('schema') == 1 and type(value.get('installs')) is dict
+             and (value.get('index') is None or type(value['index']) is dict)
+             and type(value.get('grant_counter', 0)) is int, 'apps_state_invalid')
         return value
 
     def save(self, state):
@@ -141,7 +190,10 @@ class Store:
         line = json.dumps({'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock())), 'event': event, **fields},
                           sort_keys=True, separators=(',', ':')) + '\n'
         try:
-            fd = os.open(self.root / 'audit.jsonl', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            log = self.root / 'audit.jsonl'
+            if log.exists() and not log.is_symlink() and log.is_file() and log.stat().st_size > AUDIT_MAX:
+                os.replace(log, self.root / 'audit.1.jsonl')  # keep one previous generation
+            fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
                 need(os.write(fd, line.encode()) == len(line.encode()), 'audit_unavailable')
                 os.fsync(fd)
@@ -190,41 +242,60 @@ class Store:
         row = rows[0]
         old = state['installs'].get(app_id)
         if old:
+            need(row['publisher'] == old['publisher']['id'], 'app_publisher_changed')
             need(row['revision'] >= old['revision'], 'app_revision_rollback')
             need(row['revision'] > old['revision'] or row['sha256'] == old['digest'], 'app_revision_conflict')
             if row['sha256'] == old['digest']:
                 return old
+        used = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file() and not f.is_symlink())
+        need(used + 3 * row['bytes'] <= INSTALLED_MAX, 'apps_storage_full')
+        need(shutil.disk_usage(self.root).free >= 3 * row['bytes'] + FREE_RESERVE, 'apps_storage_full')
         blob = self.fetch(row['url'], row['bytes'])
         pkg = P.admit(blob, idx['publishers'][row['publisher']], row['publisher'], expect=row, ssh_keygen=self.ssh_keygen)
         base = self.root / 'installed' / app_id
         base.mkdir(mode=0o755, exist_ok=True)
         final, tmp = base / pkg['digest'], base / ('.' + pkg['digest'] + '.tmp')
-        shutil.rmtree(tmp, ignore_errors=True)
+        for stale in base.glob('.*.tmp'):
+            shutil.rmtree(stale, ignore_errors=True)
         tmp.mkdir(mode=0o755)
-        for name, data in list(pkg['files'].items()) + [('stream/%s.h264' % m, item['stream']) for m, item in pkg['media'].items() if 'stream' in item]:
+        derived = [('stream/%s.%s' % (m, 'h264' if item['kind'] == 'video' else 'wav'), item['stream']) for m, item in pkg['media'].items()]
+        for name, data in list(pkg['files'].items()) + derived:
             path = tmp / name
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             self._write(path, data)
         if final.exists():
             shutil.rmtree(final)
         os.replace(tmp, final)
+        self._fsync_dir(base)
         if old:
-            self._stop_if_playing(app_id)
+            old['status'], old['grant'] = 'revoked', None
             self._registry(state, drop=app_id)
+            self.save(state)
+            need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
         manifest = pkg['manifest']
         state['installs'][app_id] = {
             'id': app_id, 'digest': pkg['digest'], 'declaration': pkg['declaration'], 'revision': manifest['revision'],
             'version': manifest['version'], 'name': manifest['name'], 'description': manifest['description'],
             'publisher': manifest['publisher'], 'capabilities': manifest['capabilities'], 'limits': manifest['limits'],
             'panel': pkg['panel'], 'store_revision': idx['revision'],
-            'media': {m: {k: v for k, v in item.items() if k != 'stream'} for m, item in pkg['media'].items()},
-            'status': 'pending_consent', 'grant_revision': (old['grant_revision'] + 1) if old else 1, 'grant': None}
+            'media': {m: dict({k: v for k, v in item.items() if k != 'stream'},
+                              sha256={part: hashlib.sha256(pkg['files'][item[key]]).hexdigest()
+                                      for part, key in (('clip', 'file'), ('poster', 'poster')) if key in item})
+                      for m, item in pkg['media'].items()},
+            'installation': secrets.token_hex(16), 'status': 'pending_consent', 'grant_revision': self._next_grant(state), 'grant': None}
         self.save(state)
         for other in base.iterdir():
             if other.name != pkg['digest']:
                 shutil.rmtree(other, ignore_errors=True)
         self.audit('app.install', app=app_id, digest=pkg['digest'], revision=manifest['revision'])
         return state['installs'][app_id]
+
+    @staticmethod
+    def _next_grant(state):
+        """Grant revisions come from one store-wide counter and are never reused, so a consent
+        shown for one installation can never be replayed against another."""
+        state['grant_counter'] = state.get('grant_counter', 0) + 1
+        return state['grant_counter']
 
     def _get(self, state, app_id):
         need(type(app_id) is str and app_id in state['installs'], 'app_not_installed')
@@ -238,32 +309,60 @@ class Store:
         self.audit('app.grant', app=app_id, digest=app['digest'], grant_revision=grant_revision, capabilities=app['capabilities'])
         app['status'] = 'granted'
         app['grant'] = {'store': 'lumenos', 'publisher': app['publisher']['id'], 'id': app_id, 'digest': app['digest'],
+                        'declaration': app['declaration'], 'installation': app['installation'],
                         'grant_revision': grant_revision, 'capabilities': list(app['capabilities']), 'limits': dict(app['limits'])}
         self._registry(state)
         self.save(state)
         return app
 
+    def _try_audit(self, event, **fields):
+        """Audit for authority REDUCTIONS (stop, revoke, uninstall): attempted, never a gate. A
+        broken audit log must not stop the owner from stopping or turning an app off."""
+        try:
+            self.audit(event, **fields)
+            return True
+        except PackageError:
+            return False
+
+    def _reduce(self, state, app_id):
+        """Drop the app's authority (grant, registry entries) and persist; then always try to
+        stop its run. Returns (persisted, retired)."""
+        app = state['installs'][app_id]
+        persisted = True
+        try:
+            app['status'], app['grant'] = 'revoked', None
+            app['grant_revision'] = self._next_grant(state)
+            self._registry(state)
+            self.save(state)
+        except (OSError, PackageError):
+            persisted = False
+        try:
+            retired = self._stop_and_retire(state, app_id)
+        except PackageError:
+            retired = False
+        return persisted, retired
+
     def revoke(self, app_id):
         state = self.state()
         app = self._get(state, app_id)
-        self.audit('app.revoke', app=app_id, digest=app['digest'])
-        self._stop_if_playing(app_id)
-        app['status'], app['grant'] = 'revoked', None
-        app['grant_revision'] += 1
-        self._registry(state)
-        self.save(state)
-        return app
+        audited = self._try_audit('app.revoke', app=app_id, digest=app['digest'])
+        persisted, retired = self._reduce(state, app_id)
+        need(persisted, 'apps_state_unwritable')
+        need(retired, 'app_stop_unconfirmed')
+        return dict(app, audit_failed=not audited)
 
     def uninstall(self, app_id):
         state = self.state()
         self._get(state, app_id)
-        self.audit('app.uninstall', app=app_id)
-        self._stop_if_playing(app_id)
+        audited = self._try_audit('app.uninstall', app=app_id)
+        persisted, retired = self._reduce(state, app_id)
+        need(persisted, 'apps_state_unwritable')
+        # Files go only after the app's run is retired; otherwise it stays installed and revoked.
+        need(retired, 'app_stop_unconfirmed')
         del state['installs'][app_id]
-        self._registry(state)
         self.save(state)
         shutil.rmtree(self.root / 'installed' / app_id, ignore_errors=True)
-        return {'removed': True}
+        return {'removed': True, 'audit_failed': not audited}
 
     def _registry(self, state, drop=None):
         """Rewrite media.json from granted installs only."""
@@ -274,37 +373,63 @@ class Store:
             base = self.root / 'installed' / app_id / app['digest']
             for media_id, item in app['media'].items():
                 if item['kind'] == 'audio':
-                    assets[asset_id(app_id, media_id)] = {'audio': str(base / item['file'])}
+                    # The volume-scaled copy, never the package's original samples.
+                    assets[asset_id(app_id, media_id)] = {'audio': str(base / 'stream' / (media_id + '.wav'))}
                 else:
                     assets[asset_id(app_id, media_id)] = {'gc520': str(base / 'stream' / (media_id + '.h264')), 'fallback': str(base / item['file'])}
         self._json(self.root / 'media.json', {'schema': 1, 'assets': assets})
 
     # ------------------------------------------------------------ actions
-    def _playing_app(self):
+    def _media_status(self):
         reply = self.media({'op': 'status'})
-        current = reply.get('asset') if reply.get('ok') else None
-        if type(current) is str and current.startswith('app_') and current.count('_') == 2:
-            return current.split('_')[1], current.split('_')[2]
-        return None
+        need(reply.get('ok') is True, 'media_unavailable')
+        return reply
 
-    def _stop_if_playing(self, app_id):
-        playing = self._playing_app()
-        if playing and playing[0] == app_id:
-            reply = self.media({'op': 'stop', 'request_id': 'apps-stop-%d' % time.time_ns()})
-            need(reply.get('ok'), 'media_stop_failed')
+    def _current_play(self, state, app_id, status=None):
+        """The app's own run, if it is the one lumenos-media is running now (request-id fenced)."""
+        play = state['installs'].get(app_id, {}).get('play')
+        if not play:
+            return None
+        status = status or self._media_status()
+        live = (status.get('state') in ('playing', 'stopping') and status.get('request_id') == play['request_id']
+                and status.get('instance') == play.get('instance'))
+        return play if live else None
 
-    def check(self, app_id, verb, args):
-        """Authorize one platform verb without side effects; returns what the card needs."""
-        state = self.state()
+    def _stop_and_retire(self, state, app_id):
+        """Stop only the run this app started and wait until the manager reports it retired.
+        Returns True when retired (or nothing of ours was running), False when unconfirmed."""
+        play = self._current_play(state, app_id)
+        if play is None:
+            return True
+        reply = self.media({'op': 'stop', 'expect_request_id': play['request_id'], 'expect_instance': play['instance']})
+        if not reply.get('ok') and 'not current' not in str(reply.get('error', '')):
+            return False
+        deadline = self.monotonic() + RETIRE_WAIT_S
+        while self.monotonic() < deadline:
+            status = self._media_status()
+            if status.get('request_id') != play['request_id'] or status.get('instance') != play['instance'] or status.get('state') == 'idle':
+                state.pop('unretired', None)
+                return True
+            self.sleep(0.2)
+        # Unproven: remember it, refuse every new start until the manager shows it gone.
+        state['unretired'] = dict(play, app=app_id)
+        try:
+            self.save(state)
+        except OSError:
+            pass
+        return False
+
+    def _authorize(self, state, app_id, verb, args):
         app = self._get(state, app_id)
         grant = app['grant']
         need(app['status'] == 'granted' and grant is not None and grant['digest'] == app['digest']
+             and grant['declaration'] == app['declaration'] and grant['installation'] == app['installation']
              and grant['grant_revision'] == app['grant_revision'], 'app_not_granted')
         need(verb in ('media.play', 'media.stop'), 'app_verb_unknown')
         need(type(args) is dict, 'app_args_invalid')
         if verb == 'media.stop':
             need(args == {}, 'app_args_invalid')
-            return {'app': app_id, 'verb': verb}
+            return app, None
         need(set(args) == {'media', 'surface'} and type(args['media']) is str, 'app_args_invalid')
         need('media:play' in grant['capabilities'], 'app_capability_missing')
         item = app['media'].get(args['media'])
@@ -312,20 +437,68 @@ class Store:
         surface = 'audio' if item['kind'] == 'audio' else 'stage'
         need(args['surface'] == surface, 'app_surface_invalid')
         need(surface == 'audio' and 'display:card' in grant['capabilities'] or surface == 'stage' and 'display:stage' in grant['capabilities'], 'app_capability_missing')
-        return {'app': app_id, 'verb': verb, 'media': args['media'], 'surface': surface, 'title': item['title'],
+        # A DOM card cannot be proven visible over a native scanout plane: stage playback waits
+        # for media-v1's native presentation/overlay/retirement protocol.
+        need(surface == 'audio', 'app_stage_unavailable')
+        return app, item
+
+    def prepare(self, app_id, args, session):
+        """One single-use platform action record for media.play (docs/app-store.md §9). Bound to
+        the install digest, grant revision, exact args, the owner session, this boot and a
+        monotonic expiry. Returns what the platform card needs plus the opaque token."""
+        need(type(session) is dict and set(session) == {'session', 'epoch'} and type(session['session']) is str
+             and P.HEX.fullmatch(session['session']) is not None and type(session['epoch']) is str and 0 < len(session['epoch']) <= 128, 'apps_request_invalid')
+        state = self.state()
+        app, item = self._authorize(state, app_id, 'media.play', args)
+        token = secrets.token_hex(16)
+        record = {'token': token, 'app': app_id, 'installation': app['installation'], 'digest': app['digest'], 'grant_revision': app['grant_revision'],
+                  'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
+                  'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
+        self.actions.mkdir(mode=0o700, exist_ok=True)
+        self._json(self.actions / token, record, 0o600)
+        return {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
                 'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
 
-    def act(self, app_id, verb, args, request_id):
-        ok = self.check(app_id, verb, args)
-        self.audit('app.action', app=app_id, verb=verb, media=ok.get('media'))
-        if verb == 'media.stop':
-            self._stop_if_playing(app_id)
-            return ok
-        reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, ok['media'])})
+    def commit(self, app_id, token, session):
+        """Consume a prepared record and start exactly what it names, or refuse."""
+        need(type(token) is str and re.fullmatch(r'[0-9a-f]{32}', token) is not None, 'app_action_invalid')
+        path = self.actions / token
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            raise PackageError('app_action_invalid') from None
+        path.unlink(missing_ok=True)  # single use, whatever happens next
+        need(record.get('app') == app_id and record.get('session') == (session or {}).get('session')
+             and record.get('epoch') == (session or {}).get('epoch'), 'app_action_invalid')
+        need(record.get('boot') == self.boot_id() and self.monotonic() < record.get('expires', 0), 'app_action_expired')
+        state = self.state()
+        app, item = self._authorize(state, app_id, 'media.play', record['args'])
+        need((app['installation'], app['digest'], app['grant_revision']) == (record['installation'], record['digest'], record['grant_revision']), 'app_action_expired')
+        unretired = state.get('unretired')
+        if unretired:
+            status = self._media_status()
+            need(not (status.get('request_id') == unretired['request_id'] and status.get('instance') == unretired['instance']
+                      and status.get('state') in ('playing', 'stopping')), 'media_unretired')
+            state.pop('unretired')
+        request_id = 'app-' + token
+        self.audit('app.action', app=app_id, verb='media.play', media=record['args']['media'], digest=app['digest'])
+        reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, record['args']['media']),
+                            'deadline_s': min(P.CEILINGS['stageMaxS'] + 2, item['seconds'] + 1)})
         if not reply.get('ok'):
-            error = str(reply.get('error', ''))
-            raise PackageError('media_busy' if 'owns the output' in error else 'media_unavailable')
-        return ok
+            raise PackageError('media_busy' if 'owns the output' in str(reply.get('error', '')) else 'media_unavailable')
+        need(type(reply.get('instance')) is str, 'media_unavailable')
+        app['play'] = {'request_id': request_id, 'instance': reply['instance'], 'media': record['args']['media'], 'digest': app['digest']}
+        self.save(state)
+        return {'app': app_id, 'media': record['args']['media'], 'request_id': request_id}
+
+    def stop(self, app_id):
+        """Stop this app's run. Works for any installed app (granted or not) and never waits on
+        the audit log."""
+        state = self.state()
+        self._get(state, app_id)
+        audited = self._try_audit('app.action', app=app_id, verb='media.stop')
+        need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
+        return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
 
     # ------------------------------------------------------------ status
     def status(self):
@@ -335,18 +508,19 @@ class Store:
         except PackageError:
             idx = None
         try:
-            playing = self._playing_app()
+            media_status = self._media_status()
         except PackageError:
-            playing = None
+            media_status = None
         installs = []
         for app_id, app in sorted(state['installs'].items()):
             row = {k: app[k] for k in ('id', 'version', 'name', 'description', 'publisher', 'status', 'capabilities', 'limits', 'panel', 'grant_revision')}
             row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
                             for m, i in app['media'].items()]
             row['playing'] = None
-            if playing and playing[0] == app_id and playing[1] in app['media']:
-                item = app['media'][playing[1]]
-                row['playing'] = {'media': playing[1], 'surface': 'audio' if item['kind'] == 'audio' else 'stage', 'title': item['title']}
+            play = self._current_play(state, app_id, media_status) if media_status else None
+            if play and play['media'] in app['media']:
+                item = app['media'][play['media']]
+                row['playing'] = {'media': play['media'], 'surface': 'audio' if item['kind'] == 'audio' else 'stage', 'title': item['title']}
             installs.append(row)
         store = {'revision': idx['revision'] if idx else None, 'checked': (state.get('index') or {}).get('checked'),
                  'apps': [{k: r[k] for k in ('id', 'title', 'summary', 'version', 'publisher', 'capabilities', 'limits')} |
@@ -365,4 +539,5 @@ class Store:
             name, kind = item['poster'], item['poster_type']
         else:
             name, kind = item['file'], 'audio/wav' if item['kind'] == 'audio' else 'video/mp4'
-        return kind, self.root / 'installed' / app_id / app['digest'] / name
+        # The signed files.json digest the web must match on the exact bytes it serves.
+        return kind, self.root / 'installed' / app_id / app['digest'] / name, item['sha256'][part]

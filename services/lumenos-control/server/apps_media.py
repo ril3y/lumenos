@@ -14,6 +14,8 @@ import struct
 
 FPS = 60
 WIDTH, HEIGHT = 1080, 1920
+CODED_MBS_W, CODED_MBS_H = 68, 120  # 1088x1920 coded
+STREAM_MAX = 64 * 1024 * 1024
 POSTER_MAX = 512 * 1024
 VIDEO_MAX = 64 * 1024 * 1024
 AUDIO_MAX = 16 * 1024 * 1024
@@ -62,11 +64,75 @@ def wav_seconds(data):
 # ---------------------------------------------------------------- poster
 
 def check_poster(data):
-    need(isinstance(data, bytes) and 12 <= len(data) <= POSTER_MAX, 'poster_size')
-    webp = data[:4] == b'RIFF' and data[8:12] == b'WEBP' and struct.unpack_from('<I', data, 4)[0] + 8 == len(data)
-    jpeg = data[:3] == b'\xff\xd8\xff' and data[-2:] == b'\xff\xd9'
-    need(webp or jpeg, 'poster_format')
-    return 'image/webp' if webp else 'image/jpeg'
+    """Structural WebP (VP8/VP8L/VP8X) or baseline/progressive JPEG check with bounded
+    dimensions. Never decodes pixels: the owner's browser is the only decoder."""
+    need(isinstance(data, bytes) and 32 <= len(data) <= POSTER_MAX, 'poster_size')
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        need(struct.unpack_from('<I', data, 4)[0] + 8 == len(data), 'poster_format')
+        kind, size = data[12:16], struct.unpack_from('<I', data, 16)[0]
+        need(20 + size <= len(data), 'poster_format')
+        body = data[20:20 + size]
+        if kind == b'VP8 ':
+            need(len(body) >= 10 and not body[0] & 1 and body[3:6] == b'\x9d\x01\x2a', 'poster_format')
+            w, h = struct.unpack_from('<HH', body, 6)
+            w, h = w & 0x3fff, h & 0x3fff
+        elif kind == b'VP8L':
+            need(len(body) >= 5 and body[0] == 0x2f, 'poster_format')
+            bits = int.from_bytes(body[1:5], 'little')
+            w, h = (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1
+        elif kind == b'VP8X':
+            need(len(body) >= 10, 'poster_format')
+            w, h = int.from_bytes(body[4:7], 'little') + 1, int.from_bytes(body[7:10], 'little') + 1
+            need(not body[0] & 0x02, 'poster_animated')
+        else:
+            raise MediaError('poster_format')
+        need(0 < w <= WIDTH and 0 < h <= HEIGHT, 'poster_dimensions')
+        return 'image/webp'
+    need(data[:2] == b'\xff\xd8' and data[-2:] == b'\xff\xd9', 'poster_format')
+    pos, size_seen = 2, None
+    while pos + 4 <= len(data):
+        need(data[pos] == 0xff, 'poster_format')
+        marker = data[pos + 1]
+        if marker == 0xd8 or 0xd0 <= marker <= 0xd7 or marker == 0x01:
+            raise MediaError('poster_format')
+        length = struct.unpack_from('>H', data, pos + 2)[0]
+        need(length >= 2 and pos + 2 + length <= len(data), 'poster_format')
+        if marker in (0xc0, 0xc1, 0xc2):
+            need(length >= 8, 'poster_format')
+            h, w = struct.unpack_from('>HH', data, pos + 5)
+            size_seen = (w, h)
+        if marker == 0xda:
+            break
+        pos += 2 + length
+    need(size_seen is not None and 0 < size_seen[0] <= WIDTH and 0 < size_seen[1] <= HEIGHT, 'poster_dimensions')
+    return 'image/jpeg'
+
+
+def scaled_wav(data, gain):
+    """The same WAV with every s16 sample scaled by gain (0 < gain <= 1): the app's granted
+    output ceiling, enforced on the bytes the player gets."""
+    need(0 < gain <= 1, 'audio_gain')
+    wav_seconds(data)
+    pos = 12
+    while True:
+        cid, size = data[pos:pos + 4], struct.unpack_from('<I', data, pos + 4)[0]
+        if cid == b'data':
+            break
+        pos += 8 + size + (size & 1)
+    start, end = pos + 8, pos + 8 + size
+    samples = memoryview(data[start:end]).cast('h')
+    scaled = array_scale(samples, gain)
+    return data[:start] + scaled + data[end:]
+
+
+def array_scale(samples, gain):
+    import array
+    out = array.array('h', (int(round(s * gain)) for s in samples))
+    if out.itemsize != 2:
+        raise MediaError('audio_platform')
+    if __import__('sys').byteorder != 'little':
+        out.byteswap()
+    return out.tobytes()
 
 
 # ---------------------------------------------------------------- H.264 parameter sets
@@ -144,14 +210,18 @@ def check_sps(nal):
         need(cycle <= 255, 'sps_poc_cycle')
         for _ in range(cycle):
             b.se()
-    need(b.ue() <= 16, 'sps_ref_frames')
+    refs = b.ue()
+    # Level 4.2 MaxDpbMbs 34816 over 8160 macroblocks per 1088x1920 frame: at most 4 frames.
+    need(refs <= 4, 'video_dpb_exceeds_level')
     b.u(1)
-    mbs_w, map_h = b.ue() + 1, b.ue() + 1
+    need(b.ue() + 1 == CODED_MBS_W and b.ue() + 1 == CODED_MBS_H, 'video_coded_size')
     need(b.u(1) == 1, 'video_not_progressive')  # frame_mbs_only_flag
     b.u(1)  # direct_8x8_inference
     crop = (b.ue(), b.ue(), b.ue(), b.ue()) if b.u(1) else (0, 0, 0, 0)
-    width = mbs_w * 16 - 2 * (crop[0] + crop[1])
-    height = map_h * 16 - 2 * (crop[2] + crop[3])
+    # 4:2:0 crop units are 2 luma samples: exactly 1088 -> 1080 on the right, nothing else.
+    need(crop == (0, (CODED_MBS_W * 16 - WIDTH) // 2, 0, (CODED_MBS_H * 16 - HEIGHT) // 2), 'video_crop')
+    width = CODED_MBS_W * 16 - 2 * (crop[0] + crop[1])
+    height = CODED_MBS_H * 16 - 2 * (crop[2] + crop[3])
     need((width, height) == (WIDTH, HEIGHT), 'video_size')
     need(b.u(1) == 1, 'video_vui_missing')
     if b.u(1):  # aspect_ratio_info_present
@@ -263,7 +333,10 @@ def check_mp4(data, max_seconds):
     one(top, b'ftyp')
     ms, me = one(top, b'moov')
     moov = children(data, ms, me, {b'mvhd', b'trak', b'udta', b'meta'})
-    one(moov, b'mvhd')
+    vs, _ = one(moov, b'mvhd')
+    mv_version, mv_body = full(data, vs)
+    movie_scale = struct.unpack_from('>I', data, mv_body + (16 if mv_version == 1 else 8))[0]
+    need(movie_scale > 0, 'mp4_timescale')
     ts, te = one(moov, b'trak')
     trak = children(data, ts, te, {b'tkhd', b'mdia', b'edts', b'udta', b'meta'})
     ks, ke = one(trak, b'tkhd')
@@ -300,6 +373,19 @@ def check_mp4(data, max_seconds):
     need(frames > 0 and all(delta * FPS == timescale for _, delta in stts), 'video_frame_rate')
     seconds = frames / FPS
     need(seconds <= max_seconds + 1e-9, 'video_too_long')
+    delta = timescale // FPS
+    offsets_ct = []
+    if b'ctts' in stbl:
+        ctts = table(data, *one(stbl, b'ctts'), '>Ii', 'ctts')
+        need(sum(c for c, _ in ctts) == frames, 'video_ctts_count')
+        for c, o in ctts:
+            need(c > 0 and o % delta == 0 and abs(o) <= 16 * delta, 'video_ctts_offset')
+            offsets_ct.extend([o] * c)
+    # Every frame lands on the 60/1 grid exactly once: the composition timeline is a permutation
+    # of 0..frames-1 frame slots after the (single, standard) edit-list shift.
+    shift = offsets_ct[0] if offsets_ct else 0
+    pts = sorted(i * delta + (offsets_ct[i] if offsets_ct else 0) - shift for i in range(frames))
+    need(pts == [i * delta for i in range(frames)], 'video_timeline')
     zs, ze = one(stbl, b'stsz')
     _, body = full(data, zs)
     uniform, count = struct.unpack_from('>II', data, body)
@@ -318,13 +404,12 @@ def check_mp4(data, max_seconds):
         es, ee = one(trak, b'edts')
         ls, le = one(children(data, es, ee, {b'elst'}), b'elst')
         elst = table(data, ls, le, '>IiI' if data[ls] == 0 else '>QqI', 'elst')
-        first_offset = 0
-        if b'ctts' in stbl:
-            ctts = table(data, *one(stbl, b'ctts'), '>Ii', 'ctts')
-            first_offset = ctts[0][1] if ctts else 0
+        first_offset = offsets_ct[0] if offsets_ct else 0
         # Only the standard B-frame delay shift: one entry, rate 1, starting at the first
         # composition offset. Anything else changes timing and is refused (media-v1).
         need(len(elst) == 1 and elst[0][2] == 0x10000 and elst[0][1] == first_offset, 'video_edit_list')
+        # The edit shows the whole track: its duration (movie timescale) is the frame count.
+        need(elst[0][0] * FPS in range(frames * movie_scale - FPS, frames * movie_scale + FPS + 1) or elst[0][0] == 0, 'video_edit_list')
 
     # Sample offsets in decode order; derive Annex B by stream copy.
     out, sample, mdat = bytearray(), 0, [(s, e) for s, e in top[b'mdat']]
@@ -343,6 +428,9 @@ def check_mp4(data, max_seconds):
                 pos += size
                 sample += 1
     need(sample == count, 'mp4_sample_count')
+    # Parameter sets repeated before IDRs must not blow the derived stream up.
+    per_idr = sum(len(x) + 4 for x in sps + pps)
+    need(len(out) <= sum(sizes) + frames * (per_idr + 16) and len(out) <= STREAM_MAX, 'video_stream_size')
     return seconds, frames, bytes(out)
 
 

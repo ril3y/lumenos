@@ -47,7 +47,9 @@ SSH_KEYGEN = '/usr/bin/ssh-keygen'
 CAPABILITIES = ('display:card', 'display:stage', 'media:play', 'panel')
 KNOWN_CAPABILITIES = CAPABILITIES + ('display:ambient', 'media:library', 'presence:read', 'camera:preview',
                                      'camera:record', 'mic:record')
-CEILINGS = {'stageMaxS': 15}  # volumeMax waits for an enforced mixer path
+# Platform ceilings. volumeMax is enforced by scaling the app's PCM samples at install (the
+# player gets only the scaled copy): an output ceiling relative to the system volume.
+CEILINGS = {'stageMaxS': 15, 'volumeMax': 0.8}
 BLOCKS_V1 = {'media-grid': 'media:play', 'gallery': 'media:play', 'now-playing': 'media:play'}
 BLOCKS_LATER = {'preview', 'record', 'recordings', 'arm', 'mirror-view', 'upload', 'settings', 'action'}
 STORE_HOST = 'github.com'
@@ -193,6 +195,7 @@ def parse_manifest(raw):
     for key, value in limits.items():
         need(type(value) in (int, float) and 0 < value <= 10 ** 6, 'app_limits_invalid')
     need('display:stage' not in caps or 'stageMaxS' in limits, 'app_limits_invalid')
+    m['requested_limits'] = dict(limits)
     # Clamp to platform ceilings: the consent screen shows the clamped numbers.
     m['limits'] = {k: min(v, CEILINGS[k]) for k, v in limits.items()}
     media = m.get('media', {'bundled': []})
@@ -212,6 +215,7 @@ def parse_manifest(raw):
         need('seconds' not in row or (type(row['seconds']) in (int, float) and 0 < row['seconds'] <= 3600), 'app_media_invalid')
         seen.add(row['id'])
     need(not media['bundled'] or 'media:play' in caps, 'app_capability_missing')
+    need(not any(r['kind'] == 'audio' for r in media['bundled']) or 'volumeMax' in m['limits'], 'app_limits_invalid')
     need(('panel' in m) == ('panel' in caps), 'app_panel_mismatch')
     need('panel' not in m or m['panel'] == 'panel.json', 'app_panel_invalid')
     m['media'] = media
@@ -270,6 +274,9 @@ def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN)
         need(declaration == expect['declaration_sha256'], 'package_declaration_mismatch')
         need((manifest['id'], manifest['version'], manifest['revision'], publisher_id) ==
              (expect['id'], expect['version'], expect['revision'], expect['publisher']), 'package_index_mismatch')
+        # What the store showed must be what the package declares.
+        need((expect['title'], expect['summary'], expect['capabilities'], expect['limits']) ==
+             (manifest['name'], manifest['description'], manifest['capabilities'], manifest['requested_limits']), 'package_index_mismatch')
     need('panel' not in manifest or 'panel.json' in members, 'package_member_set')
     panel = parse_panel(members['panel.json'], manifest) if 'panel' in manifest else None
     need('panel' in manifest or 'panel.json' not in members, 'package_member_set')
@@ -283,6 +290,7 @@ def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN)
             if row['kind'] == 'audio':
                 item['seconds'] = M.wav_seconds(data)
                 need(item['seconds'] <= stage_max + 1e-9, 'app_media_refused:%s:audio_too_long' % row['id'])
+                item['stream'] = M.scaled_wav(data, manifest['limits']['volumeMax'])
             else:
                 item['seconds'], item['frames'], item['stream'] = M.check_mp4(data, stage_max)
             if 'poster' in row:

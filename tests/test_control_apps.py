@@ -2,7 +2,9 @@
 the media registry, audit-before-action, the root helper's request shape and the owner routes.
 Temp directories and throwaway ssh keys only; no network, no systemd, no device."""
 import importlib.util
+import asyncio
 import io
+import os
 import json
 from pathlib import Path
 import shutil
@@ -35,7 +37,7 @@ M = P.M
 H = load('apps_helper_under_test', BASE / 'apps-helper.py')
 WAV = (ASSETS / 'chime.wav').read_bytes()
 MP4 = (ASSETS / 'demo-video.mp4').read_bytes()
-POSTER = b'RIFF' + (len(b'WEBPVP8 ' + bytes(20)) ).to_bytes(4, 'little') + b'WEBPVP8 ' + bytes(20)
+POSTER = (ROOT / 'apps/boo/media/face.webp').read_bytes()
 URL = 'https://github.com/ril3y/lumenos/releases/download/'
 
 
@@ -56,7 +58,7 @@ def sign(key, data, namespace):
 def manifest(**over):
     m = {'schema': 2, 'id': 'boo', 'name': 'Boo', 'description': 'Jump scares.', 'version': '1.0.0', 'revision': 1,
          'publisher': {'id': 'lumenos', 'name': 'LumenOS'}, 'platform_api': {'app_api': [2, 2]}, 'privacy': 'high',
-         'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'], 'limits': {'stageMaxS': 15},
+         'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'], 'limits': {'stageMaxS': 15, 'volumeMax': 0.8},
          'media': {'bundled': [{'id': 'creak', 'kind': 'audio', 'file': 'media/creak.wav', 'title': 'Creaky door'},
                                {'id': 'face', 'kind': 'video', 'file': 'media/face.mp4', 'title': 'Face', 'poster': 'media/face.webp'}]},
          'panel': 'panel.json'}
@@ -136,6 +138,20 @@ class Media(unittest.TestCase):
         with self.assertRaisesRegex(M.MediaError, 'mp4_box_refused:moof'):
             M.check_mp4(MP4 + (16).to_bytes(4, 'big') + b'moof' + bytes(8), 15)
 
+    def test_composition_timeline_must_be_the_60_fps_grid(self):
+        at = MP4.index(b'ctts') + 4 + 8  # version/flags, entry count, then the first (count, offset)
+        second = at + 8 + 4
+        bad = MP4[:second] + (100000000).to_bytes(4, 'big') + MP4[second + 4:]
+        with self.assertRaisesRegex(M.MediaError, 'video_ctts_offset|video_timeline'):
+            M.check_mp4(bad, 15)
+
+    def test_coded_geometry_and_dpb_are_exact(self):
+        M.check_sps(sps())
+        for bad, code in ((sps(mbs_w=1048576), 'video_coded_size'), (sps(mbs_h=121), 'video_coded_size'),
+                          (sps(crop=(0, 4, 0, 1)), 'video_crop'), (sps(refs=5), 'video_dpb_exceeds_level')):
+            with self.assertRaisesRegex(M.MediaError, code):
+                M.check_sps(bad)
+
     def test_wav_rules(self):
         self.assertAlmostEqual(M.wav_seconds(WAV), 1.089, places=2)
         for bad in (WAV[:40], b'RIFX' + WAV[4:], WAV[:20] + (24).to_bytes(2, 'little') + WAV[22:], WAV + b'\0\0'):
@@ -144,8 +160,16 @@ class Media(unittest.TestCase):
 
     def test_poster_is_checked_by_magic_only(self):
         self.assertEqual(M.check_poster(POSTER), 'image/webp')
-        with self.assertRaises(M.MediaError):
-            M.check_poster(b'<svg onload=alert(1)>' + bytes(20))
+        for bad in (b'<svg onload=alert(1)>' + bytes(20), b'RIFF' + (40).to_bytes(4, 'little') + b'WEBP' + bytes(36)):
+            with self.assertRaises(M.MediaError):
+                M.check_poster(bad)
+
+    def test_audio_ceiling_scales_samples(self):
+        scaled = M.scaled_wav(WAV, 0.5)
+        self.assertEqual(len(scaled), len(WAV))
+        import array
+        a, b = array.array('h', WAV[44:]), array.array('h', scaled[44:])
+        self.assertLessEqual(max(map(abs, b)), max(map(abs, a)) * 0.5 + 1)
 
 
 class Package(Keys):
@@ -183,11 +207,12 @@ class Package(Keys):
             self.refused(code, P.admit, package(self.pub_key, m=m), self.pub, 'lumenos')
 
     def test_limits_are_clamped_to_platform_ceilings(self):
-        pkg = P.admit(package(self.pub_key, m=manifest(limits={'stageMaxS': 600})), self.pub, 'lumenos')
-        self.assertEqual(pkg['manifest']['limits'], {'stageMaxS': 15})
+        pkg = P.admit(package(self.pub_key, m=manifest(limits={'stageMaxS': 600, 'volumeMax': 1})), self.pub, 'lumenos')
+        self.assertEqual(pkg['manifest']['limits'], {'stageMaxS': 15, 'volumeMax': 0.8})
+        self.refused('app_limits_invalid', P.admit, package(self.pub_key, m=manifest(limits={'stageMaxS': 15})), self.pub, 'lumenos')
 
     def test_media_longer_than_granted_stage_is_refused(self):
-        self.refused('app_media_refused:face:video_too_long', P.admit, package(self.pub_key, m=manifest(limits={'stageMaxS': 5})), self.pub, 'lumenos')
+        self.refused('app_media_refused:face:video_too_long', P.admit, package(self.pub_key, m=manifest(limits={'stageMaxS': 5, 'volumeMax': 0.8})), self.pub, 'lumenos')
 
     def test_panel_rules(self):
         bad = [('app_panel_block_unknown', [{'type': 'iframe'}]), ('app_panel_block_unavailable', [{'type': 'preview'}]),
@@ -203,6 +228,8 @@ class Package(Keys):
         self.refused('package_digest_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, sha256='1' * 64))
         self.refused('package_declaration_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, declaration_sha256='1' * 64))
         self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, revision=2))
+        self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, capabilities=['display:card', 'media:play', 'panel']))
+        self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, limits={'stageMaxS': 5, 'volumeMax': 0.8}))
 
 
 def index_entry(blob, **over):
@@ -217,21 +244,28 @@ def index_entry(blob, **over):
 
 
 class Media_:
-    """A fake lumenos-media: records requests, plays one thing at a time."""
+    """A fake lumenos-media: one run at a time, request-id fenced stop, deadline required for apps."""
     def __init__(self):
-        self.calls, self.asset = [], None
+        self.calls, self.request, self.asset, self.stuck, self.instance = [], None, None, False, 'mgr-1'
 
     def __call__(self, request):
         self.calls.append(request)
         if request['op'] == 'status':
-            return {'ok': True, 'asset': self.asset}
+            return {'ok': True, 'state': 'playing' if self.request else 'idle', 'asset': self.asset, 'request_id': self.request, 'instance': self.instance}
         if request['op'] == 'stop':
-            self.asset = None
+            expect = request.get('expect_request_id')
+            if request.get('expect_instance') not in (None, self.instance):
+                return {'ok': False, 'error': 'not current: a different manager instance'}
+            if expect is not None and self.request is not None and expect != self.request:
+                return {'ok': False, 'error': 'not current: another request owns the output'}
+            if not self.stuck:
+                self.request = self.asset = None
             return {'ok': True}
-        if self.asset:
+        if self.request:
             return {'ok': False, 'error': 'another playback owns the output; stop it first'}
-        self.asset = request['asset_id']
-        return {'ok': True}
+        assert request['asset_id'].startswith('app_') and 1 <= request['deadline_s'] <= 17, request
+        self.request, self.asset = request['request_id'], request['asset_id']
+        return {'ok': True, 'instance': self.instance}
 
 
 class StoreCase(Keys):
@@ -242,7 +276,9 @@ class StoreCase(Keys):
         self.signers.write_text('lumenos-store namespaces="lumenos-store" %s\n' % self.store_pub)
         self.remote, self.media = {}, Media_()
         self.publish(self.good, revision=1)
-        self.store = A.Store(root=self.root, signers=self.signers, fetcher=self.fetch, media=self.media)
+        self.now = [100.0]
+        self.store = A.Store(root=self.root, signers=self.signers, fetcher=self.fetch, media=self.media, actions=Path(self.dir.name) / 'actions',
+                             monotonic=lambda: self.now[0], sleep=lambda s: self.now.__setitem__(0, self.now[0] + s), boot_id=lambda: 'boot-1')
 
     def tearDown(self):
         self.dir.cleanup()
@@ -262,7 +298,48 @@ class StoreCase(Keys):
         return raw
 
 
+SESSION = {'session': 'a' * 64, 'epoch': 'epoch'}
+
+
+def sps(mbs_w=68, mbs_h=120, crop=(0, 4, 0, 0), refs=4):
+    """A High@4.2 SPS in the qualified profile, with chosen geometry, crop and DPB size."""
+    bits = []
+    u = lambda v, n: bits.extend((v >> (n - 1 - i)) & 1 for i in range(n))
+    def ue(v):
+        v += 1
+        n = v.bit_length()
+        bits.extend([0] * (n - 1)); u(v, n)
+    u(100, 8); u(0, 8); u(42, 8); ue(0); ue(1); ue(0); ue(0); u(0, 1); u(0, 1)
+    ue(4); ue(0); ue(4)  # frame_num, poc type 0, poc lsb
+    ue(refs); u(0, 1); ue(mbs_w - 1); ue(mbs_h - 1); u(1, 1); u(1, 1)
+    u(1, 1); [ue(c) for c in crop]
+    u(1, 1); u(1, 1); u(1, 8); u(0, 1)                    # vui, sar 1:1, no overscan
+    u(1, 1); u(5, 3); u(0, 1); u(1, 1); u(6, 8); u(6, 8); u(6, 8); u(0, 1)
+    u(1, 1); u(1, 32); u(120, 32); u(0, 1)               # timing 60/1, fixed_frame_rate 0
+    u(1, 1)
+    while len(bits) % 8:
+        bits.append(0)
+    body = bytes(int(''.join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))
+    out, zeros = bytearray(), 0
+    for byte in body:  # emulation prevention
+        if zeros >= 2 and byte <= 3:
+            out.append(3); zeros = 0
+        out.append(byte); zeros = zeros + 1 if byte == 0 else 0
+    return bytes([0x67]) + bytes(out)
+
+
+def _locked_probe(root):
+    import fcntl
+    with open(Path(root) / '.lock', 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+    os._exit(0)
+
+
 class Store(StoreCase):
+    def play(self, media, surface, session=SESSION):
+        prepared = self.store.prepare('boo', {'media': media, 'surface': surface}, session)
+        return prepared, self.store.commit('boo', prepared['token'], session)
+
     def installed(self):
         self.store.refresh()
         app = self.store.install('boo')
@@ -294,27 +371,128 @@ class Store(StoreCase):
     def test_nothing_plays_before_consent_and_consent_must_be_current(self):
         app = self.installed()
         self.assertEqual(json.loads((self.root / 'media.json').read_text() if (self.root / 'media.json').exists() else '{"assets":{}}')['assets'], {})
-        self.refused('app_not_granted', self.store.act, 'boo', 'media.play', {'media': 'creak', 'surface': 'audio'}, 'r1')
+        self.refused('app_not_granted', self.play, 'creak', 'audio')
         self.refused('app_grant_stale', self.store.consent, 'boo', app['grant_revision'] + 1)
         self.store.consent('boo', app['grant_revision'])
         assets = json.loads((self.root / 'media.json').read_text())['assets']
         self.assertEqual(set(assets), {'app_boo_creak', 'app_boo_face'})
         base = self.root / 'installed/boo' / P.sha256(self.good)
         self.assertEqual(assets['app_boo_face'], {'gc520': str(base / 'stream/face.h264'), 'fallback': str(base / 'media/face.mp4')})
+        self.assertEqual(assets['app_boo_creak'], {'audio': str(base / 'stream/creak.wav')})
+        self.assertEqual((base / 'stream/creak.wav').read_bytes(), M.scaled_wav(WAV, 0.8))
         self.assertEqual((base / 'stream/face.h264').read_bytes(), M.check_mp4(MP4, 15)[2])
 
     def test_play_stop_and_revoke(self):
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
-        ok = self.store.act('boo', 'media.play', {'media': 'face', 'surface': 'stage'}, 'r1')
-        self.assertEqual((ok['surface'], ok['ttl_s']), ('stage', 14))
-        self.assertEqual(self.media.asset, 'app_boo_face')
-        self.assertEqual(self.store.status()['installs'][0]['playing'], {'media': 'face', 'surface': 'stage', 'title': 'Face'})
-        self.refused('media_busy', self.store.act, 'boo', 'media.play', {'media': 'creak', 'surface': 'audio'}, 'r2')
+        self.refused('app_stage_unavailable', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
+        prepared, started = self.play('creak', 'audio')
+        seconds = M.wav_seconds(WAV)
+        self.assertEqual(prepared['surface'], 'audio')
+        self.assertEqual(self.media.asset, 'app_boo_creak')
+        start = [c for c in self.media.calls if c['op'] == 'start'][0]
+        self.assertEqual((start['request_id'], start['deadline_s']), (started['request_id'], min(17, seconds + 1)))
+        self.assertEqual(self.store.status()['installs'][0]['playing']['media'], 'creak')
+        self.refused('media_busy', self.play, 'creak', 'audio')
         self.store.revoke('boo')
         self.assertIsNone(self.media.asset)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1], {'op': 'stop', 'expect_request_id': started['request_id'], 'expect_instance': 'mgr-1'})
         self.assertEqual(json.loads((self.root / 'media.json').read_text())['assets'], {})
-        self.refused('app_not_granted', self.store.act, 'boo', 'media.play', {'media': 'creak', 'surface': 'audio'}, 'r3')
+        self.refused('app_not_granted', self.play, 'creak', 'audio')
+
+    def test_stop_never_touches_another_run(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.play('creak', 'audio')
+        self.media.request, self.media.asset = 'someone-else', 'chime'
+        self.store.stop('boo')
+        self.assertEqual(self.media.request, 'someone-else')
+        self.assertFalse(any(c.get('op') == 'stop' for c in self.media.calls))
+
+    def test_unretired_run_keeps_revoke_honest_and_files_on_uninstall(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.play('creak', 'audio')
+        self.media.stuck = True
+        self.refused('app_stop_unconfirmed', self.store.revoke, 'boo')
+        self.assertEqual(self.store.state()['installs']['boo']['status'], 'revoked')
+        self.assertEqual(json.loads((self.root / 'media.json').read_text())['assets'], {})
+        self.refused('app_stop_unconfirmed', self.store.uninstall, 'boo')
+        self.assertTrue((self.root / 'installed/boo').exists())
+
+    def test_prepared_actions_are_single_use_and_bound(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], {'session': 'b' * 64, 'epoch': 'epoch'})
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)  # consumed
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.now[0] += A.PREPARE_TTL_S + 1
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.boot_id = lambda: 'boot-2'
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.store.boot_id = lambda: 'boot-1'
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.revoke('boo')
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'])
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
+    def test_a_restarted_manager_is_not_the_same_run(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        _, started = self.play('creak', 'audio')
+        self.media.instance = 'mgr-2'  # manager restarted; same request id would be a different run
+        self.assertIsNone(self.store.status()['installs'][0].get('playing'))
+        self.store.stop('boo')
+        self.assertFalse(any(c['op'] == 'stop' for c in self.media.calls))
+
+    def test_unproven_retirement_refuses_further_starts(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.play('creak', 'audio')
+        self.media.stuck = True
+        self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+        prepared = None
+        try:
+            prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        except A.PackageError:
+            pass
+        if prepared:
+            self.refused('media_unretired', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.media.stuck = False
+        self.media.request = self.media.asset = None
+        self.play('creak', 'audio')
+
+    def test_publisher_change_is_refused(self):
+        self.installed()
+        other = package(self.pub_key, m=manifest(publisher={'id': 'someone', 'name': 'Someone'}))
+        self.publish(other, 2, publishers={'lumenos': self.pub, 'someone': self.pub}, publisher='someone')
+        self.store.refresh()
+        self.refused('app_publisher_changed', self.store.install, 'boo')
+
+    def test_two_helper_processes_never_lower_the_floor(self):
+        import multiprocessing
+        self.publish(self.good, 7)
+        self.store.refresh()
+        ctx = multiprocessing.get_context('fork')
+        with self.store.locked(True):
+            # While one helper holds the lock, another's refresh must wait, not interleave.
+            proc = ctx.Process(target=_locked_probe, args=(str(self.root),))
+            proc.start()
+            proc.join(1.0)
+            self.assertTrue(proc.is_alive())
+        proc.join(10)
+        self.assertEqual(proc.exitcode, 0)
+
+    def test_consent_never_carries_over_to_a_reinstall(self):
+        app = self.installed()
+        old_revision = app['grant_revision']
+        self.store.uninstall('boo')
+        again = self.store.install('boo')
+        self.assertNotEqual(again['grant_revision'], old_revision)
+        self.refused('app_grant_stale', self.store.consent, 'boo', old_revision)
 
     def test_args_are_closed_and_scoped_to_the_app(self):
         app = self.installed()
@@ -322,24 +500,36 @@ class Store(StoreCase):
         for args, code in (({'media': 'app_other_clip', 'surface': 'audio'}, 'app_media_unknown'),
                            ({'media': 'face', 'surface': 'audio'}, 'app_surface_invalid'),
                            ({'media': 'creak', 'surface': 'audio', 'path': '/etc/shadow'}, 'app_args_invalid')):
-            self.refused(code, self.store.act, 'boo', 'media.play', args, 'r')
-        self.refused('app_not_installed', self.store.act, 'other', 'media.play', {'media': 'creak', 'surface': 'audio'}, 'r')
+            self.refused(code, self.store.prepare, 'boo', args, SESSION)
+        self.refused('app_not_installed', self.store.prepare, 'other', {'media': 'creak', 'surface': 'audio'}, SESSION)
         self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
 
     def test_stage_needs_display_stage(self):
-        blob = package(self.pub_key, m=manifest(capabilities=['display:card', 'media:play', 'panel'], limits={}))
+        blob = package(self.pub_key, m=manifest(capabilities=['display:card', 'media:play', 'panel'], limits={'volumeMax': 0.8}))
         self.publish(blob, 1)
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
-        self.refused('app_capability_missing', self.store.act, 'boo', 'media.play', {'media': 'face', 'surface': 'stage'}, 'r')
+        self.refused('app_capability_missing', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
 
     def test_action_is_refused_when_audit_cannot_be_written(self):
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
         (self.root / 'audit.jsonl').unlink()
         (self.root / 'audit.jsonl').mkdir()
-        self.refused('audit_unavailable', self.store.act, 'boo', 'media.play', {'media': 'creak', 'surface': 'audio'}, 'r')
+        self.refused('audit_unavailable', self.play, 'creak', 'audio')
         self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
+    def test_broken_audit_never_blocks_stop_revoke_or_uninstall(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.play('creak', 'audio')
+        (self.root / 'audit.jsonl').unlink()
+        (self.root / 'audit.jsonl').mkdir()
+        self.assertTrue(self.store.stop('boo')['audit_failed'])
+        self.assertIsNone(self.media.request)
+        self.media.request = None
+        self.assertEqual(self.store.revoke('boo')['status'], 'revoked')
+        self.assertTrue(self.store.uninstall('boo')['removed'])
 
     def test_update_needs_new_consent_and_uninstall_removes_files(self):
         app = self.installed()
@@ -348,7 +538,8 @@ class Store(StoreCase):
         self.publish(blob, 2)
         self.store.refresh()
         updated = self.store.install('boo')
-        self.assertEqual((updated['status'], updated['grant_revision']), ('pending_consent', app['grant_revision'] + 1))
+        self.assertEqual(updated['status'], 'pending_consent')
+        self.assertGreater(updated['grant_revision'], app['grant_revision'])
         self.assertEqual(json.loads((self.root / 'media.json').read_text())['assets'], {})
         self.assertEqual([p.name for p in (self.root / 'installed/boo').iterdir()], [P.sha256(blob)])
         self.publish(self.good, 3)
@@ -359,7 +550,7 @@ class Store(StoreCase):
 
     def test_helper_request_shape_is_closed(self):
         for raw in (b'{"op":"status"}', b'{"op":"exec","cmd":"id"}\n', b'{"op":"status","path":"/"}\n',
-                    b'{"op":"act","id":"boo","verb":"media.play","args":{},"request_id":"' + b'x' * 65 + b'"}\n'):
+                    b'{"op":"act","id":"boo","verb":"media.play","args":{}}\n'):
             with self.assertRaises(P.PackageError):
                 H.decode(raw)
         self.assertEqual(H.decode(b'{"op":"status"}\n'), {'op': 'status'})
@@ -393,14 +584,27 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         StoreCase.setUp(self)
         self.ctl_dir = tempfile.TemporaryDirectory()
         self.helper = StoreClient(self.store)
-        self.control = R.Control(Path(self.ctl_dir.name), auth=Auth(), clock=lambda: 1000., utc=lambda: 2000000000.)
+        self.control = R.Control(Path(self.ctl_dir.name), auth=Auth(), clock=__import__('time').monotonic, utc=lambda: 2000000000.)
         self.origin = 'https://mirror.test:8443'
         self.headers = {'Host': 'mirror.test:8443', 'Origin': self.origin}
         app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'], apps_client=self.helper)
+        self.indicator = R.indicator_for(self.control)
+        self.indicator.awake = lambda: True
+        self.renderer_paints = True
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
+        self.renderer = asyncio.create_task(self.paint())
+
+    async def paint(self):
+        """A fake renderer: ACKs whatever foreground card it has, like the kiosk does after painting."""
+        while True:
+            await asyncio.sleep(0.02)
+            rows = [(k, r) for k, r in self.control.messages.items() if r['message']['placement'] != 'toast']
+            card = {'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'], 'state': 'shown'} if rows and self.renderer_paints else None
+            self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
 
     async def asyncTearDown(self):
+        self.renderer.cancel()
         await self.client.close()
         self.control.close()
         self.ctl_dir.cleanup()
@@ -446,13 +650,49 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         self.assertEqual((status, value['installed']['playing']), (200, None))
         self.assertEqual(self.control.messages, {})
 
+    async def test_no_playback_unless_the_renderer_confirms_the_card(self):
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision']}, h)
+        self.renderer_paints = False
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
+        self.assertEqual(self.control.messages, {})
+        self.assertFalse(any(c['op'] == 'commit' for c in self.helper.calls))
+        self.renderer_paints, self.indicator.awake = True, lambda: False
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual((status, value['error']), (409, 'display_not_awake'))
+
+    async def test_losing_the_card_or_the_display_stops_the_run(self):
+        sys.modules['lumenos_apps_routes'].CUSTODY_POLL_S = 0.05
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision']}, h)
+        for lose in ('paint', 'sleep'):
+            status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+            self.assertEqual(status, 200)
+            self.assertIsNotNone(self.media.request)
+            if lose == 'paint':
+                self.renderer_paints = False
+            else:
+                self.indicator.awake = lambda: False
+            for _ in range(80):
+                await asyncio.sleep(0.05)
+                if self.media.request is None and not self.control.messages:
+                    break
+            self.assertIsNone(self.media.request, lose)
+            self.assertEqual(self.control.messages, {}, lose)
+            self.renderer_paints, self.indicator.awake = True, lambda: True
+
     async def test_failed_start_takes_the_card_down(self):
         h = await self.login()
         await self.post('/owner/apps/store/refresh', {}, h)
         app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
         await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision']}, h)
-        self.media.asset = 'something-else'
-        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'face', 'surface': 'stage'}}, h)
+        self.media.request, self.media.asset = 'other-run', 'chime'
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
         self.assertEqual((status, value['error']), (409, 'media_busy'))
         self.assertEqual(self.control.messages, {})
 
@@ -473,6 +713,16 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
             self.assertIn("media-src 'self'", r.headers['Content-Security-Policy'])
             r = await self.client.get('/owner/apps/boo/media/face/poster', headers=h)
             self.assertEqual((r.status, await r.read()), (200, POSTER))
+            r = await self.client.get('/owner/apps/boo/media/face/clip', headers={**h, 'Range': 'bytes=-10'})
+            self.assertEqual((r.status, await r.read()), (206, MP4[-10:]))
+            r = await self.client.get('/owner/apps/boo/media/face/clip', headers={**h, 'Range': 'bytes=%d-' % (len(MP4) + 5)})
+            self.assertEqual(r.status, 416)
+            # Bytes changed on disk after admission are never served.
+            clip = next((self.root / 'installed/boo').glob('*/media/face.mp4'))
+            data = clip.read_bytes()
+            clip.write_bytes(data[:-1] + bytes([data[-1] ^ 0xff]))
+            r = await self.client.get('/owner/apps/boo/media/face/clip', headers=h)
+            self.assertEqual(r.status, 503)
             for path in ('/owner/apps/boo/media/..%2Fpanel/clip', '/owner/apps/boo/media/face/source', '/owner/apps/boo/media/creak/poster'):
                 r = await self.client.get(path, headers=h)
                 self.assertEqual(r.status, 404, path)

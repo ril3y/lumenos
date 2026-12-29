@@ -120,7 +120,7 @@ def validate(root,receipt=None,*,owner=0):
     if receipt.get('face_schemas')!=[1,2]or any(type(n)is not int for n in receipt.get('face_schemas',[])):raise ValueError('control component face schemas differ')
     if json.loads((root/RECEIPT).read_text())!=receipt or receipt.get('symlinks')!=LINKS:raise ValueError('control component receipt differs')
     stage=module('control_expected_source',REPO/'services/lumenos-control/server/stage-control.py')
-    expected={'usr/local/lib/lumenos-control/'+f for f in stage.FILES}|{'etc/systemd/system/'+f for f in stage.UNITS}|{'usr/share/lumenos/services/'+Path(f).name for f in stage.REGISTRY}|set(stage.PRIVACY_DROPINS)|{'usr/local/libexec/lumenos-control-pam','etc/pam.d/lumenos-control','usr/lib/sysusers.d/lumenos-control.conf','usr/lib/tmpfiles.d/lumenos-indicator.conf'}
+    expected={'usr/local/lib/lumenos-control/'+f for f in stage.FILES}|{'etc/systemd/system/'+f for f in stage.UNITS}|{'usr/share/lumenos/services/'+Path(f).name for f in stage.REGISTRY}|set(stage.PRIVACY_DROPINS)|{'usr/local/libexec/lumenos-control-pam','etc/pam.d/lumenos-control','usr/lib/sysusers.d/lumenos-control.conf','usr/lib/tmpfiles.d/lumenos-indicator.conf','usr/share/lumenos/apps/allowed_signers'}
     if set(receipt.get('files',{}))!=expected:raise ValueError('control component file set differs')
     if not set(FACE_FILES)<=expected:raise ValueError('control component lacks face delivery')
     for name,record in receipt['files'].items():

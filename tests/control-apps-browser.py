@@ -212,14 +212,11 @@ def main():
                     frame.get_by_role('button', name='Creak').click()
                     expect(frame.locator('.app-stopbar')).to_contain_text('Creak')
                     assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}} for c in fake.calls), fake.calls[-3:]
-                    frame.locator('.app-stopbar').get_by_role('button', name='Stop').click()
-                    expect(frame.locator('.app-stopbar')).to_have_count(0)
-                    # A video plays full screen (silent) with one tap; there is no sound option.
-                    expect(frame.locator('.app-tile-main', has_text='Face')).to_contain_text('full screen')
-                    frame.locator('.app-tile-main', has_text='Face').click()
-                    expect(frame.locator('.app-stopbar')).to_contain_text('Face · Full screen on the Mirror')
-                    expect(frame.locator('.app-nowplaying')).to_contain_text('Face')
-                    assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'face', 'surface': 'stage'}} for c in fake.calls)
+                    # Full-screen video waits for the native stage protocol: the tile says so and is off.
+                    face = frame.locator('.app-tile-main', has_text='Face')
+                    expect(face).to_contain_text('plays only here')
+                    expect(face).to_be_disabled()
+                    assert not any(c[2].get('args', {}).get('surface') == 'stage' for c in fake.calls if isinstance(c[2], dict))
                     # Something already playing: the server's refusal reads in plain words.
                     frame.get_by_role('button', name='Whisper').click()
                     expect(view.locator('.apps-result')).to_contain_text('Something else is already playing')
@@ -244,8 +241,8 @@ def main():
                     expect(viewer.locator('video')).to_have_attribute('src', '/owner/apps/boo/media/face/clip')
                     page.wait_for_function('document.querySelector("dialog.app-viewer video").readyState >= 1', timeout=5000)
                     shot('gallery-viewer')
-                    viewer.get_by_role('button', name='Play on the Mirror').click()
-                    expect(frame.locator('.app-stopbar')).to_contain_text('Face')
+                    expect(viewer.get_by_role('button', name='Play on the Mirror')).to_be_disabled()
+                    expect(viewer).to_contain_text('Full-screen video on the Mirror is not ready yet')
                     viewer.get_by_role('button', name='Close').click()
                     expect(viewer).to_have_count(0)
                     # Installed: Turn off and Remove need a second press.

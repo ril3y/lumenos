@@ -320,7 +320,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     if apps is None:
         spec=importlib.util.spec_from_file_location('lumenos_apps_routes',Path(__file__).with_name('apps_routes.py'))
         apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
-    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display)
+    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,awake=lambda:bool(indicator_for(control).awake()),confirm_card=indicator_for(control).wait_card,card_visible=indicator_for(control).card_visible)
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
@@ -364,8 +364,8 @@ def create_kiosk_app(control,*,uid):
     async def ack(request):
         # What the renderer actually drew. Only this kiosk principal (peer uid checked above) can confirm.
         value=await body(request)
-        need(isinstance(value,dict)and set(value)=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
-        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'])
+        need(isinstance(value,dict)and set(value)-{'card'}=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
+        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'],value.get('card'))
         except INDICATOR.IndicatorError:raise Refused(400,'ack_invalid')from None
         return web.json_response({'status':'acknowledged'})
     async def face(request):

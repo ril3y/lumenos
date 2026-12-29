@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { durationText, KIND_TEXT } from '../messages';
 import { mediaUrl } from '../route';
 import type { AppMedia, InstalledApp } from '../types';
-import { surfaceFor, play } from './media';
+import { blockedReason, surfaceFor, play } from './media';
 import type { Act } from './types';
 
 interface Props {
@@ -61,7 +61,7 @@ export function GalleryViewer({ app, media, busy, act, onClose }: Props) {
             ? 'On the Mirror it plays full screen, without sound, then the Mirror goes back to its face.'
             : surface === 'audio'
               ? 'On the Mirror it plays as a sound, with a card saying what is playing.'
-              : 'This app was not allowed to use the full screen, so its videos play only here.'}
+              : blockedReason(app, media)}
         </p>
         <div className="actions">
           <button

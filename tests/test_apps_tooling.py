@@ -246,7 +246,7 @@ class StoreIndex(unittest.TestCase):
             'declaration_sha256': lmapp.sha256((BOO / 'app.json').read_bytes()),
             'title': 'Boo', 'summary': app['description'],
             'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'],
-            'limits': {'stageMaxS': 15}}])
+            'limits': {'stageMaxS': 15, 'volumeMax': 0.8}}])
         self.assertEqual(self.verify_sig('lumenos-store'), 0)
         self.assertNotEqual(self.verify_sig('lumenos-app'), 0)
 

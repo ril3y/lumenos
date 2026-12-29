@@ -234,7 +234,7 @@ class Media(unittest.TestCase):
     def test_audio_asset_plays_with_aplay_and_never_quarantines(self):
         self.write_registry({'chime': {'audio': '/media/chime.wav'}, 'loop': {'gc520': '/media/l.h264'}})
         self.m = self.manager()
-        self.assertEqual(self.m.start('a1', 'chime'), {'accepted': True, 'path': 'audio', 'asset': 'chime'})
+        self.assertEqual(self.m.start('a1', 'chime'), {'accepted': True, 'path': 'audio', 'asset': 'chime', 'instance': self.m.instance})
         self.assertEqual((self.spawned[-1].path, self.spawned[-1].clip), ('audio', '/media/chime.wav'))
         with self.assertRaises(M.Refused):
             self.m.start('a2', 'loop')                     # one playback at a time
@@ -387,3 +387,55 @@ class Media(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AppMedia(unittest.TestCase):
+    """Installed-app media: a second root-owned registry, a per-request deadline and a fenced stop."""
+    write_registry, spawn, finish, manager = Media.write_registry, Media.spawn, Media.finish, Media.manager
+
+    def setUp(self):
+        Media.setUp(self)
+        self.apps = self.root / 'apps'
+        clip = self.apps / 'installed/boo/d1/stream'
+        clip.mkdir(parents=True)
+        (clip / 'creak.wav').write_bytes(b'RIFF')
+        for path in (self.apps, self.apps / 'installed', self.apps / 'installed/boo', self.apps / 'installed/boo/d1', clip):
+            path.chmod(0o755)
+        (clip / 'creak.wav').chmod(0o644)
+        (self.apps / 'media.json').write_text(json.dumps({'schema': 1, 'assets': {'app_boo_creak': {'audio': str(clip / 'creak.wav')}}}))
+        (self.apps / 'media.json').chmod(0o644)
+        self.m = M.Manager(self.registry, None, spawn=self.spawn, clock=lambda: self.now[0], registry_owner=os.geteuid(),
+                           registry_boundary=self.root, indeterminate=self.marker, active=self.active,
+                           app_registry=self.apps / 'media.json', app_root=self.apps)
+
+    def test_app_media_needs_a_deadline_and_is_stopped_at_it(self):
+        with self.assertRaisesRegex(M.Refused, 'deadline_s'):
+            self.m.start('r0', 'app_boo_creak')
+        self.m.start('r1', 'app_boo_creak', 4)
+        self.now[0] = 3.9
+        self.m.poll()
+        self.assertEqual(self.spawned[-1].signals, [])
+        self.now[0] = 4.0
+        self.m.poll()
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+        self.finish(0)
+        self.assertEqual((self.m.last['result'], self.m.last['deadline']), ('stopped', True))
+
+    def test_fenced_stop_refuses_another_run(self):
+        self.m.start('r1', 'app_boo_creak', 4)
+        with self.assertRaisesRegex(M.Refused, 'not current'):
+            self.m.handle({'op': 'stop', 'expect_request_id': 'r-other'}, 0)
+        self.assertEqual(self.spawned[-1].signals, [])
+        with self.assertRaisesRegex(M.Refused, 'manager instance'):
+            self.m.handle({'op': 'stop', 'expect_request_id': 'r1', 'expect_instance': 'restarted'}, 0)
+        self.m.handle({'op': 'stop', 'expect_request_id': 'r1', 'expect_instance': self.m.instance}, 0)
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+
+    def test_app_paths_must_stay_under_installed_and_image_ids_keep_their_prefix(self):
+        (self.apps / 'media.json').write_text(json.dumps({'schema': 1, 'assets': {'app_boo_x': {'audio': str(self.registry)}}}))
+        (self.apps / 'media.json').chmod(0o644)
+        with self.assertRaisesRegex(M.Refused, 'must live under'):
+            self.m.start('r2', 'app_boo_x', 4)
+        self.write_registry({'app_fake_x': {'audio': '/media/x.wav'}})
+        with self.assertRaisesRegex(M.Refused, 'app_ prefix'):
+            self.m.start('r3', 'app_fake_x', 4)

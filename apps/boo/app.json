@@ -23,7 +23,8 @@
     "panel"
   ],
   "limits": {
-    "stageMaxS": 15
+    "stageMaxS": 15,
+    "volumeMax": 0.8
   },
   "media": {
     "bundled": [

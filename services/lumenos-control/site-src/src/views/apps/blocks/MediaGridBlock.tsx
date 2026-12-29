@@ -3,7 +3,7 @@
 import { Icon } from '../../../components/Icon';
 import { durationText, KIND_TEXT } from '../messages';
 import type { AppMedia } from '../types';
-import { listedMedia, play, surfaceFor } from './media';
+import { blockedReason, listedMedia, play, surfaceFor } from './media';
 import type { BlockProps } from './types';
 
 export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
@@ -13,6 +13,7 @@ export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
     <ul className="app-block app-grid" aria-label="Play on the Mirror">
       {items.map((media: AppMedia) => {
         const surface = surfaceFor(app, media);
+        const blocked = blockedReason(app, media);
         const live = app.playing?.media === media.id;
         return (
           <li key={media.id} className="app-tile" data-live={live}>
@@ -20,6 +21,7 @@ export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
               type="button"
               className="app-tile-main"
               disabled={busy || surface === null}
+              title={blocked ?? undefined}
               onClick={() => {
                 if (surface) void play(act, media, surface);
               }}
@@ -28,8 +30,8 @@ export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
               <span className="app-tile-title">{media.title}</span>
               <span className="app-tile-meta">
                 {KIND_TEXT[media.kind]} · {durationText(media.seconds)}
-                {media.kind === 'video' ? ' · full screen' : ''}
-                {surface === null ? ' · needs full-screen permission' : ''}
+                {surface === 'stage' ? ' · full screen' : ''}
+                {surface === null ? ' · plays only here' : ''}
                 {live ? ' · playing' : ''}
               </span>
             </button>

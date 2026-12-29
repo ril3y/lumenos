@@ -10,6 +10,22 @@ const ERRORS: Readonly<Record<string, string>> = {
     'This Mirror cannot do what the app asks yet. Check Updates for newer software.',
   app_grant_revision_changed:
     'The app changed since you looked. Review what it asks, then allow it again.',
+  app_card_not_visible:
+    'The Mirror did not confirm its “playing” card on screen, so it played nothing. Make sure the Mirror is showing its face, then try again.',
+  display_not_awake:
+    'The Mirror’s screen is asleep, and it never plays without showing what is playing. Wake it, then try again.',
+  app_stage_unavailable: 'Full-screen video on the Mirror is not ready yet. Sounds work now.',
+  app_stop_unconfirmed:
+    'The Mirror could not confirm the clip stopped. The app is turned off and nothing new will play until it has.',
+  media_unretired:
+    'The last clip has not confirmed it stopped, so nothing new will play yet. Try again in a moment.',
+  app_action_expired: 'That took too long, or something changed. Try again.',
+  app_action_invalid: 'That request was already used or does not match. Try again.',
+  app_not_installed: 'That app is no longer installed. Refresh to see the current list.',
+  app_grant_stale: 'The app changed since you looked. Review what it asks, then allow it again.',
+  app_publisher_changed:
+    'This update comes from a different publisher than the app you installed, so the Mirror refused it.',
+  apps_storage_full: 'There is not enough room on the Mirror for this app.',
   media_busy: 'Something else is already playing on the Mirror. Stop it first, then try again.',
   media_unavailable: 'The Mirror’s player is not available right now. Try again in a moment.',
   store_unavailable:

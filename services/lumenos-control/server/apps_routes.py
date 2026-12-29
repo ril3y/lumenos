@@ -8,6 +8,8 @@ process only shows the platform's own card around playback, using the publisher 
 import asyncio
 import importlib.util
 import json
+import re
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -33,9 +35,10 @@ SOCKET = '/run/lumenos-control-apps.sock'
 APPS_ROOT = Path('/var/lib/lumenos/apps/installed')
 OWNER_UID = 0  # the apps helper writes installs as root
 CLIP_MAX = 64 * 1024 * 1024
+CUSTODY_POLL_S = 0.5
 BAD_REQUEST = {'apps_request_invalid', 'app_id_invalid', 'app_args_invalid', 'app_verb_unknown', 'app_surface_invalid'}
 NOT_FOUND = {'app_not_installed', 'app_not_in_store', 'app_media_unknown'}
-CONFLICT = {'app_not_granted', 'app_not_pending', 'app_grant_stale', 'media_busy', 'store_not_checked', 'store_index_rollback',
+CONFLICT = {'app_stage_unavailable', 'media_unretired', 'app_publisher_changed', 'apps_storage_full', 'app_action_invalid', 'app_action_expired', 'app_stop_unconfirmed', 'app_card_not_visible', 'display_not_awake', 'app_not_granted', 'app_not_pending', 'app_grant_stale', 'media_busy', 'store_not_checked', 'store_index_rollback',
             'store_index_conflict', 'app_revision_rollback', 'app_revision_conflict', 'app_capability_missing'}
 STOP_HINT = 'Stop it from the Apps page on your phone.'
 
@@ -84,33 +87,49 @@ def installed_view(row):
 
 
 def card_publisher(control, validate):
-    """The platform's own playback card for an app, in the card/stage lane."""
+    """The platform's own playback card for an app, through the display core's rules: one
+    foreground (regions-v2, the same retirement /v1/show applies, audited as display.retire),
+    and clears scoped to the exact (publisher, id, revision) an action created."""
     def show(app_id, action):
         publisher = 'app_' + app_id
-        surface = action['surface']
-        value = validate({'schema': 1, 'id': 'playing', 'type': 'text', 'placement': 'card' if surface == 'audio' else 'stage',
+        value = validate({'schema': 1, 'id': 'playing', 'type': 'text', 'placement': 'card' if action['surface'] == 'audio' else 'stage',
                           'ttl_s': max(5, min(action['ttl_s'], 60)), 'replace': True, 'dismissible': False,
                           'title': '%s is playing' % action['app_name'], 'source': '%s app' % action['app_name'],
                           'content': {'body': '%s\n\n%s' % (action['title'], STOP_HINT)}})
         control.expire()
         key = (publisher, 'playing')
-        control.messages.pop(key, None)
-        control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast'}
+        before, revisions, seq = dict(control.messages), dict(control.revisions), control.seq
+        control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast' and k != key}
         revision = control.revisions.get(key, 0) + 1
         control.revisions[key] = revision
         control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'], 'message': value}
         control.seq += 1
+        try:
+            now = control.utc()
+            with control.tokens.db:
+                for retired in before.keys() - control.messages.keys():
+                    control.tokens.audit(now, 'display.retire', retired[0] + '/' + retired[1])
+                control.tokens.audit(now, 'display.show', publisher)
+        except Exception:
+            control.messages, control.revisions, control.seq = before, revisions, seq
+            raise
+        return revision
 
-    def clear(app_id):
-        before = len(control.messages)
-        control.messages = {k: r for k, r in control.messages.items() if k[0] != 'app_' + app_id}
-        if len(control.messages) != before:
+    def clear(app_id, revision=None):
+        key = ('app_' + app_id, 'playing')
+        row = control.messages.get(key)
+        if row is not None and (revision is None or row['revision'] == revision):
+            del control.messages[key]
             control.seq += 1
     return show, clear
 
 
-def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, client=None):
+def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible, client=None):
+    """awake(): the display is known lit. confirm_card(publisher, id, revision) -> awaitable bool:
+    a fresh renderer ACK shows exactly that card on glass; card_visible(...) -> bool is the same
+    check, now, for the custody of a running play."""
     client = client or Client()
+    watchers = set()
     show_card, clear_card = card_publisher(control, validate)
 
     def refused(exc):
@@ -188,36 +207,74 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         target = app_id(request)
         need(await body(request) == {}, 400, 'apps_request_invalid')
         audit('apps.revoke', target)
-        await helper({'op': 'revoke', 'id': target})
-        clear_card(target)
+        try:
+            await helper({'op': 'revoke', 'id': target})
+        finally:
+            clear_card(target)
         return web.json_response({'installed': await one(target)})
 
     async def remove(request):
         await control.owner(request, True)
         target = app_id(request)
         audit('apps.uninstall', target)
-        await helper({'op': 'uninstall', 'id': target})
-        clear_card(target)
+        try:
+            await helper({'op': 'uninstall', 'id': target})
+        finally:
+            clear_card(target)
         return web.json_response({'removed': True})
 
     async def action(request):
-        await control.owner(request, True)
+        owner = await control.owner(request, True)
         target, value = app_id(request), await body(request)
         need(set(value) == {'verb', 'args'} and value['verb'] in ('media.play', 'media.stop') and type(value['args']) is dict, 400, 'apps_request_invalid')
         control.rate('apps-action', 30, 60)
         if value['verb'] == 'media.stop':
-            await helper({'op': 'act', 'id': target, 'verb': 'media.stop', 'args': {}, 'request_id': 'stop-' + secrets.token_hex(8)})
-            clear_card(target)
+            need(value['args'] == {}, 400, 'apps_request_invalid')
+            try:
+                await helper({'op': 'stop', 'id': target})
+            finally:
+                clear_card(target)
             return web.json_response({'installed': await one(target)})
-        checked = (await helper({'op': 'check', 'id': target, 'verb': 'media.play', 'args': value['args']}))['action']
-        # The platform card goes up before any sound or picture; a failed start takes it down.
-        show_card(target, checked)
+        session = {'session': hashed(request.cookies.get(cookie, '')), 'epoch': str(owner['epoch'])}
+        need(awake(), 409, 'display_not_awake')
+        prepared = (await helper({'op': 'prepare', 'id': target, 'args': value['args'], 'session': session}))['action']
+        # The platform card must be on glass, confirmed by the renderer, before any sound or
+        # picture; a refusal anywhere after this point takes down exactly this card.
+        revision = show_card(target, prepared)
         try:
-            await helper({'op': 'act', 'id': target, 'verb': 'media.play', 'args': value['args'], 'request_id': 'play-' + secrets.token_hex(8)})
+            need(await confirm_card('app_' + target, 'playing', revision), 409, 'app_card_not_visible')
+            need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
+            await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session})
         except Refused:
-            clear_card(target)
+            clear_card(target, revision)
             raise
+        task = asyncio.create_task(custody(target, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
+        watchers.add(task)
+        task.add_done_callback(watchers.discard)
         return web.json_response({'installed': await one(target)})
+
+    async def custody(target, revision, session_key, owner, ttl_s):
+        """For as long as the run lasts: the card must stay on glass (fresh renderer ACK of this
+        exact revision), the display awake and the owner session live. Losing any of them stops
+        this run and takes the card down."""
+        end = time.monotonic() + ttl_s
+        try:
+            while time.monotonic() < end:
+                await asyncio.sleep(CUSTODY_POLL_S)
+                held = (card_visible('app_' + target, 'playing', revision) and awake()
+                        and control.sessions.get(session_key) is owner)
+                if not held:
+                    break
+                status = await helper({'op': 'status'})
+                row = next((r for r in status.get('installs', []) if r.get('id') == target), None)
+                if not (row and row.get('playing')):
+                    return
+            try:
+                await helper({'op': 'stop', 'id': target})
+            except Refused:
+                pass
+        finally:
+            clear_card(target, revision)
 
     async def media(request):
         same_origin(request)
@@ -226,10 +283,12 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         need(P.MEDIA_ID.fullmatch(media_id) is not None and part in ('clip', 'poster'), 404, 'app_media_unknown')
         found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
         path = Path(found['path'])
-        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents, 503, 'apps_reply_invalid')
-        await asyncio.to_thread(check_media, path)
-        # FileResponse serves Range requests, which iOS Safari needs to play video at all.
-        return web.FileResponse(path, headers={'Content-Type': found['type'], 'Cache-Control': 'no-store', 'Content-Disposition': 'inline'})
+        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
+             and type(found.get('sha256')) is str and P.HEX.fullmatch(found['sha256']) is not None, 503, 'apps_reply_invalid')
+        # One read of one checked inode, matched to the signed digest: what is served is exactly
+        # what was admitted, whatever happens to the path afterwards.
+        data = await asyncio.to_thread(read_media, path, found['sha256'])
+        return ranged(web, request, data, found['type'])
 
     app.router.add_get('/owner/apps', read)
     app.router.add_post('/owner/apps/store/refresh', refresh)
@@ -240,6 +299,47 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
     app.router.add_delete('/owner/apps/{app}', remove)
     app.router.add_get('/owner/apps/{app}/media/{media}/{part}', media)
     return {'clear': clear_card}
+
+
+def ranged(web, request, data, content_type):
+    """Serve bytes with single-range support (iOS Safari plays video only with Range)."""
+    headers = {'Content-Type': content_type, 'Cache-Control': 'no-store', 'Content-Disposition': 'inline', 'Accept-Ranges': 'bytes'}
+    spec = request.headers.get('Range')
+    if spec is None:
+        return web.Response(body=data, headers=headers)
+    match = re.fullmatch(r'bytes=(\d*)-(\d*)', spec.strip())
+    size = len(data)
+    if match and match.group(1):
+        start, end = int(match.group(1)), int(match.group(2)) if match.group(2) else size - 1
+    elif match and match.group(2):
+        start, end = max(0, size - int(match.group(2))), size - 1
+    else:
+        start, end = 1, 0
+    if not (0 <= start <= end) or start >= size:
+        return web.Response(status=416, headers={'Content-Range': 'bytes */%d' % size, 'Cache-Control': 'no-store'})
+    end = min(end, size - 1)
+    headers['Content-Range'] = 'bytes %d-%d/%d' % (start, end, size)
+    return web.Response(status=206, body=data[start:end + 1], headers=headers)
+
+
+def read_media(path, digest):
+    check_media(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        P.need(stat.S_ISREG(info.st_mode) and info.st_size <= CLIP_MAX and info.st_uid == sys.modules[__name__].OWNER_UID
+               and not info.st_mode & 0o022, 'apps_reply_invalid')
+        chunks, left = [], info.st_size
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            P.need(bool(chunk), 'apps_reply_invalid')
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b''.join(chunks)
+    P.need(hashlib.sha256(data).hexdigest() == digest, 'apps_reply_invalid')
+    return data
 
 
 def check_media(path):
