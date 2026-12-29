@@ -9,6 +9,7 @@ import os
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -40,6 +41,27 @@ WAV = (ASSETS / 'chime.wav').read_bytes()
 MP4 = (ASSETS / 'demo-video.mp4').read_bytes()
 POSTER = (ROOT / 'apps/boo/media/face.webp').read_bytes()
 URL = 'https://github.com/ril3y/lumenos/releases/download/'
+ADM = P.A
+
+
+class WorkerProcess:
+    """Connects the way systemd's Accept=yes does: a fresh apps_admission.py process per request, its stdin
+    the connected SEQPACKET socket. So store tests cross the real process boundary and protocol."""
+    def __init__(self):
+        self.procs = []
+
+    def connect(self):
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with child:
+            self.procs.append(subprocess.Popen([sys.executable, '-I', str(BASE / 'apps_admission.py')], stdin=child,
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
+        parent.settimeout(60)
+        return parent
+
+    def close(self):
+        for proc in self.procs:
+            proc.wait(30)
+            proc.stderr.close()
 
 
 def keygen(folder, name):
@@ -314,7 +336,10 @@ class StoreCase(Keys):
         self.remote, self.media = {}, Media_(registry=self.root / 'media.json')
         self.publish(self.good, revision=1)
         self.now = [100.0]
+        self.worker = WorkerProcess()
+        self.addCleanup(self.worker.close)
         self.store = A.Store(root=self.root, signers=self.signers, fetcher=self.fetch, media=self.media, actions=Path(self.dir.name) / 'actions',
+                             admission=ADM.SocketAdmission(connect=self.worker.connect),
                              monotonic=lambda: self.now[0], sleep=lambda s: self.now.__setitem__(0, self.now[0] + s), boot_id=lambda: 'boot-1')
 
     def tearDown(self):

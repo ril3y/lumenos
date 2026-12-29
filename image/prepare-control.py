@@ -21,7 +21,8 @@ LINKS={'etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer':
        'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-privacy.socket':'../lumenos-control-privacy.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-voice.socket':'../lumenos-control-voice.socket',
-       'etc/systemd/system/sockets.target.wants/lumenos-control-apps.socket':'../lumenos-control-apps.socket'}
+       'etc/systemd/system/sockets.target.wants/lumenos-control-apps.socket':'../lumenos-control-apps.socket',
+       'etc/systemd/system/sockets.target.wants/lumenos-apps-admission.socket':'../lumenos-apps-admission.socket'}
 # API 2: owner/agent API + /display feed. API 3 adds face delivery: GET /face on the Unix
 # listener and face_tag in /display. API4 adds negotiated face schemas 1/2, pages and rules.
 PLATFORM_API=4

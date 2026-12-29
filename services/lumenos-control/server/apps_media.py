@@ -12,6 +12,7 @@ Every refusal is MediaError('<reason>'); callers prefix it with the media id.
 """
 import bisect
 import struct
+import zlib
 
 FPS = 60
 WIDTH, HEIGHT = 1080, 1920
@@ -203,7 +204,8 @@ def check_sps(nal):
     profile, _constraints, level = b.u(8), b.u(8), b.u(8)
     need(profile == 100, 'video_profile_not_high')
     need(level == 42, 'video_level_not_4_2')
-    need(b.ue() <= 31, 'sps_id')
+    sps_id = b.ue()
+    need(sps_id <= 31, 'sps_id')
     need(b.ue() == 1, 'video_chroma_not_420')
     need(b.ue() == 0 and b.ue() == 0, 'video_not_8_bit')
     b.u(1)  # qpprime_y_zero_transform_bypass
@@ -211,13 +213,16 @@ def check_sps(nal):
         for i in range(8):
             if b.u(1):
                 _scaling_list(b, 16 if i < 6 else 64)
-    need(b.ue() <= 12, 'sps_frame_num')
+    frame_num_bits = b.ue() + 4
+    need(frame_num_bits <= 16, 'sps_frame_num')
     poc = b.ue()
     need(poc <= 2, 'sps_poc_type')
+    poc_lsb_bits, poc_zero = 0, 0
     if poc == 0:
-        need(b.ue() <= 12, 'sps_poc_lsb')
+        poc_lsb_bits = b.ue() + 4
+        need(poc_lsb_bits <= 16, 'sps_poc_lsb')
     elif poc == 1:
-        b.u(1); b.se(); b.se()
+        poc_zero = b.u(1); b.se(); b.se()
         cycle = b.ue()
         need(cycle <= 255, 'sps_poc_cycle')
         for _ in range(cycle):
@@ -252,7 +257,322 @@ def check_sps(nal):
     # x264 writes fixed_frame_rate_flag=0; constant timing is enforced on the stts table.
     units, scale = b.u(32), b.u(32)
     need(units > 0 and scale == 2 * units * FPS, 'video_frame_rate')
-    return {'profile': profile, 'level': level, 'width': width, 'height': height}
+    return {'profile': profile, 'level': level, 'width': width, 'height': height, 'sps_id': sps_id,
+            'frame_num_bits': frame_num_bits, 'poc_type': poc, 'poc_lsb_bits': poc_lsb_bits,
+            'poc_zero': poc_zero, 'refs': refs}
+
+
+# ---------------------------------------------------------------- decoder admission (PPS, slice headers)
+#
+# Every access unit's slice headers and every PPS are parsed against the qualified profile (what the
+# media-v1 encode recipe produces and the G1 decoder was qualified with). Anything the parser cannot
+# fully prove is refused as Unqualified, which callers report as app_media_unqualified.
+
+class Unqualified(MediaError):
+    pass
+
+
+def proven(test, reason):
+    if not test:
+        raise Unqualified(reason)
+
+
+PPS_ID_MAX = 3                    # media-v1 encodes use pps 0; a small bound keeps the table finite
+SLICE_NALS = (1, 5)               # coded slice (non-IDR), IDR
+ALLOWED_NALS = (1, 5, 6, 7, 8, 9)  # + SEI, SPS, PPS, AUD; no data partitions, SVC/MVC or extensions
+SEI_MAX = 4096
+FRAME_MBS = CODED_MBS_W * CODED_MBS_H
+QUALIFIED_ENTROPY = (1,)          # CABAC
+QUALIFIED_WEIGHTED_PRED = (0, 1)
+QUALIFIED_WEIGHTED_BIPRED = (0, 2)  # off or implicit; explicit B weights are not in the qualified set
+QUALIFIED_DEBLOCK_IDC = (0,)      # deblocking on, for every slice
+
+
+def _rbsp_end(bits):
+    """True when only rbsp_trailing_bits remain (a 1 then zeros to the end of the payload)."""
+    data, pos = bits.data, bits.pos
+    last = len(data) - 1
+    while last >= 0 and data[last] == 0:
+        last -= 1
+    proven(last >= 0, 'rbsp_trailing')
+    stop = last * 8 + 7 - (data[last] & -data[last]).bit_length() + 1
+    return pos == stop
+
+
+def _trailing(bits):
+    proven(_rbsp_end(bits) and bits.u(1) == 1, 'rbsp_trailing')
+
+
+def check_pps(nal, sps_table):
+    """Raise Unqualified unless this PPS is in the qualified set; return its facts."""
+    proven(len(nal) >= 2 and nal[0] & 0x1f == 8 and not nal[0] & 0x80, 'pps_header')
+    b = Bits(rbsp(nal[1:]))
+    pps_id, sps_id = b.ue(), b.ue()
+    proven(pps_id <= PPS_ID_MAX, 'pps_id')
+    proven(sps_id in sps_table, 'pps_sps_unknown')
+    entropy = b.u(1)
+    proven(entropy in QUALIFIED_ENTROPY, 'pps_entropy')
+    bottom_poc = b.u(1)
+    proven(b.ue() == 0, 'pps_slice_groups')
+    l0, l1 = b.ue() + 1, b.ue() + 1
+    proven(l0 <= 32 and l1 <= 32, 'pps_ref_idx')
+    weighted, bipred = b.u(1), b.u(2)
+    proven(weighted in QUALIFIED_WEIGHTED_PRED and bipred in QUALIFIED_WEIGHTED_BIPRED, 'pps_weighted')
+    qp, qs, cqp = b.se(), b.se(), b.se()
+    proven(-26 <= qp <= 25 and -26 <= qs <= 25 and -12 <= cqp <= 12, 'pps_qp')
+    deblock_present, _constrained_intra, redundant = b.u(1), b.u(1), b.u(1)
+    proven(redundant == 0, 'pps_redundant_pic_cnt')
+    if not _rbsp_end(b):
+        transform8 = b.u(1)
+        if b.u(1):  # pic_scaling_matrix_present
+            for i in range(6 + 2 * transform8):
+                if b.u(1):
+                    _scaling_list(b, 16 if i < 6 else 64)
+        proven(-12 <= b.se() <= 12, 'pps_qp')
+    _trailing(b)
+    return {'pps_id': pps_id, 'sps_id': sps_id, 'entropy': entropy, 'bottom_poc': bottom_poc, 'l0': l0, 'l1': l1,
+            'weighted': weighted, 'bipred': bipred, 'qp': qp, 'deblock_present': deblock_present}
+
+
+def check_slice(nal, sps_table, pps_table):
+    """Parse a slice header (H.264 7.3.3) against the qualified profile; return the facts an access unit
+    must agree on. Slice data itself is left to the decoder, inside the proven header envelope."""
+    kind, ref_idc = nal[0] & 0x1f, (nal[0] >> 5) & 3
+    proven(kind in SLICE_NALS and not nal[0] & 0x80, 'slice_header')
+    idr = kind == 5
+    proven(not idr or ref_idc != 0, 'slice_idr_unreferenced')
+    b = Bits(rbsp(nal[1:min(len(nal), 512)]))  # a qualified header fits well inside 512 bytes
+    first_mb = b.ue()
+    proven(first_mb < FRAME_MBS, 'slice_first_mb')
+    slice_type = b.ue()
+    proven(slice_type <= 9 and slice_type % 5 in (0, 1, 2), 'slice_type')  # P, B, I; never SP/SI
+    st = slice_type % 5
+    proven(not idr or st == 2, 'slice_idr_not_intra')
+    pps_id = b.ue()
+    proven(pps_id in pps_table, 'slice_pps_unknown')
+    pps = pps_table[pps_id]
+    sps = sps_table[pps['sps_id']]
+    frame_num = b.u(sps['frame_num_bits'])
+    idr_pic_id = b.ue() if idr else None
+    proven(idr_pic_id is None or idr_pic_id <= 65535, 'slice_idr_pic_id')
+    poc_lsb = None
+    if sps['poc_type'] == 0:
+        poc_lsb = b.u(sps['poc_lsb_bits'])
+        if pps['bottom_poc']:
+            b.se()
+    elif sps['poc_type'] == 1 and not sps['poc_zero']:
+        b.se()
+        if pps['bottom_poc']:
+            b.se()
+    if st == 1:
+        b.u(1)  # direct_spatial_mv_pred
+    l0, l1 = pps['l0'], pps['l1']
+    if st in (0, 1) and b.u(1):  # num_ref_idx_active_override
+        l0 = b.ue() + 1
+        if st == 1:
+            l1 = b.ue() + 1
+    proven(l0 <= 32 and l1 <= 32, 'slice_ref_idx')
+    for lst, active in ((0, l0), (1, l1)):
+        if st == 2 or (lst == 1 and st != 1):
+            continue
+        if b.u(1):  # ref_pic_list_modification_flag
+            for _ in range(active + 1):
+                idc = b.ue()
+                if idc == 3:
+                    break
+                proven(idc <= 2, 'slice_ref_list_modification')
+                b.ue()
+            else:
+                raise Unqualified('slice_ref_list_modification')
+    if (pps['weighted'] and st == 0) or (pps['bipred'] == 1 and st == 1):
+        proven(b.ue() <= 7 and b.ue() <= 7, 'slice_weight_denom')
+        for lst, active in ((0, l0), (1, l1)):
+            if lst == 1 and st != 1:
+                continue
+            for _ in range(active):
+                if b.u(1):
+                    proven(-128 <= b.se() <= 127 and -128 <= b.se() <= 127, 'slice_weight')
+                if b.u(1):
+                    for _ in range(2):
+                        proven(-128 <= b.se() <= 127 and -128 <= b.se() <= 127, 'slice_weight')
+    if ref_idc:
+        if idr:
+            b.u(1); b.u(1)
+        elif b.u(1):  # adaptive_ref_pic_marking
+            for _ in range(67):
+                op = b.ue()
+                if op == 0:
+                    break
+                proven(op <= 6, 'slice_mmco')
+                if op in (1, 3):
+                    b.ue()
+                if op == 2:
+                    b.ue()
+                if op in (3, 6):
+                    proven(b.ue() < sps['refs'] + 1, 'slice_mmco')
+                if op == 4:
+                    proven(b.ue() <= sps['refs'], 'slice_mmco')
+            else:
+                raise Unqualified('slice_mmco')
+    if pps['entropy'] and st != 2:
+        proven(b.ue() <= 2, 'slice_cabac_init')
+    proven(0 <= 26 + pps['qp'] + b.se() <= 51, 'slice_qp')
+    if pps['deblock_present']:
+        idc = b.ue()
+        proven(idc in QUALIFIED_DEBLOCK_IDC, 'slice_deblocking')
+        if idc != 1:
+            proven(-6 <= b.se() <= 6 and -6 <= b.se() <= 6, 'slice_deblocking')
+    return {'first_mb': first_mb, 'pps_id': pps_id, 'frame_num': frame_num, 'idr': idr, 'idr_pic_id': idr_pic_id,
+            'poc_lsb': poc_lsb, 'ref_idc': ref_idc}
+
+
+def check_access_unit(nals, sps_table, pps_table, avcc_sets):
+    """One access unit (an MP4 sample): only allowed NAL types, in-band parameter sets byte-equal to the
+    avcC ones, and every slice of the picture agreeing on pps/frame_num/IDR/POC with increasing first_mb."""
+    slices = []
+    for nal in nals:
+        kind = nal[0] & 0x1f
+        proven(kind in ALLOWED_NALS, 'nal_type_%d' % kind)
+        if kind in (7, 8):
+            proven(nal in avcc_sets, 'inband_parameter_set_changed')
+        elif kind == 6:
+            proven(len(nal) <= SEI_MAX, 'sei_size')
+        elif kind in SLICE_NALS:
+            slices.append(check_slice(nal, sps_table, pps_table))
+    proven(slices, 'access_unit_without_slice')
+    head = slices[0]
+    proven(head['first_mb'] == 0, 'access_unit_first_mb')
+    for prev, s in zip(slices, slices[1:]):
+        proven(s['first_mb'] > prev['first_mb'], 'access_unit_slice_order')
+        proven(all(s[k] == head[k] for k in ('pps_id', 'frame_num', 'idr', 'idr_pic_id', 'poc_lsb')), 'access_unit_mixed')
+    return head
+
+
+# ---------------------------------------------------------------- overlay PNG
+#
+# An app overlay is drawn by the GPU player over full-screen app video. The qualified overlay is a full
+# 1080x1920 canvas (transparent where unused), PNG RGBA 8-bit, non-interlaced, every row filtered None or
+# Up (both decode as whole-row operations, so admission stays bounded on the Mirror's CPU; tools emit
+# exactly this with encode_overlay). It decodes to premultiplied DRM ARGB8888 (little-endian B,G,R,A
+# bytes), and the platform's protected rect is cleared so app pixels never sit where the indicator lives.
+
+OVERLAY_MAX = 8 * 1024 * 1024
+OVERLAY_CHUNKS_MAX = 64
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+# The platform indicator's protected rect (x, y, w, h) on the 1080x1920 canvas: the bottom safe margin
+# (y 1860-1920, where the mic glyph is centred; its width follows the label and text scale) padded 24 px.
+PROTECTED_RECT = (0, 1860 - 24, WIDTH, HEIGHT - (1860 - 24))
+_LOW7 = None
+
+
+def _add_rows(a, b):
+    """Byte-wise (a + b) mod 256 of two equal-length rows, as one big-int operation (8-bit lanes)."""
+    global _LOW7
+    n = len(a)
+    if _LOW7 is None or _LOW7[0] != n:
+        _LOW7 = (n, int.from_bytes(b'\x7f' * n, 'big'), int.from_bytes(b'\x80' * n, 'big'))
+    _, low, high = _LOW7
+    x, y = int.from_bytes(a, 'big'), int.from_bytes(b, 'big')
+    return (((x & low) + (y & low)) ^ ((x ^ y) & high)).to_bytes(n, 'big')
+
+
+def decode_overlay(data, protected=PROTECTED_RECT):
+    """Admit an overlay PNG; return premultiplied ARGB8888 bytes (WIDTH*HEIGHT*4), protected rect cleared."""
+    need(isinstance(data, bytes) and len(data) <= OVERLAY_MAX, 'overlay_size_bytes')
+    proven(data[:8] == PNG_SIGNATURE, 'overlay_not_png')
+    pos, chunks, idat, ihdr, state = 8, 0, [], None, 'start'
+    while True:
+        proven(pos + 12 <= len(data), 'overlay_truncated')
+        length = struct.unpack_from('>I', data, pos)[0]
+        kind = data[pos + 4:pos + 8]
+        proven(length < 2 ** 31 and pos + 12 + length <= len(data), 'overlay_truncated')
+        body = data[pos + 8:pos + 8 + length]
+        proven(zlib.crc32(kind + body) == struct.unpack_from('>I', data, pos + 8 + length)[0], 'overlay_crc')
+        proven(all(65 <= c <= 90 or 97 <= c <= 122 for c in kind), 'overlay_chunk')
+        pos += 12 + length
+        chunks += 1
+        proven(chunks <= OVERLAY_CHUNKS_MAX, 'overlay_chunks')
+        if state == 'start':
+            proven(kind == b'IHDR' and length == 13, 'overlay_ihdr')
+            ihdr = struct.unpack('>IIBBBBB', body)
+            state = 'header'
+        elif kind == b'IDAT':
+            proven(state in ('header', 'idat'), 'overlay_idat_split')
+            idat.append(body)
+            state = 'idat'
+        elif kind == b'IEND':
+            proven(state == 'idat' and length == 0, 'overlay_iend')
+            break
+        else:
+            # Ancillary chunks (lower-case first letter) carry no pixels and are skipped; any other critical
+            # chunk (PLTE included) is not part of the qualified format.
+            proven(kind[0] & 0x20, 'overlay_critical_chunk')
+            if state == 'idat':
+                state = 'after'
+    proven(pos == len(data), 'overlay_trailing_bytes')
+    width, height, depth, colour, method, filt, interlace = ihdr
+    proven((width, height) == (WIDTH, HEIGHT), 'overlay_size')
+    proven((depth, colour, method, filt, interlace) == (8, 6, 0, 0, 0), 'overlay_format')
+    stride = WIDTH * 4
+    expected = HEIGHT * (1 + stride)
+    z = zlib.decompressobj()
+    raw = bytearray()
+    for piece in idat:
+        raw += z.decompress(piece, expected + 1 - len(raw))
+        proven(len(raw) <= expected and not z.unconsumed_tail, 'overlay_inflate_size')
+    proven(len(raw) == expected and z.eof and not z.unused_data, 'overlay_inflate_size')
+    out = bytearray(HEIGHT * stride)
+    prior = bytes(stride)
+    for y in range(HEIGHT):
+        at = y * (1 + stride)
+        mode, row = raw[at], bytes(raw[at + 1:at + 1 + stride])
+        proven(mode in (0, 2), 'overlay_filter')
+        if mode == 2:
+            row = _add_rows(row, prior)
+        out[y * stride:(y + 1) * stride] = row
+        prior = row
+    # Premultiply (round half up) and reorder RGBA -> B,G,R,A. Opaque and clear pixels need no arithmetic.
+    rgba = out
+    argb = bytearray(len(rgba))
+    argb[0::4], argb[1::4], argb[2::4], argb[3::4] = rgba[2::4], rgba[1::4], rgba[0::4], rgba[3::4]
+    alpha = rgba[3::4]
+    for i, a in enumerate(alpha):
+        if a != 255:
+            o = i * 4
+            if a == 0:
+                argb[o:o + 3] = b'\0\0\0'
+            else:
+                argb[o] = (argb[o] * a + 127) // 255
+                argb[o + 1] = (argb[o + 1] * a + 127) // 255
+                argb[o + 2] = (argb[o + 2] * a + 127) // 255
+    px, py, pw, ph = protected
+    proven(0 <= px and 0 <= py and pw >= 0 and ph >= 0 and px + pw <= WIDTH and py + ph <= HEIGHT, 'overlay_protected_rect')
+    for y in range(py, py + ph):
+        argb[(y * WIDTH + px) * 4:(y * WIDTH + px + pw) * 4] = bytes(pw * 4)
+    return bytes(argb)
+
+
+def encode_overlay(rgba):
+    """Encode a WIDTH x HEIGHT RGBA8 canvas as a qualified overlay PNG (rows filtered Up, first row None)."""
+    stride = WIDTH * 4
+    need(len(rgba) == HEIGHT * stride, 'overlay_size')
+    raw, prior = bytearray(), None
+    for y in range(HEIGHT):
+        row = bytes(rgba[y * stride:(y + 1) * stride])
+        if prior is None:
+            raw += b'\0' + row
+        else:
+            raw += b'\2' + _sub_rows(row, prior)
+        prior = row
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    return (PNG_SIGNATURE + chunk(b'IHDR', struct.pack('>IIBBBBB', WIDTH, HEIGHT, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(bytes(raw), 9)) + chunk(b'IEND', b''))
+
+
+def _sub_rows(a, b):
+    """Byte-wise (a - b) mod 256: a + (256 - b), with 256 - 0 wrapping to 0."""
+    return _add_rows(a, bytes((256 - c) & 0xff for c in b))
 
 
 # ---------------------------------------------------------------- MP4
@@ -379,6 +699,7 @@ def check_mp4(data, max_seconds):
     entries = list(boxes(data, body + 4, de))
     need(struct.unpack_from('>I', data, body)[0] == 1 and len(entries) == 1 and entries[0][0] == b'avc1', 'video_codec_not_avc1')
     length_size, sps, pps = avcc(data, entries[0][1], entries[0][2])
+    tables = parameter_tables(sps, pps)
 
     stts = table(data, *one(stbl, b'stts'), '>II', 'stts')
     frames = sum(c for c, _ in stts)
@@ -447,7 +768,7 @@ def check_mp4(data, max_seconds):
                 need((at == 0 or spans[at - 1][1] <= pos) and (at == len(spans) or pos + size <= spans[at][0]), 'mp4_sample_overlap')
                 spans.insert(at, (pos, pos + size))
                 need(len(out) + size + per_idr + 16 <= budget, 'video_stream_size')
-                piece = annexb_sample(data[pos:pos + size], length_size, sps, pps, sample == 0)
+                piece = annexb_sample(data[pos:pos + size], length_size, sps, pps, sample == 0, tables)
                 need(len(out) + len(piece) <= budget, 'video_stream_size')
                 out += piece
                 pos += size
@@ -456,7 +777,19 @@ def check_mp4(data, max_seconds):
     return seconds, frames, bytes(out)
 
 
-def annexb_sample(sample, length_size, sps, pps, first):
+def parameter_tables(sps, pps):
+    """(sps_table, pps_table, avcc set) from the avcC parameter sets; duplicate ids must be identical."""
+    sps_table, pps_table = {}, {}
+    for nal in sps:
+        facts = check_sps(nal)
+        proven(sps_table.setdefault(facts['sps_id'], facts) == facts, 'sps_id_reused')
+    for nal in pps:
+        facts = check_pps(nal, sps_table)
+        proven(pps_table.setdefault(facts['pps_id'], facts) == facts, 'pps_id_reused')
+    return sps_table, pps_table, set(sps) | set(pps)
+
+
+def annexb_sample(sample, length_size, sps, pps, first, tables=None):
     """One MP4 sample to Annex B. Parameter sets from avcC precede every IDR that lacks its own
     (what ffmpeg's h264_mp4toannexb does); in-band SPS are checked like avcC ones."""
     nals, pos = [], 0
@@ -473,6 +806,13 @@ def annexb_sample(sample, length_size, sps, pps, first):
         if nal[0] & 0x1f == 7:
             check_sps(nal)
     need(not first or 5 in types, 'video_first_not_idr')
+    if tables is not None:
+        try:
+            check_access_unit(nals, *tables)
+        except Unqualified:
+            raise
+        except MediaError as exc:  # truncated or malformed header bits: not proven
+            raise Unqualified('slice_%s' % exc) from None
     out = bytearray()
     inserted = 5 in types and 7 not in types
     for nal in nals:

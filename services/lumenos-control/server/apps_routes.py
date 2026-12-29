@@ -139,7 +139,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
     def refused(exc):
         code = str(exc)
         status = 400 if code in BAD_REQUEST else 404 if code in NOT_FOUND else 409 if code in CONFLICT else \
-            422 if code.startswith(('app_', 'package_', 'signature_', 'store_url', 'store_publisher')) else 503
+            503 if code == 'app_admission_unavailable' else 422 if code.startswith(('app_', 'package_', 'signature_', 'store_url', 'store_publisher')) else 503
         return Refused(status, code)
 
     async def helper(value):

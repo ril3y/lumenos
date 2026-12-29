@@ -1,0 +1,13 @@
+[Unit]
+Description=LumenOS app media admission socket
+[Socket]
+# Root-only: the Apps helper (uid 0, no capabilities) is the one client. One worker per connection.
+ListenSequentialPacket=/run/lumenos-apps-admission.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
