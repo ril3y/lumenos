@@ -107,6 +107,8 @@ class MakeOsChannel(device.OsUpdate):
         self.assertEqual(channel['components']['kernel'],'6.18.3-lumenos-ab1+build.2')
         self.assertEqual(set(channel['components']),{'kernel','rootfs'})
         self.assertEqual(MAKE.U.release_components(channel['components']),channel['components'])
+        with self.assertRaisesRegex(MAKE.U.UpdateError,'banner differs'):
+            MAKE.image_kernel_component(folder/'Image','6.18.4-lumenos-ab1')
 
     def run_make(self, *args):
         err = io.StringIO()

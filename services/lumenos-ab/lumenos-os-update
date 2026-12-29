@@ -624,7 +624,10 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         # Factory slots have no saved channel. Record observed installed components on
         # their first normal boot too; this is inventory, not a health/qualification claim.
         state.update(installed_release=running,version=running['version'])
-        save_state(state)
+        try:
+            save_state(state)
+        except (OSError,UpdateError) as exc:
+            log('component-inventory-not-recorded',error=U.public_error(exc))
     if outcome=='unchanged' and status.doc['phase']=='idle':
         status.set(current=running['version'],installed_notes=running['notes'])
     write_layout_receipt(booted)

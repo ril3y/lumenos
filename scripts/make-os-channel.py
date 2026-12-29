@@ -147,7 +147,10 @@ def image_kernel_component(path, release):
             window=carry+chunk
             banners.update(m.decode('ascii','replace') for m in re.findall(rb'Linux version ([^\x00\n]{1,1024})[\x00\n]',window))
             carry=window[-1100:]
-    return U.kernel_component(release,next(iter(banners)) if len(banners)==1 else '')
+    banner=next(iter(banners)) if len(banners)==1 else ''
+    if banner and banner.split()[0]!=release:
+        raise U.UpdateError('Image kernel banner differs from slot.json kernel_release')
+    return U.kernel_component(release,banner)
 
 def serialize(channel):
     return (json.dumps(channel, indent=1, sort_keys=True) + '\n').encode()

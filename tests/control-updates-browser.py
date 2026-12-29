@@ -144,10 +144,19 @@ def main():
                     # A/B: check, the signed notes and components, then install and follow it through the restart.
                     fresh();backend.reset('ab-1',trial_ok=index!=1);view.get_by_role('button',name='Refresh status',exact=True).click()
                     expect(osp.locator('.upd-state')).to_have_text('Not checked yet');expect(osp).to_contain_text('A/B · running slot A')
+                    for reason in ('updater_missing','updater_mismatch','layout_unverified','boot_check_pending'):
+                        blocked={**backend.os(),'admitted':False,'reason':reason,'can_check':False,'can_install':False}
+                        page.route('**/owner/updates',lambda r,_request,doc=blocked:r.fulfill(json={'ui':backend.ui(),'os':doc,'apps':[]}))
+                        view.get_by_role('button',name='Refresh status',exact=True).click()
+                        expect(osp.locator('.upd-state')).to_have_text('Confirming this system boot…'if reason=='boot_check_pending'else 'Not available on this install layout')
+                        expect(osp.get_by_role('button')).to_have_count(0)
+                        page.unroute('**/owner/updates')
+                    view.get_by_role('button',name='Refresh status',exact=True).click()
                     # Admission (this boot's layout) is not hardware qualification, and the page says so.
-                    expect(osp.get_by_test_id('os-qualification')).to_be_hidden()
+                    expect(osp.get_by_test_id('os-qualification')).to_be_visible()
+                    expect(osp.get_by_test_id('os-qualification')).to_contain_text('Install only if you can recover')
                     osp.locator('.upd-details > summary').click()
-                    expect(osp).to_contain_text('No record attached');expect(osp.get_by_test_id('os-qualification')).to_contain_text('reviewed trial-boot and rollback evidence')
+                    expect(osp).to_contain_text('Hardware qualification');expect(osp).to_contain_text('Not recorded')
                     osp.locator('.upd-details > summary').click()
                     osp.get_by_role('button',name='Check now',exact=True).click();expect(osp.get_by_role('button',name='Install and restart',exact=True)).to_be_enabled(timeout=8000)
                     enabled=look(osp.get_by_role('button',name='Install and restart',exact=True));assert enabled[0]!='dashed'and enabled[1]!='rgba(0, 0, 0, 0)'and enabled[2]=='pointer',enabled
@@ -157,7 +166,7 @@ def main():
                     expect(notes.locator('ul')).to_be_hidden();notes.locator('summary').click();expect(notes).to_contain_text('<b>Camera</b> starts faster')
                     assert notes.locator('b').count()==0,'notes are text, never markup'
                     page.screenshot(path=str(args.out/('updates-os-available-%s-dpr%s.png'%(width,scale))),full_page=True)
-                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically');expect(dialog).to_contain_text('No release-specific qualification record is attached')
+                    osp.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_contain_text('Installs LumenOS 1.1.0');expect(dialog).to_contain_text('rolls back to the current one automatically');expect(dialog).to_contain_text('Install only if you can recover the Mirror with lemonshatter')
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Install and restart',exact=True).click();expect(dialog).to_be_hidden()
                     expect(osp).to_contain_text('Waiting for the system updater’s first report',timeout=4000);expect(osp.locator('.upd-banner')).to_have_count(0)
                     expect(osp.locator('.upd-progress')).to_contain_text('Downloading',timeout=8000);expect(osp.locator('.upd-progress')).to_contain_text('of 581.4 MB')

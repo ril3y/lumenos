@@ -535,6 +535,15 @@ class OsUpdate(unittest.TestCase):
         with mock.patch.object(self.m.U,'running_components',side_effect=AssertionError('wrong slot')):
             self.assertEqual(self.m.slot_release(b'b')['components'],{'rootfs':'0.5.0'})
 
+    def test_inventory_failure_does_not_prevent_boot_admission(self):
+        self.factory('0.6.0')
+        before=(self.tmp/'control').read_bytes()
+        with mock.patch.object(self.m,'save_state',side_effect=OSError('no space left')):
+            self.assertEqual(self.boot_ok(),'unchanged')
+        self.assertEqual((self.tmp/'control').read_bytes(),before)
+        receipt=json.loads((self.tmp/'run/layout.json').read_bytes())
+        self.assertEqual((receipt['booted'],receipt['control']['active']),('a','a'))
+
     def test_boot_ok_on_a_plain_boot_changes_nothing(self):
         before = (self.tmp / 'control').read_bytes()
         self.assertEqual(self.boot_ok(), 'unchanged')

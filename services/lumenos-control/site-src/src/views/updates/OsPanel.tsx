@@ -29,7 +29,9 @@ export function OsPanel({ os, locked, onRequest }: Props) {
       <article className="upd-panel" data-component="os" aria-label="Operating system">
         <h2>Operating system</h2>
         <p className="upd-state" data-tone="quiet">
-          {os.layout === 'ab-1' ? 'Confirming this system boot…' : OS_STATE_LABELS.unavailable}
+          {os.reason === 'boot_check_pending'
+            ? 'Confirming this system boot…'
+            : OS_STATE_LABELS.unavailable}
         </p>
         <dl className="facts">
           <Fact label="Installed" value={os.version} />
@@ -87,8 +89,8 @@ export function OsPanel({ os, locked, onRequest }: Props) {
           <Fact label="Last checked" value={checkedAt(os.last_check)} />
           <Fact label="Install layout" value={layoutText(os)} />
           <Fact
-            label="Release qualification"
-            value={os.hardware_qualified ? 'Recorded' : 'No record attached'}
+            label="Hardware qualification"
+            value={os.hardware_qualified ? 'Recorded' : 'Not recorded'}
           />
         </dl>
         {os.channel ? <p className="upd-channel">Default stable channel: {os.channel}</p> : null}
@@ -96,14 +98,14 @@ export function OsPanel({ os, locked, onRequest }: Props) {
           Signed system files are verified in the inactive slot. A healthy trial is kept; an
           unhealthy trial falls back to the current system.
         </p>
-        {!os.hardware_qualified ? (
-          <p className="hint upd-qualification" data-testid="os-qualification">
-            No release-specific qualification record is attached. Qualification needs reviewed
-            trial-boot and rollback evidence for the exact release and hardware profile. The current
-            boot’s health and layout checks are separate.
-          </p>
-        ) : null}
       </details>
+      {!os.hardware_qualified ? (
+        <p className="hint upd-qualification" data-testid="os-qualification">
+          Hardware qualification is not recorded: this software has no reviewed confirmation of
+          trial-boot writes and automatic rollback on hardware. Install only if you can recover the
+          Mirror with lemonshatter.
+        </p>
+      ) : null}
       <div className="actions">
         <button
           type="button"

@@ -153,7 +153,7 @@ export function useUpdates() {
                   '. The Mirror downloads it, then restarts to try it. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.' +
                   (last.current?.os.hardware_qualified
                     ? ''
-                    : ' No release-specific qualification record is attached.'),
+                    : ' Hardware qualification for trial-boot writes and automatic rollback is not recorded. Install only if you can recover the Mirror with lemonshatter.'),
                 verb: 'Install and restart',
               },
           (password) => send(op, password),
