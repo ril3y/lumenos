@@ -1,6 +1,6 @@
 # LumenOS developer channels — v1 design draft
 
-Status: accepted engineering direction; phased implementation contract. The pure policy/metadata validators are being implemented, but the developer channel is not integrated, enabled or deployed. Current 0.6.1, forced-failure 0.6.2 and healthy-successor 0.6.3 artifacts stay unchanged. The interim automatic-update override is dropped per Riley's decision. The OTA update/rollback train has passed; it does not qualify this new feature.
+Status: accepted engineering direction; phased implementation contract. Policy, transport, replay and updater staging are implemented and under review. Owner settings and the usable development loop are still being integrated; nothing is enabled or deployed. Current 0.6.1, forced-failure 0.6.2 and healthy-successor 0.6.3 artifacts stay unchanged. The interim automatic-update override is dropped per Riley's decision. The OTA update/rollback train has passed; it does not qualify this new feature.
 
 ## Scope and defaults
 
@@ -147,3 +147,11 @@ Keep immutable cache entries with validated inventories and fresh exclusive outp
 ### Phase 2: freshness and polish
 
 Add signed expiry/issued time and explicit boot-clock/NTP handling, fuller audit history UI, multiple-key management up to the documented bound, and only then any optional HTTP transport. Retain the Phase 1 minimum origin record and revision floors throughout. Roll out the broader auto-update UI, presence/UX/components/qualification/chime backlog through the resulting developer loop without pretending UI-only packages can update OS backend code.
+
+### Current source checkpoint (not shipped)
+
+The current implementation uses `/etc/lumenos/developer.json` and retains replay floors in `/var/lib/lumenos-update/developer-floors.json`. UI state and each staged OS slot retain the actual signer and raw metadata digest. Library loading compiles held image-source bytes and ignores adjacent bytecode caches.
+
+`UI_AUTO_INSTALL` and `OS_AUTO_INSTALL` default to `0` when absent. An explicit `1` permits scheduled stable installs within the corresponding `UI_INSTALL_HOURS` or `OS_INSTALL_HOURS` (falling back to `INSTALL_HOURS`). Selecting a developer endpoint stays manual-only even if a configuration file says `1`. Manual owner installs remain separate.
+
+The image-owned `update-dispatch` template persists a guard at `/etc/lumenos/update-dispatch` and two fixed scheduled-service drop-ins. Its own source and all targets are bounded, owned, no-follow regular files; unrelated existing contents refuse. New root-image dependencies require the migration before updater services and boot acceptance, but those dependencies live under `/usr/lib` so they disappear during rollback. The `/etc` guard remains: it sends policy-aware updaters `scheduled`, and legacy updaters `check`. Applying through the CLI also verifies the persistent guard before arming an update. Root helpers never change automatic-install consent during this migration.

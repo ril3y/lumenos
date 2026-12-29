@@ -156,6 +156,18 @@ class OsUpdate(unittest.TestCase):
         return slot.decode()
 
     # -- tests ---------------------------------------------------------------
+    def test_scheduled_os_default_off_with_independent_opt_in_and_manual_install(self):
+        self.publish('1.1.0')
+        for flags in ({}, {'OS_AUTO_INSTALL':'0'}, {'UI_AUTO_INSTALL':'1'}):
+            self.assertEqual(self.m.apply({**self.conf(), **flags}, False, reboot=False,
+                fetcher=self.fetch, opener=self.opener, signers=self.tmp/'allowed_signers',
+                systemctl=self.systemctl), 'deferred')
+            self.assertIsNone(self.control()['trial'])
+        self.assertEqual(self.m.apply({**self.conf(), 'OS_AUTO_INSTALL':'1'}, False, reboot=False,
+            fetcher=self.fetch, opener=self.opener, signers=self.tmp/'allowed_signers',
+            systemctl=self.systemctl), 'staged')
+        with self.assertRaises(SystemExit): self.m.main(['scheduled', '--now'])
+
     def test_developer_os_stream_uses_private_source_and_records_exact_origin(self):
         from developer_updater_fixture import configure_developer
         P, S, T, R, store, key, endpoint = configure_developer(
@@ -186,7 +198,7 @@ class OsUpdate(unittest.TestCase):
         def forbidden_stable_opener(url):
             raise AssertionError('developer payload escaped to stable/public transport')
         with mock.patch.object(T, 'HttpsTransport', Private):
-            self.assertEqual(self.m.apply(self.conf(), False, fetcher=self.fetch,
+            self.assertEqual(self.m.apply({**self.conf(), 'OS_AUTO_INSTALL':'1'}, False, fetcher=self.fetch,
                 opener=forbidden_stable_opener, signers=self.tmp/'allowed_signers', systemctl=self.systemctl), 'deferred')
             self.assertEqual(self.control()['trial'], None)
             self.assertEqual(self.m.apply(self.conf(), True, reboot=False, fetcher=self.fetch,

@@ -382,6 +382,19 @@ class UpdaterTests(unittest.TestCase):
         state=self.m.load_state()['components']['ui']
         self.assertGreater(state['last_check'],0);self.assertEqual(state['available'],'0.4.0')
         self.assertIsNone(self.m.installed_version('ui'));self.assertEqual(self.calls,[])
+    def test_automatic_installs_default_off_and_components_are_independent(self):
+        self.publish('1.0.0')
+        for flags in ({}, {'UI_AUTO_INSTALL': '0'}, {'OS_AUTO_INSTALL': '1'}):
+            conf = {**self.conf, **flags}
+            self.assertEqual(self.m.apply('ui', conf, self.platform, False, self.fetch, probe=self.probe), 'deferred')
+            self.assertIsNone(self.current())
+            self.assertEqual(self.m.load_state()['components']['ui']['available'], '1.0.0')
+        with self.assertRaises(self.m.UpdateError):
+            self.m.apply('ui', {**self.conf, 'UI_AUTO_INSTALL':'yes'}, self.platform, False, self.fetch, probe=self.probe)
+        self.assertEqual(self.m.apply('ui', {**self.conf, 'UI_AUTO_INSTALL':'1'}, self.platform, False,
+                                     self.fetch, probe=self.probe), 'installed')
+        with self.assertRaises(SystemExit): self.m.main(['scheduled', '--now'])
+
     def test_stable_trust_cannot_admit_development_without_owner_configuration(self):
         for version in ('0.4.0-dev.10', '0.4.0-dev.20261228.10'):
             self.publish(version)
@@ -427,6 +440,7 @@ class UpdaterTests(unittest.TestCase):
                 if progress: progress(len(data))
                 self.check(); return data
         # The real signature verifier runs; only the network is synthetic here.
+        self.conf['UI_AUTO_INSTALL'] = '1'  # Dev mode stays manual even with automatic consent.
         with mock.patch.object(T, 'HttpsTransport', Private):
             self.assertEqual(self.m.apply('ui', self.conf, self.platform, False, self.fetch, probe=self.probe), 'deferred')
             self.assertIsNone(self.current())

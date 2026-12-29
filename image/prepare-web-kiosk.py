@@ -64,6 +64,12 @@ def source_map(repo=REPO):
     for name in ('lumenos-update.service', 'lumenos-update.timer'):
         files['etc/systemd/system/' + name] = ('services/lumenos-update/' + name, 0o644)
     files['etc/lumenos/update.conf'] = ('services/lumenos-update/update.conf', 0o644)
+    files['usr/share/lumenos/update/update-dispatch'] = ('services/lumenos-update/update-dispatch', 0o644)
+    files['usr/lib/systemd/system/lumenos-update-policy.service'] = ('services/lumenos-update/lumenos-update-policy.service', 0o644)
+    # These requirements belong to the current root image only. The ExecStart guard
+    # copied into /etc survives rollback without requiring a missing old-slot unit.
+    for unit in ('lumenos-update', 'lumenos-os-update', 'lumenos-boot-ok'):
+        files['usr/lib/systemd/system/' + unit + '.service.d/10-owner-update-policy.conf'] = ('services/lumenos-update/10-owner-update-policy.conf', 0o644)
     for name in ('platform.json', 'allowed_signers'):
         files['usr/share/lumenos/update/' + name] = ('services/lumenos-update/' + name, 0o644)
     # Media manager: GC520 first, Hantro fallback; plays registered assets only.
