@@ -444,6 +444,13 @@ class AppMedia(unittest.TestCase):
         with self.assertRaisesRegex(M.Refused, 'not current'):
             self.m.renew('r1', self.m.instance, 2)
 
+    def test_an_expired_lease_is_never_revived_before_poll(self):
+        self.start(lease=2)
+        self.now[0] = 3.0  # lapsed; no poll has run yet
+        with self.assertRaisesRegex(M.Refused, 'lapsed'):
+            self.m.renew('r1', self.m.instance, 2)
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+
     def test_renew_is_fenced(self):
         self.start()
         for rid, inst in (('r2', self.m.instance), ('r1', 'restarted')):

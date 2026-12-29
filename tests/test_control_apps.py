@@ -511,6 +511,31 @@ class Store(StoreCase):
         self.refused('app_run_gone', self.store.renew, 'boo', run_a)
         self.assertEqual(self.media.request, b['request_id'], 'the old run id never touches the new run')
 
+    def test_a_stop_for_an_ended_run_never_reaches_a_pending_one(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        _, a = self.play('creak', 'audio')
+        run_a = {'request_id': a['request_id'], 'instance': a['instance']}
+        self.media.request = self.media.asset = None  # A ended on its own
+        self.media.lost_start_reply = True             # B starts, but its reply is lost
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.refused('media_unavailable', self.store.commit, 'boo', prepared['token'], SESSION)
+        b = self.media.request
+        self.assertEqual(self.store.stop('boo', run_a), {'app': 'boo', 'stopped': False, 'not_current': True})
+        self.assertEqual(self.media.request, b)
+
+    def test_the_storage_budget_is_rechecked_at_publication(self):
+        self.store.refresh()
+        fetched = self.store.install_fetch('boo')
+        old = A.INSTALLED_MAX
+        A.INSTALLED_MAX = 1  # another install published meanwhile
+        try:
+            with self.store.locked(True):
+                self.refused('apps_storage_full', self.store.install_commit, 'boo', fetched)
+        finally:
+            A.INSTALLED_MAX = old
+        self.assertEqual(self.store.state()['installs'], {})
+
     def test_cached_index_must_match_the_saved_floor(self):
         self.store.refresh()
         (self.root / 'index.json').write_bytes(b'{"schema":1}')  # a crash left a mismatched cache

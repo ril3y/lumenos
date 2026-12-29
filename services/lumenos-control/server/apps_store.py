@@ -284,9 +284,7 @@ class Store:
         idx, row, old = self._install_row(app_id, state)
         if old and row['sha256'] == old['digest']:
             return old
-        used = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file() and not f.is_symlink())
-        need(used + 3 * row['bytes'] <= INSTALLED_MAX, 'apps_storage_full')
-        need(shutil.disk_usage(self.root).free >= 3 * row['bytes'] + FREE_RESERVE, 'apps_storage_full')
+        self._check_space(row)
         blob = self.fetch(row['url'], row['bytes'])
         pkg = P.admit(blob, idx['publishers'][row['publisher']], row['publisher'], expect=row, ssh_keygen=self.ssh_keygen)
         return {'row': row, 'store_revision': idx['revision'], 'pkg': pkg}
@@ -298,6 +296,8 @@ class Store:
         need(row == fetched['row'] and idx['revision'] == fetched['store_revision'], 'store_changed_retry')
         if old and row['sha256'] == old['digest']:
             return old
+        # The budget again, under the lock: two downloads fetched side by side publish serially.
+        self._check_space(row)
         pkg = fetched['pkg']
         base = self.root / 'installed' / app_id
         base.mkdir(mode=0o755, exist_ok=True)
@@ -337,6 +337,11 @@ class Store:
                 shutil.rmtree(other, ignore_errors=True)
         self.audit('app.install', app=app_id, digest=pkg['digest'], revision=manifest['revision'])
         return state['installs'][app_id]
+
+    def _check_space(self, row):
+        used = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file() and not f.is_symlink())
+        need(used + 3 * row['bytes'] <= INSTALLED_MAX, 'apps_storage_full')
+        need(shutil.disk_usage(self.root).free >= 3 * row['bytes'] + FREE_RESERVE, 'apps_storage_full')
 
     @staticmethod
     def _next_grant(state):
@@ -610,9 +615,16 @@ class Store:
         run = self._run(run)
         state = self.state()
         app = self._get(state, app_id)
-        if run is not None and not any(p and p['request_id'] == run['request_id'] and p.get('instance') in (None, run['instance'])
-                                       for p in (app.get('play'), app.get('pending'))):
-            return {'app': app_id, 'stopped': False, 'not_current': True}
+        if run is not None:
+            # Exactly the named run, carried all the way to the manager: never re-selected.
+            record = next((p for p in (app.get('play'), app.get('pending'))
+                           if p and p['request_id'] == run['request_id'] and p.get('instance') in (None, run['instance'])), None)
+            live = self._live(dict(record, instance=run['instance']), self._media_status()) if record else None
+            if live is None:
+                return {'app': app_id, 'stopped': False, 'not_current': True}
+            audited = self._try_audit('app.action', app=app_id, verb='media.stop')
+            need(self._retire(state, app_id, live), 'app_stop_unconfirmed')
+            return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
         audited = self._try_audit('app.action', app=app_id, verb='media.stop')
         need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}

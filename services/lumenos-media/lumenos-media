@@ -75,6 +75,7 @@ MAX_REQUEST = 4096
 MAX_REPORT = 64 * 1024
 STOP_GRACE = 10
 MAX_DEADLINE = 60      # seconds; app plays pass clip length + 1
+REQUEST_BUDGET_S = 0.5  # whole read (or reply write) of one control request
 MAX_LEASE = 5          # seconds; app plays keep renewing a short lease while their card is seen
 APP_CLIP_MAX = 16 * 1024 * 1024
 SHUTDOWN_WAIT = 45   # below the unit's TimeoutStopSec
@@ -398,7 +399,13 @@ class Manager:
             raise Refused('not current: that run has no lease')
         if type(lease_s) not in (int, float) or not 0.5 <= lease_s <= MAX_LEASE:
             raise Refused('lease_s must be 0.5..%d seconds' % MAX_LEASE)
-        self.lease_end = min(self.clock() + lease_s, self.deadline)
+        now = self.clock()
+        if now >= min(self.lease_end, self.deadline):
+            # Already lapsed, even if poll has not run yet: retire it, never revive it.
+            self.deadline_hit = True
+            self.stop()
+            raise Refused('not current: that run\'s lease lapsed')
+        self.lease_end = min(now + lease_s, self.deadline)
         return {'renewed': True}
 
     def start(self, request_id, asset_id, deadline_s=None, lease_s=None, sha256=None):
@@ -511,15 +518,22 @@ def serve(manager, control=CONTROL):
         poller.register(server, selectors.EVENT_READ)
         while not stopping:
             for key, _ in poller.select(0.2):
+                manager.poll()  # a lapse is enforced before any request can renew it
                 conn, _addr = server.accept()
                 with conn:
-                    conn.settimeout(2)
+                    # One overall read budget per request: a slow or partial client can never
+                    # hold the loop (and with it lease and deadline enforcement) for long.
+                    read_until = time.monotonic() + REQUEST_BUDGET_S
                     try:
                         uid = peer_uid(conn)
                         if uid not in ALLOWED_UIDS:
                             raise Refused('peer uid not allowed')
                         data = b''
                         while b'\n' not in data and len(data) <= MAX_REQUEST:
+                            left = read_until - time.monotonic()
+                            if left <= 0:
+                                raise Refused('request too slow')
+                            conn.settimeout(left)
                             chunk = conn.recv(MAX_REQUEST + 1 - len(data))
                             if not chunk:
                                 break
@@ -533,6 +547,7 @@ def serve(manager, control=CONTROL):
                     except (Refused, ValueError, OSError) as error:
                         response = {'ok': False, 'error': str(error)}
                     try:
+                        conn.settimeout(REQUEST_BUDGET_S)
                         conn.sendall((json.dumps(response, sort_keys=True) + '\n').encode())
                     except OSError:
                         pass
