@@ -1,17 +1,26 @@
 // What an installed app asks for, in plain words, with Allow / Not now. Shown for a new install
-// and for an app the owner turned off (allowing again restores it).
-import { capabilitySentence } from './messages';
+// and for an app the owner turned off (allowing again restores it). Sensitive items (full screen,
+// camera, and exceptions that remove a sign on the Mirror) are each their own checkbox, off by
+// default; allowing any of them asks for the Mirror password.
+import { useState } from 'react';
+import { capabilitySentence, consentItemSentence, TIER3_CAPABILITIES } from './messages';
 import type { InstalledApp } from './types';
 
 interface Props {
   app: InstalledApp;
   busy: boolean;
-  onAllow: () => void;
+  onAllow: (approved: string[]) => void;
   onLater: () => void;
 }
 
 export function ConsentCard({ app, busy, onAllow, onLater }: Props) {
   const off = app.status === 'revoked';
+  const [approved, setApproved] = useState<string[]>([]);
+  const basic = app.capabilities.filter((c) => !TIER3_CAPABILITIES.includes(c));
+  const toggle = (item: string, on: boolean) =>
+    setApproved((list) =>
+      on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item),
+    );
   return (
     <article className="apps-consent" aria-labelledby="apps-consent-title">
       {off ? <p className="apps-consent-kicker">Turned off</p> : null}
@@ -19,16 +28,34 @@ export function ConsentCard({ app, busy, onAllow, onLater }: Props) {
         {app.title} <span className="apps-by">by {app.publisher}</span> asks to:
       </h2>
       <ul className="apps-asks">
-        {app.capabilities.map((capability) => (
+        {basic.map((capability) => (
           <li key={capability}>{capabilitySentence(capability, app.limits)}</li>
         ))}
       </ul>
+      {app.consent_items.length ? (
+        <fieldset className="apps-asks-sensitive">
+          <legend>
+            It also asks for these. Tick only what you want; each needs your Mirror password.
+          </legend>
+          {app.consent_items.map((item) => (
+            <label key={item} className="apps-ask-check">
+              <input
+                type="checkbox"
+                checked={approved.includes(item)}
+                disabled={busy}
+                onChange={(event) => toggle(item, event.target.checked)}
+              />
+              <span>{consentItemSentence(item, app.title, app.limits)}</span>
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
       <p className="hint">
-        {app.title} is an installed app, separate from LumenOS itself. It can do only what is listed
+        {app.title} is an installed app, separate from LumenOS itself. It can do only what you allow
         here, and only when you press its buttons. You can turn it off any time.
       </p>
       <div className="actions">
-        <button type="button" className="primary" disabled={busy} onClick={onAllow}>
+        <button type="button" className="primary" disabled={busy} onClick={() => onAllow(approved)}>
           {off ? 'Allow again' : 'Allow'}
         </button>
         <button type="button" className="secondary" disabled={busy} onClick={onLater}>

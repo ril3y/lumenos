@@ -93,7 +93,9 @@ class FakeApps:
         if parts == ['store', 'install'] and method == 'POST':
             assert body == {'id': 'boo'}, body
             self.app = {'install': 'boo', 'id': 'boo', 'title': 'Boo', 'version': '1.0.0', 'publisher': 'lumenos', 'status': 'pending_consent',
-                        'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 1, 'panel': PANEL, 'media': MEDIA, 'playing': None}
+                        'capabilities': CAPS, 'limits': {'stageMaxS': 15}, 'grant_revision': 1, 'panel': PANEL, 'media': MEDIA, 'playing': None,
+                        'exceptions': ['stage-without-card', 'sound-without-card'],
+                        'consent_items': ['display:stage', 'stage-without-card', 'sound-without-card'], 'granted': None}
             return route.fulfill(json={'installed': self.app})
         if not self.app or parts[0] != 'boo':
             return route.fulfill(status=404, json={'error': 'app_not_found'})
@@ -102,8 +104,14 @@ class FakeApps:
             return route.fulfill(json={'removed': True})
         verb = parts[1] if len(parts) > 1 else ''
         if verb == 'consent':
-            assert body == {'grant_revision': 1}, body
+            # Tier-3 items need the password again (as the real route): the page sends what was ticked.
+            assert set(body) in ({'grant_revision'}, {'grant_revision', 'approved', 'password'}) and body['grant_revision'] == 1, body
+            if 'approved' in body and body['password'] != 'right':
+                return route.fulfill(status=401, json={'error': 'apps_password_required'})
+            self.consented = body
             self.app['status'] = 'granted'
+            caps = [c for c in CAPS if c != 'display:stage' or c in body.get('approved', [])]
+            self.app['granted'] = {'capabilities': caps, 'exceptions': [e for e in body.get('approved', []) if '-without-' in e]}
         elif verb == 'revoke':
             self.app['status'], self.app['playing'] = 'revoked', None
         elif verb == 'actions':
@@ -193,13 +201,31 @@ def main():
                     view.get_by_role('button', name='Install Boo', exact=True).click()
                     consent = view.locator('.apps-consent')
                     expect(consent).to_contain_text('Boo by lumenos asks to:')
-                    expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Take over the whole Mirror screen for up to 15 seconds',
-                                                                'Play its sounds and videos on the Mirror', 'Add a control tab here'])
+                    expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Play its sounds and videos on the Mirror', 'Add a control tab here'])
+                    # Sensitive items: one checkbox each, all off by default.
+                    checks = consent.locator('.apps-ask-check')
+                    expect(checks).to_have_text(['Take over the whole Mirror screen for up to 15 seconds',
+                                                 'Fill the screen without a sign saying Boo is playing',
+                                                 'Play sounds without a sign on the Mirror saying Boo is playing'])
+                    assert all(not c.is_checked() for c in consent.get_by_role('checkbox').all())
                     assert page.evaluate('location.hash') == '#apps/boo'
                     expect(view.get_by_role('tab', name='Boo needs OK')).to_have_attribute('aria-selected', 'true')
                     assert no_overflow(), name
                     shot('consent')
+                    consent.get_by_role('checkbox', name='Take over the whole Mirror screen for up to 15 seconds').check()
+                    consent.get_by_role('checkbox', name='Fill the screen without a sign saying Boo is playing').check()
+                    shot('consent-ticked')
                     view.get_by_role('button', name='Allow', exact=True).click()
+                    # The shared password dialog: a wrong password reopens it; the right one sends exactly what was ticked.
+                    dialog = page.get_by_role('dialog', name='Confirm with your Mirror password')
+                    dialog.get_by_label('Mirror password').fill('wrong')
+                    dialog.get_by_role('button', name='Allow', exact=True).click()
+                    expect(dialog).to_contain_text('Try again')
+                    dialog.get_by_label('Mirror password').fill('right')
+                    dialog.get_by_role('button', name='Allow', exact=True).click()
+                    expect(dialog).to_have_count(0)
+                    expect(view.locator('.app-frame')).to_be_visible()
+                    assert getattr(fake, 'consented', None) == {'grant_revision': 1, 'approved': ['display:stage', 'stage-without-card'], 'password': 'right'}, getattr(fake, 'consented', None)
                     # Scares, idle
                     frame = view.locator('.app-frame')
                     expect(frame.locator('.app-frame-head')).to_contain_text('by lumenos · an installed app, separate from LumenOS itself')

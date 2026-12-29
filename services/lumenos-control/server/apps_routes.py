@@ -83,7 +83,9 @@ def installed_view(row):
             'publisher': row['publisher']['name'], 'status': row['status'], 'capabilities': row['capabilities'],
             'limits': row['limits'], 'grant_revision': row['grant_revision'],
             'panel': row['panel'] if row['status'] == 'granted' else None,
-            'media': row.get('media', []), 'playing': row.get('playing')}
+            'media': row.get('media', []), 'playing': row.get('playing'),
+            # Tier-3 consent lines (each approved separately, password re-entered) and what the owner granted.
+            'exceptions': row.get('exceptions', []), 'consent_items': row.get('consent_items', []), 'granted': row.get('granted')}
 
 
 def card_publisher(control, validate):
@@ -202,11 +204,20 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         return web.json_response({'installed': await one(value['id'])})
 
     async def consent(request):
-        await control.owner(request, True)
+        owner = await control.owner(request, True)
         target, value = app_id(request), await body(request)
-        need(set(value) == {'grant_revision'} and type(value['grant_revision']) is int, 400, 'apps_request_invalid')
+        need(type(value) is dict and {'grant_revision'} <= set(value) <= {'grant_revision', 'approved', 'password'}
+             and type(value['grant_revision']) is int, 400, 'apps_request_invalid')
+        approved = value.get('approved', [])
+        need(type(approved) is list and len(approved) <= 8 and all(type(x) is str and len(x) <= 40 for x in approved), 400, 'apps_request_invalid')
+        need(approved or 'password' not in value, 400, 'apps_request_invalid')
+        if approved:
+            # Tier 3 (stage, camera, exceptions): the owner re-enters the password, as for allowing a sensor.
+            need(type(value.get('password')) is str, 401, 'apps_password_required')
+            epoch = await control.password(value['password'], peer=request.remote or 'unknown', priority=owner.get('auth_ticket'), owner=True)
+            need(epoch == owner['epoch'] and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 401, 'owner_session_expired')
         audit('apps.grant', target)
-        await helper({'op': 'consent', 'id': target, 'grant_revision': value['grant_revision']})
+        await helper({'op': 'consent', 'id': target, 'grant_revision': value['grant_revision'], 'approved': approved})
         return web.json_response({'installed': await one(target)})
 
     # Stop, turn off and remove only reduce authority: a live cookie plus Origin/CSRF is enough

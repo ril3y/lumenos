@@ -102,7 +102,7 @@ export function AppsView() {
             <ConsentCard
               app={app}
               busy={apps.busy}
-              onAllow={() => void apps.consent(app)}
+              onAllow={(approved) => void apps.consent(app, approved)}
               onLater={() => navigate({ kind: 'installed' })}
             />
           )

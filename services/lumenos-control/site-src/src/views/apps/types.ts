@@ -7,6 +7,11 @@ export type Surface = 'audio' | 'stage';
 
 export interface AppLimits {
   stageMaxS?: number;
+  volumeMax?: number;
+  recordMaxS?: number;
+  clipsMax?: number;
+  capturesMB?: number;
+  captureBytesMax?: number;
 }
 
 export interface StoreApp {
@@ -72,6 +77,12 @@ export interface InstalledApp {
   panel: AppPanel | null;
   media: AppMedia[];
   playing: Playing | null;
+  /** Exceptions the app declares (each lifts one platform condition). */
+  exceptions: string[];
+  /** Tier-3 items: each approved separately, with the Mirror password. */
+  consent_items: string[];
+  /** What the owner granted (null unless granted). */
+  granted: { capabilities: string[]; exceptions: string[] } | null;
 }
 
 export interface AppsReply {
@@ -144,7 +155,13 @@ export function isInstalledApp(value: unknown): value is InstalledApp {
     isPanel(value.panel) &&
     Array.isArray(value.media) &&
     value.media.every(isMedia) &&
-    isPlaying(value.playing)
+    isPlaying(value.playing) &&
+    isStrings(value.exceptions) &&
+    isStrings(value.consent_items) &&
+    (value.granted === null ||
+      (isObject(value.granted) &&
+        isStrings(value.granted.capabilities) &&
+        isStrings(value.granted.exceptions)))
   );
 }
 

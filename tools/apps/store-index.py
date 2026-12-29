@@ -66,7 +66,7 @@ def entry_for(path, publishers, base_url):
     app_id, version = checked['id'], checked['version']
     if path.name != '%s-%s.lmapp' % (app_id, version):
         raise lmapp.PackageError('%s: file name must be %s-%s.lmapp' % (path.name, app_id, version))
-    return {
+    row = {
         'id': app_id, 'version': version, 'revision': app.get('revision'), 'publisher': pub,
         'url': '%s/app-%s-%s/%s-%s.lmapp' % (base_url, app_id, version, app_id, version),
         'bytes': checked['bytes'], 'sha256': checked['sha256'],
@@ -74,6 +74,9 @@ def entry_for(path, publishers, base_url):
         'title': app.get('name'), 'summary': app.get('description'),
         'capabilities': app.get('capabilities'), 'limits': app.get('limits'),
     }
+    if app.get('exceptions'):
+        row['exceptions'] = app['exceptions']   # the Mirror requires it to equal the manifest's
+    return row
 
 
 def build_index(packages_dir, publishers_path, revision, base_url):

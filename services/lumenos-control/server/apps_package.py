@@ -49,7 +49,16 @@ KNOWN_CAPABILITIES = CAPABILITIES + ('display:ambient', 'media:library', 'presen
                                      'camera:record', 'mic:record')
 # Platform ceilings. volumeMax is enforced by scaling the app's PCM samples at install (the
 # player gets only the scaled copy): an output ceiling relative to the system volume.
-CEILINGS = {'stageMaxS': 15, 'volumeMax': 0.8}
+CEILINGS = {'stageMaxS': 15, 'volumeMax': 0.8, 'recordMaxS': 20, 'clipsMax': 50, 'capturesMB': 256,
+            'captureBytesMax': 24 * 1024 * 1024}
+CAMERA_LIMITS = ('recordMaxS', 'clipsMax', 'capturesMB', 'captureBytesMax')
+# Exceptions (mirror-notes/contracts/apps-stage-camera-v1.md §1): each lifts exactly one platform condition and
+# needs its base capability declared (and, at consent, granted). The canonical and only spellings.
+EXCEPTIONS = {'stage-without-card': ('display:stage',), 'sound-without-card': ('media:play',),
+              'camera-without-indicator': ('camera:preview', 'camera:record')}
+# Tier 3 (docs/app-store.md §4.2): each is its own consent line, approved with the owner password re-entered.
+TIER3_CAPABILITIES = ('display:stage', 'camera:preview', 'camera:record')
+CONSENT_WORDING = 1
 BLOCKS_V1 = {'media-grid': 'media:play', 'gallery': 'media:play', 'now-playing': 'media:play'}
 BLOCKS_LATER = {'preview', 'record', 'recordings', 'arm', 'mirror-view', 'upload', 'settings', 'action'}
 STORE_HOST = 'github.com'
@@ -172,7 +181,7 @@ def allowed_store_keys(path):
 def parse_manifest(raw):
     m = strict_json(raw)
     allowed = {'schema', 'id', 'name', 'description', 'version', 'revision', 'publisher', 'platform_api', 'privacy',
-               'capabilities', 'limits', 'media', 'panel'}
+               'capabilities', 'exceptions', 'limits', 'media', 'panel'}
     need(set(m) <= allowed and {'schema', 'id', 'name', 'description', 'version', 'revision', 'publisher',
                                 'platform_api', 'capabilities'} <= set(m), 'app_manifest_fields')
     need(type(m['schema']) is int and m['schema'] == 2, 'app_manifest_schema')
@@ -190,11 +199,19 @@ def parse_manifest(raw):
     for cap in caps:
         need(cap in KNOWN_CAPABILITIES, 'app_capability_unknown')
         need(cap in CAPABILITIES, 'app_capability_unavailable')
+    exceptions = m.get('exceptions', [])
+    need(type(exceptions) is list and len(exceptions) <= len(EXCEPTIONS) and len(set(exceptions)) == len(exceptions)
+         and all(type(e) is str and e in EXCEPTIONS and any(c in caps for c in EXCEPTIONS[e]) for e in exceptions),
+         'app_exception_invalid')
+    m['exceptions'] = list(exceptions)
     limits = m.get('limits', {})
     need(type(limits) is dict and set(limits) <= set(CEILINGS), 'app_limits_invalid')
     for key, value in limits.items():
-        need(type(value) in (int, float) and 0 < value <= 10 ** 6, 'app_limits_invalid')
+        need(type(value) in (int, float) and 0 < value <= (CEILINGS['captureBytesMax'] * 4 if key == 'captureBytesMax' else 10 ** 6), 'app_limits_invalid')
     need('display:stage' not in caps or 'stageMaxS' in limits, 'app_limits_invalid')
+    need('camera:record' not in caps or all(k in limits for k in CAMERA_LIMITS), 'app_limits_invalid')
+    need(all(type(limits[k]) is int for k in ('clipsMax', 'capturesMB', 'captureBytesMax') if k in limits), 'app_limits_invalid')
+    need(not set(limits) & set(CAMERA_LIMITS) or 'camera:record' in caps, 'app_limits_invalid')
     m['requested_limits'] = dict(limits)
     # Clamp to platform ceilings: the consent screen shows the clamped numbers.
     m['limits'] = {k: min(v, CEILINGS[k]) for k, v in limits.items()}
@@ -275,8 +292,9 @@ def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN)
         need((manifest['id'], manifest['version'], manifest['revision'], publisher_id) ==
              (expect['id'], expect['version'], expect['revision'], expect['publisher']), 'package_index_mismatch')
         # What the store showed must be what the package declares.
-        need((expect['title'], expect['summary'], expect['capabilities'], expect['limits']) ==
-             (manifest['name'], manifest['description'], manifest['capabilities'], manifest['requested_limits']), 'package_index_mismatch')
+        need((expect['title'], expect['summary'], expect['capabilities'], expect['limits'], expect.get('exceptions', [])) ==
+             (manifest['name'], manifest['description'], manifest['capabilities'], manifest['requested_limits'], manifest['exceptions']),
+             'package_index_mismatch')
     need('panel' not in manifest or 'panel.json' in members, 'package_member_set')
     panel = parse_panel(members['panel.json'], manifest) if 'panel' in manifest else None
     need('panel' in manifest or 'panel.json' not in members, 'package_member_set')
@@ -320,8 +338,11 @@ def parse_index(raw):
     apps, ids = idx['apps'], set()
     need(type(apps) is list and len(apps) <= 256, 'store_index_invalid')
     fields = {'id', 'version', 'revision', 'publisher', 'url', 'bytes', 'sha256', 'declaration_sha256', 'title', 'summary', 'capabilities', 'limits'}
+    optional = {'exceptions'}
     for row in apps:
-        need(type(row) is dict and set(row) == fields, 'store_index_invalid')
+        need(type(row) is dict and fields <= set(row) <= fields | optional, 'store_index_invalid')
+        need(type(row.get('exceptions', [])) is list and len(set(row.get('exceptions', []))) == len(row.get('exceptions', []))
+             and all(type(e) is str and e in EXCEPTIONS for e in row.get('exceptions', [])), 'store_index_invalid')
         need(type(row['id']) is str and APP_ID.fullmatch(row['id']) is not None and row['id'] not in RESERVED_IDS and row['id'] not in ids, 'store_index_invalid')
         ids.add(row['id'])
         need(type(row['version']) is str and VERSION.fullmatch(row['version']) is not None and type(row['revision']) is int and row['revision'] >= 1, 'store_index_invalid')

@@ -8,6 +8,12 @@ const ERRORS: Readonly<Record<string, string>> = {
     'The Mirror refused this clip. It no longer matches the installed app; remove the app and install it again.',
   app_capability_unavailable:
     'This Mirror cannot do what the app asks yet. Check Updates for newer software.',
+  app_grant_missing:
+    'You did not allow that when you turned this app on. Turn it off, then allow it again with that box ticked.',
+  app_consent_dependency:
+    'One ticked item needs another one ticked too (for example, full screen without a sign needs full screen).',
+  app_consent_invalid: 'The app changed since you looked. Refresh, then review what it asks.',
+  apps_password_required: 'Enter your Mirror password to allow those items.',
   app_grant_revision_changed:
     'The app changed since you looked. Review what it asks, then allow it again.',
   app_card_not_visible:
@@ -79,6 +85,37 @@ export function capabilitySentence(capability: string, limits: AppLimits): strin
       return 'Add a control tab here';
     default:
       return 'Use “' + capability + '”, which this page cannot describe yet';
+  }
+}
+
+/** Tier-3 consent items (display:stage, camera, exceptions): fixed platform wording, version 1 (server
+ * CONSENT_WORDING). Each is its own checkbox; any ticked item needs the Mirror password. */
+export const TIER3_CAPABILITIES: readonly string[] = [
+  'display:stage',
+  'camera:preview',
+  'camera:record',
+];
+
+export function consentItemSentence(item: string, title: string, limits: AppLimits): string {
+  switch (item) {
+    case 'display:stage':
+      return capabilitySentence(item, limits);
+    case 'camera:preview':
+      return 'Show you a live view from the Mirror camera on this page';
+    case 'camera:record':
+      return typeof limits.recordMaxS === 'number'
+        ? 'Record clips up to ' +
+            limits.recordMaxS +
+            ' seconds with the Mirror camera, kept on the Mirror'
+        : 'Record short clips with the Mirror camera, kept on the Mirror';
+    case 'stage-without-card':
+      return 'Fill the screen without a sign saying ' + title + ' is playing';
+    case 'sound-without-card':
+      return 'Play sounds without a sign on the Mirror saying ' + title + ' is playing';
+    case 'camera-without-indicator':
+      return 'Use the camera with no sign on the Mirror, even while the screen is off';
+    default:
+      return 'Use “' + item + '”, which this page cannot describe yet';
   }
 }
 

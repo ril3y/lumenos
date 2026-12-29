@@ -210,7 +210,11 @@ class Package(Keys):
     def test_manifest_rules(self):
         cases = [('app_capability_unavailable', manifest(capabilities=['camera:record', 'panel'])),
                  ('app_capability_unknown', manifest(capabilities=['root', 'panel'])),
-                 ('app_manifest_fields', dict(manifest(), exceptions=['sound-without-card'])),
+                 ('app_exception_invalid', dict(manifest(), exceptions=['record-without-indicator'])),
+                 ('app_exception_invalid', dict(manifest(), exceptions=['sound-without-card', 'sound-without-card'])),
+                 ('app_exception_invalid', dict(manifest(capabilities=['display:card', 'media:play', 'panel']), exceptions=['stage-without-card'])),
+                 ('app_exception_invalid', dict(manifest(), exceptions='stage-without-card')),
+                 ('app_limits_invalid', manifest(limits={'stageMaxS': 15, 'volumeMax': 0.8, 'clipsMax': 20})),
                  ('app_api_unsupported', manifest(platform_api={'app_api': [1, 2]})),
                  ('package_publisher_mismatch', manifest(publisher={'id': 'someone', 'name': 'X'}))]
         for code, m in cases:
@@ -240,6 +244,12 @@ class Package(Keys):
         self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, revision=2))
         self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, capabilities=['display:card', 'media:play', 'panel']))
         self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, limits={'stageMaxS': 5, 'volumeMax': 0.8}))
+        self.refused('package_index_mismatch', P.admit, self.good, self.pub, 'lumenos', expect=dict(entry, exceptions=['sound-without-card']))
+        exc = package(self.pub_key, m=dict(manifest(), exceptions=['stage-without-card', 'sound-without-card']))
+        entry = index_entry(exc)
+        P.admit(exc, self.pub, 'lumenos', expect=entry)
+        self.refused('package_index_mismatch', P.admit, exc, self.pub, 'lumenos', expect={k: v for k, v in entry.items() if k != 'exceptions'})
+        self.refused('package_index_mismatch', P.admit, exc, self.pub, 'lumenos', expect=dict(entry, exceptions=['stage-without-card']))
 
 
 def index_entry(blob, **over):
@@ -249,6 +259,8 @@ def index_entry(blob, **over):
            'url': URL + 'app-%s-%s/%s-%s.lmapp' % (m['id'], m['version'], m['id'], m['version']), 'bytes': len(blob),
            'sha256': P.sha256(blob), 'declaration_sha256': P.sha256(members['app.json']), 'title': m['name'],
            'summary': m['description'], 'capabilities': m['capabilities'], 'limits': m.get('limits', {})}
+    if m.get('exceptions'):
+        row['exceptions'] = m['exceptions']
     row.update(over)
     return row
 
@@ -369,6 +381,44 @@ class Store(StoreCase):
         self.assertEqual(app['status'], 'pending_consent')
         return app
 
+    def exceptional(self):
+        blob = package(self.pub_key, m=dict(manifest(), exceptions=['stage-without-card', 'sound-without-card']))
+        self.publish(blob, revision=2)
+        return self.installed()
+
+    def test_consent_grants_tier3_items_only_when_approved(self):
+        app = self.exceptional()
+        row = self.store.status()['installs'][0]
+        self.assertEqual(row['consent_items'], ['display:stage', 'stage-without-card', 'sound-without-card'])
+        self.assertIsNone(row['granted'])
+        self.store.consent('boo', app['grant_revision'], ['sound-without-card'])
+        grant = self.store.state()['installs']['boo']['grant']
+        self.assertEqual(grant['capabilities'], ['display:card', 'media:play', 'panel'])
+        self.assertEqual((grant['exceptions'], grant['wording']), (['sound-without-card'], P.CONSENT_WORDING))
+        self.assertEqual(self.store.status()['installs'][0]['granted']['exceptions'], ['sound-without-card'])
+
+    def test_consent_is_dependency_closed_and_exact(self):
+        app = self.exceptional()
+        self.refused('app_consent_dependency', self.store.consent, 'boo', app['grant_revision'], ['stage-without-card'])
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['camera:record'])
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], ['display:stage', 'display:stage'])
+        self.refused('app_consent_invalid', self.store.consent, 'boo', app['grant_revision'], 'display:stage')
+        self.assertEqual(self.store.state()['installs']['boo']['status'], 'pending_consent', 'a refused consent grants nothing')
+        self.store.consent('boo', app['grant_revision'], ['display:stage', 'stage-without-card'])
+        grant = self.store.state()['installs']['boo']['grant']
+        self.assertIn('display:stage', grant['capabilities']);self.assertEqual(grant['exceptions'], ['stage-without-card'])
+
+    def test_an_update_never_inherits_an_approval(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        blob = package(self.pub_key, m=dict(manifest(version='1.0.1', revision=2), exceptions=['sound-without-card']))
+        self.publish(blob, revision=2)
+        self.store.refresh()
+        updated = self.store.install('boo')
+        self.assertEqual(updated['status'], 'pending_consent')
+        self.assertIsNone(updated['grant'])
+        self.assertEqual(self.store.status()['installs'][0]['consent_items'], ['display:stage', 'sound-without-card'])
+
     def test_refresh_needs_the_store_key_and_namespace(self):
         self.publish(self.good, 1, key=self.other_key)
         self.refused('store_signature_invalid', self.store.refresh)
@@ -408,6 +458,10 @@ class Store(StoreCase):
     def test_play_stop_and_revoke(self):
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
+        # display:stage is tier 3: a plain consent does not grant it.
+        self.refused('app_grant_missing', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
+        self.store.revoke('boo')
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'])
         self.refused('app_stage_unavailable', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
         prepared, started = self.play('creak', 'audio')
         seconds = M.wav_seconds(WAV)
@@ -774,6 +828,24 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         status, value = await self.post('/owner/apps/store/refresh', {}, {k: v for k, v in h.items() if k != 'X-CSRF-Token'})
         self.assertEqual((status, value['error']), (403, 'csrf_required'))
         self.assertEqual(self.helper.calls, [])
+
+    async def test_tier3_consent_needs_the_password_again(self):
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        rev = app['grant_revision']
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage']}, h)
+        self.assertEqual((status, value['error']), (401, 'apps_password_required'))
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'wrong'}, h)
+        self.assertEqual(status, 401)
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'password': 'right'}, h)
+        self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': 'display:stage', 'password': 'right'}, h)
+        self.assertEqual((status, value['error']), (400, 'apps_request_invalid'))
+        self.assertFalse([c for c in self.helper.calls if c.get('op') == 'consent'], 'nothing reached the helper')
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': rev, 'approved': ['display:stage'], 'password': 'right'}, h)
+        self.assertEqual((status, value['installed']['status'], value['installed']['granted']['capabilities']),
+                         (200, 'granted', ['display:card', 'display:stage', 'media:play', 'panel']))
 
     async def test_store_install_consent_play_card_and_stop(self):
         h = await self.login()

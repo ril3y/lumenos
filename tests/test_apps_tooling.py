@@ -250,6 +250,19 @@ class StoreIndex(unittest.TestCase):
         self.assertEqual(self.verify_sig('lumenos-store'), 0)
         self.assertNotEqual(self.verify_sig('lumenos-app'), 0)
 
+    def test_exceptions_are_carried_into_the_row(self):
+        src = self.dir / 'src'
+        shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
+        app = json.loads((src / 'app.json').read_text())
+        app['exceptions'] = ['stage-without-card', 'sound-without-card']
+        (src / 'app.json').write_text(json.dumps(app))
+        self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
+                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+        result = self.index()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads((self.dir / 'out/index.json').read_bytes())['apps'][0]
+        self.assertEqual(row['exceptions'], ['stage-without-card', 'sound-without-card'])
+
     def test_duplicate_app_id_refused(self):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
