@@ -69,23 +69,34 @@ def check_poster(data):
     need(isinstance(data, bytes) and 32 <= len(data) <= POSTER_MAX, 'poster_size')
     if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
         need(struct.unpack_from('<I', data, 4)[0] + 8 == len(data), 'poster_format')
-        kind, size = data[12:16], struct.unpack_from('<I', data, 16)[0]
-        need(20 + size <= len(data), 'poster_format')
-        body = data[20:20 + size]
+        chunks, pos = [], 12
+        while pos < len(data):  # every chunk, to the exact end of the file
+            need(pos + 8 <= len(data), 'poster_format')
+            kind, size = data[pos:pos + 4], struct.unpack_from('<I', data, pos + 4)[0]
+            need(pos + 8 + size <= len(data) and len(chunks) < 16, 'poster_format')
+            chunks.append((kind, data[pos + 8:pos + 8 + size]))
+            pos += 8 + size + (size & 1)
+        need(pos == len(data) and chunks, 'poster_format')
+        kinds = [k for k, _ in chunks]
+        need(not {b'ANIM', b'ANMF'} & set(kinds), 'poster_animated')
+        images = [(k, b) for k, b in chunks if k in (b'VP8 ', b'VP8L')]
+        need(len(images) == 1, 'poster_format')
+        kind, body = images[0]
         if kind == b'VP8 ':
             need(len(body) >= 10 and not body[0] & 1 and body[3:6] == b'\x9d\x01\x2a', 'poster_format')
             w, h = struct.unpack_from('<HH', body, 6)
             w, h = w & 0x3fff, h & 0x3fff
-        elif kind == b'VP8L':
+        else:
             need(len(body) >= 5 and body[0] == 0x2f, 'poster_format')
             bits = int.from_bytes(body[1:5], 'little')
             w, h = (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1
-        elif kind == b'VP8X':
-            need(len(body) >= 10, 'poster_format')
-            w, h = int.from_bytes(body[4:7], 'little') + 1, int.from_bytes(body[7:10], 'little') + 1
-            need(not body[0] & 0x02, 'poster_animated')
+        if kinds[0] == b'VP8X':
+            x = chunks[0][1]
+            need(len(x) >= 10 and not x[0] & 0x02, 'poster_animated')
+            canvas = (int.from_bytes(x[4:7], 'little') + 1, int.from_bytes(x[7:10], 'little') + 1)
+            need(canvas == (w, h), 'poster_format')
         else:
-            raise MediaError('poster_format')
+            need(len(chunks) == 1, 'poster_format')  # simple format: the image chunk only
         need(0 < w <= WIDTH and 0 < h <= HEIGHT, 'poster_dimensions')
         return 'image/webp'
     need(data[:2] == b'\xff\xd8' and data[-2:] == b'\xff\xd9', 'poster_format')
@@ -411,7 +422,10 @@ def check_mp4(data, max_seconds):
         # The edit shows the whole track: its duration (movie timescale) is the frame count.
         need(elst[0][0] * FPS in range(frames * movie_scale - FPS, frames * movie_scale + FPS + 1) or elst[0][0] == 0, 'video_edit_list')
 
-    # Sample offsets in decode order; derive Annex B by stream copy.
+    # Sample offsets in decode order; derive Annex B by stream copy, inside an output budget
+    # checked before every append (parameter sets repeated before IDRs included).
+    per_idr = sum(len(x) + 4 for x in sps + pps)
+    budget = min(STREAM_MAX, sum(sizes) + count * (per_idr + 16))
     out, sample, mdat = bytearray(), 0, [(s, e) for s, e in top[b'mdat']]
     rows = stsc + [(len(offsets) + 1, 0, 0)]
     for i in range(len(stsc)):
@@ -424,13 +438,13 @@ def check_mp4(data, max_seconds):
                 need(sample < count, 'mp4_sample_count')
                 size = sizes[sample]
                 need(any(s <= pos and pos + size <= e for s, e in mdat), 'mp4_sample_outside_mdat')
-                out += annexb_sample(data[pos:pos + size], length_size, sps, pps, sample == 0)
+                need(len(out) + size + per_idr + 16 <= budget, 'video_stream_size')
+                piece = annexb_sample(data[pos:pos + size], length_size, sps, pps, sample == 0)
+                need(len(out) + len(piece) <= budget, 'video_stream_size')
+                out += piece
                 pos += size
                 sample += 1
     need(sample == count, 'mp4_sample_count')
-    # Parameter sets repeated before IDRs must not blow the derived stream up.
-    per_idr = sum(len(x) + 4 for x in sps + pps)
-    need(len(out) <= sum(sizes) + frames * (per_idr + 16) and len(out) <= STREAM_MAX, 'video_stream_size')
     return seconds, frames, bytes(out)
 
 

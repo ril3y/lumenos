@@ -33,6 +33,7 @@ SURFACES = ('shown', 'cleared', 'hidden')     # per-surface renderer ACK (contra
 ACK_FRESH_S = 2.0           # a lease/voice confirmation needs a renderer ACK at most this old
 CARD_WAIT_S = 3
 CARD_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
+GENERATION = re.compile(r'[0-9a-f]{32}')
 ACK_WAIT_S = 1.5            # how long a lease or a voice change waits for the renderer to ACK it
 RENEW_WAIT_S = 1.0          # how long a renew waits (the client renews every grant/3 = 1.33 s)
 LEASE_GRANT_S = 4           # granted lease lifetime: short, so capture is bound to renderer liveness
@@ -333,11 +334,14 @@ class Indicator:
     # ---- renderer ACK ----
     def acknowledge(self, indicator_seq, voice_seq, indicator, voice, card=None):
         """What the renderer has on glass now, per surface (contract 7.1). `card` is the
-        foreground card the renderer painted: {publisher, id, revision, state: shown|cleared}."""
+        foreground card the renderer painted: {publisher, id, revision, generation, state:
+        shown|cleared}; generation is the display frame's (random per control process), so a
+        receipt from an earlier process can never match a card revision reused after restart."""
         require(strict_int(indicator_seq, 0, 2 ** 53) and strict_int(voice_seq, 0, 2 ** 53)
                 and isinstance(indicator, str) and indicator in SURFACES and isinstance(voice, str) and voice in SURFACES)
-        require(card is None or (isinstance(card, dict) and set(card) == {'publisher', 'id', 'revision', 'state'}
+        require(card is None or (isinstance(card, dict) and set(card) == {'publisher', 'id', 'revision', 'generation', 'state'}
                                  and all(isinstance(card[k], str) and CARD_ID.fullmatch(card[k]) for k in ('publisher', 'id'))
+                                 and isinstance(card['generation'], str) and GENERATION.fullmatch(card['generation']) is not None
                                  and strict_int(card['revision'], 1, 2 ** 53) and card['state'] in ('shown', 'cleared')))
         now = self.clock()
         self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'indicator': indicator, 'voice': voice, 'at': now,
@@ -354,15 +358,16 @@ class Indicator:
         return (self._fresh() and self.ack['indicator_seq'] == self.indicator_seq
                 and self.ack['indicator'] == ('shown' if self.kind is not None else 'cleared'))
 
-    def card_visible(self, publisher, card_id, revision):
-        """A fresh ACK (at most ACK_FRESH_S old) shows exactly this card revision on glass, and
-        the display is known awake."""
+    def card_visible(self, publisher, card_id, revision, generation):
+        """A fresh ACK (at most ACK_FRESH_S old) shows exactly this card revision of this display
+        generation on glass, and the display is known awake."""
         self.sweep()
         card = self.ack.get('card') if self._fresh() else None
-        return bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision, 'state': 'shown'}
+        return bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
+                                               'generation': generation, 'state': 'shown'}
 
-    async def wait_card(self, publisher, card_id, revision, timeout=CARD_WAIT_S):
-        return await self._wait(lambda: self.card_visible(publisher, card_id, revision), timeout)
+    async def wait_card(self, publisher, card_id, revision, generation, timeout=CARD_WAIT_S):
+        return await self._wait(lambda: self.card_visible(publisher, card_id, revision, generation), timeout)
 
     def indicator_visible(self):
         self.sweep()

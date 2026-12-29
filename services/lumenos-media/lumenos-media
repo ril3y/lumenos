@@ -6,7 +6,14 @@ stream; peers must be uid 1000 or root, checked with SO_PEERCRED). One request
 line of JSON, one response line:
 
   {"op":"start","request_id":"…","asset_id":"…"}
-  {"op":"start","request_id":"…","asset_id":"app_…","deadline_s":7}   app assets need deadline_s
+  {"op":"start","request_id":"…","asset_id":"app_…","deadline_s":7,"lease_s":3,"sha256":"…"}
+        app assets need all three: a hard deadline, a short visibility lease the caller must keep
+        renewing, and the sha256 of the exact bytes to play. The manager reads the file once,
+        checks the hash, and plays from a sealed in-memory copy (never the path again).
+  {"op":"renew","expect_request_id":"…","expect_instance":"…","lease_s":3}   extend the lease
+        of that run (never past its deadline); "not current" otherwise. When the lease or the
+        deadline passes the run is stopped: SIGTERM, then SIGKILL after STOP_GRACE (10 s), then
+        reaped. Retirement is bounded by deadline + STOP_GRACE + reap, not by the deadline.
   {"op":"stop","request_id":"…"}
   {"op":"stop","expect_request_id":"…","expect_instance":"…"}   stops only that run of this
                                           manager process; "not current" otherwise
@@ -36,6 +43,9 @@ Fallback rule (from the GC520 player's exit contract, gc520-runtime/src/player.c
 Playback stays hardware_qualified=false until watched on-glass qualification.
 """
 import json
+import fcntl
+import hashlib
+import re
 import os
 import secrets
 from pathlib import Path
@@ -65,6 +75,8 @@ MAX_REQUEST = 4096
 MAX_REPORT = 64 * 1024
 STOP_GRACE = 10
 MAX_DEADLINE = 60      # seconds; app plays pass clip length + 1
+MAX_LEASE = 5          # seconds; app plays keep renewing a short lease while their card is seen
+APP_CLIP_MAX = 16 * 1024 * 1024
 SHUTDOWN_WAIT = 45   # below the unit's TimeoutStopSec
 
 
@@ -169,7 +181,9 @@ class Manager:
         self.killed = False        # this run's stop was escalated to SIGKILL
         self.instance = secrets.token_hex(8)  # this manager process; a restart never reuses it
         self.deadline = None       # monotonic hard end of the current request (app plays)
+        self.lease_end = None      # monotonic end of the current visibility lease (app plays)
         self.deadline_hit = False
+        self.held = None           # sealed memfd holding a verified app clip while it plays
         self.indeterminate_path = indeterminate
         self.indeterminate = None  # reason, while ALL playback is refused (until reboot)
         if indeterminate is not None and os.path.lexists(indeterminate):
@@ -191,12 +205,12 @@ class Manager:
         self.seen_requests = {}    # request_id -> response (idempotency)
 
     # -- process control -------------------------------------------------
-    @staticmethod
-    def _spawn(path, clip):
+    def _spawn(self, path, clip):
         command = ([GC520, '--file', clip] if path == 'gc520' else
                    [APLAY, '-q', '--', clip] if path == 'audio' else [FALLBACK, '--clip', clip])
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, close_fds=True,
+                                pass_fds=(self.held,) if self.held is not None else (),
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
                                      'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'})
 
@@ -233,8 +247,10 @@ class Manager:
         """Advance the state machine; call often. Returns True when something changed."""
         if self.child is None:
             return False
-        if self.deadline is not None and self.stopping_since is None and self.clock() >= self.deadline:
-            # A hard per-request end (the app's granted stage/clip length), enforced here.
+        end = min(x for x in (self.deadline, self.lease_end, float('inf')) if x is not None)
+        if self.stopping_since is None and self.clock() >= end:
+            # A hard per-request end (the app's clip length) or a lapsed visibility lease: the
+            # caller stopped confirming its card is on glass, or is gone. Enforced here.
             self.deadline_hit = True
             self.stop()
         if self.stopping_since is not None and self.child.poll() is None \
@@ -287,7 +303,8 @@ class Manager:
                 result = 'stopped' if user_stop else ('done' if code == 0 else 'failed')
         self.last = {'asset': asset, 'path': path, 'result': result, 'exit': code,
                      'request_id': request, 'report': report, 'killed': self.killed, 'deadline': self.deadline_hit}
-        self.deadline = None
+        self.deadline = self.lease_end = None
+        self._release()
         self.path = self.asset = self.request = None
         if self.active_path is not None:
             # The outcome is recorded (any quarantine is already durable).
@@ -338,11 +355,61 @@ class Manager:
                 'indeterminate_reason': self.indeterminate, 'last': self.last,
                 'hardware_qualified': False}
 
-    def start(self, request_id, asset_id, deadline_s=None):
+    def _release(self):
+        if self.held is not None:
+            os.close(self.held)
+            self.held = None
+
+    def _hold(self, clip, digest):
+        """Read an app clip once, check it is exactly the admitted bytes, and keep a sealed
+        in-memory copy for the player: what plays can no longer change with the path."""
+        fd = os.open(clip, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > APP_CLIP_MAX:
+                raise Refused('app clip is not a bounded regular file')
+            data = b''
+            while len(data) < info.st_size:
+                chunk = os.read(fd, info.st_size - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise Refused('app clip does not match its admitted sha256')
+        held = os.memfd_create('lumenos-app-clip', os.MFD_CLOEXEC | getattr(os, 'MFD_ALLOW_SEALING', 2))
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(held, view):]
+            os.lseek(held, 0, os.SEEK_SET)
+            seals = getattr(fcntl, 'F_SEAL_WRITE', 8) | getattr(fcntl, 'F_SEAL_GROW', 4) | getattr(fcntl, 'F_SEAL_SHRINK', 2) | getattr(fcntl, 'F_SEAL_SEAL', 1)
+            fcntl.fcntl(held, getattr(fcntl, 'F_ADD_SEALS', 1033), seals)
+        except BaseException:
+            os.close(held)
+            raise
+        return held
+
+    def renew(self, expect, instance, lease_s):
+        if instance != self.instance or self.child is None or expect != self.request or self.stopping_since is not None:
+            raise Refused('not current: that run is not playing')
+        if self.lease_end is None:
+            raise Refused('not current: that run has no lease')
+        if type(lease_s) not in (int, float) or not 0.5 <= lease_s <= MAX_LEASE:
+            raise Refused('lease_s must be 0.5..%d seconds' % MAX_LEASE)
+        self.lease_end = min(self.clock() + lease_s, self.deadline)
+        return {'renewed': True}
+
+    def start(self, request_id, asset_id, deadline_s=None, lease_s=None, sha256=None):
         if deadline_s is not None and (type(deadline_s) not in (int, float) or not 1 <= deadline_s <= MAX_DEADLINE):
             raise Refused('deadline_s must be 1..%d seconds' % MAX_DEADLINE)
-        if asset_id.startswith('app_') and deadline_s is None:
-            raise Refused('app media needs deadline_s')
+        if lease_s is not None and (type(lease_s) not in (int, float) or not 0.5 <= lease_s <= MAX_LEASE):
+            raise Refused('lease_s must be 0.5..%d seconds' % MAX_LEASE)
+        if sha256 is not None and not (isinstance(sha256, str) and re.fullmatch(r'[0-9a-f]{64}', sha256)):
+            raise Refused('sha256 must be 64 hex digits')
+        if asset_id.startswith('app_') and (deadline_s is None or lease_s is None or sha256 is None):
+            raise Refused('app media needs deadline_s, lease_s and sha256')
         if request_id in self.seen_requests:
             return self.seen_requests[request_id]
         if self.child is not None:
@@ -358,10 +425,22 @@ class Manager:
             path, clip = 'gc520', entry['gc520']
         else:
             path, clip = 'fallback', entry['fallback']
+        if asset_id.startswith('app_'):
+            if path != 'audio':
+                raise Refused('app video waits for the native stage protocol')
+            self.held = self._hold(clip, sha256)
+            clip = '/dev/fd/%d' % self.held
         self.asset, self.request = asset_id, request_id
-        self.deadline = self.clock() + deadline_s if deadline_s is not None else None
+        now = self.clock()
+        self.deadline = now + deadline_s if deadline_s is not None else None
+        self.lease_end = min(now + lease_s, self.deadline) if lease_s is not None else None
         self.deadline_hit = False
-        self._launch(path, clip)
+        try:
+            self._launch(path, clip)
+        except BaseException:
+            self._release()
+            self.asset = self.request = self.deadline = self.lease_end = None
+            raise
         self._save()
         response = {'accepted': True, 'path': path, 'asset': asset_id, 'instance': self.instance}
         self.seen_requests[request_id] = response
@@ -389,7 +468,12 @@ class Manager:
             rid, asset = request.get('request_id'), request.get('asset_id')
             if not isinstance(rid, str) or not 0 < len(rid) <= 64 or not isinstance(asset, str):
                 raise Refused('start needs request_id and asset_id')
-            return self.start(rid, asset, request.get('deadline_s'))
+            return self.start(rid, asset, request.get('deadline_s'), request.get('lease_s'), request.get('sha256'))
+        if op == 'renew':
+            expect, instance = request.get('expect_request_id'), request.get('expect_instance')
+            if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (expect, instance)):
+                raise Refused('renew needs expect_request_id and expect_instance')
+            return self.renew(expect, instance, request.get('lease_s'))
         if op == 'stop':
             expect, instance = request.get('expect_request_id'), request.get('expect_instance')
             for value in (expect, instance):

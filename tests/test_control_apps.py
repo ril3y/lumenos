@@ -3,6 +3,7 @@ the media registry, audit-before-action, the root helper's request shape and the
 Temp directories and throwaway ssh keys only; no network, no systemd, no device."""
 import importlib.util
 import asyncio
+import hashlib
 import io
 import os
 import json
@@ -244,27 +245,40 @@ def index_entry(blob, **over):
 
 
 class Media_:
-    """A fake lumenos-media: one run at a time, request-id fenced stop, deadline required for apps."""
-    def __init__(self):
+    """A fake lumenos-media: one run at a time, request-id + instance fenced stop and renew, and
+    for app assets a deadline, a lease and the sha256 of the exact registry file it would play."""
+    def __init__(self, registry=None):
         self.calls, self.request, self.asset, self.stuck, self.instance = [], None, None, False, 'mgr-1'
+        self.registry, self.lost_start_reply = registry, False
+
+    def fenced(self, request):
+        return (request.get('expect_instance') in (None, self.instance)
+                and request.get('expect_request_id') in (None, self.request))
 
     def __call__(self, request):
         self.calls.append(request)
         if request['op'] == 'status':
             return {'ok': True, 'state': 'playing' if self.request else 'idle', 'asset': self.asset, 'request_id': self.request, 'instance': self.instance}
         if request['op'] == 'stop':
-            expect = request.get('expect_request_id')
-            if request.get('expect_instance') not in (None, self.instance):
-                return {'ok': False, 'error': 'not current: a different manager instance'}
-            if expect is not None and self.request is not None and expect != self.request:
+            if self.request is not None and not self.fenced(request):
                 return {'ok': False, 'error': 'not current: another request owns the output'}
             if not self.stuck:
                 self.request = self.asset = None
             return {'ok': True}
+        if request['op'] == 'renew':
+            if self.request is None or not self.fenced(request) or None in (request.get('expect_request_id'), request.get('expect_instance')):
+                return {'ok': False, 'error': 'not current: that run is not playing'}
+            return {'ok': True, 'renewed': True}
         if self.request:
             return {'ok': False, 'error': 'another playback owns the output; stop it first'}
-        assert request['asset_id'].startswith('app_') and 1 <= request['deadline_s'] <= 17, request
+        assert request['asset_id'].startswith('app_') and 1 <= request['deadline_s'] <= 17 and request['lease_s'] == A.LEASE_S, request
+        if self.registry is not None:
+            entry = json.loads(self.registry.read_text())['assets'][request['asset_id']]
+            if hashlib.sha256(Path(entry['audio']).read_bytes()).hexdigest() != request['sha256']:
+                return {'ok': False, 'error': 'app clip does not match its admitted sha256'}
         self.request, self.asset = request['request_id'], request['asset_id']
+        if self.lost_start_reply:
+            raise P.PackageError('media_unavailable')
         return {'ok': True, 'instance': self.instance}
 
 
@@ -274,7 +288,7 @@ class StoreCase(Keys):
         self.root = Path(self.dir.name) / 'apps'
         self.signers = Path(self.dir.name) / 'allowed_signers'
         self.signers.write_text('lumenos-store namespaces="lumenos-store" %s\n' % self.store_pub)
-        self.remote, self.media = {}, Media_()
+        self.remote, self.media = {}, Media_(registry=self.root / 'media.json')
         self.publish(self.good, revision=1)
         self.now = [100.0]
         self.store = A.Store(root=self.root, signers=self.signers, fetcher=self.fetch, media=self.media, actions=Path(self.dir.name) / 'actions',
@@ -439,6 +453,85 @@ class Store(StoreCase):
         self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
         self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
 
+    def test_a_failed_save_after_start_retires_that_run(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        real_save, calls = self.store.save, []
+        def flaky(state):
+            calls.append(1)
+            if len(calls) == 2:  # the save that records the started run
+                raise OSError('disk full')
+            return real_save(state)
+        self.store.save = flaky
+        self.refused('apps_state_unwritable', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.store.save = real_save
+        self.assertIsNone(self.media.request, 'the started run was stopped, fenced to its own id')
+        stop = [c for c in self.media.calls if c['op'] == 'stop'][-1]
+        self.assertEqual(stop['expect_request_id'], 'app-' + prepared['token'])
+
+    def test_a_lost_start_reply_is_still_found_by_stop(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.media.lost_start_reply = True
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.refused('media_unavailable', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertIsNotNone(self.media.request)  # it did start
+        self.assertTrue(self.store.stop('boo')['stopped'])
+        self.assertIsNone(self.media.request)
+
+    def test_a_refused_second_start_keeps_the_first_run_tracked(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.play('creak', 'audio')
+        self.refused('media_busy', self.play, 'creak', 'audio')
+        self.store.stop('boo')
+        self.assertIsNone(self.media.request)
+
+    def test_changed_playback_bytes_are_refused_at_commit(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        stream = next((self.root / 'installed/boo').glob('*/stream/creak.wav'))
+        stream.write_bytes(WAV)  # the unscaled original: above the volume ceiling
+        self.refused('media_unavailable', self.store.commit, 'boo', prepared['token'], SESSION)
+        start = [c for c in self.media.calls if c['op'] == 'start'][-1]
+        self.assertEqual(start['sha256'], hashlib.sha256(M.scaled_wav(WAV, 0.8)).hexdigest())
+        self.assertIsNone(self.media.request)
+
+    def test_stop_and_renew_name_one_run(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        _, a = self.play('creak', 'audio')
+        run_a = {'request_id': a['request_id'], 'instance': a['instance']}
+        self.assertEqual(self.store.renew('boo', run_a), {'renewed': True})
+        self.store.stop('boo')
+        _, b = self.play('creak', 'audio')
+        self.assertEqual(self.store.stop('boo', run_a), {'app': 'boo', 'stopped': False, 'not_current': True})
+        self.refused('app_run_gone', self.store.renew, 'boo', run_a)
+        self.assertEqual(self.media.request, b['request_id'], 'the old run id never touches the new run')
+
+    def test_cached_index_must_match_the_saved_floor(self):
+        self.store.refresh()
+        (self.root / 'index.json').write_bytes(b'{"schema":1}')  # a crash left a mismatched cache
+        self.refused('store_not_checked', self.store.install, 'boo')
+
+    def test_state_size_is_bounded(self):
+        self.store.refresh()
+        (self.root / 'state.json').write_bytes(b' ' * (A.STATE_MAX + 1))
+        self.refused('apps_state_invalid', self.store.state)
+        self.refused('apps_state_too_large', self.store.save, {'schema': 1, 'installs': {}, 'pad': 'x' * A.STATE_MAX})
+
+    def test_expired_prepared_actions_are_pruned_and_bounded(self):
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        for _ in range(A.ACTIONS_MAX):
+            self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.refused('app_action_busy', self.store.prepare, 'boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.now[0] += A.PREPARE_TTL_S + 1
+        self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.assertEqual(len(list((Path(self.dir.name) / 'actions').iterdir())), 1)
+
     def test_a_restarted_manager_is_not_the_same_run(self):
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
@@ -590,7 +683,7 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'], apps_client=self.helper)
         self.indicator = R.indicator_for(self.control)
         self.indicator.awake = lambda: True
-        self.renderer_paints = True
+        self.renderer_paints, self.generation = True, None
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.renderer = asyncio.create_task(self.paint())
@@ -600,7 +693,8 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         while True:
             await asyncio.sleep(0.02)
             rows = [(k, r) for k, r in self.control.messages.items() if r['message']['placement'] != 'toast']
-            card = {'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'], 'state': 'shown'} if rows and self.renderer_paints else None
+            card = ({'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'],
+                     'generation': self.generation or self.control.generation, 'state': 'shown'} if rows and self.renderer_paints else None)
             self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
 
     async def asyncTearDown(self):
@@ -685,6 +779,77 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
             self.assertIsNone(self.media.request, lose)
             self.assertEqual(self.control.messages, {}, lose)
             self.renderer_paints, self.indicator.awake = True, lambda: True
+
+    async def granted(self):
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision']}, h)
+        return h
+
+    async def play(self, h):
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual(status, 200, value)
+        return self.media.request
+
+    def break_audit_and_auth(self):
+        def broken(*_a, **_k):
+            raise __import__('sqlite3').OperationalError('database or disk is full')
+        async def no_auth(*_a, **_k):
+            raise OSError('pam helper down')
+        self.control.tokens.audit = broken
+        self.control.auth.check = no_auth
+
+    async def test_stop_revoke_and_remove_never_wait_on_audit_or_auth(self):
+        h = await self.granted()
+        for verb in ('stop', 'revoke', 'remove'):
+            await self.play(h)
+            saved = self.control.tokens.audit, self.control.auth.check
+            self.break_audit_and_auth()
+            try:
+                if verb == 'stop':
+                    status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+                elif verb == 'revoke':
+                    status, _ = await self.post('/owner/apps/boo/revoke', {}, h)
+                else:
+                    r = await self.client.delete('/owner/apps/boo', headers=h)
+                    status = r.status
+            finally:
+                self.control.tokens.audit, self.control.auth.check = saved
+            self.assertEqual(status, 200, verb)
+            self.assertIsNone(self.media.request, verb)
+            self.assertEqual(self.control.messages, {}, verb)
+            if verb == 'revoke':  # allow it again for the next case
+                listing = await (await self.client.get('/owner/apps', headers=h)).json()
+                await self.post('/owner/apps/boo/consent', {'grant_revision': listing['installed'][0]['grant_revision']}, h)
+
+    async def test_an_old_watcher_never_stops_a_newer_run(self):
+        sys.modules['lumenos_apps_routes'].CUSTODY_POLL_S = 0.2
+        h = await self.granted()
+        await self.play(h)
+        await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        newer = await self.play(h)  # before the first watcher's next poll
+        await asyncio.sleep(0.6)
+        self.assertEqual(self.media.request, newer)
+        self.assertIn(('app_boo', 'playing'), self.control.messages)
+
+    async def test_a_cancelled_watcher_still_stops_its_run(self):
+        sys.modules['lumenos_apps_routes'].CUSTODY_POLL_S = 0.2
+        h = await self.granted()
+        await self.play(h)
+        watchers = [task for task in asyncio.all_tasks() if task.get_coro().__name__ == 'custody']
+        self.assertEqual(len(watchers), 1)
+        watchers[0].cancel()
+        await asyncio.gather(watchers[0], return_exceptions=True)
+        self.assertIsNone(self.media.request)
+        self.assertEqual(self.control.messages, {})
+
+    async def test_a_receipt_from_another_display_generation_never_counts(self):
+        h = await self.granted()
+        self.generation = 'f' * 32  # a renderer still holding an earlier control process's frame
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
+        self.assertIsNone(self.media.request)
 
     async def test_failed_start_takes_the_card_down(self):
         h = await self.login()

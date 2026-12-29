@@ -47,7 +47,9 @@ REDIRECT_HOSTS = {'github.com', 'objects.githubusercontent.com', 'release-assets
 CARD_GRACE_S = 2
 ACTIONS = Path('/run/lumenos-apps/actions')
 PREPARE_TTL_S = 10
-RETIRE_WAIT_S = 15
+RETIRE_WAIT_S = 15   # lumenos-media: SIGTERM, SIGKILL after 10 s, then reap
+LEASE_S = 3          # visibility lease lumenos-media enforces; the web renews it while the card is seen
+ACTIONS_MAX = 32     # live prepared actions at once
 STATE_MAX = 1024 * 1024
 AUDIT_MAX = 1024 * 1024
 INSTALLED_MAX = 512 * 1024 * 1024   # every installed app together
@@ -174,7 +176,10 @@ class Store:
         if not path.exists():
             return {'schema': 1, 'index': None, 'installs': {}}
         try:
-            value = json.loads(path.read_bytes()[:STATE_MAX + 1][:STATE_MAX])
+            with open(path, 'rb') as f:
+                raw = f.read(STATE_MAX + 1)
+            need(len(raw) <= STATE_MAX, 'apps_state_invalid')
+            value = json.loads(raw)
         except ValueError:
             raise PackageError('apps_state_invalid') from None
         need(type(value) is dict and value.get('schema') == 1 and type(value.get('installs')) is dict
@@ -183,7 +188,9 @@ class Store:
         return value
 
     def save(self, state):
-        self._json(self.root / 'state.json', state)
+        raw = (json.dumps(state, sort_keys=True, separators=(',', ':')) + '\n').encode()
+        need(len(raw) <= STATE_MAX, 'apps_state_too_large')
+        self._write(self.root / 'state.json', raw)
 
     def audit(self, event, **fields):
         """Append one audit line or raise: callers refuse the action when this fails."""
@@ -203,12 +210,24 @@ class Store:
             raise PackageError('audit_unavailable') from None
 
     # ------------------------------------------------------------ index
-    def index(self):
+    def index(self, state=None):
+        """The cached index, only if it is exactly the one the saved floor names: a crash
+        between writing the cache and the floor reads as 'not checked', never as a mix."""
+        floor = (state or self.state()).get('index')
         path = self.root / 'index.json'
-        return P.parse_index(path.read_bytes()) if path.exists() else None
+        if not floor or not path.exists():
+            return None
+        with open(path, 'rb') as f:
+            raw = f.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024 or P.sha256(raw) != floor['sha256']:
+            return None
+        return P.parse_index(raw)
 
     def refresh(self):
-        state = self.state()
+        return self.refresh_commit(self.refresh_fetch())
+
+    def refresh_fetch(self):
+        """Network and signature work, outside the state lock."""
         raw = self.fetch(INDEX_URL + 'index.json', 1024 * 1024)
         sig = self.fetch(INDEX_URL + 'index.json.sig', 4096)
         keys = P.allowed_store_keys(self.signers)
@@ -220,6 +239,13 @@ class Store:
             except PackageError:
                 continue
         need(ok, 'store_signature_invalid')
+        P.parse_index(raw)
+        return raw, sig
+
+    def refresh_commit(self, fetched):
+        """Floor check and publication, under the state lock (re-reads the current floor)."""
+        raw, sig = fetched
+        state = self.state()
         idx = P.parse_index(raw)
         floor = state.get('index')
         if floor:
@@ -234,8 +260,12 @@ class Store:
 
     # ------------------------------------------------------------ installs
     def install(self, app_id):
+        fetched = self.install_fetch(app_id)
+        return fetched if 'id' in fetched else self.install_commit(app_id, fetched)
+
+    def _install_row(self, app_id, state):
         need(type(app_id) is str and P.APP_ID.fullmatch(app_id) is not None, 'app_id_invalid')
-        state, idx = self.state(), self.index()
+        idx = self.index(state)
         need(idx is not None, 'store_not_checked')
         rows = [row for row in idx['apps'] if row['id'] == app_id]
         need(rows, 'app_not_in_store')
@@ -245,13 +275,30 @@ class Store:
             need(row['publisher'] == old['publisher']['id'], 'app_publisher_changed')
             need(row['revision'] >= old['revision'], 'app_revision_rollback')
             need(row['revision'] > old['revision'] or row['sha256'] == old['digest'], 'app_revision_conflict')
-            if row['sha256'] == old['digest']:
-                return old
+        return idx, row, old
+
+    def install_fetch(self, app_id):
+        """Download and admit outside the state lock. Returns the existing install when it is
+        already this package, else the admitted package for install_commit."""
+        state = self.state()
+        idx, row, old = self._install_row(app_id, state)
+        if old and row['sha256'] == old['digest']:
+            return old
         used = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file() and not f.is_symlink())
         need(used + 3 * row['bytes'] <= INSTALLED_MAX, 'apps_storage_full')
         need(shutil.disk_usage(self.root).free >= 3 * row['bytes'] + FREE_RESERVE, 'apps_storage_full')
         blob = self.fetch(row['url'], row['bytes'])
         pkg = P.admit(blob, idx['publishers'][row['publisher']], row['publisher'], expect=row, ssh_keygen=self.ssh_keygen)
+        return {'row': row, 'store_revision': idx['revision'], 'pkg': pkg}
+
+    def install_commit(self, app_id, fetched):
+        """Publish under the state lock: the index row must still be the one admitted."""
+        state = self.state()
+        idx, row, old = self._install_row(app_id, state)
+        need(row == fetched['row'] and idx['revision'] == fetched['store_revision'], 'store_changed_retry')
+        if old and row['sha256'] == old['digest']:
+            return old
+        pkg = fetched['pkg']
         base = self.root / 'installed' / app_id
         base.mkdir(mode=0o755, exist_ok=True)
         final, tmp = base / pkg['digest'], base / ('.' + pkg['digest'] + '.tmp')
@@ -277,10 +324,11 @@ class Store:
             'id': app_id, 'digest': pkg['digest'], 'declaration': pkg['declaration'], 'revision': manifest['revision'],
             'version': manifest['version'], 'name': manifest['name'], 'description': manifest['description'],
             'publisher': manifest['publisher'], 'capabilities': manifest['capabilities'], 'limits': manifest['limits'],
-            'panel': pkg['panel'], 'store_revision': idx['revision'],
+            'panel': pkg['panel'], 'store_revision': fetched['store_revision'],
             'media': {m: dict({k: v for k, v in item.items() if k != 'stream'},
                               sha256={part: hashlib.sha256(pkg['files'][item[key]]).hexdigest()
-                                      for part, key in (('clip', 'file'), ('poster', 'poster')) if key in item})
+                                      for part, key in (('clip', 'file'), ('poster', 'poster')) if key in item},
+                              stream_sha256=hashlib.sha256(item['stream']).hexdigest())
                       for m, item in pkg['media'].items()},
             'installation': secrets.token_hex(16), 'status': 'pending_consent', 'grant_revision': self._next_grant(state), 'grant': None}
         self.save(state)
@@ -386,13 +434,26 @@ class Store:
         return reply
 
     def _current_play(self, state, app_id, status=None):
-        """The app's own run, if it is the one lumenos-media is running now (request-id fenced)."""
-        play = state['installs'].get(app_id, {}).get('play')
-        if not play:
-            return None
-        status = status or self._media_status()
+        """The app's own run, if it is the one lumenos-media is running now (request-id fenced):
+        its recorded play, or a start still pending (saved before the manager was asked)."""
+        app = state['installs'].get(app_id, {})
+        status = status or None
+        for key in ('play', 'pending'):
+            if app.get(key):
+                status = status or self._media_status()
+                found = self._live(app[key], status)
+                if found:
+                    return found
+        return None
+
+    @staticmethod
+    def _live(play, status):
+        # A pending start (saved before the manager was asked) has no instance yet: the request
+        # id alone, which nobody else uses, identifies it.
         live = (status.get('state') in ('playing', 'stopping') and status.get('request_id') == play['request_id']
-                and status.get('instance') == play.get('instance'))
+                and (play.get('instance') is None or status.get('instance') == play['instance']))
+        if live and play.get('instance') is None:
+            play = dict(play, instance=status.get('instance'))
         return play if live else None
 
     def _stop_and_retire(self, state, app_id):
@@ -401,6 +462,9 @@ class Store:
         play = self._current_play(state, app_id)
         if play is None:
             return True
+        return self._retire(state, app_id, play)
+
+    def _retire(self, state, app_id, play):
         reply = self.media({'op': 'stop', 'expect_request_id': play['request_id'], 'expect_instance': play['instance']})
         if not reply.get('ok') and 'not current' not in str(reply.get('error', '')):
             return False
@@ -450,14 +514,32 @@ class Store:
              and P.HEX.fullmatch(session['session']) is not None and type(session['epoch']) is str and 0 < len(session['epoch']) <= 128, 'apps_request_invalid')
         state = self.state()
         app, item = self._authorize(state, app_id, 'media.play', args)
+        self._prune_actions()
         token = secrets.token_hex(16)
         record = {'token': token, 'app': app_id, 'installation': app['installation'], 'digest': app['digest'], 'grant_revision': app['grant_revision'],
+                  'stream_sha256': item['stream_sha256'],
                   'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
                   'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
         self.actions.mkdir(mode=0o700, exist_ok=True)
         self._json(self.actions / token, record, 0o600)
         return {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
                 'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+
+    def _prune_actions(self):
+        """Drop expired or foreign-boot prepared actions; refuse when too many are live."""
+        self.actions.mkdir(mode=0o700, exist_ok=True)
+        live, now, boot = 0, self.monotonic(), self.boot_id()
+        for path in self.actions.iterdir():
+            try:
+                record = json.loads(path.read_bytes()[:4096])
+                fresh = record.get('boot') == boot and now < record.get('expires', 0)
+            except (OSError, ValueError, AttributeError):
+                fresh = False
+            if fresh:
+                live += 1
+            else:
+                path.unlink(missing_ok=True)
+        need(live < ACTIONS_MAX, 'app_action_busy')
 
     def commit(self, app_id, token, session):
         """Consume a prepared record and start exactly what it names, or refuse."""
@@ -473,7 +555,8 @@ class Store:
         need(record.get('boot') == self.boot_id() and self.monotonic() < record.get('expires', 0), 'app_action_expired')
         state = self.state()
         app, item = self._authorize(state, app_id, 'media.play', record['args'])
-        need((app['installation'], app['digest'], app['grant_revision']) == (record['installation'], record['digest'], record['grant_revision']), 'app_action_expired')
+        need((app['installation'], app['digest'], app['grant_revision'], item['stream_sha256']) ==
+             (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256')), 'app_action_expired')
         unretired = state.get('unretired')
         if unretired:
             status = self._media_status()
@@ -482,29 +565,75 @@ class Store:
             state.pop('unretired')
         request_id = 'app-' + token
         self.audit('app.action', app=app_id, verb='media.play', media=record['args']['media'], digest=app['digest'])
-        reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, record['args']['media']),
-                            'deadline_s': min(P.CEILINGS['stageMaxS'] + 2, item['seconds'] + 1)})
-        if not reply.get('ok'):
-            raise PackageError('media_busy' if 'owns the output' in str(reply.get('error', '')) else 'media_unavailable')
-        need(type(reply.get('instance')) is str, 'media_unavailable')
-        app['play'] = {'request_id': request_id, 'instance': reply['instance'], 'media': record['args']['media'], 'digest': app['digest']}
+        # Custody before execution: the intent is durable before the manager is asked, so a
+        # later Stop finds the run whatever happens to the reply or to this process.
+        play = {'request_id': request_id, 'instance': None, 'media': record['args']['media'], 'digest': app['digest']}
+        app['pending'] = play  # beside any earlier play record, never over it
         self.save(state)
-        return {'app': app_id, 'media': record['args']['media'], 'request_id': request_id}
+        try:
+            reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, record['args']['media']),
+                                'deadline_s': min(P.CEILINGS['stageMaxS'] + 2, item['seconds'] + 1), 'lease_s': LEASE_S,
+                                'sha256': item['stream_sha256']})
+        except PackageError:
+            # Reply lost: the run may exist. The pending record stays; Stop and status
+            # reconcile it by request id.
+            raise
+        if not reply.get('ok'):
+            app.pop('pending', None)
+            try:
+                self.save(state)
+            except (OSError, PackageError):
+                pass  # the pending record names a request the manager refused: harmless
+            raise PackageError('media_busy' if 'owns the output' in str(reply.get('error', '')) else 'media_unavailable')
+        instance = reply.get('instance')
+        play['instance'] = instance if type(instance) is str else None
+        try:
+            need(play['instance'] is not None, 'media_unavailable')
+            app['play'] = app.pop('pending')
+            self.save(state)
+        except (OSError, PackageError):
+            # Started but not durably recorded: retire it now, fenced to exactly this run.
+            self._retire(state, app_id, dict(play, instance=instance if type(instance) is str else None))
+            raise PackageError('apps_state_unwritable') from None
+        return {'app': app_id, 'media': record['args']['media'], 'request_id': request_id, 'instance': play['instance']}
 
-    def stop(self, app_id):
-        """Stop this app's run. Works for any installed app (granted or not) and never waits on
-        the audit log."""
+    @staticmethod
+    def _run(run):
+        need(run is None or (type(run) is dict and set(run) == {'request_id', 'instance'}
+                             and all(type(v) is str and 0 < len(v) <= 64 for v in run.values())), 'apps_request_invalid')
+        return run
+
+    def stop(self, app_id, run=None):
+        """Stop this app's run, or only the named run (request id + manager instance) when a
+        custody watcher asks: an old watcher can never stop a newer play. Works for any
+        installed app and never waits on the audit log."""
+        run = self._run(run)
         state = self.state()
-        self._get(state, app_id)
+        app = self._get(state, app_id)
+        if run is not None and not any(p and p['request_id'] == run['request_id'] and p.get('instance') in (None, run['instance'])
+                                       for p in (app.get('play'), app.get('pending'))):
+            return {'app': app_id, 'stopped': False, 'not_current': True}
         audited = self._try_audit('app.action', app=app_id, verb='media.stop')
         need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
+
+    def renew(self, app_id, run):
+        """Extend this exact run's visibility lease while its card is on glass."""
+        run = self._run(run)
+        need(run is not None, 'apps_request_invalid')
+        state = self.state()
+        app = self._get(state, app_id)
+        play = app.get('play')
+        need(app['status'] == 'granted' and play and play['request_id'] == run['request_id'] and play.get('instance') == run['instance'], 'app_run_gone')
+        reply = self.media({'op': 'renew', 'expect_request_id': run['request_id'], 'expect_instance': run['instance'], 'lease_s': LEASE_S})
+        need(reply.get('ok') is True, 'app_run_gone')
+        return {'renewed': True}
 
     # ------------------------------------------------------------ status
     def status(self):
         state, idx = self.state(), None
         try:
-            idx = self.index()
+            idx = self.index(state)
         except PackageError:
             idx = None
         try:

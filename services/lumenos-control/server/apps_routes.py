@@ -150,6 +150,13 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         with control.tokens.db:
             control.tokens.audit(control.utc(), event, subject)
 
+    def try_audit(event, subject):
+        """For authority reductions: written after the cleanup ran, never a gate on it."""
+        try:
+            audit(event, subject)
+        except Exception:
+            pass
+
     async def listing(status=None):
         status = status or await helper({'op': 'status'})
         store = status['store']
@@ -202,32 +209,33 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         await helper({'op': 'consent', 'id': target, 'grant_revision': value['grant_revision']})
         return web.json_response({'installed': await one(target)})
 
+    # Stop, turn off and remove only reduce authority: a live cookie plus Origin/CSRF is enough
+    # (control.local_owner, no PAM dependency), and the cleanup runs before any audit write.
     async def revoke(request):
-        await control.owner(request, True)
+        control.local_owner(request)
         target = app_id(request)
         need(await body(request) == {}, 400, 'apps_request_invalid')
-        audit('apps.revoke', target)
         try:
             await helper({'op': 'revoke', 'id': target})
         finally:
             clear_card(target)
+            try_audit('apps.revoke', target)
         return web.json_response({'installed': await one(target)})
 
     async def remove(request):
-        await control.owner(request, True)
+        control.local_owner(request)
         target = app_id(request)
-        audit('apps.uninstall', target)
         try:
             await helper({'op': 'uninstall', 'id': target})
         finally:
             clear_card(target)
+            try_audit('apps.uninstall', target)
         return web.json_response({'removed': True})
 
     async def action(request):
-        owner = await control.owner(request, True)
+        control.local_owner(request)
         target, value = app_id(request), await body(request)
         need(set(value) == {'verb', 'args'} and value['verb'] in ('media.play', 'media.stop') and type(value['args']) is dict, 400, 'apps_request_invalid')
-        control.rate('apps-action', 30, 60)
         if value['verb'] == 'media.stop':
             need(value['args'] == {}, 400, 'apps_request_invalid')
             try:
@@ -235,6 +243,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             finally:
                 clear_card(target)
             return web.json_response({'installed': await one(target)})
+        owner = await control.owner(request, True)
+        control.rate('apps-action', 30, 60)
         session = {'session': hashed(request.cookies.get(cookie, '')), 'epoch': str(owner['epoch'])}
         need(awake(), 409, 'display_not_awake')
         prepared = (await helper({'op': 'prepare', 'id': target, 'args': value['args'], 'session': session}))['action']
@@ -244,20 +254,25 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         try:
             need(await confirm_card('app_' + target, 'playing', revision), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
-            await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session})
+            started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
         except Refused:
             clear_card(target, revision)
             raise
-        task = asyncio.create_task(custody(target, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
+        run = {'request_id': started['request_id'], 'instance': started['instance']}
+        task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
         watchers.add(task)
         task.add_done_callback(watchers.discard)
         return web.json_response({'installed': await one(target)})
 
-    async def custody(target, revision, session_key, owner, ttl_s):
-        """For as long as the run lasts: the card must stay on glass (fresh renderer ACK of this
-        exact revision), the display awake and the owner session live. Losing any of them stops
-        this run and takes the card down."""
+    async def custody(target, run, revision, session_key, owner, ttl_s):
+        """For as long as THIS run lasts (its request id + manager instance): the card must stay
+        on glass (fresh renderer ACK of this exact revision and display generation), the display
+        awake and the owner session live. While they hold, the run's short lumenos-media lease
+        is renewed; if this task, the helper or the whole control process stops, the lease
+        lapses and the manager stops the sound on its own. Losing any condition, or being
+        cancelled, stops exactly this run (never a newer one) and takes this card down."""
         end = time.monotonic() + ttl_s
+        stop = True
         try:
             while time.monotonic() < end:
                 await asyncio.sleep(CUSTODY_POLL_S)
@@ -265,16 +280,30 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                         and control.sessions.get(session_key) is owner)
                 if not held:
                     break
-                status = await helper({'op': 'status'})
-                row = next((r for r in status.get('installs', []) if r.get('id') == target), None)
-                if not (row and row.get('playing')):
+                try:
+                    await helper({'op': 'renew', 'id': target, 'run': run})
+                except Refused:
+                    stop = False  # the run already ended (or was replaced): nothing of ours plays
                     return
-            try:
-                await helper({'op': 'stop', 'id': target})
-            except Refused:
-                pass
+            await fenced_stop(target, run)
+            stop = False
+        except asyncio.CancelledError:
+            raise
         finally:
+            if stop:
+                # Cancelled (shutdown, task loss): still try to stop exactly this run. The lease
+                # covers the case where even this cannot run.
+                try:
+                    await asyncio.wait_for(asyncio.shield(fenced_stop(target, run)), 5)
+                except BaseException:
+                    pass
             clear_card(target, revision)
+
+    async def fenced_stop(target, run):
+        try:
+            await helper({'op': 'stop', 'id': target, 'run': run})
+        except Refused:
+            pass
 
     async def media(request):
         same_origin(request)

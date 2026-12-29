@@ -331,8 +331,9 @@ class Media(unittest.TestCase):
     def test_audio_command_line(self):
         import unittest.mock as mock
         with mock.patch.object(M.subprocess, 'Popen') as popen:
-            M.Manager._spawn('audio', '/media/c.wav')
+            self.m._spawn('audio', '/media/c.wav')
         self.assertEqual(popen.call_args.args[0], ['/usr/bin/aplay', '-q', '--', '/media/c.wav'])
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], ())
 
     def test_audio_entry_cannot_mix_with_video(self):
         for entry in ({'audio': '/a.wav', 'gc520': '/b.h264'}, {'audio': '/a.wav', 'fallback': '/b.mp4'},
@@ -408,21 +409,64 @@ class AppMedia(unittest.TestCase):
                            registry_boundary=self.root, indeterminate=self.marker, active=self.active,
                            app_registry=self.apps / 'media.json', app_root=self.apps)
 
-    def test_app_media_needs_a_deadline_and_is_stopped_at_it(self):
-        with self.assertRaisesRegex(M.Refused, 'deadline_s'):
-            self.m.start('r0', 'app_boo_creak')
-        self.m.start('r1', 'app_boo_creak', 4)
+    SHA = __import__('hashlib').sha256(b'RIFF').hexdigest()
+
+    def start(self, rid='r1', deadline=4, lease=2, sha=None):
+        return self.m.start(rid, 'app_boo_creak', deadline, lease, sha or self.SHA)
+
+    def test_app_media_needs_deadline_lease_and_hash_and_stops_at_the_deadline(self):
+        for args in ((None, 2, self.SHA), (4, None, self.SHA), (4, 2, None)):
+            with self.assertRaisesRegex(M.Refused, 'deadline_s, lease_s and sha256'):
+                self.m.start('r0', 'app_boo_creak', *args)
+        self.start(lease=5)
+        for now in (1.0, 2.0, 3.0):
+            self.now[0] = now
+            self.m.renew('r1', self.m.instance, 5)
         self.now[0] = 3.9
         self.m.poll()
         self.assertEqual(self.spawned[-1].signals, [])
+        self.m.renew('r1', self.m.instance, 5)
+        self.assertEqual(self.m.lease_end, 4.0, 'a lease never outlives the deadline')
         self.now[0] = 4.0
         self.m.poll()
         self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
         self.finish(0)
         self.assertEqual((self.m.last['result'], self.m.last['deadline']), ('stopped', True))
 
+    def test_a_lapsed_lease_stops_the_run(self):
+        self.start(lease=2)
+        self.now[0] = 1.5
+        self.m.poll()
+        self.assertEqual(self.spawned[-1].signals, [])
+        self.now[0] = 2.0  # the caller stopped renewing (card gone, controller dead)
+        self.m.poll()
+        self.assertEqual(self.spawned[-1].signals, [signal.SIGTERM])
+        with self.assertRaisesRegex(M.Refused, 'not current'):
+            self.m.renew('r1', self.m.instance, 2)
+
+    def test_renew_is_fenced(self):
+        self.start()
+        for rid, inst in (('r2', self.m.instance), ('r1', 'restarted')):
+            with self.assertRaisesRegex(M.Refused, 'not current'):
+                self.m.renew(rid, inst, 2)
+
+    def test_plays_the_verified_bytes_from_memory_not_the_path(self):
+        with self.assertRaisesRegex(M.Refused, 'admitted sha256'):
+            self.start(sha='0' * 64)
+        self.assertEqual(self.spawned, [])
+        self.start()
+        clip = self.spawned[-1].clip
+        self.assertRegex(clip, r'^/dev/fd/\d+$')
+        held = int(clip.rsplit('/', 1)[1])
+        self.assertEqual(os.pread(held, 16, 0), b'RIFF')
+        with self.assertRaises(OSError):
+            os.pwrite(held, b'XXXX', 0)  # sealed
+        self.finish(0)
+        with self.assertRaises(OSError):
+            os.fstat(held)  # released when the run ends
+
     def test_fenced_stop_refuses_another_run(self):
-        self.m.start('r1', 'app_boo_creak', 4)
+        self.start()
         with self.assertRaisesRegex(M.Refused, 'not current'):
             self.m.handle({'op': 'stop', 'expect_request_id': 'r-other'}, 0)
         self.assertEqual(self.spawned[-1].signals, [])
@@ -435,7 +479,7 @@ class AppMedia(unittest.TestCase):
         (self.apps / 'media.json').write_text(json.dumps({'schema': 1, 'assets': {'app_boo_x': {'audio': str(self.registry)}}}))
         (self.apps / 'media.json').chmod(0o644)
         with self.assertRaisesRegex(M.Refused, 'must live under'):
-            self.m.start('r2', 'app_boo_x', 4)
+            self.m.start('r2', 'app_boo_x', 4, 2, self.SHA)
         self.write_registry({'app_fake_x': {'audio': '/media/x.wav'}})
         with self.assertRaisesRegex(M.Refused, 'app_ prefix'):
-            self.m.start('r3', 'app_fake_x', 4)
+            self.m.start('r3', 'app_fake_x', 4, 2, self.SHA)
