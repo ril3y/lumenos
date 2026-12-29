@@ -29,6 +29,7 @@ state) and supersede this feeder — at which point this unit is disabled.
 """
 import json
 import os
+import select
 import statistics
 import sys
 import time
@@ -54,6 +55,13 @@ DARK_BELOW = float(os.environ.get("DARK_BELOW", "8"))   # % mean luma: at or und
 LIT_ABOVE = float(os.environ.get("LIT_ABOVE", "16"))    # % mean luma: at or over => room is lit
 DARK_HOLD = float(os.environ.get("DARK_HOLD", "3"))     # seconds a reading must persist before the decision flips
 WARMUP = int(os.environ.get("WARMUP_FRAMES", "8"))      # skip AE/AWB settling frames
+# camhub (the loopback's producer) is Type=simple: systemd calls it started before its
+# first frame reaches /dev/video10, so at boot the first open of the loopback fails.
+# Wait for the first frame for at most STARTUP_WAIT seconds instead of a systemd
+# restart loop (the unit stays Restart=no). A capture that ends AFTER frames have
+# flowed is still a real failure and exits.
+STARTUP_WAIT = float(os.environ.get("STARTUP_WAIT", "30"))
+STARTUP_RETRY = float(os.environ.get("STARTUP_RETRY", "2"))
 
 
 def cell_means(frame, width, height, cell):
@@ -122,6 +130,74 @@ def write_presence(ts,path=PFILE,text=None):
         if tmp and os.path.exists(tmp):os.unlink(tmp)
 
 
+def _reap(proc):
+    """Stop one capture process, close its pipe and return its exit status."""
+    try:
+        proc.terminate()
+        try:
+            return proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return proc.wait(timeout=2)
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+
+
+def _read_frame(proc, fsz, deadline, clock):
+    """Read exactly one frame from proc's stdout before `deadline`, else None.
+
+    select() bounds every wait, so a capture that stays alive without writing (or
+    writes part of a frame and stalls) cannot hold the startup wait open. Raw
+    os.read() leaves the buffered proc.stdout empty for the main loop."""
+    fd = proc.stdout.fileno()
+    buf = bytearray()
+    while len(buf) < fsz:
+        left = deadline - clock()
+        if left <= 0:
+            return None
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            return None
+        chunk = os.read(fd, fsz - len(buf))
+        if not chunk:                                    # capture ended
+            return None
+        buf += chunk
+    return bytes(buf)
+
+
+def start_capture(pipeline, fsz, wait=None, retry=None, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+    """Start the pipeline and return (proc, first_frame) once a whole frame arrives.
+
+    Every attempt, including its reads, ends by `wait` seconds after the call. A
+    failed or stalled attempt is reaped and its pipe closed before the next one; on
+    timeout returns (None, None)."""
+    wait = STARTUP_WAIT if wait is None else wait
+    retry = STARTUP_RETRY if retry is None else retry
+    if not (0 <= wait <= 600 and 0 < retry <= 60):
+        raise ValueError('STARTUP_WAIT must be 0-600 s and STARTUP_RETRY 0-60 s')
+    deadline = clock() + wait
+    attempt = 0
+    while True:
+        attempt += 1
+        proc = popen(pipeline, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            frame = _read_frame(proc, fsz, deadline, clock)
+        except BaseException:                            # SIGTERM while waiting: leave no gst behind
+            _reap(proc)
+            raise
+        if frame is not None:
+            if attempt > 1:
+                print(f"[presence-cam] camera ready after {attempt} attempts", flush=True)
+            return proc, frame
+        rc = _reap(proc)
+        if clock() + retry > deadline:
+            print(f"[presence-cam] camera not ready after {wait:g} s ({attempt} attempts, last gst rc={rc})", file=sys.stderr)
+            return None, None
+        print(f"[presence-cam] camera not ready yet (gst rc={rc}); retrying in {retry:g} s", file=sys.stderr, flush=True)
+        sleep(retry)
+
+
 def main():
     if DEV!='/dev/video10':raise ValueError('provisional feeder requires camhub loopback /dev/video10')
     def stop(*_):raise SystemExit(0)
@@ -135,19 +211,23 @@ def main():
     ]
     fsz = W * H
     print(f"[presence-cam] dev={DEV} {W}x{H}@{FPS}fps changed-cells>={THRESH}% per-cell>{PER_CELL} dark<={DARK_BELOW}% lit>={LIT_ABOVE}% -> {PFILE}", flush=True)
-    if not write_presence(time.time()):                  # seed: start bright
+    # Deliberate start-bright seed, NOT evidence of a frame: the dimmer stays awake
+    # while the camera comes up. Only real frames refresh the heartbeat (HFILE).
+    if not write_presence(time.time()):
         raise RuntimeError('cannot publish initial presence')
 
-    proc = subprocess.Popen(pipeline, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    prev = None
-    n = 0
-    score_ok = True
-    gate = AmbientGate(DARK_BELOW, LIT_ABOVE, DARK_HOLD)
-    if not write_presence(0, AFILE, "0\n"):
-        raise RuntimeError('cannot publish ambient state')
-    try:
+    proc, first = start_capture(pipeline, fsz)
+    if proc is None:
+        sys.exit(1)
+    try:                                                 # from here the capture is always reaped
+        prev = None
+        n = 0
+        score_ok = True
+        gate = AmbientGate(DARK_BELOW, LIT_ABOVE, DARK_HOLD)
+        if not write_presence(0, AFILE, "0\n"):
+            raise RuntimeError('cannot publish ambient state')
         while True:
-            buf = proc.stdout.read(fsz)
+            buf, first = (first, None) if first is not None else (proc.stdout.read(fsz), None)
             if not buf or len(buf) < fsz:
                 print(f"[presence-cam] capture ended (gst rc={proc.poll()})", file=sys.stderr)
                 sys.exit(1)
@@ -176,9 +256,7 @@ def main():
                     "ambient": round(ambient, 1), "dark": gate.dark, "ts": round(time.time(), 2)}) + "\n")
     finally:
         try:
-            proc.terminate()
-            try:proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=2)
+            _reap(proc)
         finally:
             for stale in (HFILE, SFILE, AFILE):
                 try:os.unlink(stale)
