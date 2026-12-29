@@ -296,9 +296,11 @@ class Store:
         need(row == fetched['row'] and idx['revision'] == fetched['store_revision'], 'store_changed_retry')
         if old and row['sha256'] == old['digest']:
             return old
-        # The budget again, under the lock: two downloads fetched side by side publish serially.
-        self._check_space(row)
         pkg = fetched['pkg']
+        # The real budget, under the lock: the exact bytes this install will write (package
+        # files plus every derived stream), not an estimate from the archive size.
+        self._check_space(row, exact=sum(len(d) for d in pkg['files'].values())
+                          + sum(len(i['stream']) for i in pkg['media'].values()))
         base = self.root / 'installed' / app_id
         base.mkdir(mode=0o755, exist_ok=True)
         final, tmp = base / pkg['digest'], base / ('.' + pkg['digest'] + '.tmp')
@@ -338,10 +340,14 @@ class Store:
         self.audit('app.install', app=app_id, digest=pkg['digest'], revision=manifest['revision'])
         return state['installs'][app_id]
 
-    def _check_space(self, row):
+    def _check_space(self, row, exact=None):
+        """Before download: a conservative early refusal from the archive size. At publication
+        (exact given): the exact bytes to be written. The app being replaced still counts,
+        because its files stay until the new install is published."""
+        need_bytes = 3 * row['bytes'] if exact is None else exact
         used = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file() and not f.is_symlink())
-        need(used + 3 * row['bytes'] <= INSTALLED_MAX, 'apps_storage_full')
-        need(shutil.disk_usage(self.root).free >= 3 * row['bytes'] + FREE_RESERVE, 'apps_storage_full')
+        need(used + need_bytes <= INSTALLED_MAX, 'apps_storage_full')
+        need(shutil.disk_usage(self.root).free >= need_bytes + FREE_RESERVE, 'apps_storage_full')
 
     @staticmethod
     def _next_grant(state):

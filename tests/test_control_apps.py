@@ -139,6 +139,15 @@ class Media(unittest.TestCase):
         with self.assertRaisesRegex(M.MediaError, 'mp4_box_refused:moof'):
             M.check_mp4(MP4 + (16).to_bytes(4, 'big') + b'moof' + bytes(8), 15)
 
+    def test_samples_may_not_share_or_overlap_bytes(self):
+        at = MP4.index(b'stco') + 4
+        count = int.from_bytes(MP4[at + 4:at + 8], 'big')
+        self.assertGreater(count, 1)
+        first = MP4[at + 8:at + 12]
+        aliased = MP4[:at + 12] + first * (count - 1) + MP4[at + 8 + 4 * count:]
+        with self.assertRaisesRegex(M.MediaError, 'mp4_sample_overlap'):
+            M.check_mp4(aliased, 15)
+
     def test_composition_timeline_must_be_the_60_fps_grid(self):
         at = MP4.index(b'ctts') + 4 + 8  # version/flags, entry count, then the first (count, offset)
         second = at + 8 + 4
@@ -535,6 +544,24 @@ class Store(StoreCase):
         finally:
             A.INSTALLED_MAX = old
         self.assertEqual(self.store.state()['installs'], {})
+
+    def test_publication_counts_the_exact_bytes_it_writes(self):
+        self.store.refresh()
+        fetched = self.store.install_fetch('boo')
+        pkg = fetched['pkg']
+        exact = sum(map(len, pkg['files'].values())) + sum(len(i['stream']) for i in pkg['media'].values())
+        old = A.INSTALLED_MAX
+        try:
+            A.INSTALLED_MAX = exact - 1
+            with self.store.locked(True):
+                self.refused('apps_storage_full', self.store.install_commit, 'boo', fetched)
+            A.INSTALLED_MAX = exact
+            with self.store.locked(True):
+                self.store.install_commit('boo', fetched)
+        finally:
+            A.INSTALLED_MAX = old
+        written = sum(f.stat().st_size for f in (self.root / 'installed').rglob('*') if f.is_file())
+        self.assertEqual(written, exact)
 
     def test_cached_index_must_match_the_saved_floor(self):
         self.store.refresh()

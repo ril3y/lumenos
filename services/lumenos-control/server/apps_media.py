@@ -10,6 +10,7 @@ decodes pixels or audio samples; it parses containers and H.264 parameter sets o
 
 Every refusal is MediaError('<reason>'); callers prefix it with the media id.
 """
+import bisect
 import struct
 
 FPS = 60
@@ -427,6 +428,7 @@ def check_mp4(data, max_seconds):
     per_idr = sum(len(x) + 4 for x in sps + pps)
     budget = min(STREAM_MAX, sum(sizes) + count * (per_idr + 16))
     out, sample, mdat = bytearray(), 0, [(s, e) for s, e in top[b'mdat']]
+    spans = []
     rows = stsc + [(len(offsets) + 1, 0, 0)]
     for i in range(len(stsc)):
         first, per_chunk, desc = stsc[i]
@@ -438,6 +440,12 @@ def check_mp4(data, max_seconds):
                 need(sample < count, 'mp4_sample_count')
                 size = sizes[sample]
                 need(any(s <= pos and pos + size <= e for s, e in mdat), 'mp4_sample_outside_mdat')
+                # Samples are disjoint byte ranges (checked before parsing): shared or overlapping
+                # offsets would let a small file stand for a much larger stream.
+                need(size > 0, 'mp4_sample_size')
+                at = bisect.bisect_left(spans, (pos, pos + size))
+                need((at == 0 or spans[at - 1][1] <= pos) and (at == len(spans) or pos + size <= spans[at][0]), 'mp4_sample_overlap')
+                spans.insert(at, (pos, pos + size))
                 need(len(out) + size + per_idr + 16 <= budget, 'video_stream_size')
                 piece = annexb_sample(data[pos:pos + size], length_size, sps, pps, sample == 0)
                 need(len(out) + len(piece) <= budget, 'video_stream_size')
