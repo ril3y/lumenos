@@ -77,6 +77,17 @@ class HTTPS(unittest.TestCase):
         self.fail(lambda:self.client.request('POST','/v1/cards',{'body':'x'*16385},'retry'))
         self.assertEqual(self.conn.calls,[])
 
+    def test_optional_deadline_budget_can_only_shorten_adapter_timeout(self):
+        seen=[]
+        self.client.connection_factory=lambda *a,**kw:(seen.append(kw['timeout']) or self.conn)
+        self.client.request('GET','/v1/state',timeout=0.25)
+        self.conn.response=Response()
+        self.client.request('GET','/v1/state',timeout=100)
+        self.assertEqual(seen,[0.25,10])
+        for value in (0,-1,float('inf'),float('nan'),True,'1'):
+            self.fail(lambda value=value:self.client.request('GET','/v1/state',timeout=value))
+        self.assertEqual(seen,[0.25,10])
+
     def test_config_and_token_are_private_regular_single_link_files(self):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d);token=d/'token';ca=d/'ca';cfg=d/'config'
