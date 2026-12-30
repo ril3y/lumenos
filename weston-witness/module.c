@@ -32,7 +32,7 @@ struct cached_client {
  struct witness *w; struct wl_client *client; struct wl_listener destroy;
  struct wl_event_source *event; struct lww_identity id; int pidfd; bool alive;
 };
-struct cached_surface { struct weston_surface *surface; struct wl_listener destroy, map, unmap; struct cached_client *client; };
+struct cached_surface { struct weston_surface *surface; struct wl_listener destroy, map, unmap, commit; struct cached_client *client; uint64_t commits, buffers; };
 struct cached_output { struct weston_output *output; uint64_t generation; };
 struct witness {
  struct weston_compositor *compositor;
@@ -79,20 +79,30 @@ static bool emit(struct witness *w,const char *raw,size_t size)
 static void invalidate(struct witness *w,uint64_t serial,const char *reason)
 {
  char raw[384],instance[33];int n;hex16(instance,w->instance);
- n=snprintf(raw,sizeof raw,"{\"abi\":1,\"type\":\"unavailable\",\"instance\":\"%s\",\"connection\":%"PRIu64",\"serial\":%"PRIu64",\"reason\":\"%s\"}",instance,w->connection,serial,reason);
+ n=snprintf(raw,sizeof raw,"{\"abi\":2,\"type\":\"unavailable\",\"instance\":\"%s\",\"connection\":%"PRIu64",\"serial\":%"PRIu64",\"reason\":\"%s\"}",instance,w->connection,serial,reason);
  if(n>0&&(size_t)n<sizeof raw)emit(w,raw,(size_t)n);else disconnect_witness(w);
 }
 static void changed(struct witness *w)
 {if(w->scene_generation==UINT64_MAX)w->uncertain=true;else w->scene_generation++;invalidate(w,0,"scene-lifecycle-changed");}
 static struct cached_client *client_find(struct witness *w,struct wl_client *client)
 {size_t i;for(i=0;i<CLIENT_CACHE;i++)if(w->client[i].client==client)return &w->client[i];return NULL;}
-static void remove_surface(struct cached_surface *s){changed(s->client->w);wl_list_remove(&s->destroy.link);wl_list_remove(&s->map.link);wl_list_remove(&s->unmap.link);memset(s,0,sizeof *s);}
+static void remove_surface(struct cached_surface *s){changed(s->client->w);wl_list_remove(&s->destroy.link);wl_list_remove(&s->map.link);wl_list_remove(&s->unmap.link);wl_list_remove(&s->commit.link);memset(s,0,sizeof *s);}
 static void surface_destroy(struct wl_listener *listener,void *data)
 {struct cached_surface *s=wl_container_of(listener,s,destroy);(void)data;remove_surface(s);}
 static void surface_map(struct wl_listener *listener,void *data)
 {struct cached_surface *s=wl_container_of(listener,s,map);(void)data;changed(s->client->w);}
 static void surface_unmap(struct wl_listener *listener,void *data)
 {struct cached_surface *s=wl_container_of(listener,s,unmap);(void)data;changed(s->client->w);}
+static void surface_commit(struct wl_listener *listener,void *data)
+{
+ struct cached_surface *s=wl_container_of(listener,s,commit);struct weston_surface *surface=data;
+ if(surface!=s->surface||surface->witness_commit_overflow||
+    surface->witness_commit_count<=s->commits||surface->witness_buffer_commit_count<s->buffers||
+    surface->witness_buffer_commit_count>surface->witness_commit_count){s->client->w->uncertain=true;invalidate(s->client->w,0,"commit-counter-unavailable");return;}
+ s->commits=surface->witness_commit_count;s->buffers=surface->witness_buffer_commit_count;
+ /* Content changes do not invalidate the frozen prior submission's scene.
+  * Its immutable commit counters/MSC must be joined by a future consumer. */
+}
 static int peer_exit(int fd,uint32_t mask,void *data)
 {struct cached_client *c=data;(void)fd;(void)mask;c->alive=false;changed(c->w);if(c->event){wl_event_source_remove(c->event);c->event=NULL;}invalidate(c->w,0,"client-exited");return 0;}
 static void client_destroy(struct wl_listener *listener,void *data)
@@ -127,9 +137,11 @@ static void add_surface(struct witness *w,struct weston_surface *surface)
  for(i=0;i<SURFACE_CACHE;i++)if(w->surface[i].surface==surface)return;
  for(i=0;i<SURFACE_CACHE;i++)if(!w->surface[i].surface)break;
  if(i==SURFACE_CACHE){w->uncertain=true;return;}
- w->surface[i].surface=surface;w->surface[i].client=c;w->surface[i].destroy.notify=surface_destroy;wl_signal_add(&surface->destroy_signal,&w->surface[i].destroy);
+ if(surface->witness_commit_overflow){w->uncertain=true;return;}
+ w->surface[i].surface=surface;w->surface[i].client=c;w->surface[i].commits=surface->witness_commit_count;w->surface[i].buffers=surface->witness_buffer_commit_count;w->surface[i].destroy.notify=surface_destroy;wl_signal_add(&surface->destroy_signal,&w->surface[i].destroy);
  w->surface[i].map.notify=surface_map;wl_signal_add(&surface->map_signal,&w->surface[i].map);
- w->surface[i].unmap.notify=surface_unmap;wl_signal_add(&surface->unmap_signal,&w->surface[i].unmap);changed(w);
+ w->surface[i].unmap.notify=surface_unmap;wl_signal_add(&surface->unmap_signal,&w->surface[i].unmap);
+ w->surface[i].commit.notify=surface_commit;wl_signal_add(&surface->commit_signal,&w->surface[i].commit);changed(w);
 }
 static void surface_create(struct wl_listener *listener,void *data)
 {struct witness *w=wl_container_of(listener,w,surface_create);add_surface(w,data);}
@@ -153,12 +165,14 @@ static bool output_name_safe(const char *name)
 }
 static void heads_changed(struct wl_listener *listener,void *data)
 {struct witness *w=wl_container_of(listener,w,heads_changed);(void)data;changed(w);}
-static void capture(struct weston_compositor *compositor,struct weston_output *output,struct lww_scene *s)
+static void capture(struct weston_compositor *compositor,struct weston_output *output,struct lww_scene *s,uint32_t render_path)
 {
  struct witness *w=singleton;struct cached_output *o;struct weston_paint_node *node;size_t i,j;bool seen;
  memset(s,0,sizeof *s);
  if(!w||w->compositor!=compositor||w->uncertain||w->socket<0||compositor->presentation_clock!=CLOCK_MONOTONIC||!compositor->session_active||!output->enabled)return;
  o=output_find(w,output);
+ if(render_path<LWW_RENDERED||render_path>LWW_DIRECT_SCANOUT)goto unavailable;
+ s->render_path=render_path;
  if(!o||output->width<=0||output->height<=0||!output_name_safe(output->name)||w->scene_serial==UINT64_MAX)goto unavailable;
  s->abi=LWW_ABI;s->output=output->id;s->output_width=output->width;s->output_height=output->height;s->output_generation=o->generation;s->serial=++w->scene_serial;s->connection=w->connection;s->scene_generation=w->scene_generation;s->capture_ns=mono();
  memcpy(s->instance,w->instance,16);memcpy(s->boot,w->boot,16);s->compositor=w->identity;memcpy(s->output_name,output->name,strlen(output->name));
@@ -174,11 +188,16 @@ static void capture(struct weston_compositor *compositor,struct weston_output *o
   struct cached_client *c=NULL;struct lww_view *v;pixman_box32_t *box;
   if(s->views==LWW_VIEWS)goto unavailable;
   v=&s->view[s->views++];
+  v->n_rects=(uint32_t)pixman_region32_n_rects(&node->visible);
   if(pixman_region32_not_empty(&node->visible))v->flags|=1;
+  if(pixman_region32_not_empty(&output->region)&&pixman_region32_equal(&node->visible,&output->region))v->flags|=8;
   box=pixman_region32_extents(&node->visible);v->x1=box->x1;v->y1=box->y1;v->x2=box->x2;v->y2=box->y2;
   if(node->surface->resource){
    c=client_find(w,wl_resource_get_client(node->surface->resource));if(!c||!c->alive)goto unavailable;
    v->client=c->id.client;v->surface=wl_resource_get_id(node->surface->resource);
+   for(i=0;i<SURFACE_CACHE;i++)if(w->surface[i].surface==node->surface)break;
+   if(i==SURFACE_CACHE||node->surface->witness_commit_overflow)goto unavailable;
+   v->commit_count=w->surface[i].commits;v->buffer_commit_count=w->surface[i].buffers;
   }else v->flags|=node->draw_solid?2u:4u;
  }
  if(!s->views||!s->capture_ns)goto unavailable;
@@ -204,8 +223,8 @@ static void presented(struct weston_compositor *compositor,struct weston_output 
   if(!alive)return;
  }
  hex16(instance,s->instance);hex16(boot,s->boot);
- append(&m,"{\"abi\":1,\"type\":\"presented-scene\",\"instance\":\"%s\",\"boot\":\"%s\",\"connection\":%"PRIu64",\"weston\":[%u,%u,%u,%"PRIu64"],\"output\":%u,\"output_name\":\"%s\",\"output_size\":[%d,%d],\"scene_generation\":%"PRIu64",\"output_generation\":%"PRIu64",\"serial\":%"PRIu64",\"capture_ns\":%"PRIu64",\"submit_ns\":%"PRIu64",\"presented_ns\":%"PRIu64",\"clock\":%d,\"sequence\":%u,\"msc\":%"PRIu64",\"flags\":%u,\"views\":[",instance,boot,s->connection,s->compositor.pid,s->compositor.uid,s->compositor.gid,s->compositor.starttime,s->output,s->output_name,s->output_width,s->output_height,s->scene_generation,s->output_generation,s->serial,s->capture_ns,s->submit_ns,e->presented_ns,e->clock_id,e->sequence,e->msc,e->flags);
- for(i=0;i<s->views;i++){const struct lww_view *v=&s->view[i];append(&m,"%s[%"PRIu64",%u,%u,%d,%d,%d,%d]",i?",":"",v->client,v->surface,v->flags,v->x1,v->y1,v->x2,v->y2);}
+ append(&m,"{\"abi\":2,\"type\":\"presented-scene\",\"instance\":\"%s\",\"boot\":\"%s\",\"connection\":%"PRIu64",\"weston\":[%u,%u,%u,%"PRIu64"],\"output\":%u,\"output_name\":\"%s\",\"output_size\":[%d,%d],\"scene_generation\":%"PRIu64",\"output_generation\":%"PRIu64",\"serial\":%"PRIu64",\"capture_ns\":%"PRIu64",\"submit_ns\":%"PRIu64",\"presented_ns\":%"PRIu64",\"clock\":%d,\"sequence\":%u,\"msc\":%"PRIu64",\"flags\":%u,\"render_path\":%u,\"views\":[",instance,boot,s->connection,s->compositor.pid,s->compositor.uid,s->compositor.gid,s->compositor.starttime,s->output,s->output_name,s->output_width,s->output_height,s->scene_generation,s->output_generation,s->serial,s->capture_ns,s->submit_ns,e->presented_ns,e->clock_id,e->sequence,e->msc,e->flags,s->render_path);
+ for(i=0;i<s->views;i++){const struct lww_view *v=&s->view[i];append(&m,"%s[%"PRIu64",%u,%u,%d,%d,%d,%d,%"PRIu64",%"PRIu64",%u]",i?",":"",v->client,v->surface,v->flags,v->x1,v->y1,v->x2,v->y2,v->commit_count,v->buffer_commit_count,v->n_rects);}
  append(&m,"],\"mapped\":[");
  for(i=0;i<s->clients;i++){const struct lww_identity *id=&s->mapped[i];append(&m,"%s[%"PRIu64",%u,%u,%u,%"PRIu64"]",i?",":"",id->client,id->pid,id->uid,id->gid,id->starttime);}
  append(&m,"]}");if(m.good)emit(w,m.data,m.used);else disconnect_witness(w);
@@ -230,7 +249,7 @@ static int connect_peer(void *data)
  memcpy(address.sun_path,ENDPOINT,sizeof ENDPOINT);
  if(connect(fd,(struct sockaddr*)&address,sizeof address)||getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&peer,&length)||length!=sizeof peer||peer.uid!=0){close(fd);return 0;}
  w->socket=fd;w->connection++;hex16(instance,w->instance);hex16(boot,w->boot);
- n=snprintf(raw,sizeof raw,"{\"abi\":1,\"type\":\"hello\",\"instance\":\"%s\",\"boot\":\"%s\",\"connection\":%"PRIu64",\"weston\":[%u,%u,%u,%"PRIu64"],\"clock\":%d}",instance,boot,w->connection,w->identity.pid,w->identity.uid,w->identity.gid,w->identity.starttime,CLOCK_MONOTONIC);
+ n=snprintf(raw,sizeof raw,"{\"abi\":2,\"type\":\"hello\",\"instance\":\"%s\",\"boot\":\"%s\",\"connection\":%"PRIu64",\"weston\":[%u,%u,%u,%"PRIu64"],\"clock\":%d}",instance,boot,w->connection,w->identity.pid,w->identity.uid,w->identity.gid,w->identity.starttime,CLOCK_MONOTONIC);
  if(n>0&&(size_t)n<sizeof raw)emit(w,raw,(size_t)n);else disconnect_witness(w);return 0;
 }
 static void destroy(struct wl_listener *listener,void *data)

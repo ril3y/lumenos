@@ -5,7 +5,7 @@
 #include <string.h>
 static struct lww_scene scene(uint64_t serial)
 {
- struct lww_scene s={.abi=LWW_ABI,.valid=1,.serial=serial,.capture_ns=100,.views=1,.clients=1,.connection=1,.output_generation=1};
+ struct lww_scene s={.abi=LWW_ABI,.valid=1,.serial=serial,.capture_ns=100,.views=1,.clients=1,.connection=1,.output_generation=1,.render_path=LWW_RENDERED};
  s.mapped[0]=(struct lww_identity){.client=1,.pid=100,.uid=1000,.gid=1000,.starttime=200};s.view[0].client=1;return s;
 }
 int main(void)
@@ -39,6 +39,8 @@ int main(void)
  event.clock_id=CLOCK_REALTIME;assert(!lww_presentable(&out.entry.scene,&event));event.clock_id=CLOCK_MONOTONIC;
  event.flags=0x80000007u;assert(!lww_presentable(&out.entry.scene,&event));event.flags=0x40000007u;assert(!lww_presentable(&out.entry.scene,&event));event.flags=3;assert(!lww_presentable(&out.entry.scene,&event));event.flags=7;
  event.presented_ns=199;assert(!lww_presentable(&out.entry.scene,&event));event.presented_ns=300;
+ out.entry.scene.abi=1;assert(!lww_presentable(&out.entry.scene,&event));out.entry.scene.abi=LWW_ABI;
+ out.entry.scene.render_path=0;assert(!lww_presentable(&out.entry.scene,&event));out.entry.scene.render_path=LWW_RENDERED;
  out.entry.scene.finished=1;assert(!lww_presentable(&out.entry.scene,&event));out.entry.scene.finished=0;
  out.entry.scene.valid=0;assert(!lww_presentable(&out.entry.scene,&event));out.entry.scene.valid=1;
  out.entry.scene.views=LWW_VIEWS+1;assert(!lww_presentable(&out.entry.scene,&event));out.entry.scene.views=1;

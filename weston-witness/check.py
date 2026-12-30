@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import tarfile
 
@@ -48,6 +49,7 @@ def prepare(upstream, debian, out):
     command(['patch', '--batch', '--fuzz=0', '-p1', '-i', ROOT / 'patches/0001-frozen-atomic-scene.patch'], cwd=source)
     copies = {'witness-abi.h':'libweston/lumenos-witness/witness-abi.h',
               'witness-core.c':'libweston/lumenos-witness/witness-core.c',
+              'surface-commit.h':'libweston/lumenos-witness/surface-commit.h',
               'backend-hook.h':'libweston/backend-drm/lumenos-witness.h',
               'module.c':'frontend/lumenos-witness.c'}
     for name, target in copies.items():
@@ -89,7 +91,22 @@ def full_build(source, work):
     options = ['-D'+n+'=false' for n in disabled]
     command(['meson','setup','--wrap-mode=nofallback',work/'build',source,*options,'-Dsimple-clients=[]','-Dtools=[]'])
     command(['ninja','-C',work/'build'])
-    return {'compiled':True,'target_execution':False}
+    # Reuse the exact generated backend compiler configuration, but include the
+    # real patched kms.c in a host-only callback harness. Unused hardware paths
+    # are discarded; the terminal update_complete call is explicitly a spy.
+    commands = json.loads((work/'build/compile_commands.json').read_text())
+    kms = next(row for row in commands if row['file'].endswith('/kms.c'))
+    compiler = shlex.split(kms['command'])
+    compiler = compiler[:compiler.index('-MD')]
+    for name, extra in [('normal', []), ('sanitized', ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'])]:
+        executable = work/('atomic-handler-'+name)
+        command([*compiler, *extra, '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT),
+                 ROOT/'tests/atomic-handler-test.c', ROOT/'witness-core.c',
+                 '-Wl,--gc-sections', *pc('--libs',['wayland-server','pixman-1']), '-o', executable], cwd=work/'build')
+        command([executable])
+    return {'compiled':True,'target_execution':False,
+            'atomic_callback_harness': ['normal', 'ASan/UBSan'],
+            'terminal_update_complete': 'spy; real drm.c separately compiled and linked'}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

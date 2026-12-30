@@ -7,13 +7,14 @@
 #include <limits.h>
 #include <string.h>
 __extension__ _Static_assert(sizeof(uintptr_t) == 8, "witness ABI requires a 64-bit userspace");
-__extension__ _Static_assert(sizeof(struct lww_scene) <= 2048, "scene budget changed");
+__extension__ _Static_assert(sizeof(struct lww_scene) <= 3072, "scene budget changed");
 bool
 lww_presentable(const struct lww_scene *s, const struct lww_event *e)
 {
         return s->abi == LWW_ABI && s->valid == 1 && s->finished == 0 && s->serial > 0 &&
                s->capture_ns > 0 && s->submit_ns >= s->capture_ns &&
                e->clock_id == CLOCK_MONOTONIC && e->presented_ns >= s->submit_ns &&
+               s->render_path >= LWW_RENDERED && s->render_path <= LWW_DIRECT_SCANOUT &&
                e->msc > 0 && (e->flags & LWW_REQUIRED_FLAGS) == LWW_REQUIRED_FLAGS &&
                !(e->flags & ~15u) && !(e->flags & LWW_INVALID_FLAGS) &&
                s->views > 0 && s->views <= LWW_VIEWS && s->clients <= LWW_CLIENTS;

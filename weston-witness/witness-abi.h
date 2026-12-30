@@ -5,15 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
-#define LWW_ABI 1u
-#define LWW_API "lumenos-weston14-witness-v1"
+#define LWW_ABI 2u
+#define LWW_API "lumenos-weston14-witness-v2"
 #define LWW_VIEWS 32u
 #define LWW_CLIENTS 16u
 #define LWW_CRTCS 32u
 #define LWW_COOKIES 8u
 #define LWW_PACKET 8192u
-#define LWW_REQUIRED_FLAGS 7u /* protocol VSYNC | HW_CLOCK | HW_COMPLETION */
+#define LWW_REQUIRED_FLAGS 7u /* upstream claims VSYNC|HW_CLOCK|HW_COMPLETION; NOT physical proof */
 #define LWW_INVALID_FLAGS ((1u << 31) | (1u << 30))
+enum lww_render_path { LWW_RENDERED = 1, LWW_FB_REUSED = 2, LWW_DIRECT_SCANOUT = 3 };
 struct weston_compositor;
 struct weston_output;
 struct lww_identity {
@@ -22,7 +23,9 @@ struct lww_identity {
 };
 struct lww_view {
         uint64_t client;
-        uint32_t surface, flags; /* bit0 visible; bit1 internal solid; bit2 internal unknown */
+        uint32_t surface, flags; /* bit0 visible; bit1 internal solid; bit2 unknown; bit3 full output */
+        uint64_t commit_count, buffer_commit_count;
+        uint32_t n_rects;
         int32_t x1, y1, x2, y2;
 };
 /* All-zero initialization is mandatory. No live view/surface/client pointers. */
@@ -33,7 +36,7 @@ struct lww_scene {
         struct lww_identity compositor;
         char output_name[32];
         int32_t output_width, output_height;
-        uint32_t views, clients;
+        uint32_t views, clients, render_path;
         struct lww_view view[LWW_VIEWS];
         struct lww_identity mapped[LWW_CLIENTS]; /* any mapped client surface, including occluded/off-output */
 };
@@ -44,7 +47,7 @@ struct lww_event {
 };
 struct lww_api {
         uint32_t abi, scene_size;
-        void (*capture)(struct weston_compositor *, struct weston_output *, struct lww_scene *);
+        void (*capture)(struct weston_compositor *, struct weston_output *, struct lww_scene *, uint32_t render_path);
         void (*cancel)(struct weston_compositor *, const struct lww_scene *, const char *);
         void (*presented)(struct weston_compositor *, struct weston_output *, const struct lww_scene *, const struct lww_event *);
 };

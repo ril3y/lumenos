@@ -18,15 +18,17 @@
   },
   "payloads": {
     "backend-hook.h": "1996a071c8e778b973b0fb8850bd028bcd0ce34823700f189f5a6f1b73e4956b",
-    "check.py": "6451dd44b5492568eecc3a584ceca3151d40c7dc4d952126fd3072f124f08a95",
-    "module.c": "a25b59d30723bd8080a1765a68742dd5e7e0d91ecbb75da8340061796f14aab5",
-    "patches/0001-frozen-atomic-scene.patch": "852b8b0d09f76210695c3685f0f7f7a6dda0bfa518766968f4608477b14ad37d",
-    "tests/core-test.c": "b28c94d70e7db5f26b378de7c91da37b4006555bbbb257397e27835a3405cb00",
-    "tests/module-test.c": "820ffa1b1d417d249c40b081c80845aff2404d1e141f4db1bcbe09a6034094d9",
-    "witness-abi.h": "ab2b0f9283a89962d149eb642f74d609b8d83931babddfeb4d7bb69c221295fe",
-    "witness-core.c": "fb5568d1b0070a81e703b3dad75619f92d38e48488fa56c68d7d23358561e93f"
+    "check.py": "8353146939fc4c3c942e37856f2e5ac0869c1468e32e70c38ef637d1e3829a9f",
+    "module.c": "8b307bf7f422b841e0ee2fabee20ace63123a13db847986adb82efdabed2c575",
+    "patches/0001-frozen-atomic-scene.patch": "e282546070cc8e41b2f45cf60188a53ae74f4799915706dd02d82b0424b8c576",
+    "surface-commit.h": "05fe4f51b23521b7cfa6a2659163c8fcee96020c7d8b0c7bca713dd8868fdac8",
+    "tests/atomic-handler-test.c": "de81e91b3900f4a7e83614262aff02a19cf4e20db3214293d17238505226bf42",
+    "tests/core-test.c": "b5899964e16abcde5538242ce832077744eb0a67387b465e90ea0193fbeeb5f3",
+    "tests/module-test.c": "18d16a3b7409a9ce417125630d8fa6a93f91345cfda30c8a77f6febf44043126",
+    "witness-abi.h": "91d462b8140bcba58d03203d4140c1d1b4bfe3d53ee17891524f023721edcedf",
+    "witness-core.c": "f5cf4856ee7f020cb285f2d48b5583681024e87933b467f4c1ad41d0a109841d"
   },
-  "private_hook_abi": 1,
+  "private_hook_abi": 2,
   "qualification_receipt_supplied": false,
   "schema": 1,
   "source_files": {
