@@ -182,3 +182,88 @@ every boot.
 - Kernel command line: `lumenos.qemutest` and `lumenos.qemuresults` are added.
 - Stable trust: nothing is substituted. The image's production `allowed_signers` checks
   the real published channels, and the production key is never available here.
+
+## Real previous-release policy upgrade gate (source draft; not yet executed)
+
+Use `--upgrade-from PREVIOUS --image NEXT` for a **real, distinct prior release**.
+Do not substitute NEXT's root, passwd, policy template, dispatcher, settings or
+service files as the previous release. Run independently with the reviewed real
+0.7.1 artifact and the reviewed real 0.7.2 artifact:
+
+```
+python3 -I tests/qemu-owner-units.py --upgrade-from PREVIOUS_071 --image NEXT_REVIEWED \
+  --work NEW_071_WORK --no-network --remote USER@APPROVED_HOST:lumenos-qemu-harness
+python3 -I tests/qemu-owner-units.py --upgrade-from PREVIOUS_072 --image NEXT_REVIEWED \
+  --fallback-image PREVIOUS_071 --work NEW_072_WORK --no-network --remote USER@APPROVED_HOST:lumenos-qemu-harness
+```
+
+These are invocation examples, not authorization to run an image or remote host.
+Source and image review is required first. The new case has four actual boots:
+
+1. `seed`: boot PREVIOUS on slot a. Its actual image-owned
+   `lumenos-update-policy.service` must execute successfully and produce the
+   persistent root-owned 0755 dispatcher and exact root-owned 0644 timer drop-ins.
+   The dispatcher must hash to PREVIOUS's own template. Record the actual unit
+   invocation, source/target facts and `/etc` upper metadata inventory. The host
+   never seeds dispatcher/drop-in bodies.
+2. `install`: boot that same PREVIOUS again with the **same disk and produced
+   `/etc`**. Check its policy again; request developer settings/check/install only
+   through the image's owner client/helper/worker/actual units. Unit-direct
+   fallback is forbidden. NEXT's original slot pins, rather than PREVIOUS's,
+   describe the linked payload bytes. A pre-sign check binds every linked file
+   to those next-image pins. The test channel changes only the metadata's version
+   and tag to a valid next-core development label and signs it with throwaway
+   developer trust. Root.img, Image, initrd and dtb remain the actual artifact
+   bytes. This is not a production-release-key or stable-channel qualification.
+3. `trial`: boot NEXT on b with the unchanged persistent `/etc`. Its policy job
+   must accept and preserve the exact admitted PREVIOUS dispatcher SHA. The new
+   template may differ. Boot-ok must actually execute this boot and commit the
+   trial; a successful/stale status file or skipped dependency is insufficient.
+   The existing privileged-tools and cross-slot replay checks still run on NEXT.
+4. `rollback`: only after NEXT committed, the host administratively arms the
+   unchanged old a as a counted trial. Boot real PREVIOUS again with the same
+   persistent `/etc`. Its own strict old policy installer must succeed and its
+   own boot-ok must actually judge/commit a. No dispatcher replacement is made
+   by the host. This tests old-root policy/boot compatibility, **not** an owner
+   downgrade or a physical forced-failure rollback.
+
+The previous release's observed sudo mode is historical metadata in this case
+(0.7.1 has the known stripped-setuid defect); it is never called a privileged-tools
+PASS. NEXT's privileged-tools check is mandatory. Full firstboot provisioning is
+also not a PASS: the image's firstboot really attempts to run, but QEMU lacks the
+Mirror's vendor/MIRRORBOOT environment. Its failure/journal is recorded explicitly.
+The gate qualifies actual policy production and retained-state upgrades, not Wi-Fi,
+factory composition, the physical bootloader, sensors or GPU.
+
+The live 0.7.2 case requires `--fallback-image PREVIOUS_071`. Initial slot b
+contains the exact pinned 0.7.1 slot files and slot.json, not fabricated slot files.
+Its additional multi-owner var layer remains a declared cleanup-stress fixture.
+The real inactive fallback is recorded before the owner install overwrites b.
+The existing mixed-baseline old071 refusal is not executed or called PASS.
+
+The two successful histories must remain distinct:
+
+| Actual producer | Persistent dispatcher | Next preserves | Old root used after return |
+| --- | --- | --- | --- |
+| real 0.7.1 | c6971a22… (0.7.1 source) | exact 0.7.1 body | same real 0.7.1 |
+| real 0.7.2 | a2ec6afa… (0.7.2 source) | exact 0.7.2 body | same real 0.7.2 |
+
+The already shipped mixed history **0.7.2/a2ec → old 0.7.1/c697** is an expected
+strict old-root policy refusal. New source cannot retrofit that old root. It is
+not included in, or relabelled as, a passing return-to-same-baseline result.
+
+`--case policy-foreign` is a separate negative case with real upgrade inputs. A
+recorded trial-only test unit appends an inert comment to the existing root-owned
+persistent guard before the next policy job. It preserves normal owner/mode/link
+geometry, so the unknown bytes themselves must be refused. The fixture runtime-
+masks reboot solely to let the driver observe the verdict. Policy must fail,
+boot-ok must nevertheless execute and judge the current trial unhealthy, and the
+owner status must truthfully show failure/restart-needed. No old-root success is
+claimed for deliberately foreign persistent bytes. This case runs seed/install/
+trial only; the unknown-guard failure is not evidence of recoverable old-root
+policy admission.
+
+`tests/test_qemu_real_upgrade.py` only checks pure contracts and synthetic file
+plans. It does not boot QEMU, create a filesystem image, generate a key, run a
+unit, touch a host account or use a remote host. Until the reviewed real images
+are run, all actual-unit results remain unqualified.

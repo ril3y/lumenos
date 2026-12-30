@@ -38,7 +38,7 @@ HELPER_TEMPLATE = 'lumenos-control-updates@qemu-probe.service'
 OTHER_UNITS = ('lumenos-control-updates.socket', 'lumenos-boot-ok.service', 'lumenos-update-policy.service',
                'lumenos-os-update.service', 'lumenos-update.service', 'lumenos-update.timer',
                'lumenos-os-update.timer')
-SHOW = ('Id', 'LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainStatus', 'ExecMainCode',
+SHOW = ('Id', 'LoadState', 'ActiveState', 'SubState', 'Result', 'ExecMainStatus', 'ExecMainCode', 'ConditionResult', 'ConditionTimestampMonotonic',
         'InvocationID', 'ExecMainStartTimestampMonotonic', 'ExecMainExitTimestampMonotonic', 'User', 'Group',
         'NoNewPrivileges', 'CapabilityBoundingSet', 'AmbientCapabilities', 'ProtectSystem', 'ProtectHome',
         'ReadWritePaths', 'ReadOnlyPaths', 'InaccessiblePaths', 'PrivateDevices', 'DevicePolicy',
@@ -84,7 +84,7 @@ def file_fact(path):
     except OSError as exc:
         return {'path': path, 'error': repr(exc)}
     fact = {'path': path, 'exists': True, 'mode': oct(st.st_mode), 'uid': st.st_uid, 'gid': st.st_gid,
-            'size': st.st_size, 'mtime': st.st_mtime}
+            'size': st.st_size, 'mtime': st.st_mtime, 'nlink': st.st_nlink, 'inode': st.st_ino, 'device': st.st_dev}
     if p.is_file() and not p.is_symlink():
         try:
             raw = p.read_bytes() if st.st_size <= SMALL else b''
@@ -138,7 +138,7 @@ class Evidence:
             f.flush()
             os.fsync(f.fileno())
         self.summary.append({k: record.get(k) for k in ('step', 'verdict', 'error', 'outcome', 'unit_result',
-                                                         'exec_main_status', 'detail')})
+                                                         'exec_main_status', 'detail', 'mode')})
         self.write('summary.json', self.summary)
         print('qemu-owner-test: %s' % json.dumps(self.summary[-1], default=str), flush=True)
 
@@ -415,7 +415,7 @@ class Driver:
         record['error'] = reply.get('error') if not reply.get('ok') else record['last_error']
         self.verdict(record, expect_outcome)
         self.ev.step(record)
-        if not reply.get('ok') and reply.get('error') in ('update_command_unavailable', 'update_status_unavailable'):
+        if not self.fixture.get('upgrade') and not reply.get('ok') and reply.get('error') in ('update_command_unavailable', 'update_status_unavailable'):
             before = state_snapshot()
             t0 = now()
             job, start_error = self.direct_start(op)
@@ -559,10 +559,80 @@ class Driver:
                       'detail': {'modes': got, 'sudo_rc': sudo.get('rc'), 'sudo_says': text.strip()[-200:],
                                  'sudo_elevates': elevates}})
 
+    def upgrade_contract(self):
+        spec=importlib.util.spec_from_file_location('real_upgrade_contract',HERE/'upgrade-contract.py')
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+    def policy_snapshot(self):
+        return {'unit':show('lumenos-update-policy.service'),
+                'source':file_fact('/usr/share/lumenos/update/update-dispatch'),
+                'installer':file_fact('/usr/share/lumenos/update/update-policy'),
+                'target':file_fact('/etc/lumenos/update-dispatch'),
+                'dropins':{c:file_fact('/etc/systemd/system/'+unit+'.service.d/50-owner-automatic-policy.conf')
+                           for c,unit in (('ui','lumenos-update'),('os','lumenos-os-update'))}}
+
+    def upgrade_policy(self,name,expected=None):
+        snapshot=self.policy_snapshot();contract=self.upgrade_contract()
+        expected=expected or (snapshot['source'].get('sha256') if self.phase=='seed' else None)
+        ok=contract.policy_ok(snapshot,expected)
+        self.ev.step({'step':name,'verdict':'pass' if ok else 'FAIL','detail':{'expected_guard_sha256':expected,**snapshot}})
+        return snapshot,ok
+
+    def run_seed(self):
+        env=self.environment();expected=self.fixture['upgrade']['previous_dispatch_sha256']
+        snapshot,ok=self.upgrade_policy('upgrade-previous-policy-produced-by-unit',expected)
+        ok=ok and snapshot['source'].get('sha256')==expected
+        self.ev.write('previous-policy.json',snapshot)
+        if self.fixture.get('fallback_image'):
+            self.ev.step({'step':'upgrade-real-inactive-fallback','verdict':'info','detail':{'input':self.fixture['fallback_image'],'slot_json':file_fact('/lumenos/userdata/slots/b/slot.json'),
+                         'cross_baseline_executed':False,'cross_baseline_qualified':False}})
+        # Capture identity/metadata, never host-preseeded dispatcher/drop-in bytes.
+        upper=Path('/lumenos/userdata/data/etc/upper');inventory={}
+        for index,path in enumerate(upper.rglob('*')):
+            if index>=8192:raise ValueError('previous /etc inventory exceeds entry budget')
+            st=path.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_size>32*1024*1024:raise ValueError('previous /etc inventory file exceeds budget')
+            row={'mode':oct(st.st_mode),'uid':st.st_uid,'gid':st.st_gid,'inode':st.st_ino,'size':st.st_size}
+            if stat.S_ISREG(st.st_mode):row['sha256']=sha256_file(path)
+            elif stat.S_ISLNK(st.st_mode):row['link']=os.readlink(path)
+            inventory[str(path.relative_to(upper))]=row
+        self.ev.write('previous-etc-inventory.json',inventory)
+        self.ev.step({'step':'upgrade-real-previous-boot','verdict':'pass' if ok and env['boot'].get('slot')=='a' else 'FAIL',
+                      'detail':{'previous_release':self.fixture['upgrade']['previous_version'],'policy':snapshot,
+                                'firstboot':env['failed_unit_journals'].get('mirror-firstboot.service'),
+                                'provisioning_qualified':False,'boundary':'Actual firstboot attempted; QEMU lacks Mirror vendor/MIRRORBOOT hardware. Only actual policy installation qualifies here.'}})
+
+    def run_policy_foreign_trial(self,env):
+        policy=self.policy_snapshot();boot=env['boot'];block=(boot.get('control_block')or{}).get('state')or{}
+        unit=show('lumenos-boot-ok.service');document=read_json('/lumenos/userdata/os-update/status.json') or {}
+        reply=self.status();view=(reply.get('result')or{}).get('os')or{}
+        judged=self.upgrade_contract().unhealthy_judged(unit,policy['unit'],document,block,boot.get('slot'))
+        visible=reply.get('ok') and view.get('state') in ('restart-needed','failed','unavailable','recovery-required') and view.get('state')!='committed'
+        self.ev.step({'step':'upgrade-foreign-policy-refused-and-trial-judged','verdict':'pass' if judged and visible else 'FAIL',
+                      'detail':{'policy':policy,'boot_ok':unit,'status':document,'control':block,'owner':reply,
+                                'negative_fixture':read_json('/run/lumenos-qemu-policy-poison.json'),
+                                'boundary':'Foreign persistent guard is an explicit negative fixture; reboot is runtime-masked to observe truthful refusal.'}})
+
+    def run_rollback(self):
+        env=self.environment();seed=read_json(str(RESULTS/'seed/previous-policy.json')) or {}
+        snapshot,ok=self.upgrade_policy('upgrade-old-root-policy-after-rollback',(seed.get('target')or{}).get('sha256'))
+        boot=env['boot'];block=(boot.get('control_block')or{}).get('state')or{}
+        unit=show('lumenos-boot-ok.service');reply=self.status()
+        version=((reply.get('result')or{}).get('os')or{}).get('installed')
+        judged=self.upgrade_contract().judged(unit,block,boot.get('slot'),'a')
+        self.ev.step({'step':'upgrade-old-root-trial-judged','verdict':'pass' if ok and judged and reply.get('ok') and version==self.fixture['upgrade']['previous_version'] else 'FAIL',
+                      'detail':{'boot_ok':unit,'control':block,'policy':snapshot,'installed':version,'owner_status':reply,
+                                'boundary':'Host arms the unchanged old slot as a trial; this is policy/boot compatibility, not an owner downgrade or forced-failure rollback qualification.'}})
+
     def run_install(self):
         fx = self.fixture
         self.environment()
-        self.privileged_tools_step()
+        if fx.get('upgrade'):
+            seed=read_json(str(RESULTS/'seed/previous-policy.json')) or {}
+            _,good=self.upgrade_policy('upgrade-previous-etc-still-installed',(seed.get('target')or{}).get('sha256'))
+            if not good:return
+            self.ev.step({'step':'upgrade-previous-privileged-tools','verdict':'info','detail':{'sudo':file_fact('/usr/bin/sudo'),'historical_baseline_only':True}})
+        else:self.privileged_tools_step()
         self.tcg_speed()
         st = self.status()
         self.ev.step({'step': 'owner-status', 'reply': st, 'verdict': 'pass' if st.get('ok') else 'FAIL',
@@ -605,7 +675,7 @@ class Driver:
                      ('phase', 'result', 'current', 'available', 'last_error')})
         available = osv.get('available') if st.get('ok') else doc.get('available')
         self.ev.step({'step': 'os-offer', 'detail': offer, 'mode': 'owner' if st.get('ok') else 'status-file',
-                      'verdict': 'pass' if available == fx['developer_version'] and (osv.get('can_install') or not st.get('ok'))
+                      'verdict': 'pass' if available == fx['developer_version'] and (osv.get('can_install') or (not fx.get('upgrade') and not st.get('ok')))
                       else 'FAIL'})
         case = fx.get('case', 'none')
         if case == 'refused-reboot':
@@ -635,6 +705,8 @@ class Driver:
         fx = self.fixture
         env = self.environment()
         self.privileged_tools_step()
+        if fx.get('upgrade') and fx.get('case')=='policy-foreign':
+            self.run_policy_foreign_trial(env);return
         st = self.status()
         osv = ((st.get('result') or {}).get('os') or {})
         doc = read_json('/lumenos/userdata/os-update/status.json') or {}
@@ -654,6 +726,13 @@ class Driver:
         self.settings_step('settings-get-after-trial', 'settings')
         tree = run(['find', '/lumenos/userdata/slots', '-maxdepth', '2', '-printf', '%M %u:%g %s %p\n']).get('out')
         self.ev.step({'step': 'slots-after-trial', 'verdict': 'info', 'detail': tree})
+        if fx.get('upgrade'):
+            seed=read_json(str(RESULTS/'seed/previous-policy.json')) or {}
+            snapshot,policy_ok=self.upgrade_policy('upgrade-next-policy-preserves-previous',(seed.get('target')or{}).get('sha256'))
+            unit=show('lumenos-boot-ok.service')
+            judged=self.upgrade_contract().judged(unit,cb,boot.get('slot'),'b')
+            self.ev.step({'step':'upgrade-next-trial-actually-judged','verdict':'pass' if policy_ok and judged and st.get('ok') else 'FAIL',
+                          'detail':{'policy':snapshot,'boot_ok':unit,'control':cb,'owner_status':st}})
         if ok:
             self.replay_gate()
         else:

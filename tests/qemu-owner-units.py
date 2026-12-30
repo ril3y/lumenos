@@ -37,6 +37,9 @@ import test_ab_uboot_sandbox as U  # noqa: E402  (GPT layout shared with the oth
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 MKFS = '/usr/sbin/mkfs.ext4'
 DEBUGFS = '/usr/sbin/debugfs'
+PREVIOUS_DISPATCH_HASHES = {
+    '0.7.1':'c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775',
+    '0.7.2':'a2ec6afa514ab76fd0a0b309ee8446684beb7273c2146c29b6f623aacfb58922'}
 
 
 def log(msg):
@@ -85,7 +88,7 @@ def copy_image(src, dest, fixture):
 
 def extract_image_files(root_img, dest):
     """The files the host needs from the image under test (never the repo's copies)."""
-    want = ['etc/lumenos/update.conf', 'usr/local/sbin/lumenos-abctl', 'etc/passwd', 'etc/group']
+    want = ['etc/lumenos/update.conf', 'usr/local/sbin/lumenos-abctl', 'etc/passwd', 'etc/group', 'usr/share/lumenos/update/update-dispatch']
     subprocess.run(['unsquashfs', '-no-xattrs', '-q', '-n', '-d', str(dest), str(root_img), *want],
                    check=True, stdout=subprocess.DEVNULL)
     return {w: sha256(dest / w) for w in want}
@@ -96,14 +99,49 @@ def source_identity():
         r = subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
     # Every file that shapes a run, wherever it executes (host, guest or remote host).
-    files = sorted([HERE / 'fixture.json', Path(__file__)]
+    files = sorted([HERE / 'fixture.json', Path(__file__), ROOT/'tests/test_ab_uboot_sandbox.py',
+                    ROOT/'services/lumenos-ab/lumenos-abctl', ROOT/'image/ab/make-boot-script.py']
                    + [p for d in ('guest', 'remote') for p in (HERE / d).iterdir() if p.is_file()])
     return {'head': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain', '--', 'tests')),
             'harness_files': {str(p.relative_to(ROOT)): sha256(p) for p in files}}
 
 
 # --- developer channel fixtures (throwaway keys only) --------------------------------------
+def developer_slot(image, version):
+    # The metadata and linked payload must come from the same next-image input.
+    slot = dict(image['slot'])
+    slot.update(version=version, tag='lumenos-os-' + version)
+    return slot
+
+
+def require_reviewed_previous(image):
+    version=image['slot']['version']
+    if version in PREVIOUS_DISPATCH_HASHES and not any(label.startswith('lumenos-os-'+version+' (') for label in image['matches_reference']):
+        raise ValueError('previous release does not match exact reviewed artifact pins: '+version)
+
+
+def artifact_relation(image,development):
+    return {'original_next_version':image['slot']['version'],'original_next_tag':image['slot']['tag'],
+            'original_next_slot_json_sha256':image['sha256']['slot.json'],
+            'original_next_payloads':image['slot']['files'],
+            'derived_developer_slot_json_sha256':development['slot_json_sha256'],
+            'offered_fixture_version':development['channel']['version'],
+            'offered_fixture_tag':development['channel']['tag'],
+            'slot_metadata_fields_changed':['version','tag'],
+            'payload_bytes_preserved':True,'stable_channel_install_qualified':False,
+            'scope':'real root code and units through a locally signed developer fixture; not byte-identical published stable metadata'}
+
+
+def validate_next_payloads(work,image):
+    for name in SLOT_FILES:
+        payload=work/'dev-image'/name
+        pin=image['slot']['files'][name]
+        if payload.stat().st_size!=pin['bytes'] or sha256(payload)!=pin['sha256']:
+            raise ValueError('developer next-image pin mismatch: '+name)
+
+
 def developer_fixtures(work, image, fixture, port):
+    validate_next_payloads(work,image)
     keys, pki = work / 'keys', work / 'pki'
     keys.mkdir(mode=0o700)
     key = keys / 'dev-ed25519'
@@ -119,12 +157,14 @@ def developer_fixtures(work, image, fixture, port):
     served = work / 'served'
     build = served / 'os/builds' / version
     build.mkdir(parents=True)
-    slot = dict(image['slot'])
-    slot.update(version=version, tag='lumenos-os-' + version)
+    slot = developer_slot(image, version)
     slot_bytes = (json.dumps(slot, indent=2, sort_keys=True) + '\n').encode()
     (build / 'slot.json').write_bytes(slot_bytes)
     for name in SLOT_FILES:
-        os.link(work / 'dev-image' / name, build / name)
+        payload=work/'dev-image'/name
+        if payload.stat().st_size!=slot['files'][name]['bytes'] or sha256(payload)!=slot['files'][name]['sha256']:
+            raise ValueError('developer next-image pin mismatch: '+name)
+        os.link(payload, build / name)
     base = '%s/os/builds/%s/' % (origin, version)
     channel = {'schema': 1, 'channel': 'dev', 'component': 'os', 'version': version, 'layout': 'ab-1',
                'tag': slot['tag'], 'base_url': base,
@@ -197,7 +237,7 @@ def selftest_slot_b(work, b, dev_meta):
     shutil.copyfile(work / 'served/os/variants/base/channel.json.sig', b / 'channel.json.sig')
 
 
-def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none', variants=None):
+def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none', variants=None, fallback_image=None):
     tree = work / 'userdata-tree'
     for name in SLOT_FILES + ('slot.json',):
         (tree / 'slots/a').mkdir(parents=True, exist_ok=True)
@@ -209,6 +249,8 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     files = {}
     if selftest:
         selftest_slot_b(work, b, selftest)
+    elif fallback_image is not None:
+        for name in SLOT_FILES+('slot.json',):os.link(fallback_image/name,b/name)
     else:
         for name in SLOT_FILES:
             data = ('old %s of %s\n' % (name, prev['old_version'])).encode() * 64
@@ -235,10 +277,12 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     (etc / 'lumenos/update.conf').write_text(conf)
     drv = etc / 'lumenos-qemu-test'
     drv.mkdir()
-    shutil.copyfile(HERE / 'guest/owner-driver.py', drv / 'owner-driver.py')
+    for source in (HERE/'guest').glob('*.py'):
+        shutil.copyfile(source,drv/source.name)
     guest_fixture = {'case': case, 'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
                      'automatic_os_install_hours': fixture['automatic_os_install_hours'], 'network': network,
                      'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True,
+                     'upgrade': fixture.get('upgrade'), 'fallback_image':fixture.get('fallback_image'),
                      'replay_variants': {k: {'revision': v['revision'], 'sha256': v['sha256']}
                                          for k, v in (variants or {}).items()}}
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
@@ -247,6 +291,10 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     shutil.copyfile(HERE / 'guest/qemu-owner-test.service', units / 'qemu-owner-test.service')
     os.symlink('/etc/systemd/system/qemu-owner-test.service',
                units / 'multi-user.target.wants/qemu-owner-test.service')
+    if case=='policy-foreign':
+        shutil.copyfile(HERE/'guest/qemu-policy-poison.service',units/'qemu-policy-poison.service')
+        wants=units/'sysinit.target.wants';wants.mkdir()
+        (wants/'qemu-policy-poison.service').symlink_to('/etc/systemd/system/qemu-policy-poison.service')
     return tree, ownership, conf, guest_fixture
 
 
@@ -398,6 +446,18 @@ def emulate_boot_script(A, disk, size):
                            'fallback': fallback.decode() if fallback else None, 'writes': len(writes)}
 
 
+def arm_old_trial(A, disk, size):
+    copies,before=read_control(A,disk,size)
+    if before['state']['active']!='b' or before['state']['trial'] is not None:
+        raise ValueError('old-root compatibility trial requires a committed next slot')
+    index,state=A.choose(copies);sequence=state['seq']+1
+    if sequence>=2**32:raise ValueError('control sequence exhausted')
+    disk.write(U.DATA_LBA*512+A.copy_offsets(size)[1-index],A.pack(b'b',b'a',3,sequence))
+    _,after=read_control(A,disk,size)
+    if after['state']['trial']!='a':raise ValueError('old trial readback differs')
+    return {'before':before,'armed':after,'scope':'host administrative old-root compatibility trial, not owner downgrade or hardware rollback qualification'}
+
+
 def qemu_argv(binary, accel, cpu, kernel, initrd, disk, results, fixture, slot, phase):
     append = ('console=ttyAMA0 panic=-1 lumenos.slot=%s lumenos.datauuid=%s lumenos.qemutest=%s '
               'lumenos.qemuresults=%s' % (slot, fixture['userdata_uuid'], phase, fixture['results_uuid']))
@@ -454,6 +514,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--image', type=Path, required=True)
     ap.add_argument('--work', type=Path, required=True)
+    ap.add_argument('--fallback-image',type=Path,help='real inactive old slot at initial upgrade state (required real071 for previous072)')
+    ap.add_argument('--upgrade-from', type=Path, help='real previous release; --image is NEXT, preserve produced /etc over forward and old-root trial')
     ap.add_argument('--dev-image', type=Path, help='slot files offered by the developer channel (default: --image)')
     ap.add_argument('--no-network', action='store_true', help='SKIP the real stable-channel checks')
     ap.add_argument('--phase', choices=('full', 'probe', 'trial-selftest'), default='full',
@@ -462,11 +524,15 @@ def main():
     ap.add_argument('--port', type=int, default=8443)
     ap.add_argument('--boot-timeout', type=int, default=1800)
     ap.add_argument('--install-timeout', type=int, default=5400)
-    ap.add_argument('--case', choices=('none', 'refused-reboot', 'immutable-leftover'), default='none',
+    ap.add_argument('--case', choices=('none', 'refused-reboot', 'immutable-leftover', 'policy-foreign'), default='none',
                     help='negative case for the install phase (see README)')
     ap.add_argument('--remote', metavar='USER@HOST:DIR',
                     help='prepare disks here, boot under HVF on an arm64 macOS host (DIR under ~/lumenos-qemu-harness)')
     args = ap.parse_args()
+    if args.upgrade_from and (args.dev_image or args.phase!='full' or args.case not in ('none','policy-foreign')):
+        ap.error('--upgrade-from uses --image NEXT, full phases and case none or policy-foreign only')
+    if args.fallback_image and not args.upgrade_from:ap.error('--fallback-image requires --upgrade-from')
+    if args.case=='policy-foreign' and not args.upgrade_from:ap.error('policy-foreign requires real --upgrade-from')
     need_tools()
     fixture = json.loads((HERE / 'fixture.json').read_text())
     work = args.work.resolve()
@@ -477,23 +543,59 @@ def main():
     report = {'started': datetime.datetime.now().isoformat(), 'source': source_identity(), 'fixture': fixture,
               'network': not args.no_network}
     log('pinning image')
-    report['image'] = copy_image(args.image.resolve(), work / 'image', fixture)
-    core = [int(x) for x in report['image']['slot']['version'].split('-', 1)[0].split('.')]
-    fixture['developer_version'] = fixture['developer_version'].replace(
-        '{next_patch}', '%d.%d.%d' % (core[0], core[1], core[2] + 1))
-    dev_src = (args.dev_image or args.image).resolve()
-    report['dev_image'] = report['image'] if dev_src == args.image.resolve() else copy_image(dev_src, work / 'dev-image-copy', fixture)
-    (work / 'dev-image').symlink_to(work / ('image' if dev_src == args.image.resolve() else 'dev-image-copy'))
+    boot_src=(args.upgrade_from or args.image).resolve()
+    next_src=(args.image if args.upgrade_from else args.dev_image or args.image).resolve()
+    report['image'] = copy_image(boot_src, work / 'image', fixture)
+    report['dev_image'] = report['image'] if next_src == boot_src else copy_image(next_src, work / 'dev-image-copy', fixture)
+    (work / 'dev-image').symlink_to(work / ('image' if next_src == boot_src else 'dev-image-copy'))
+    upgrade_contract=load_module('host_upgrade_contract',HERE/'guest/upgrade-contract.py')
+    base_core=upgrade_contract.core(report['image']['slot']['version'])
+    if args.upgrade_from:
+        require_reviewed_previous(report['image'])
+        next_core=upgrade_contract.core(report['dev_image']['slot']['version'])
+        if next_core<=base_core or report['image']['sha256']['root.img']==report['dev_image']['sha256']['root.img']:
+            sys.exit('upgrade requires distinct real roots and a newer NEXT version')
+        fixture['developer_version']='%d.%d.%d-dev.20261229.1'%next_core
+        fixture['upgrade']={'previous_version':report['image']['slot']['version'],'next_version':report['dev_image']['slot']['version'],
+                            'previous_root_sha256':report['image']['sha256']['root.img'],'next_root_sha256':report['dev_image']['sha256']['root.img'],
+                            'boundary':'real previous boot produces /etc; actual firstboot provisioning is unqualified in QEMU'}
+        report['upgrade']=fixture['upgrade']
+    else:
+        fixture['developer_version'] = fixture['developer_version'].replace(
+            '{next_patch}', '%d.%d.%d' % (base_core[0], base_core[1], base_core[2] + 1))
+    fallback=None
+    if args.upgrade_from and report['image']['slot']['version']=='0.7.2' and not args.fallback_image:
+        sys.exit('live 0.7.2 upgrade requires --fallback-image with the real inactive 0.7.1 release')
+    if args.fallback_image:
+        fallback=work/'fallback-image'
+        report['fallback_image']=copy_image(args.fallback_image.resolve(),fallback,fixture)
+        require_reviewed_previous(report['fallback_image'])
+        if report['image']['slot']['version']=='0.7.2' and report['fallback_image']['slot']['version']!='0.7.1':
+            sys.exit('live 0.7.2 baseline requires actual 0.7.1 inactive fallback')
+        extract_image_files(fallback/'root.img',work/'fallback-root')
+        actual=sha256(work/'fallback-root/usr/share/lumenos/update/update-dispatch')
+        expected=PREVIOUS_DISPATCH_HASHES.get(report['fallback_image']['slot']['version'],actual)
+        if actual!=expected:sys.exit('fallback policy source differs from reviewed release')
+        fixture['fallback_image']={'version':report['fallback_image']['slot']['version'],
+                                  'root_sha256':report['fallback_image']['sha256']['root.img'],'dispatcher_sha256':actual,
+                                  'cross_baseline_policy':'known expected refusal, NOT executed or PASS: 072/a2 guard does not match strict071/c697' if report['image']['slot']['version']=='0.7.2' else 'not qualified',
+                                  'var_overlay':'synthetic multi-owner cleanup stress remains explicitly recorded'}
     report['image_files_used_on_host'] = extract_image_files(work / 'image/root.img', work / 'image-root')
     A = load_module('image_abctl', work / 'image-root/usr/local/sbin/lumenos-abctl')
     image_conf = (work / 'image-root/etc/lumenos/update.conf').read_text()
+    if args.upgrade_from:
+        actual=sha256(work/'image-root/usr/share/lumenos/update/update-dispatch')
+        expected=PREVIOUS_DISPATCH_HASHES.get(report['image']['slot']['version'],actual)
+        if actual!=expected:sys.exit('previous release policy source differs from pinned reviewed baseline')
+        fixture['upgrade']['previous_dispatch_sha256']=actual
     log('developer fixtures (throwaway key + private CA)')
-    endpoint, report['developer_channel'] = developer_fixtures(work, report['image'], fixture, args.port)
+    endpoint, report['developer_channel'] = developer_fixtures(work, report['dev_image'], fixture, args.port)
+    report['developer_channel']['artifact_relation']=artifact_relation(report['dev_image'],report['developer_channel'])
     server = None if args.remote else serve(work, args.port)
     log('building guest disks (fakeroot + mkfs.ext4 -d)')
     selftest = report['developer_channel'] if args.phase == 'trial-selftest' else None
     tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest, args.case,
-                                                      report['developer_channel']['variants'])
+                                                      report['developer_channel']['variants'],fallback)
     report['guest_fixtures'] = {'update.conf': conf, 'driver_fixture': guest_fixture,
                                 'slot_b_entries': ownership, **fixture['guest_fixtures']}
     disk, results, size = build_disks(work, fixture, A, tree, ownership, trial=bool(selftest), case=args.case)
@@ -519,10 +621,14 @@ def main():
     else:
         ddisk = LocalDisk(disk)
     report['boots'] = []
-    phases = {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
-    report['phase'] = args.phase
+    phases = (['seed','install','trial'] if args.case=='policy-foreign' else ['seed','install','trial','rollback']) if args.upgrade_from else {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
+    report['phase'] = 'real-upgrade' if args.upgrade_from else args.phase
     report['case'] = args.case
     for phase in phases:
+        if phase=='rollback':
+            try:report['old_root_trial']=arm_old_trial(A,ddisk,size)
+            except ValueError as error:
+                report['boots'].append({'phase':phase,'skipped':str(error),'verdict':'FAIL'});break
         slot, bootscr = emulate_boot_script(A, ddisk, size)
         if phase == 'trial' and bootscr['before']['state']['trial'] is None:
             report['boots'].append({'phase': phase, 'skipped': 'no trial armed after the install phase',
@@ -545,6 +651,8 @@ def main():
                  'driver_done': (out / 'done.json').exists(), 'driver_crash': (out / 'driver-crash.json').exists()}
         report['boots'].append(entry)
         log('boot %s finished in %ss (qemu exit %s); control after: %s' % (phase, run['seconds'], run['exit'], after))
+        if args.upgrade_from and phase=='seed' and (not summary or any(row.get('verdict')=='FAIL' for row in summary) or not entry['driver_done']):
+            log('upgrade stopped: real previous seed did not qualify');break
         for row in summary or []:
             log('  %-30s %-5s %s' % (row.get('step'), row.get('verdict'),
                                     json.dumps({k: row[k] for k in ('outcome', 'error', 'unit_result',
@@ -554,6 +662,11 @@ def main():
     report['seconds'] = round(time.time() - started)
     (work / 'report.json').write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + '\n')
     log('report: %s (%ss)' % (work / 'report.json', report['seconds']))
+    if args.upgrade_from:
+        required={'seed','install','trial'} if args.case=='policy-foreign' else {'seed','install','trial','rollback'}
+        complete={b.get('phase') for b in report['boots'] if not b.get('skipped')}
+        failed=any(b.get('driver_crash') or any(row.get('verdict')=='FAIL' or row.get('mode')=='unit-direct' for row in b.get('summary') or []) for b in report['boots'])
+        if complete!=required or failed:sys.exit(1)
 
 
 if __name__ == '__main__':
