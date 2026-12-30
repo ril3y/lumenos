@@ -165,8 +165,8 @@ class ReleaseSlot(unittest.TestCase):
 
     def test_control_backend_os_pins_must_match_the_slot_root(self):
         pin = lambda data: {'bytes': len(data), 'sha256': digest(data)}
-        files = {'usr/local/sbin/lumenos-os-update': b'updater', 'usr/local/sbin/lumenos-abctl': b'abctl'}
-        backend = {'os': {'updater': pin(b'updater'), 'abctl': pin(b'abctl')}}
+        files = {'usr/local/sbin/lumenos-os-update': b'updater', 'usr/local/sbin/lumenos-abctl': b'abctl','usr/local/lib/lumenos-update/os_delta.py':b'delta'}
+        backend = {'os': {'updater': pin(b'updater'), 'abctl': pin(b'abctl'),'delta':pin(b'delta')}}
         def root(**changes):
             tree = {**files, R.SLOT.CONTROL_BACKEND: json.dumps(backend).encode(), **changes}
             return lambda image, rel: tree.get(rel)
@@ -232,7 +232,7 @@ class RealBuildSlot(unittest.TestCase):
             pin = lambda rel: {'bytes': len((ROOT / rel).read_bytes()),
                                'sha256': digest((ROOT / rel).read_bytes())}
             pins = {'os': {'updater': pin('services/lumenos-ab/lumenos-os-update'),
-                           'abctl': pin('services/lumenos-ab/lumenos-abctl')}}
+                           'abctl': pin('services/lumenos-ab/lumenos-abctl'),'delta':pin('services/lumenos-update/os_delta.py')}}
             backend.write_text(json.dumps(pins))
             ext4 = work / 'rootfs.img'
             with open(ext4, 'wb') as f:

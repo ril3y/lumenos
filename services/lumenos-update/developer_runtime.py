@@ -10,6 +10,7 @@ from dataclasses import asdict
 import inspect
 import json
 import shlex
+import urllib.error
 from urllib.parse import urlsplit
 
 FLOOR_PARTS = ('var', 'lib', 'lumenos-update')
@@ -176,24 +177,62 @@ class Context:
         self.recheck()
         return raw
 
-    def chunks(self, url, limit, stable_chunks):
-        """Stream OS payloads through the same authenticated source and policy custody."""
-        with self._guard():
-            self.recheck()
-            require(self.accepted, 'payload stream before full channel acceptance')
-            require(type(limit) is int and 0 < limit <= 4 * 1024 ** 3, 'payload stream bound is invalid')
-            same_origin = (self.private is not None and self.private.origin ==
-                           (urlsplit(url).hostname, urlsplit(url).port or 443))
-            if self.private is not None and (self.identity.role == 'developer' or same_origin):
-                yield from self.private.chunks(url, limit)
+    def _payload_chunks(self, url, limit, stable_chunks, optional=False):
+        self.recheck()
+        require(self.accepted, 'payload stream before full channel acceptance')
+        require(type(limit) is int and 0 < limit <= 4 * 1024 ** 3, 'payload stream bound is invalid')
+        same_origin = (self.private is not None and self.private.origin ==
+                       (urlsplit(url).hostname, urlsplit(url).port or 443))
+        if self.private is not None and (self.identity.role == 'developer' or same_origin):
+            if optional:
+                yield from self.private.chunks(url, limit, optional=True)
             else:
-                total = 0
+                yield from self.private.chunks(url, limit)
+        else:
+            total = 0
+            try:
                 for chunk in stable_chunks(url):
                     require(type(chunk) is bytes, 'payload stream returned invalid bytes')
                     total += len(chunk)
+                    if optional and total > limit:
+                        raise self.transport_module.OptionalPayloadInvalid('optional download exceeds its bound', len(chunk))
                     require(total <= limit, 'payload stream exceeds its bound')
                     yield chunk
-            self.recheck()
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if optional and exc.code in (404, 410):
+                    raise self.transport_module.OptionalUnavailable('optional download is missing') from exc
+                raise
+            except urllib.error.URLError as exc:
+                if optional and isinstance(exc.reason, TimeoutError):
+                    raise self.transport_module.OptionalUnavailable('optional download timed out') from exc
+                raise
+            except TimeoutError as exc:
+                if optional:
+                    raise self.transport_module.OptionalUnavailable('optional download timed out') from exc
+                raise
+        self.recheck()
+
+    def chunks(self, url, limit, stable_chunks):
+        """Required payload; all failures invalidate this admitted source context."""
+        with self._guard():
+            yield from self._payload_chunks(url, limit, stable_chunks)
+
+    def optional_chunks(self, url, limit, stable_chunks):
+        """Same transport/source, with narrow missing/timeout optimization fallback.
+
+        Catch INSIDE the guard, and recheck policy before surfacing the typed
+        unavailable result. Never clear a failed context or suppress auth errors.
+        """
+        unavailable = None
+        with self._guard():
+            try:
+                yield from self._payload_chunks(url, limit, stable_chunks, optional=True)
+            except self.transport_module.OptionalUnavailable as exc:
+                self.recheck()
+                unavailable = exc
+        if unavailable is not None:
+            raise unavailable
 
     def verify(self, raw, signature):
         with self._guard():

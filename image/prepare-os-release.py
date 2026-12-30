@@ -11,6 +11,7 @@ are published together. A version with a prerelease part (1.2.0-beta.1) makes im
 release makes image-stable.json, the file devices poll at releases/latest/download/. 0.0.0-dev.* is
 refused: it is a development build's placeholder identity, never a release.
 
+Optional --delta-dir arguments include exact signed recipe/pack references in OUT.
 OUT (new) receives image-<channel>.json, its .sig (ssh-keygen -Y sign, namespace lumenos-os-update)
 and slot.json. Before anything is reported, the signature is verified with the device's own
 verify_signature against --signers (the allowed_signers shipped in the image) and the body is parsed
@@ -46,7 +47,7 @@ def channel_for(version):
     return 'beta' if '-' in version else 'stable'
 
 
-def prepare(work, version, key, out, notes=None, changelog=None, signers=SIGNERS):
+def prepare(work, version, key, out, notes=None, changelog=None, signers=SIGNERS, delta_dirs=()):
     work, out = Path(work), Path(out)
     device = load('prepare_os_channel_tool', 'scripts/make-os-channel.py').S   # its library paths: this checkout
     device.U.parse_version(version)
@@ -57,6 +58,8 @@ def prepare(work, version, key, out, notes=None, changelog=None, signers=SIGNERS
     cmd = [sys.executable, '-I', str(REPO / 'scripts/make-os-channel.py'), '--candidate', str(work),
            '--archive-sha256', archive_sha, '--version', version, '--base-url', base_url,
            '--channel', channel, '--out', str(out)]
+    for directory in delta_dirs:
+        cmd += ['--delta-dir', str(directory)]
     if notes is not None:
         cmd += ['--notes', str(notes)]
     if changelog is not None:
@@ -97,7 +100,7 @@ def check_dir(out, work, signers=SIGNERS, archive_sha256=None):
     device = tool.S
     names = sorted(p.name for p in out.iterdir())
     chan = [n for n in names if n in ('image-stable.json', 'image-beta.json')]
-    if len(chan) != 1 or names != sorted([chan[0], chan[0] + '.sig', 'slot.json']):
+    if len(chan) != 1:
         raise ValueError('channel dir must hold exactly image-<stable|beta>.json, its .sig and slot.json: %s' % names)
     for name in names:
         if (out / name).is_symlink() or not (out / name).is_file():
@@ -119,6 +122,11 @@ def check_dir(out, work, signers=SIGNERS, archive_sha256=None):
     manifest = device.validate_slot_manifest(slot, channel['tag'], channel['version'])
     if manifest.get('version') != channel['version']:
         raise ValueError('slot.json records version %r, channel names %r' % (manifest.get('version'), channel['version']))
+    if '_delta_refusal' in channel:
+        raise ValueError('signed delta offer is malformed')
+    extras = tool.validate_delta_files(channel['delta'], out, manifest['files']['root.img']) if channel.get('delta') else []
+    if names != sorted([chan[0], chan[0] + '.sig', 'slot.json', *extras]):
+        raise ValueError('channel directory must contain exactly its signed files (missing or unlisted delta assets)')
     kind = channel_for(channel['version'])
     if chan[0] != 'image-%s.json' % kind or channel.get('channel') != kind:
         raise ValueError('a release version goes in image-stable.json (channel stable), a prerelease in '
@@ -148,9 +156,10 @@ def main(argv=None):
     group.add_argument('--changelog', type=Path)
     ap.add_argument('--signers', type=Path, default=SIGNERS)
     ap.add_argument('--out', required=True, type=Path)
+    ap.add_argument('--delta-dir', type=Path, action='append', default=[])
     a = ap.parse_args(argv)
     try:
-        result = prepare(a.work, a.version, a.key, a.out, a.notes, a.changelog, a.signers)
+        result = prepare(a.work, a.version, a.key, a.out, a.notes, a.changelog, a.signers, a.delta_dir)
     except (OSError, ValueError, KeyError) as error:
         print('prepare-os-release: refused: %s' % error, file=sys.stderr)
         return 1

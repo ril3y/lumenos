@@ -71,7 +71,10 @@ PERSIST = ('etc', 'home', 'root', 'opt/lumenos', 'usr/lib/firmware', 'var/log', 
            'var/lib/NetworkManager', 'var/lib/bluetooth', 'var/lib/systemd',
            'var/lib/lumenos-control', 'var/lib/lumenos-control-bootstrap', 'var/lib/lumenos-control-tls',
            'var/lib/lumenos-control-updates', 'var/lib/lumenos-service-control', 'var/lib/lumenos-update',
-           'var/lib/lumenos-wakeword', 'var/lib/lumenos-kiosk', 'var/lib/mirror-firstboot')
+           'var/lib/lumenos-wakeword', 'var/lib/lumenos-kiosk', 'var/lib/mirror-firstboot',
+           'var/lib/private/lumenos-camera')
+PRIVATE_CAMERA = ('data/var/lib/private', 'data/var/lib/private/lumenos-camera',
+                  'data/var/lib/private/lumenos-camera/upper', 'data/var/lib/private/lumenos-camera/work')
 BLOCK = 4096
 UPDATE_MARGIN = 256 << 20           # lumenos-os-update's free-space margin for staging slot b
 MAX_LBA = (1 << 32) - 1             # the stock U-Boot's mmc read/write take 32-bit block numbers
@@ -209,7 +212,22 @@ def freeze_inputs(tree, slot_dir, unit_specs):
     for p in [tree, *tree.rglob('*')]:
         if p.is_dir():
             p.chmod(0o755)
+    secure_private_camera(tree)
     return manifest, expect, units
+
+
+def secure_private_camera(tree):
+    """Only the DynamicUser private backing, never its public systemd-created symlink.
+
+    make_filesystem's fakeroot fixes all fresh staging ownership to root. Existing child
+    file contents/modes are untouched; no broad private-directory persistence is added.
+    """
+    tree = Path(tree)
+    for rel in PRIVATE_CAMERA:
+        path = tree / rel
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise PrepareError('camera private path is not a directory: ' + rel)
+        path.chmod(0o700)
 
 
 def make_filesystem(tree, image, fs_bytes, fs_uuid):
@@ -280,6 +298,9 @@ def inode_fields(meta):
 
 def read_back(image, size, fs_uuid, expect):
     subprocess.run([E2FSCK, '-fn', str(image)], check=True, capture_output=True)
+    for rel in PRIVATE_CAMERA:
+        if inode_fields(debugfs(image, 'stat /' + rel).decode()) != (0o700, '0', '0'):
+            raise PrepareError('camera private directory metadata differs: ' + rel)
     with open(image, 'rb') as f:
         f.seek(1024)
         sb = f.read(1024)

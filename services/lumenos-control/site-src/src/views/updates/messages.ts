@@ -48,6 +48,8 @@ export const OS_REASONS: Readonly<Record<string, string>> = {
   layout_unverified: 'The Mirror could not confirm its A/B system layout on this boot.',
   updater_missing: 'The system updater is not installed on this Mirror.',
   updater_mismatch: 'The system updater does not match this control software.',
+  update_policy_failed:
+    'The update safeguard files could not be verified against a known version. Updates are paused. Ask the device administrator to repair the safeguard files, then restart the boot check.',
   boot_check_pending:
     'The Mirror is still confirming this boot is healthy. System updates are offered once that check finishes.',
 };

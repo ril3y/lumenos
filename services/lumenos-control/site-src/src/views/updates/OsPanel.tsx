@@ -29,18 +29,37 @@ export function OsPanel({ os, locked, onRequest }: Props) {
     return (
       <article className="upd-panel" data-component="os" aria-label="Operating system">
         <h2>Operating system</h2>
-        <p className="upd-state" data-tone={headline === 'restart-needed' ? 'warn' : 'quiet'}>
+        <p
+          className="upd-state"
+          data-tone={
+            os.reason === 'update_policy_failed' || headline === 'failed'
+              ? 'error'
+              : headline === 'restart-needed'
+                ? 'warn'
+                : 'quiet'
+          }
+        >
           {headline === 'restart-needed'
             ? OS_STATE_LABELS['restart-needed']
-            : headline === 'confirming'
-              ? 'Confirming this system boot…'
-              : OS_STATE_LABELS.unavailable}
+            : os.reason === 'update_policy_failed'
+              ? state === 'rolled-back'
+                ? OS_STATE_LABELS['rolled-back']
+                : 'Updates paused'
+              : headline === 'failed'
+                ? OS_STATE_LABELS.failed
+                : headline === 'confirming'
+                  ? 'Confirming this system boot…'
+                  : OS_STATE_LABELS.unavailable}
         </p>
         <dl className="facts">
           <Fact label="Installed" value={os.version} />
           <Fact label="Install layout" value={layoutText(os)} />
         </dl>
-        {headline === 'restart-needed' ? null : (
+        {os.reason === 'update_policy_failed' ? (
+          <p className="upd-banner" data-tone="error" role="status">
+            {OS_REASONS.update_policy_failed}
+          </p>
+        ) : headline === 'restart-needed' || headline === 'failed' ? null : (
           <p className="hint">
             {OS_REASONS[os.reason ?? ''] ?? 'System updates are not offered on this boot.'}
           </p>

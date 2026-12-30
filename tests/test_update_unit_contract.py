@@ -6,6 +6,7 @@ settings helper. Unit tests run as an unrestricted user and never see a unit's r
 this test reads the units themselves and checks them against the paths the code names in its own
 constants. It does not replace running the real units (tests/qemu-owner-units.py).
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -88,6 +89,7 @@ CONFIG_DIR = U.CONF.parent                            # update.conf, developer.j
 FLOORS = Path('/', *R.FLOOR_PARTS) / R.FLOOR_NAME      # developer replay floors (developer_runtime)
 UI_STATE = U.STATE_DIR
 UI_PAYLOAD = U.OPT / 'ui'
+DELTA_SCRATCH = O.delta_scratch()
 OS_STATE = O.USERDATA / 'os-update'
 OS_SLOTS = O.slots_dir()
 JOB_STATE = Path('/var/lib/lumenos-control-updates')
@@ -103,7 +105,7 @@ CONTRACT = {
     'services/lumenos-control/server/lumenos-control-os-check.service':
         ({LOCK_DIR, OS_STATE, FLOORS, JOB_STATE}, VERIFY),
     'services/lumenos-control/server/lumenos-control-os-install.service':
-        ({LOCK_DIR, OS_STATE, OS_SLOTS, FLOORS, JOB_STATE}, VERIFY | CLEAR_SLOT),
+        ({LOCK_DIR, OS_STATE, OS_SLOTS, DELTA_SCRATCH, FLOORS, JOB_STATE}, VERIFY | CLEAR_SLOT),
     'services/lumenos-control/server/lumenos-control-updates@.service':
         ({LOCK_DIR, CONFIG_DIR / 'update.conf', CONFIG_DIR / 'developer.json', UI_STATE, OS_STATE, JOB_STATE},
          set()),
@@ -112,7 +114,7 @@ CONTRACT = {
     'services/lumenos-update/lumenos-update-recover.service':
         ({LOCK_DIR, UI_STATE, UI_PAYLOAD}, set()),
     'services/lumenos-ab/lumenos-os-update.service':
-        ({LOCK_DIR, OS_STATE, OS_SLOTS, FLOORS}, VERIFY | CLEAR_SLOT),
+        ({LOCK_DIR, OS_STATE, OS_SLOTS, DELTA_SCRATCH, FLOORS}, VERIFY | CLEAR_SLOT),
 }
 
 
@@ -153,13 +155,36 @@ class UpdateUnitContract(unittest.TestCase):
         # -B: nothing is written. The image's own stdlib bytecode may be read: ignoring it
         # (pycache_prefix=/dev/null) recompiled every import, ~2.1 s per call on the Mirror's A53
         # against the helper's 5 s status deadline (measured on 0.7.1, 2026-12-30).
-        launchers = ['services/lumenos-control/server/updates_policy.py', 'services/lumenos-update/update-dispatch',
+        launchers = ['services/lumenos-control/server/updates_policy.py',
                      'services/lumenos-update/lumenos-update', 'services/lumenos-update/lumenos-update-policy.service']
         for rel in launchers:
             text = (ROOT / rel).read_text()
             with self.subTest(launcher=rel):
                 self.assertNotIn('pycache_prefix', text)
                 self.assertTrue("'-I','-B'" in text or "'-I', '-B'" in text or 'python3 -I -B ' in text, rel)
+
+    def test_frozen_timer_body_is_explicit_legacy_exception_not_owner_launcher(self):
+        frozen = ROOT / 'services/lumenos-update/update-dispatch'
+        self.assertEqual(hashlib.sha256(frozen.read_bytes()).hexdigest(),
+                         'c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775')
+        self.assertIn('/update/update-policy', (ROOT/'services/lumenos-update/lumenos-update-policy.service').read_text())
+        self.assertIn('/update/update-policy', (ROOT/'services/lumenos-update/lumenos-update').read_text())
+
+    def test_boot_judgment_wants_policy_while_timers_still_require_it(self):
+        boot = (ROOT/'services/lumenos-update/10-boot-update-policy.conf').read_text()
+        timer = (ROOT/'services/lumenos-update/10-owner-update-policy.conf').read_text()
+        self.assertIn('Wants=lumenos-update-policy.service', boot)
+        self.assertIn('After=lumenos-update-policy.service', boot)
+        self.assertNotIn('Requires=', boot)
+        self.assertIn('Requires=lumenos-update-policy.service', timer)
+        web = load('guard_web_stage', 'image/prepare-web-kiosk.py').source_map()
+        self.assertEqual(web['usr/share/lumenos/update/update-policy'],
+                         ('services/lumenos-update/update-policy', 0o644))
+        self.assertEqual(web['usr/lib/systemd/system/lumenos-boot-ok.service.d/10-owner-update-policy.conf'][0],
+                         'services/lumenos-update/10-boot-update-policy.conf')
+        for name in ('lumenos-update', 'lumenos-os-update'):
+            self.assertEqual(web['usr/lib/systemd/system/'+name+'.service.d/10-owner-update-policy.conf'][0],
+                             'services/lumenos-update/10-owner-update-policy.conf')
 
     def test_the_shared_mutation_lock_directory_is_declared_alike_everywhere(self):
         # A unit that writes the lock must create /run/lumenos-update itself (any of them may run
@@ -172,6 +197,15 @@ class UpdateUnitContract(unittest.TestCase):
                 self.assertIn(LOCK_DIR.name, ' '.join(u.get('RuntimeDirectory', [])).split())
                 self.assertEqual(last(u, 'RuntimeDirectoryMode'), '0700')
                 self.assertEqual(last(u, 'RuntimeDirectoryPreserve'), 'yes')
+
+    def test_delta_uses_existing_owner_memory_and_tasks_budget(self):
+        owner = unit('services/lumenos-control/server/lumenos-control-os-install.service')
+        self.assertEqual(last(owner, 'MemoryMax'), '512M')
+        self.assertEqual(last(owner, 'TasksMax'), '32')
+        self.assertEqual(O.D.MAX_IMAGE, O.MAX_FILE)
+        self.assertEqual(O.D.BUFFER, 1 << 20)
+        self.assertEqual(DELTA_SCRATCH.parent, OS_STATE)
+        self.assertFalse(covered(DELTA_SCRATCH, {OS_SLOTS}))
 
     def test_units_that_open_the_control_block_see_real_devices(self):
         for rel in ('services/lumenos-control/server/lumenos-control-os-install.service',

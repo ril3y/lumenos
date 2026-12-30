@@ -14,7 +14,8 @@ export interface VoiceState {
   runtime_check?: { state: 'failed'; reason: string } | null;
   state: VoiceRunState;
   display_awake?: boolean;
-  pause_reason?: 'microphone_blocked' | 'display_not_known_awake' | null;
+  pause_reason?:
+    'microphone_blocked' | 'display_not_known_awake' | 'native_display_unconfirmed' | null;
   service: { mode?: string; active?: string; error?: string };
   microphone_allowed: boolean;
   configured: boolean;
@@ -26,6 +27,7 @@ export interface VoiceState {
   last_wake_utc: number | null;
   last_result: 'answered' | 'error' | 'expired' | null;
   renderer_ack_fresh: boolean;
+  display_owner?: { phase: string; reason: string | null } | null;
 }
 
 export function isVoiceState(value: unknown): value is VoiceState {

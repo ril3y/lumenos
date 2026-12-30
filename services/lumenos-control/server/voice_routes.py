@@ -76,6 +76,8 @@ def state_of(service, store, indicator):
         return 'error'
     if active in ('active', 'activating', 'reloading'):
         if store.get('microphone_allowed')is not True or indicator.get('display_awake')is not True:return 'paused'
+        if (indicator.get('display_owner') or {}).get('phase') in ('reconciling', 'retiring', 'restoring', 'quarantined'):
+            return 'paused'
         return 'armed' if store.get('microphone_allowed') is True and indicator.get('capture_authorized') is True else 'starting'
     return 'off' if mode in ('off', 'manual', 'automatic') else 'error'
 
@@ -128,7 +130,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         return {'enabled': unit.get('mode') == 'automatic', 'state': state_of(unit, store, live),
                 'service': {k: unit.get(k) for k in ('mode', 'active', 'sub', 'since', 'exit_code', 'restarts', 'error', 'result') if k in unit},
                 'runtime_check': unit.get('runtime_check'), 'display_awake':live['display_awake'],
-                'pause_reason':('microphone_blocked'if store.get('microphone_allowed')is not True else 'display_not_known_awake')if state_of(unit,store,live)=='paused'else None,
+                'pause_reason':('microphone_blocked'if store.get('microphone_allowed')is not True else 'display_not_known_awake'if live['display_awake']is not True else 'native_display_unconfirmed')if state_of(unit,store,live)=='paused'else None,
+                'display_owner':live.get('display_owner'),
                 'microphone_allowed': store.get('microphone_allowed') is True, 'configured': store.get('configured') is True,
                 'config_error': store.get('config_error'), 'token_set': store.get('token_set') is True, 'settings': settings,
                 'defaults': V.DEFAULTS, 'limits': {k: list(v) for k, v in V.LIMITS.items()},
