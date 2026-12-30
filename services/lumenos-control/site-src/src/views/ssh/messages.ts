@@ -16,7 +16,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   ssh_key_limit: 'The Mirror already has the most keys it allows. Remove one first.',
   ssh_keys_full: 'The Mirror’s key file is full. Remove a key or an unused line first.',
   ssh_key_not_found: 'That key was already removed. Refresh to see the current list.',
-  ssh_last_key: 'This is the last key that can log in. Confirm to remove it anyway.',
+  ssh_last_key: 'This is the last key added here. Confirm to remove it anyway.',
   ssh_home_untrusted:
     'The Mirror’s SSH folder has unexpected owners or permissions, so nothing was changed.',
   ssh_keys_unreadable: 'The Mirror’s key file could not be read safely, so nothing was changed.',

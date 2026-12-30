@@ -168,6 +168,34 @@ def main():
                     assert keys_file.read_text() == laptop + '\n' + desktop + '\n'
                     page.screenshot(path=str(args.out / ('ssh-%s-dpr%s.png' % (width, scale))), full_page=True)
 
+                    # A failed add whose recovery read is held: nothing can be changed until the Mirror
+                    # confirms the list. When the read then fails, the list stays stale and only
+                    # Refresh is offered; Refresh confirms it again.
+                    held = []
+                    page.route('**/owner/ssh/keys', lambda route: route.fulfill(status=503, json={'error': 'ssh_unavailable'}))
+                    page.route('**/owner/ssh', lambda route: held.append(route))
+                    view.get_by_label('Public key').fill(weak.replace('old-rsa', 'again'))
+                    view.get_by_role('button', name='Add key', exact=True).click()
+                    dialog.get_by_label('Mirror password', exact=True).fill(PASSWORD)
+                    dialog.get_by_role('button', name='Add key', exact=True).click()
+                    expect(dialog).to_be_hidden()
+                    page.wait_for_timeout(300)
+                    assert held, 'no recovery read after a failed add'
+                    expect(view.get_by_role('button', name='Remove laptop', exact=True)).to_be_disabled()
+                    expect(view.get_by_role('button', name='Refresh', exact=True)).to_be_disabled()
+                    held.pop().fulfill(status=503, json={'error': 'ssh_unavailable'})
+                    expect(view).to_contain_text('This list is not confirmed')
+                    expect(view.get_by_role('button', name='Remove laptop', exact=True)).to_be_disabled()
+                    expect(view.get_by_role('button', name='Add key', exact=True)).to_be_disabled()
+                    refresh = view.get_by_role('button', name='Refresh', exact=True)
+                    expect(refresh).to_be_enabled()
+                    page.unroute('**/owner/ssh/keys')
+                    page.unroute('**/owner/ssh')
+                    refresh.click()
+                    expect(view).not_to_contain_text('This list is not confirmed')
+                    expect(view.get_by_role('button', name='Remove laptop', exact=True)).to_be_enabled()
+                    view.get_by_label('Public key').fill('')
+
                     # Removing one of two is a plain confirm; the last one warns about losing SSH.
                     view.get_by_role('button', name='Remove laptop', exact=True).click()
                     expect(dialog).to_contain_text('will no longer be able to log in')

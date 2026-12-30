@@ -26,7 +26,7 @@ Paste only the `.pub` file. The page refuses anything else, including a private 
 
 ## Remove a key
 
-Select **Remove** next to the key and enter your Mirror password. When you remove the last key, nobody can log in over SSH until you add one here again. The page warns you first.
+Select **Remove** next to the key and enter your Mirror password. The page warns you before you remove the last key added here. If the key file has no other lines, nobody can then log in over SSH until you add a key here again.
 
 Lines in the key file that this page didn't add, such as a key with options, are kept as they are. The page counts them but can't change them.
 
