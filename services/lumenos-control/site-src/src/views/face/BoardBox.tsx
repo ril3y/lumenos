@@ -17,6 +17,8 @@ interface Props {
   invalid: boolean;
   /** Being dragged into another box. */
   blocked: boolean;
+  /** Drawn only (the Mirror page's live view): not focusable, no handles. */
+  readOnly?: boolean;
 }
 
 /** Layer: system slots above every box (toasts win a tie), guides below. */
@@ -25,10 +27,21 @@ function zIndex(box: Container, kind: Kind, slot: string | null): number {
   return kind === 'guide' ? 5 : 10;
 }
 
-export function BoardBox({ box, selected, shown, crossesKeepClear, invalid, blocked }: Props) {
+export function BoardBox({
+  box,
+  selected,
+  shown,
+  crossesKeepClear,
+  invalid,
+  blocked,
+  readOnly = false,
+}: Props) {
   const { catalog, currentPage, kindOf, nameOf } = useLoadedEditor();
   const { focusTarget } = useEditorActions();
-  const ref = useMemo(() => focusTarget('box:' + box.id), [focusTarget, box.id]);
+  const ref = useMemo(
+    () => (readOnly ? undefined : focusTarget('box:' + box.id)),
+    [focusTarget, box.id, readOnly],
+  );
   const { scale, scenario, fadeOf } = useSimulator();
   const cycles = useCycles();
   const kind = kindOf(box);
@@ -121,10 +134,14 @@ export function BoardBox({ box, selected, shown, crossesKeepClear, invalid, bloc
       data-id={box.id}
       data-mode={box.mode}
       data-hidden-now={String(!shown)}
-      role="button"
-      tabIndex={0}
-      aria-pressed={selected ? 'true' : 'false'}
-      aria-label={label + boxPlace(box)}
+      {...(readOnly
+        ? {}
+        : {
+            role: 'button',
+            tabIndex: 0,
+            'aria-pressed': selected ? 'true' : 'false',
+            'aria-label': label + boxPlace(box),
+          })}
       style={
         {
           '--x': box.x,
@@ -144,10 +161,14 @@ export function BoardBox({ box, selected, shown, crossesKeepClear, invalid, bloc
       >
         {apps}
       </div>
-      <span className="fe-tag">{tag.join(' · ')}</span>
-      {EDGES.map((edge) => (
-        <span key={edge} className="fe-h" data-edge={edge} aria-hidden="true" />
-      ))}
+      {readOnly ? null : (
+        <>
+          <span className="fe-tag">{tag.join(' · ')}</span>
+          {EDGES.map((edge) => (
+            <span key={edge} className="fe-h" data-edge={edge} aria-hidden="true" />
+          ))}
+        </>
+      )}
     </div>
   );
 }

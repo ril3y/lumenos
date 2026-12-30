@@ -95,41 +95,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Display preview: the mirror at the chosen size */
-.preview {
-  margin: 0;
-}
-.preview-glass {
-  --s: 1;
-  display: grid;
-  gap: calc(4px * var(--s));
-  padding: 22px 24px;
-  background: #060606;
-  outline: 1px solid #2c3331;
-  min-height: 150px;
-  align-content: center;
-  overflow: hidden;
-}
-.preview-glass b {
-  font-size: calc(44px * var(--s));
-  font-weight: 200;
-  line-height: 1;
-  letter-spacing: -0.02em;
-}
-.preview-glass span {
-  font-size: calc(20px * var(--s));
-  font-weight: 550;
-}
-.preview-glass small {
-  font-size: calc(15px * var(--s));
-  color: var(--muted);
-}
-.preview figcaption {
-  color: var(--quiet);
-  font-size: 14px;
-  margin-top: 8px;
-}
-
 /* Keys */
 .keys {
   list-style: none;

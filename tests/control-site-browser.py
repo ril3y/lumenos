@@ -1,5 +1,6 @@
 """Local synthetic HTTPS owner-site walkthrough. Never calls PAM or a device."""
 import asyncio
+import re
 from pathlib import Path
 import socket
 import ssl
@@ -55,6 +56,54 @@ with tempfile.TemporaryDirectory()as folder:
         # Laptops: the rail's Sign out. Phones: it is in the bottom bar's More sheet.
         if not page.get_by_role('button',name='Sign out',exact=True).count():page.get_by_role('button',name='More',exact=True).click()
         page.get_by_role('button',name='Sign out',exact=True).click()
+    def choose(page,group,name):
+        # A segmented control: a labelled group of aria-pressed buttons (Text size, Temperature units, Preview a situation).
+        page.get_by_role('group',name=group,exact=True).get_by_role('button',name=name,exact=True).click()
+    def chosen(page,group,name):
+        expect(page.get_by_role('group',name=group,exact=True).get_by_role('button',name=name,exact=True)).to_have_attribute('aria-pressed','true')
+    def more_settings(page):
+        more=page.locator('#view-mirror details.mirror-more')
+        if more.get_attribute('open') is None:more.locator('summary').click()
+        expect(more).to_have_attribute('open','')
+    def fits(page,label):
+        # Laptops: the Mirror page fits the window; nothing in the content column or the settings column scrolls or is clipped.
+        m=page.evaluate("()=>{const c=document.querySelector('.content'),s=document.querySelector('#view-mirror .mirror-side');return {doc:document.documentElement.scrollHeight,ih:innerHeight,csh:c.scrollHeight,cch:c.clientHeight,ssh:s.scrollHeight,sch:s.clientHeight,sw:document.documentElement.scrollWidth,iw:innerWidth}}")
+        assert m['doc']<=m['ih'] and m['csh']<=m['cch'] and m['ssh']<=m['sch'] and m['sw']<=m['iw'],(label,m)
+    def mirror_live(page,wide):
+        # The live status line in plain words, the read-only live view and the preview switch (which never writes).
+        section(page,'Mirror');now=page.locator('#mirror-now');glass=page.locator('#view-mirror .mirror-glass')
+        on_server(face_gone);expect(now).to_have_text('Mirror display not reporting',timeout=7000);expect(now).to_have_attribute('data-live','false')
+        expect(page.locator('#view-mirror .mirror-tag')).to_have_text('Not live')
+        # The renderer heartbeat counts as reporting for 5 s, so each live check refreshes it first.
+        live=lambda:on_server(lambda c:face_live(c,'Shown live'))
+        live();expect(now).to_have_attribute('data-live','true',timeout=7000)
+        expect(now).to_have_text(re.compile(r'^(Awake\s*·\s*Showing Home|Asleep)\s*·\s*(Someone in front|Nobody there|Presence not reporting)$'))
+        expect(page.locator('#mirror-cam')).to_contain_text('Camera');expect(page.locator('#mirror-cam')).to_have_attribute('href','#privacy')
+        expect(page.locator('#view-mirror .mirror-tag')).to_have_text('Live')
+        board=glass.locator('.fe-board');expect(board).to_have_count(1);expect(board).to_have_attribute('role','img')
+        expect(board).to_have_attribute('aria-label',re.compile('^What the Mirror shows now: '))
+        assert glass.locator('.fe-box[tabindex], .fe-h, .fe-tag, .fe-cols:visible').count()==0,'the live view is read-only'
+        expect(board).to_have_attribute('data-overlay','main') # the live agent card is drawn over the face
+        expect(glass.locator('.fe-card')).to_contain_text('Shown live');assert 'synthetic private body' not in page.content()
+        chosen(page,'Preview a situation','Live')
+        writes=[];page.on('request',lambda r:writes.append(r.method+' '+r.url) if '/owner/' in r.url and r.method!='GET' else None)
+        live();expect(now).to_have_attribute('data-live','true',timeout=7000);before=now.text_content()
+        choose(page,'Preview a situation','Asleep');chosen(page,'Preview a situation','Asleep')
+        expect(now).to_have_text(before) # a preview never changes what the status line reports
+        expect(page.locator('#view-mirror .mirror-tag')).to_have_text('Preview');expect(board).to_have_class(re.compile(r'\basleep\b'))
+        expect(board).to_have_attribute('aria-label','Preview, Asleep: asleep');expect(board).to_have_attribute('data-overlay','none')
+        choose(page,'Preview a situation','Someone in front');expect(board).not_to_have_class(re.compile(r'\basleep\b'))
+        expect(board).to_have_attribute('aria-label','Preview, Someone in front: Home page, Someone in front')
+        choose(page,'Preview a situation','Nobody there');expect(board).to_have_attribute('aria-label','Preview, Nobody there: Home page, Nobody there')
+        page.wait_for_timeout(5500) # a full poll cycle while previewing
+        choose(page,'Preview a situation','Live');expect(page.locator('#view-mirror .mirror-tag')).to_have_text('Live')
+        expect(board).to_have_attribute('aria-label',re.compile('^What the Mirror shows now: '))
+        assert writes==[],writes
+        if wide:
+            fits(page,'1120x860');page.set_viewport_size({'width':1440,'height':900});page.wait_for_timeout(300)
+            fits(page,'1440x900');expect(page.locator('.mirror-body')).to_have_css('grid-template-columns',re.compile(r'^\S+px 190px \S+px$'))
+            page.set_viewport_size({'width':1120,'height':860});page.wait_for_timeout(300)
+        on_server(face_gone)
     def new_ia(page,phone):
         # Eight sections in rail order; old one-view hashes are aliases that land on their new home.
         links=page.locator('.phonebar a, .rail nav a') if phone else page.locator('.rail nav a')
@@ -66,7 +115,7 @@ with tempfile.TemporaryDirectory()as folder:
         else:
             expect(links).to_have_text(SECTIONS);expect(page.locator('.phonebar')).to_be_hidden()
             assert [links.nth(i).get_attribute('href') for i in range(8)]==['#'+name.lower() for name in SECTIONS]
-        for old,new,view in [('display','#mirror','display'),('face','#mirror','display'),('motion','#schedule','schedules'),('schedules','#schedule','schedules'),
+        for old,new,view in [('display','#mirror','mirror'),('face','#mirror','mirror'),('motion','#schedule/motion','motion'),('schedules','#schedule','schedules'),
                              ('services','#system/services','services'),('ssh','#system/ssh','ssh'),('voice','#system/voice','voice'),('connect','#system/connect','connect')]:
             page.evaluate(f"location.hash='#{old}'");expect(page.locator('#view-'+view)).to_be_visible();assert page.evaluate('location.hash')==new,(old,new)
         page.evaluate("location.hash='#mirror/edit'");expect(page.locator('#view-face')).to_be_visible();expect(page.locator('[data-view=mirror]').first).to_have_attribute('aria-current','page')
@@ -75,18 +124,19 @@ with tempfile.TemporaryDirectory()as folder:
         page.evaluate("location.hash='#system/nope'");expect(page.locator('#view-home')).to_be_visible()
         section(page,'Mirror');expect(page.get_by_role('link',name='edit layout Opens the layout editor')).to_have_attribute('href','#mirror/edit')
         page.get_by_role('link',name='edit layout Opens the layout editor').click();expect(page.locator('#view-face')).to_be_visible()
-        page.get_by_role('link',name='Back to mirror settings',exact=True).click();expect(page.locator('#view-display')).to_be_visible()
+        page.get_by_role('link',name='Back to mirror settings',exact=True).click();expect(page.locator('#view-mirror')).to_be_visible()
         section(page,'Home')
     def home_and_logout(page,first):
         # Home auto-refreshes its partial summary without overwriting Display drafts.
         section(page,'Mirror')
-        page.get_by_label('Text size',exact=True).select_option('1');on_server(lambda c:face_live(c,'Shown on show'))
+        choose(page,'Text size','Default');on_server(lambda c:face_live(c,'Shown on show'))
         section(page,'Home')
         expect(page.locator('#showing li')).to_have_count(1);expect(page.locator('#showing')).to_contain_text('Shown on show')
         expect(page.locator('#face-state')).to_have_text('Mirror display connected');expect(page.locator('#home-checked')).to_contain_text('Checked ')
         assert 'synthetic private body' not in page.content()
-        section(page,'Mirror');expect(page.get_by_label('Text size',exact=True)).to_have_value('1') # unsaved edit kept
-        page.get_by_label('Text size',exact=True).select_option('1.5');section(page,'Home')
+        section(page,'Mirror');chosen(page,'Text size','Default') # unsaved edit kept
+        expect(page.locator('.mirror-save-state')).to_have_text('Unsaved changes')
+        choose(page,'Text size','Extra large');section(page,'Home')
         on_server(face_gone);page.get_by_role('button',name='Refresh',exact=True).click()
         expect(page.locator('#showing li')).to_have_count(0);expect(page.locator('#face-state')).to_have_text('Mirror display not reporting')
         expect(page.locator('#showing-empty')).to_have_text('No active agent messages.')
@@ -95,7 +145,10 @@ with tempfile.TemporaryDirectory()as folder:
         reads=[];page.on('request',lambda r:reads.append(r.url) if r.url.endswith('/owner/state') else None)
         on_server(face_gone);expect(page.locator('#face-state')).to_have_text('Mirror display not reporting',timeout=7000)
         assert reads, 'visible Home did not refresh automatically'
-        section(page,'Mirror');page.wait_for_timeout(150);n=len(reads);page.wait_for_timeout(5500);assert len(reads)==n,'hidden Home kept polling';section(page,'Home')
+        # The Mirror page reads /owner/state itself, so hidden Home is checked from Agents; the hidden Mirror page stops too.
+        privacy=[];page.on('request',lambda r:privacy.append(r.url) if r.url.endswith('/owner/privacy') else None)
+        section(page,'Agents');page.wait_for_timeout(150);n=len(reads);p0=len(privacy);page.wait_for_timeout(5500);assert len(reads)==n,'hidden Home kept polling'
+        assert len(privacy)==p0,'hidden Mirror page kept polling';section(page,'Home')
         page.route('**/owner/state',lambda r:r.fulfill(status=503,json={'error':'authentication_unavailable'}))
         page.get_by_role('button',name='Refresh',exact=True).click()
         expect(page.locator('#home-checked')).to_contain_text('Could not check the Mirror. Last checked ');expect(page.locator('#home-checked')).to_have_attribute('data-stale','true')
@@ -152,21 +205,33 @@ with tempfile.TemporaryDirectory()as folder:
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''
-                section(page,'Mirror')
-                expect(page.locator('.display-power')).to_contain_text('Backlight control is running.');expect(page.locator('#view-display')).not_to_contain_text('Saved now')
-                page.get_by_label('Screen off after no motion').fill('120')
+                mirror_live(page,width>=1120)
+                section(page,'Mirror');more_settings(page)
+                expect(page.locator('.display-power')).to_contain_text('Backlight control is running.');expect(page.locator('#view-mirror')).not_to_contain_text('Saved now')
+                expect(page.locator('.mirror-save-state')).to_have_text('Saved')
+                page.get_by_label('Screen off after no motion').select_option('120')
                 # Setup preference has its own CAS and does not overwrite an unsaved Display edit.
-                page.get_by_label('Text size',exact=True).select_option('1.5')
+                choose(page,'Text size','Extra large')
                 setting=page.get_by_role('checkbox',name='Show setup card on the mirror',exact=True)
                 expect(setting).to_be_enabled();expect(setting).not_to_be_checked()
                 setting.click();expect(setting).to_be_checked();expect(page.locator('.setup-setting-result')).to_contain_text('preference saved')
-                expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5');expect(page.get_by_label('Screen off after no motion')).to_have_value('120')
-                page.reload();expect(page.locator('#owner')).to_be_visible();expect(setting).to_be_checked()
+                chosen(page,'Text size','Extra large');expect(page.get_by_label('Screen off after no motion')).to_have_value('120')
+                page.reload();expect(page.locator('#owner')).to_be_visible();more_settings(page);expect(setting).to_be_checked()
                 # Another owner changes this same preference: CAS refuses, refresh reveals the actual value.
                 cached=on_server(lambda c:c.setup_card.snapshot(owner=True))
-                page.route('**/owner/setup',lambda r:r.fulfill(json=cached)if r.request.method=='GET'and r.request.headers.get('x-lumenos-passive')=='1'else r.continue_())
+                # Passive reads keep showing the old value until the stale change is sent; the refusal must then re-read the
+                # setting explicitly (non-passive), not wait for a later passive poll.
+                stale=[True];reveals=[]
+                def setup_route(r):
+                    passive=r.request.headers.get('x-lumenos-passive')=='1'
+                    if r.request.method=='PUT':stale[0]=False
+                    if r.request.method=='GET' and not passive and not stale[0]:reveals.append(r.request.url)
+                    if r.request.method=='GET' and passive and stale[0]:r.fulfill(json=cached)
+                    else:r.continue_()
+                page.route('**/owner/setup',setup_route)
                 on_server(lambda c:c.setup_card.save({'revision':c.setup_card.snapshot(owner=True)['revision'],'show_setup':False}))
-                setting.click();expect(page.locator('.setup-setting-result')).to_contain_text('changed in another window');expect(setting).not_to_be_checked();page.unroute('**/owner/setup')
+                setting.click();expect(page.locator('.setup-setting-result')).to_contain_text('changed in another window');expect(setting).not_to_be_checked()
+                assert reveals,'the refused change did not re-read the setting';page.unroute('**/owner/setup')
                 setting.click();expect(setting).to_be_checked()
                 page.route('**/owner/setup',lambda r:r.fulfill(status=503,json={'error':'opaque_internal_failure'}))
                 setting.click();expect(page.locator('.setup-setting-state')).to_contain_text('not confirmed');expect(setting).to_be_disabled()
@@ -179,8 +244,9 @@ with tempfile.TemporaryDirectory()as folder:
                 expect(page.locator('.setup-setting-result')).not_to_contain_text('Last request:')
                 page.unroute('**/owner/setup');expect(setting).to_be_enabled(timeout=7000)
                 expect(page.locator('.setup-setting-result')).to_have_count(0)
-                page.get_by_label('Screen off after no motion').fill('120');page.get_by_label('Text size',exact=True).select_option('1.5');page.get_by_label('Temperature units').select_option('C');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
-                expect(page.get_by_label('Text size',exact=True)).to_have_value('1.5');expect(page.locator('.display-power')).to_contain_text('Idle timer saved for backlight control: 120 seconds.',timeout=7000)
+                page.get_by_label('Screen off after no motion').select_option('120');choose(page,'Text size','Extra large');choose(page,'Temperature units','Celsius');page.get_by_role('button',name='Save settings').click();expect(page.get_by_role('button',name='Save settings')).to_be_enabled()
+                chosen(page,'Text size','Extra large');chosen(page,'Temperature units','Celsius');expect(page.locator('.display-power')).to_contain_text('Idle timer saved for backlight control: 120 seconds.',timeout=7000)
+                expect(page.locator('.mirror-save-state')).to_have_text('Saved');page.locator('#view-mirror details.mirror-more summary').click()
                 assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth')
                 page.evaluate('document.fonts.ready.then(()=>true)');assert page.evaluate("document.fonts.check('16px Outfit')")
                 for view,go in [('home',lambda:section(page,'Home')),('mirror',lambda:section(page,'Mirror')),('agents',lambda:section(page,'Agents')),('connect',lambda:tab(page,'System','Connect'))]:

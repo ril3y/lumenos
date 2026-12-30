@@ -7,6 +7,7 @@ import './styles/primitives.css';
 import './styles/shell.css';
 import './styles/views.css';
 import './styles/face.css';
+import './styles/mirror.css';
 import './styles/services.css';
 import './styles/updates.css';
 import './styles/privacy.css';

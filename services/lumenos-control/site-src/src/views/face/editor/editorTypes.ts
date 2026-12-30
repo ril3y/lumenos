@@ -87,6 +87,8 @@ export interface EditorActions {
 
   /** Show the editor in `view`, then re-read the face (keeping a dirty draft). */
   mount: (view: EditorView) => void;
+  /** Re-read the face without showing the editor (the Mirror page's live view); false on failure. */
+  reload: () => Promise<boolean>;
   save: () => void;
   loadTheirs: () => void;
   overwrite: () => void;

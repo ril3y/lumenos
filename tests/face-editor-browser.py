@@ -137,12 +137,12 @@ with sync_playwright() as p:
     page.locator('#fe-fadein').fill('1.5');page.locator('#fe-fadein').press('Tab');page.locator('#fe-fadeout').fill('3');page.locator('#fe-fadeout').press('Tab')
     expect(box(page,'c-1').locator('.fe-tag')).to_contain_text('on motion')
     content=box(page,'c-1').locator('.fe-content')
-    page.locator('#fe-presence').select_option('absent');expect(content).to_have_class(re.compile(r'\boff\b'))
+    page.locator('#fe-situation').select_option('absent');expect(content).to_have_class(re.compile(r'\boff\b'))
     assert content.evaluate("c=>getComputedStyle(c).transitionDuration").startswith('3s'),content.evaluate("c=>getComputedStyle(c).transitionDuration")
     page.wait_for_timeout(1200);mid=float(content.evaluate("c=>getComputedStyle(c).opacity"));assert 0.2<mid<0.9,mid
     page.wait_for_timeout(2200);assert content.evaluate("c=>getComputedStyle(c).visibility")=='hidden'
     assert box(page,'now').locator('.fe-content').evaluate("c=>getComputedStyle(c).opacity")=='1'
-    page.locator('#fe-presence').select_option('present');assert content.evaluate("c=>getComputedStyle(c).transitionDuration").startswith('1.5s')
+    page.locator('#fe-situation').select_option('present');assert content.evaluate("c=>getComputedStyle(c).transitionDuration").startswith('1.5s')
     page.wait_for_timeout(1700);assert content.evaluate("c=>getComputedStyle(c).opacity")=='1'
     page.screenshot(path=str(OUT/'face-editor-cycle-motion-1120x860.png'),full_page=True)
 

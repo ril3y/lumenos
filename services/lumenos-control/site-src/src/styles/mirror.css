@@ -1,0 +1,469 @@
+/* The Mirror page (views/mirror): the live status line, the live view, the preview switch and the
+   display setting tiles. On laptops it fills the content column without scrolling: the view
+   takes the height under the title and the live view's width follows that height. */
+
+/* Status line */
+.mirror-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin: 16px 0 34px;
+}
+.mirror-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  font-size: 19px;
+  line-height: 1.3;
+}
+.mirror-now i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-right: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.mirror-now[data-live='false'] i {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.mirror-now[data-live='false'] {
+  color: var(--muted);
+}
+.mirror-sep {
+  margin: 0 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.mirror-cam {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.mirror-cam:hover span {
+  text-decoration: underline;
+}
+.mirror-cam strong {
+  font-weight: 500;
+  color: var(--text);
+}
+.mirror-cam .icon {
+  width: 18px;
+  height: 18px;
+}
+.mirror-cam[data-state='on'] :is(strong, .icon) {
+  color: var(--danger);
+}
+.mirror-cam[data-state='unknown'] .icon {
+  color: var(--warn);
+}
+
+/* Live view */
+.mirror-live {
+  position: relative;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+}
+.mirror-tag {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 0;
+  transform: translateY(-100%);
+  padding: 2px 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.mirror-tag[data-tag='preview'] {
+  background: var(--text);
+  color: #000;
+}
+.mirror-tag[data-tag='not-live'] {
+  background: #2b3b39;
+  color: var(--text);
+}
+.mirror-glass {
+  width: 100%;
+  height: 100%;
+  background: #060606;
+  outline: 1px solid #2c3331;
+}
+.mirror-glass .fe-stagewrap {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.mirror-glass .fe-frame {
+  border-radius: 0;
+  box-shadow: none;
+}
+.mirror-glass-note {
+  padding: 24px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* Preview switch */
+.mirror-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.mirror-previews {
+  flex-direction: column;
+}
+.mirror-previews > button {
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 0 14px;
+  background: #121716;
+  font-weight: 400;
+  text-align: left;
+}
+.mirror-previews > button[aria-pressed='true'] {
+  font-weight: 500;
+}
+.mirror-preview .hint {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* Tiles */
+.mirror-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.mirror-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto minmax(128px, 1fr);
+  gap: 8px;
+}
+.mirror-tiles .tile:not(.tile-action) > :last-child:not(.tile-title) {
+  margin-top: auto;
+}
+.mirror-text-size {
+  grid-column: 1 / -1;
+}
+.mirror-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.mirror-foot .mirror-more {
+  margin-left: auto;
+}
+.mirror-foot .mirror-more[open] {
+  flex-basis: 100%;
+  margin-left: 0;
+}
+.mirror-tiles .tile .hint {
+  margin: -8px 0 0;
+}
+.mirror-tiles .seg > button {
+  padding: 0 8px;
+}
+.mirror-tiles select {
+  margin-top: 0;
+}
+.mirror-page-list {
+  list-style: none;
+  margin: auto 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mirror-page-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 9px 12px;
+  background: var(--inset);
+  font-size: 15px;
+}
+.mirror-page-list b {
+  font-weight: 500;
+}
+.mirror-page-list span {
+  flex: 1 0 auto;
+  text-align: right;
+  color: var(--tile-sub);
+  font-size: 13.5px;
+}
+.mirror-now-chip {
+  padding: 1px 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+}
+.mirror-pages {
+  min-height: 0;
+}
+.mirror-tiles .tile-action {
+  min-height: 0;
+}
+.mirror-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.mirror-save button {
+  min-height: 40px;
+}
+.mirror-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.mirror-save-state .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.mirror-save-state[data-dirty='true'] {
+  color: var(--warn);
+}
+
+/* More display settings */
+.mirror-more summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 500;
+  list-style: none;
+}
+.mirror-more summary::-webkit-details-marker {
+  display: none;
+}
+.mirror-more summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s var(--ease);
+}
+.mirror-more[open] summary::before {
+  transform: rotate(45deg);
+}
+.mirror-more-body {
+  display: grid;
+  gap: 18px;
+  padding: 18px 20px 20px;
+  background: var(--tile);
+}
+.mirror-more-body :is(h2, h3) {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 300;
+  text-transform: lowercase;
+}
+.mirror-more-body .hint {
+  margin-top: 0;
+  color: var(--tile-sub);
+}
+.mirror-more-body .check {
+  margin-top: 4px;
+}
+
+/* Laptops: the view fills the column under the title and nothing scrolls. */
+@media (min-width: 761px) {
+  .content:has(> #view-mirror:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 24px;
+  }
+  .content:has(> #view-mirror:not([hidden])) > .section-head {
+    flex: none;
+    margin-bottom: 0;
+  }
+  #view-mirror {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .mirror-status {
+    flex: none;
+  }
+  .mirror-main {
+    flex: 1;
+    min-height: 0;
+    container-type: size;
+  }
+  .mirror-body {
+    height: 100%;
+    display: grid;
+    grid-template-columns: calc(100cqh * 0.5625) 190px minmax(0, 1fr);
+    gap: 28px;
+  }
+  .mirror-side {
+    overflow-y: auto;
+  }
+  .mirror-tiles {
+    /* The pages row gives way first (its list scrolls), down to a floor; past that, the column
+       scrolls (an open "more display settings"). */
+    flex: 1 1 0;
+    min-height: 430px;
+  }
+  .mirror-side:has(.mirror-more[open]) .mirror-tiles {
+    flex: none;
+  }
+}
+/* Narrower laptops: the preview switch goes above the tiles as one row, and the tiles tighten. */
+@media (min-width: 761px) and (max-width: 1279px) {
+  .mirror-status {
+    margin-bottom: 26px;
+  }
+  .mirror-body {
+    grid-template-columns: calc(100cqh * 0.5625) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px 24px;
+  }
+  .mirror-tiles {
+    gap: 6px;
+  }
+  .mirror-preview {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 14px;
+  }
+  .mirror-previews {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .mirror-live {
+    grid-row: 1 / -1;
+  }
+  .mirror-preview {
+    gap: 8px;
+  }
+  .mirror-preview .tile-title,
+  .mirror-tiles .tile-title {
+    font-size: 26px;
+  }
+  .mirror-previews {
+    flex-direction: row;
+  }
+  .mirror-previews > button {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 8px;
+    font-size: 15px;
+    white-space: nowrap;
+  }
+  .mirror-preview .hint {
+    font-size: 13px;
+  }
+  .mirror-tiles .tile {
+    padding: 14px 16px 16px;
+    gap: 10px;
+  }
+  .mirror-tiles .tile .hint {
+    margin-top: -4px;
+  }
+  .mirror-tiles .seg > button,
+  .mirror-tiles select {
+    min-height: 40px;
+  }
+  .mirror-tiles .tile-action .tile-title {
+    font-size: 30px;
+  }
+  .mirror-page-list li {
+    padding: 5px 10px;
+    line-height: 1.3;
+  }
+}
+
+/* Phones: live view and preview side by side, the tiles under them; a short scroll at most. */
+@media (max-width: 760px) {
+  .mirror-status {
+    margin: 4px 0 30px;
+  }
+  .mirror-now {
+    font-size: 17px;
+  }
+  .mirror-body {
+    display: grid;
+    grid-template-columns: 46% minmax(0, 1fr);
+    gap: 20px 14px;
+  }
+  .mirror-live {
+    aspect-ratio: 9 / 16;
+  }
+  .mirror-preview .tile-title {
+    font-size: 26px;
+  }
+  .mirror-previews > button {
+    min-height: 42px;
+    padding: 0 10px;
+    font-size: 15px;
+  }
+  .mirror-preview .hint {
+    font-size: 13px;
+  }
+  .mirror-side {
+    grid-column: 1 / -1;
+  }
+  .mirror-tiles .tile {
+    padding: 14px 16px 16px;
+    gap: 12px;
+  }
+  .mirror-tiles .tile-title {
+    font-size: 26px;
+  }
+  .mirror-text-size .seg {
+    flex-wrap: wrap;
+  }
+  .mirror-text-size .seg > button {
+    flex: 1 1 40%;
+  }
+  .mirror-pages {
+    grid-column: 1 / -1;
+  }
+  .mirror-tiles .tile-action {
+    grid-column: 1 / -1;
+    min-height: 96px;
+  }
+  .mirror-tiles .tile-action .tile-title {
+    font-size: 30px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mirror-more summary::before {
+    transition: none;
+  }
+}

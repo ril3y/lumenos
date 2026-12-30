@@ -1,6 +1,8 @@
 // The simulated 1080x1920 artboard under one scale: guides, boxes, agent overlays. Boxes drag
-// (move), their handles resize, apps drop onto it from the palette and the inspector.
+// (move), their handles resize, apps drop onto it from the palette and the inspector. Read-only,
+// it only draws (the Mirror page's live view): no guides, no editing, nothing to focus.
 import { useRef, type CSSProperties, type DragEvent, type KeyboardEvent } from 'react';
+import type { ShowingMessage } from '../../api/types';
 import { AgentOverlay } from './AgentOverlay';
 import { BoardBox } from './BoardBox';
 import { BoardGuides } from './BoardGuides';
@@ -26,12 +28,21 @@ const ARROWS: Record<string, readonly [number, number]> = {
   ArrowDown: [0, 1],
 };
 
-export function Board() {
+interface Props {
+  /** Draw only, fitted to its box (the Mirror page's live view). */
+  readOnly?: boolean;
+  /** The accessible name when read-only. */
+  label?: string;
+  /** Agent messages on the Mirror now (titles only), drawn instead of the sample overlays. */
+  messages?: readonly ShowingMessage[] | undefined;
+}
+
+export function Board({ readOnly = false, label, messages }: Props) {
   const editor = useLoadedEditor();
   const actions = useEditorActions();
   const simulator = useSimulator();
   const wrap = useRef<HTMLDivElement>(null);
-  const boardScale = useBoardScale(wrap);
+  const boardScale = useBoardScale(wrap, readOnly ? 'box' : 'window');
   const drag = useBoxDrag(boardScale);
   const { doc, pageIndex, boxes, catalog } = editor;
 
@@ -108,27 +119,32 @@ export function Board() {
   const badId = bad && bad.p === pageIndex ? boxes[bad.i]?.id : undefined;
   const order = drag.view ? drag.view.order : paintOrder(boxes);
   const here = pageDoc(doc, pageIndex);
+  const editing = readOnly
+    ? { role: 'img', 'aria-label': label }
+    : {
+        role: 'application',
+        tabIndex: -1,
+        'aria-label': LABEL,
+        onPointerDown: drag.onPointerDown,
+        onPointerMove: drag.onPointerMove,
+        onPointerUp: drag.onPointerUp,
+        onPointerCancel: drag.onPointerUp,
+        onKeyDown,
+        onDragOver,
+        onDrop,
+      };
 
   return (
-    <div className="fe-stagewrap" ref={wrap}>
+    <div className={readOnly ? 'fe-stagewrap fe-readonly' : 'fe-stagewrap'} ref={wrap}>
       <div
         className="fe-frame"
         style={{ '--preview-scale': boardScale.toFixed(4) } as CSSProperties}
       >
         <div
           className={simulator.awake ? 'fe-board' : 'fe-board asleep'}
-          role="application"
-          tabIndex={-1}
-          aria-label={LABEL}
           data-overlay={simulator.overlay}
           style={vars}
-          onPointerDown={drag.onPointerDown}
-          onPointerMove={drag.onPointerMove}
-          onPointerUp={drag.onPointerUp}
-          onPointerCancel={drag.onPointerUp}
-          onKeyDown={onKeyDown}
-          onDragOver={onDragOver}
-          onDrop={onDrop}
+          {...editing}
         >
           <BoardGuides />
           {order.map((index) => {
@@ -143,10 +159,11 @@ export function Board() {
                 crossesKeepClear={crossing.has(index)}
                 invalid={badId === box.id}
                 blocked={drag.view?.id === box.id && drag.view.blocked}
+                readOnly={readOnly}
               />
             );
           })}
-          <AgentOverlay />
+          <AgentOverlay messages={messages} />
           <div className="fe-guides">
             {drag.guides.x.map((x, k) => (
               <i key={'x' + k} className="gx" style={{ '--x': x } as CSSProperties} />
@@ -157,7 +174,9 @@ export function Board() {
           </div>
         </div>
       </div>
-      <p className="fe-caption">Approximate. Preview shows it on the Mirror for two minutes.</p>
+      {readOnly ? null : (
+        <p className="fe-caption">Approximate. Preview shows it on the Mirror for two minutes.</p>
+      )}
     </div>
   );
 }

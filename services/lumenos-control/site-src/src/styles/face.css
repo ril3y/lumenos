@@ -252,6 +252,24 @@
   display: block;
 }
 
+/* Read-only (the Mirror page's live view): only what the Mirror itself draws. No guides, tags,
+   outlines or empty system slots; nothing to grab. */
+.fe-readonly .fe-board {
+  touch-action: auto;
+}
+.fe-readonly :is(.fe-cols, .fe-margin, .fe-band, .fe-stagebounds, .fe-guides),
+.fe-readonly .fe-box[data-kind='guide'],
+.fe-readonly .fe-box[data-kind='slot'] .fe-content {
+  display: none;
+}
+.fe-readonly .fe-box,
+.fe-readonly .fe-box:hover,
+.fe-readonly .fe-box[data-kind] {
+  outline: none;
+  background: none;
+  cursor: default;
+}
+
 /* Boxes */
 .fe-box {
   position: absolute;

@@ -1,4 +1,4 @@
-// Form state and save for the Display view (ported from owner.js).
+// Form state and save for the Mirror page's display settings (ported from owner.js).
 // The fields follow the last full /owner/state: every refresh (sign-in, save, key changes)
 // resets them to the saved values, while Home's partial re-read leaves unsaved edits alone.
 import { useState } from 'react';
@@ -58,5 +58,10 @@ export function useDisplaySettings() {
         );
     });
 
-  return { fields, change, save, busy };
+  const saved = fieldsFrom(state);
+  const dirty = (Object.keys(saved) as (keyof DisplayFields)[]).some(
+    (name) => saved[name] !== fields[name],
+  );
+
+  return { fields, change, save, busy, dirty };
 }

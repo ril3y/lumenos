@@ -7,6 +7,8 @@ export const SENSORS: readonly Sensor[] = ['camera', 'microphone'];
 
 /** A registered consumer service of one sensor. */
 export interface PrivacyService {
+  /** Registry id, e.g. "presence-cam". */
+  id?: string;
   name: string;
   /** systemd ActiveState, e.g. "active" / "inactive". */
   active: string;

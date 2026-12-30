@@ -275,7 +275,7 @@ interface FaceModel {
   activePage(
     face: FaceDoc,
     local: LocalTime & { clockValid: boolean },
-    presence: { state: string; monoS: number; generation: number },
+    presence: { state: string; monoS: number; generation: number; lastMotionAgeS?: number },
     latch: null,
   ): ActivePage;
   trimName(value: string): string;

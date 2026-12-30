@@ -107,10 +107,6 @@ button.tile-action:hover:not(:disabled) {
 .tile-action:focus-visible {
   outline-offset: 3px;
 }
-.edit-layout {
-  margin-top: 32px;
-  max-width: 360px;
-}
 @media (prefers-reduced-motion: reduce) {
   .tile-action:active {
     transform: none;

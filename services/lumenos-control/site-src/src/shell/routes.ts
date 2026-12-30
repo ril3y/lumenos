@@ -5,7 +5,7 @@
 /** The views (registry entries). Each renders <section id="view-<id>">. */
 export const VIEW_IDS = [
   'home',
-  'display',
+  'mirror',
   'face',
   'agents',
   'schedules',
@@ -45,7 +45,7 @@ export interface SectionTab {
 export const SECTION_TABS: Record<SectionId, readonly SectionTab[]> = {
   home: [{ key: 'home', view: 'home' }],
   mirror: [
-    { key: 'display', view: 'display' },
+    { key: 'mirror', view: 'mirror' },
     { key: 'edit', view: 'face' },
   ],
   schedule: [
@@ -72,7 +72,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   display: 'mirror',
   face: 'mirror',
   schedules: 'schedule',
-  motion: 'schedule',
+  motion: 'schedule/motion',
   services: 'system/services',
   ssh: 'system/ssh',
   voice: 'system/voice',

@@ -2,7 +2,7 @@
 // live in shell/routes.ts. To add or port a view, give it a folder views/<id>/ exporting one
 // component that renders <ViewSection> as its root.
 import { HomeView } from './home/HomeView';
-import { DisplayView } from './display/DisplayView';
+import { MirrorView } from './mirror/MirrorView';
 import { FaceView } from './face/FaceView';
 import { AgentsView } from './agents/AgentsView';
 import { SchedulesView } from './schedules/SchedulesView';
@@ -18,7 +18,7 @@ import type { ViewDefinition } from './types';
 
 export const VIEWS: readonly ViewDefinition[] = [
   { id: 'home', label: 'Home', Component: HomeView },
-  { id: 'display', label: 'Display', Component: DisplayView },
+  { id: 'mirror', label: 'Mirror', Component: MirrorView },
   { id: 'face', label: 'Face', Component: FaceView },
   { id: 'agents', label: 'Agents', Component: AgentsView },
   { id: 'schedules', label: 'Schedules', Component: SchedulesView },
