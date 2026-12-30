@@ -120,8 +120,19 @@ int main(void)
  p.feedback.refresh=16666666;p.feedback.sync_outputs=2;CHECK(wait_frame(&p)==-ENOTSUP);
  p.b.g=(struct lv_gates){.globals=31,.outputs=1,.width=1920,.height=1080,.refresh=60000,.scale=1,.transform=1,.configured=1,.fullscreen=1,.name_ok=1,.linear_xrgb=1,.clock_seen=1,.clock_id=1,.peer_pid=42,.peer_uid=1000,.seats=1};
  p.b.expected=(struct gp_session){1000,42,1};CHECK(preflight(&p.b)==0);
+ p.b.g.clock_id=0;CHECK(preflight(&p.b)==-ENOTSUP);p.b.g.clock_id=(uint32_t)CLOCK_MONOTONIC;
+ p.b.g.clock_seen=0;CHECK(preflight(&p.b)==-ENOTSUP);p.b.g.clock_seen=1;
  p.b.g.peer_pid=43;CHECK(preflight(&p.b)==-ENOTSUP);p.b.g.peer_pid=42;
  p.b.g.seats=0;CHECK(preflight(&p.b)==-ENOTSUP);
+ {int output[2],saved;char record[512];ssize_t n;
+  reset_stub();setup_player(&p);CHECK(!pipe2(output,O_NONBLOCK|O_CLOEXEC));saved=dup(1);CHECK(saved>=3 && dup2(output[1],1)==1);
+  p.stage.enabled=1;strcpy(p.stage.run,"app-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");strcpy(p.stage.instance,"bbbbbbbbbbbbbbbb");strcpy(p.stage.epoch,"cccccccccccccccccccccccccccccccc");
+  p.stage.held=(struct gp_stage_tag){99,GP_STAGE_RECORDING};p.b.g.clock_seen=1;p.b.g.clock_id=(uint32_t)CLOCK_MONOTONIC;
+  p.feedback=(struct feedback){.owner=&p,.done=1,.presented=1,.sync_outputs=1,.kind=15,.refresh=16666666,.stamp=99000000000ull,.sequence=1,.tag={98,GP_STAGE_LISTENING}};
+  CHECK(wait_frame(&p)==0);n=read(output[0],record,sizeof(record)-1u);CHECK(n>0);record[n]=0;CHECK(strstr(record,"\"ind_seq\":98") && strstr(record,"mic-listening") && !strstr(record,"mic-recording"));
+  p.b.g.clock_id=0;p.feedback.sequence=2;CHECK(wait_frame(&p)==-ENOTSUP);CHECK(read(output[0],record,sizeof(record))<0 && errno==EAGAIN);
+  CHECK(dup2(saved,1)==1 && !close(saved) && !close(output[0]) && !close(output[1]));
+ }
  {char *text=NULL;size_t size=0;char message[256];FILE *out;
   /* bounded, JSON-escaped gp_media error_message in the final report */
   memset(message,'x',sizeof(message));memcpy(message,"bad \"caps\"\\\n\x01\xc3",14);message[255]=0;
