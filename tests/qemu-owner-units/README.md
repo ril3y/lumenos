@@ -267,3 +267,54 @@ policy admission.
 plans. It does not boot QEMU, create a filesystem image, generate a key, run a
 unit, touch a host account or use a remote host. Until the reviewed real images
 are run, all actual-unit results remain unqualified.
+
+### Evidence required for a passing upgrade result
+
+Every upgrade phase now fails closed unless QEMU exited 0 without timeout, the
+driver did not crash, bounded JSON evidence is present and valid, summary is
+non-empty, and all named critical phase rows are uniquely PASS. Seed, trial,
+return-to-old and committed-negative boots require a valid phase/boot-bound
+`done.json`. Missing or empty reports never count as completion, even if another
+unit happened to commit the control block.
+
+Install may legitimately reboot before `done.json`. That exception requires a
+schema-2 marker containing the exact accepted owner job/reply and real control UID,
+matching current boot IDs and a recent monotonic request, plus the previous-policy,
+owner check/offer/settings PASS rows and active-a/trial-b/three-tries control state.
+Marker filename presence alone is insufficient. Completed install additionally
+requires its install row and final failed-unit check. Duplicate keys, nonfinite
+JSON, truncated/oversized evidence, and direct-unit admission fail qualification.
+
+`failed_unit_policy` in fixture.json is an exact phase/case allow-list. Known
+virtual compositor, firstboot and SSH failures are emitted as **UNQUALIFIED** rows
+with reasons. Every unexpected unit fails. Policy/boot-ok failures are never
+virtual exceptions; only the stated foreign-policy cases accept them as expected
+negative observations, with separate mandatory judgment/reason/hash assertions.
+The final failed-unit check also covers failures after owner operations. Deliberate
+replay-check failures have their own exact trial-only exception and remain subject
+to their independent replay assertions.
+
+`--case policy-foreign-committed` adds a fourth, already committed NEXT boot instead
+of returning old a. Its explicit fixture poisons the guard but does **not** mask
+reboot. Actual policy and boot-ok must execute/refuse, the live guard must equal
+poison.after and originate from the pinned baseline, and the owner reply must say
+why policy safeguards failed. At least ten observations over five seconds require
+unchanged control blocks, no queued reboot/shutdown job, and loaded/unmasked reboot
+units. Driver absence caused by an erroneous reboot is itself a qualification
+failure. This is a bounded no-reboot observation, not a physical power test.
+
+Return-to-old additionally requires the owner view to say `committed`; merely
+showing the old installed version is insufficient. Both foreign cases require the
+policy reason in the owner reply, not just a status file or an unexplained
+`unavailable`, and require an actual poison record whose after hash is the live
+guard's hash. Release versions, full dispatcher hashes, exact reference labels and
+required fallback versions live in `upgrade_baselines` in fixture.json. An unknown
+previous release is refused until that baseline is explicitly reviewed and added.
+
+The `upgrade` report/seed row explicitly says the seed is a clean previous-release
+/etc plus declared QEMU fixtures, **not** the live unit's hand-repaired upgrade
+history; NEXT must preserve that baseline guard. Upgrade mode does not qualify a
+fresh NEXT /etc. Run the original standalone `--image NEXT` mode separately and
+inspect its actual policy/unit evidence; a legacy standalone exit code alone does
+not clear this fresh-image gate. Stable owner-page hardware updates and physical
+forced-failure rollback remain separate requirements.

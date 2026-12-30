@@ -193,5 +193,51 @@
     "mode": "0000"
    }
   ]
+ },
+ "upgrade_baselines": {
+  "0.7.1": {
+   "dispatcher_sha256": "c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775",
+   "reference_label": "lumenos-os-0.7.1 (fa2fb6d reviewed release)",
+   "required_fallback": null
+  },
+  "0.7.2": {
+   "dispatcher_sha256": "a2ec6afa514ab76fd0a0b309ee8446684beb7273c2146c29b6f623aacfb58922",
+   "reference_label": "lumenos-os-0.7.2 (708c4bc reviewed release)",
+   "required_fallback": "0.7.1"
+  }
+ },
+ "failed_unit_policy": {
+  "virtual": {
+   "lumenos-compositor.service": "UNQUALIFIED: QEMU virt has no Mirror display/GPU.",
+   "mirror-firstboot.service": "UNQUALIFIED: QEMU has no Mirror vendor/MIRRORBOOT provisioning environment.",
+   "ssh.service": "UNQUALIFIED: firstboot cannot create the physical-image SSH identity in this fixture."
+  },
+  "negative": {
+   "immutable-leftover": {
+    "install": {
+     "lumenos-control-os-install.service": "Expected deliberate immutable-slot refusal."
+    }
+   },
+   "policy-foreign": {
+    "trial": {
+     "lumenos-update-policy.service": "Expected unknown guard refusal, asserted separately.",
+     "lumenos-boot-ok.service": "Expected unhealthy trial/reboot refusal, asserted separately."
+    }
+   },
+   "policy-foreign-committed": {
+    "committed-foreign": {
+     "lumenos-update-policy.service": "Expected unknown guard refusal, asserted separately.",
+     "lumenos-boot-ok.service": "Expected nontrial policy health refusal, asserted separately."
+    },
+    "trial": {
+     "lumenos-control-os-check.service": "Expected signed lower/equal-revision replay refusal; replay assertions must independently pass."
+    }
+   },
+   "none": {
+    "trial": {
+     "lumenos-control-os-check.service": "Expected signed lower/equal-revision replay refusal; replay assertions must independently pass."
+    }
+   }
+  }
  }
 }

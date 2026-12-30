@@ -24,6 +24,7 @@ from pathlib import Path
 import shlex
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -37,9 +38,7 @@ import test_ab_uboot_sandbox as U  # noqa: E402  (GPT layout shared with the oth
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 MKFS = '/usr/sbin/mkfs.ext4'
 DEBUGFS = '/usr/sbin/debugfs'
-PREVIOUS_DISPATCH_HASHES = {
-    '0.7.1':'c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775',
-    '0.7.2':'a2ec6afa514ab76fd0a0b309ee8446684beb7273c2146c29b6f623aacfb58922'}
+
 
 
 def log(msg):
@@ -114,10 +113,11 @@ def developer_slot(image, version):
     return slot
 
 
-def require_reviewed_previous(image):
-    version=image['slot']['version']
-    if version in PREVIOUS_DISPATCH_HASHES and not any(label.startswith('lumenos-os-'+version+' (') for label in image['matches_reference']):
-        raise ValueError('previous release does not match exact reviewed artifact pins: '+version)
+def require_reviewed_previous(image,fixture):
+    version=image['slot']['version'];baseline=fixture.get('upgrade_baselines',{}).get(version)
+    if not isinstance(baseline,dict) or baseline.get('reference_label') not in image['matches_reference']:
+        raise ValueError('previous release is unknown or does not match exact reviewed pins: '+version)
+    return baseline
 
 
 def artifact_relation(image,development):
@@ -282,7 +282,7 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     guest_fixture = {'case': case, 'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
                      'automatic_os_install_hours': fixture['automatic_os_install_hours'], 'network': network,
                      'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True,
-                     'upgrade': fixture.get('upgrade'), 'fallback_image':fixture.get('fallback_image'),
+                     'upgrade': fixture.get('upgrade'), 'fallback_image':fixture.get('fallback_image'), 'failed_unit_policy':fixture['failed_unit_policy'],
                      'replay_variants': {k: {'revision': v['revision'], 'sha256': v['sha256']}
                                          for k, v in (variants or {}).items()}}
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
@@ -291,8 +291,9 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     shutil.copyfile(HERE / 'guest/qemu-owner-test.service', units / 'qemu-owner-test.service')
     os.symlink('/etc/systemd/system/qemu-owner-test.service',
                units / 'multi-user.target.wants/qemu-owner-test.service')
-    if case=='policy-foreign':
-        shutil.copyfile(HERE/'guest/qemu-policy-poison.service',units/'qemu-policy-poison.service')
+    if case in ('policy-foreign','policy-foreign-committed'):
+        source=HERE/'guest'/('qemu-policy-poison-committed.service' if case=='policy-foreign-committed' else 'qemu-policy-poison.service')
+        shutil.copyfile(source,units/'qemu-policy-poison.service')
         wants=units/'sysinit.target.wants';wants.mkdir()
         (wants/'qemu-policy-poison.service').symlink_to('/etc/systemd/system/qemu-policy-poison.service')
     return tree, ownership, conf, guest_fixture
@@ -501,13 +502,41 @@ def boot_remote(remote, work, image_name, fixture, slot, phase, timeout, port):
     return result
 
 
+def read_evidence(path,limit=8*1024*1024):
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+        try:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=limit:return None,'invalid file geometry'
+            raw=os.read(fd,limit+1)
+            if len(raw)!=info.st_size:return None,'short/changed evidence'
+        finally:os.close(fd)
+        def pairs(rows):
+            result={}
+            for key,value in rows:
+                if key in result:raise ValueError('duplicate key')
+                result[key]=value
+            return result
+        def constant(_):raise ValueError('nonfinite constant')
+        return json.loads(raw,object_pairs_hook=pairs,parse_constant=constant),None
+    except FileNotFoundError:return None,'missing'
+    except (OSError,ValueError,UnicodeError):return None,'unreadable/invalid JSON'
+
+
 def read_results(work, results, phase):
     dest = work / 'results'
     dest.mkdir(exist_ok=True)
-    subprocess.run([DEBUGFS, '-R', 'rdump /%s %s' % (phase, dest), str(results)], capture_output=True)
-    out = dest / phase
-    summary = out / 'summary.json'
-    return out, json.loads(summary.read_text()) if summary.exists() else None
+    result=subprocess.run([DEBUGFS, '-R', 'rdump /%s %s' % (phase, dest), str(results)], capture_output=True)
+    out=dest/phase;bundle={};errors={}
+    for key,name,limit,optional in (('summary','summary.json',8*1024*1024,False),
+                                   ('environment','environment.json',8*1024*1024,False),
+                                   ('done','done.json',16384,True),
+                                   ('install_marker','install-in-flight.json',256*1024,True)):
+        value,error=read_evidence(out/name,limit);bundle[key]=value
+        if error and not(optional and error=='missing'):errors[key]=error
+    if result.returncode:errors['extract']='debugfs failed'
+    bundle['evidence_errors']=errors
+    return out,bundle.pop('summary'),bundle
 
 
 def main():
@@ -524,15 +553,15 @@ def main():
     ap.add_argument('--port', type=int, default=8443)
     ap.add_argument('--boot-timeout', type=int, default=1800)
     ap.add_argument('--install-timeout', type=int, default=5400)
-    ap.add_argument('--case', choices=('none', 'refused-reboot', 'immutable-leftover', 'policy-foreign'), default='none',
+    ap.add_argument('--case', choices=('none', 'refused-reboot', 'immutable-leftover', 'policy-foreign', 'policy-foreign-committed'), default='none',
                     help='negative case for the install phase (see README)')
     ap.add_argument('--remote', metavar='USER@HOST:DIR',
                     help='prepare disks here, boot under HVF on an arm64 macOS host (DIR under ~/lumenos-qemu-harness)')
     args = ap.parse_args()
-    if args.upgrade_from and (args.dev_image or args.phase!='full' or args.case not in ('none','policy-foreign')):
-        ap.error('--upgrade-from uses --image NEXT, full phases and case none or policy-foreign only')
+    if args.upgrade_from and (args.dev_image or args.phase!='full' or args.case not in ('none','policy-foreign','policy-foreign-committed')):
+        ap.error('--upgrade-from uses --image NEXT, full phases and case none, policy-foreign or policy-foreign-committed only')
     if args.fallback_image and not args.upgrade_from:ap.error('--fallback-image requires --upgrade-from')
-    if args.case=='policy-foreign' and not args.upgrade_from:ap.error('policy-foreign requires real --upgrade-from')
+    if args.case in ('policy-foreign','policy-foreign-committed') and not args.upgrade_from:ap.error('policy-foreign requires real --upgrade-from')
     need_tools()
     fixture = json.loads((HERE / 'fixture.json').read_text())
     work = args.work.resolve()
@@ -551,41 +580,45 @@ def main():
     upgrade_contract=load_module('host_upgrade_contract',HERE/'guest/upgrade-contract.py')
     base_core=upgrade_contract.core(report['image']['slot']['version'])
     if args.upgrade_from:
-        require_reviewed_previous(report['image'])
+        previous_baseline=require_reviewed_previous(report['image'],fixture)
         next_core=upgrade_contract.core(report['dev_image']['slot']['version'])
         if next_core<=base_core or report['image']['sha256']['root.img']==report['dev_image']['sha256']['root.img']:
             sys.exit('upgrade requires distinct real roots and a newer NEXT version')
         fixture['developer_version']='%d.%d.%d-dev.20261229.1'%next_core
         fixture['upgrade']={'previous_version':report['image']['slot']['version'],'next_version':report['dev_image']['slot']['version'],
                             'previous_root_sha256':report['image']['sha256']['root.img'],'next_root_sha256':report['dev_image']['sha256']['root.img'],
-                            'boundary':'real previous boot produces /etc; actual firstboot provisioning is unqualified in QEMU'}
+                            'boundary':'real previous boot produces /etc; actual firstboot provisioning is unqualified in QEMU',
+                            'seed_history':'clean previous-release /etc overlay plus declared fixtures, NOT live hand-repaired upgrade history',
+                            'next_must_preserve_baseline_guard':True,'fresh_next_boot_covered':False,
+                            'fresh_next_gate':'separate original --image NEXT full mode; upgrade mode does not qualify a fresh NEXT /etc',
+                            'automatic_failed_trial_rollback_covered':False}
         report['upgrade']=fixture['upgrade']
     else:
         fixture['developer_version'] = fixture['developer_version'].replace(
             '{next_patch}', '%d.%d.%d' % (base_core[0], base_core[1], base_core[2] + 1))
     fallback=None
-    if args.upgrade_from and report['image']['slot']['version']=='0.7.2' and not args.fallback_image:
-        sys.exit('live 0.7.2 upgrade requires --fallback-image with the real inactive 0.7.1 release')
+    if args.upgrade_from and previous_baseline.get('required_fallback') and not args.fallback_image:
+        sys.exit('reviewed previous baseline requires --fallback-image '+previous_baseline['required_fallback'])
     if args.fallback_image:
         fallback=work/'fallback-image'
         report['fallback_image']=copy_image(args.fallback_image.resolve(),fallback,fixture)
-        require_reviewed_previous(report['fallback_image'])
-        if report['image']['slot']['version']=='0.7.2' and report['fallback_image']['slot']['version']!='0.7.1':
-            sys.exit('live 0.7.2 baseline requires actual 0.7.1 inactive fallback')
+        fallback_baseline=require_reviewed_previous(report['fallback_image'],fixture)
+        if previous_baseline.get('required_fallback') and report['fallback_image']['slot']['version']!=previous_baseline['required_fallback']:
+            sys.exit('inactive fallback differs from reviewed baseline requirement')
         extract_image_files(fallback/'root.img',work/'fallback-root')
         actual=sha256(work/'fallback-root/usr/share/lumenos/update/update-dispatch')
-        expected=PREVIOUS_DISPATCH_HASHES.get(report['fallback_image']['slot']['version'],actual)
+        expected=fallback_baseline['dispatcher_sha256']
         if actual!=expected:sys.exit('fallback policy source differs from reviewed release')
         fixture['fallback_image']={'version':report['fallback_image']['slot']['version'],
                                   'root_sha256':report['fallback_image']['sha256']['root.img'],'dispatcher_sha256':actual,
-                                  'cross_baseline_policy':'known expected refusal, NOT executed or PASS: 072/a2 guard does not match strict071/c697' if report['image']['slot']['version']=='0.7.2' else 'not qualified',
+                                  'cross_baseline_policy':'Known cross-baseline refusal, NOT executed or PASS; preserving the prior guard cannot retrofit a different strict old root.' if previous_baseline.get('required_fallback') else 'not qualified',
                                   'var_overlay':'synthetic multi-owner cleanup stress remains explicitly recorded'}
     report['image_files_used_on_host'] = extract_image_files(work / 'image/root.img', work / 'image-root')
     A = load_module('image_abctl', work / 'image-root/usr/local/sbin/lumenos-abctl')
     image_conf = (work / 'image-root/etc/lumenos/update.conf').read_text()
     if args.upgrade_from:
         actual=sha256(work/'image-root/usr/share/lumenos/update/update-dispatch')
-        expected=PREVIOUS_DISPATCH_HASHES.get(report['image']['slot']['version'],actual)
+        expected=previous_baseline['dispatcher_sha256']
         if actual!=expected:sys.exit('previous release policy source differs from pinned reviewed baseline')
         fixture['upgrade']['previous_dispatch_sha256']=actual
     log('developer fixtures (throwaway key + private CA)')
@@ -621,7 +654,7 @@ def main():
     else:
         ddisk = LocalDisk(disk)
     report['boots'] = []
-    phases = (['seed','install','trial'] if args.case=='policy-foreign' else ['seed','install','trial','rollback']) if args.upgrade_from else {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
+    phases = (['seed','install','trial'] if args.case=='policy-foreign' else ['seed','install','trial','committed-foreign'] if args.case=='policy-foreign-committed' else ['seed','install','trial','rollback']) if args.upgrade_from else {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
     report['phase'] = 'real-upgrade' if args.upgrade_from else args.phase
     report['case'] = args.case
     for phase in phases:
@@ -638,21 +671,22 @@ def main():
         log('boot %s: slot %s' % (phase, slot))
         timeout = args.install_timeout if phase == 'install' else args.boot_timeout
         if args.remote:
-            run = boot_remote(remote, work, 'dev-image' if phase == 'trial' else 'image', fixture, slot, phase,
+            run = boot_remote(remote, work, 'dev-image' if phase in ('trial','committed-foreign') else 'image', fixture, slot, phase,
                               timeout, args.port)
         else:
-            run = boot(work, work / ('dev-image' if phase == 'trial' else 'image'), disk, results, fixture, slot,
+            run = boot(work, work / ('dev-image' if phase in ('trial','committed-foreign') else 'image'), disk, results, fixture, slot,
                        phase, timeout, not args.no_network)
         _, after = read_control(A, ddisk, size)
-        out, summary = read_results(work, results, phase)
+        out, summary, evidence = read_results(work, results, phase)
         entry = {'phase': phase, 'boot_script': bootscr, 'qemu': run, 'control_after_poweroff': after,
                  'results_dir': str(out), 'summary': summary,
-                 'install_in_flight': (out / 'install-in-flight.json').exists(),
-                 'driver_done': (out / 'done.json').exists(), 'driver_crash': (out / 'driver-crash.json').exists()}
+                 'install_in_flight': os.path.lexists(out/'install-in-flight.json'),
+                 'driver_done': os.path.lexists(out/'done.json'), 'driver_crash': os.path.lexists(out/'driver-crash.json'),**evidence}
+        if args.upgrade_from:entry['qualification']=upgrade_contract.qualify_phase(entry,fixture['upgrade'],args.case=='policy-foreign')
         report['boots'].append(entry)
         log('boot %s finished in %ss (qemu exit %s); control after: %s' % (phase, run['seconds'], run['exit'], after))
-        if args.upgrade_from and phase=='seed' and (not summary or any(row.get('verdict')=='FAIL' for row in summary) or not entry['driver_done']):
-            log('upgrade stopped: real previous seed did not qualify');break
+        if args.upgrade_from and not entry['qualification']['pass']:
+            log('upgrade stopped: phase evidence did not qualify: '+str(entry['qualification']['errors']));break
         for row in summary or []:
             log('  %-30s %-5s %s' % (row.get('step'), row.get('verdict'),
                                     json.dumps({k: row[k] for k in ('outcome', 'error', 'unit_result',
@@ -663,10 +697,9 @@ def main():
     (work / 'report.json').write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + '\n')
     log('report: %s (%ss)' % (work / 'report.json', report['seconds']))
     if args.upgrade_from:
-        required={'seed','install','trial'} if args.case=='policy-foreign' else {'seed','install','trial','rollback'}
-        complete={b.get('phase') for b in report['boots'] if not b.get('skipped')}
-        failed=any(b.get('driver_crash') or any(row.get('verdict')=='FAIL' or row.get('mode')=='unit-direct' for row in b.get('summary') or []) for b in report['boots'])
-        if complete!=required or failed:sys.exit(1)
+        report['qualification']=upgrade_contract.qualify_upgrade(report['boots'],fixture['upgrade'],'committed' if args.case=='policy-foreign-committed' else args.case=='policy-foreign')
+        (work/'report.json').write_text(json.dumps(report,indent=1,sort_keys=True,default=str)+'\n')
+        if not report['qualification']['pass']:sys.exit(1)
 
 
 if __name__ == '__main__':

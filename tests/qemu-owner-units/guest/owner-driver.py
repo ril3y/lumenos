@@ -62,7 +62,7 @@ def run(argv, timeout=60, **kw):
     try:
         r = subprocess.run(argv, capture_output=True, timeout=timeout, **kw)
         return {'argv': argv, 'rc': r.returncode, 'out': r.stdout.decode('utf-8', 'replace')[-20000:],
-                'err': r.stderr.decode('utf-8', 'replace')[-4000:]}
+                'err': r.stderr.decode('utf-8', 'replace')[-4000:], 'out_truncated':len(r.stdout)>20000, 'err_truncated':len(r.stderr)>4000}
     except (OSError, subprocess.SubprocessError) as exc:
         return {'argv': argv, 'rc': None, 'error': repr(exc)}
 
@@ -327,6 +327,17 @@ class Driver:
         self.ev = Evidence(phase)
 
     # -- evidence --------------------------------------------------------------------------
+    def failed_units_check(self,step):
+        failed=run(['systemctl','--failed','--no-pager','--plain','--no-legend'])
+        names=[line.split()[0] for line in failed.get('out','').splitlines() if line.strip()]
+        classification=self.upgrade_contract().failed_unit_classification(names,self.fixture.get('failed_unit_policy'),self.fixture.get('case','none'),self.phase)
+        self.ev.step({'step':step,'verdict':'pass' if failed.get('rc')==0 and not failed.get('out_truncated') and classification['valid'] and not classification['unexpected'] else 'FAIL','detail':{'query':failed,'classification':classification}})
+        for unit,reason in classification['virtual'].items():
+            self.ev.step({'step':'virtual-unqualified-'+unit,'verdict':'UNQUALIFIED','detail':{'unit':unit,'reason':reason}})
+        for unit,reason in classification['negative'].items():
+            self.ev.step({'step':'expected-negative-unit-'+unit,'verdict':'info','detail':{'unit':unit,'reason':reason,'separate_policy_judgment_required':True}})
+        return failed,classification
+
     def environment(self):
         image = {}
         for path in ('/usr/local/sbin/lumenos-update', '/usr/local/sbin/lumenos-os-update',
@@ -343,8 +354,10 @@ class Driver:
         unit_files = {u: run(['systemctl', 'cat', '--no-pager', u]).get('out', '') for u in
                       OWNER_UNITS + ('lumenos-control-updates@.service', 'lumenos-control-updates.socket',
                                      'lumenos-boot-ok.service', 'qemu-owner-test.service')}
-        env = {'boot': boot_facts(), 'image_files': image, 'units': units, 'unit_files': unit_files,
-               'failed_units': run(['systemctl', '--failed', '--no-pager', '--plain', '--no-legend']).get('out'),
+        failed,classification=self.failed_units_check('failed-units-checked')
+        env = {'boot': boot_facts(), 'control_identity':{'uid':pwd.getpwnam('lumenos-control').pw_uid,'gid':pwd.getpwnam('lumenos-control').pw_gid},
+               'mirror_identity':{'uid':pwd.getpwnam('mirror').pw_uid,'gid':pwd.getpwnam('mirror').pw_gid}, 'image_files': image, 'units': units, 'unit_files': unit_files,
+               'failed_units':failed.get('out'),'failed_unit_classification':classification,
                'health_units': {u: run(['systemctl', 'is-active', u]).get('out', '').strip() for u in
                                 self.fixture['image_default_health_units']},
                'network': run(['ip', '-brief', 'addr']).get('out'),
@@ -410,7 +423,7 @@ class Driver:
         t0 = now()
         reply = owner_call(op)
         job = (reply.get('result') or {}).get('job') if reply.get('ok') else None
-        record = self.wait_job(name, op, job, timeout, t0, before)
+        record = self.wait_job(name, op, job, timeout, t0, before, owner_reply=reply)
         record.update(mode='owner', reply=reply, status_before=status_before)
         record['error'] = reply.get('error') if not reply.get('ok') else record['last_error']
         self.verdict(record, expect_outcome)
@@ -448,7 +461,7 @@ class Driver:
         except Exception as exc:  # noqa: BLE001
             return None, 'direct start failed: %r' % (exc,)
 
-    def wait_job(self, name, op, job, timeout, t0, before):
+    def wait_job(self, name, op, job, timeout, t0, before, owner_reply=None):
         unit = {'check': OWNER_UNITS[0], 'install': OWNER_UNITS[1], 'os-check': OWNER_UNITS[2],
                 'os-install': OWNER_UNITS[3]}[op]
         side = 'os' if op.startswith('os-') else 'ui'
@@ -457,7 +470,9 @@ class Driver:
         if job:
             if op == 'os-install':
                 # The install unit reboots the guest on success: say so before it can happen.
-                self.ev.write('install-in-flight.json', {'job': job, 'step': name, 'boot': boot_facts(), 'time': now()})
+                self.ev.write('install-in-flight.json', {'schema':2,'phase':self.phase,'mode':'owner' if owner_reply else 'unit-direct',
+                    'op':op,'job':job,'step':name,'boot':boot_facts(),'time':now(),'monotonic':time.monotonic(),
+                    'owner_reply':owner_reply,'owner_uid':pwd.getpwnam('lumenos-control').pw_uid})
             while now() - t0 < timeout:
                 time.sleep(5)
                 cur = read_job() or {}
@@ -599,6 +614,8 @@ class Driver:
         self.ev.write('previous-etc-inventory.json',inventory)
         self.ev.step({'step':'upgrade-real-previous-boot','verdict':'pass' if ok and env['boot'].get('slot')=='a' else 'FAIL',
                       'detail':{'previous_release':self.fixture['upgrade']['previous_version'],'policy':snapshot,
+                                'seed_history':self.fixture['upgrade']['seed_history'],'next_must_preserve_baseline_guard':True,
+                                'fresh_next_boot_covered':False,'fresh_next_gate':self.fixture['upgrade']['fresh_next_gate'],
                                 'firstboot':env['failed_unit_journals'].get('mirror-firstboot.service'),
                                 'provisioning_qualified':False,'boundary':'Actual firstboot attempted; QEMU lacks Mirror vendor/MIRRORBOOT hardware. Only actual policy installation qualifies here.'}})
 
@@ -606,12 +623,32 @@ class Driver:
         policy=self.policy_snapshot();boot=env['boot'];block=(boot.get('control_block')or{}).get('state')or{}
         unit=show('lumenos-boot-ok.service');document=read_json('/lumenos/userdata/os-update/status.json') or {}
         reply=self.status();view=(reply.get('result')or{}).get('os')or{}
-        judged=self.upgrade_contract().unhealthy_judged(unit,policy['unit'],document,block,boot.get('slot'))
-        visible=reply.get('ok') and view.get('state') in ('restart-needed','failed','unavailable','recovery-required') and view.get('state')!='committed'
-        self.ev.step({'step':'upgrade-foreign-policy-refused-and-trial-judged','verdict':'pass' if judged and visible else 'FAIL',
+        poison=read_json('/run/lumenos-qemu-policy-poison.json')
+        contract=self.upgrade_contract();matches=contract.poison_matches(policy,poison,self.fixture['upgrade']['previous_dispatch_sha256'])
+        qualified=contract.foreign_trial_ok(policy,unit,document,block,boot.get('slot'),reply,poison,self.fixture['upgrade']['previous_dispatch_sha256'])
+        self.ev.step({'step':'upgrade-foreign-policy-refused-and-trial-judged','verdict':'pass' if qualified else 'FAIL',
                       'detail':{'policy':policy,'boot_ok':unit,'status':document,'control':block,'owner':reply,
-                                'negative_fixture':read_json('/run/lumenos-qemu-policy-poison.json'),
+                                'negative_fixture':poison,'poison_matches_live_guard':matches,
                                 'boundary':'Foreign persistent guard is an explicit negative fixture; reboot is runtime-masked to observe truthful refusal.'}})
+
+    def run_committed_foreign(self):
+        env=self.environment();self.privileged_tools_step();policy=self.policy_snapshot()
+        unit=show('lumenos-boot-ok.service');status=read_json('/lumenos/userdata/os-update/status.json') or {}
+        reply=self.status();view=(reply.get('result')or{}).get('os')or{}
+        poison=read_json('/run/lumenos-qemu-policy-poison.json')
+        before=control_block();observations=[];started=time.monotonic()
+        for _ in range(10):
+            jobs=run(['systemctl','list-jobs','--no-pager','--no-legend','--plain'])
+            observations.append({'jobs':jobs,'control':control_block()});time.sleep(.5)
+        after=control_block();state=(after or{}).get('state')or{}
+        masks={name:show(name) for name in ('reboot.target','systemd-reboot.service')}
+        seconds=time.monotonic()-started
+        contract=self.upgrade_contract();matches=contract.poison_matches(policy,poison,self.fixture['upgrade']['previous_dispatch_sha256'])
+        qualified=contract.committed_foreign_ok(policy,unit,status,reply,poison,self.fixture['upgrade']['previous_dispatch_sha256'],before,after,observations,masks,seconds)
+        self.ev.step({'step':'upgrade-committed-policy-refused-without-reboot','verdict':'pass' if qualified else 'FAIL',
+                      'detail':{'policy':policy,'boot_ok':unit,'owner':reply,'status':status,'negative_fixture':poison,
+                                'poison_matches_live_guard':matches,'before':before,'after':after,'observations':observations,'observation_seconds':seconds,'reboot_masks':masks,
+                                'boundary':'Committed boot; no reboot mask; policy refusal must not change control or queue reboot.'}})
 
     def run_rollback(self):
         env=self.environment();seed=read_json(str(RESULTS/'seed/previous-policy.json')) or {}
@@ -620,7 +657,7 @@ class Driver:
         unit=show('lumenos-boot-ok.service');reply=self.status()
         version=((reply.get('result')or{}).get('os')or{}).get('installed')
         judged=self.upgrade_contract().judged(unit,block,boot.get('slot'),'a')
-        self.ev.step({'step':'upgrade-old-root-trial-judged','verdict':'pass' if ok and judged and reply.get('ok') and version==self.fixture['upgrade']['previous_version'] else 'FAIL',
+        self.ev.step({'step':'upgrade-old-root-trial-judged','verdict':'pass' if ok and judged and self.upgrade_contract().rollback_owner_ok(reply,self.fixture['upgrade']['previous_version']) else 'FAIL',
                       'detail':{'boot_ok':unit,'control':block,'policy':snapshot,'installed':version,'owner_status':reply,
                                 'boundary':'Host arms the unchanged old slot as a trial; this is policy/boot compatibility, not an owner downgrade or forced-failure rollback qualification.'}})
 
@@ -815,6 +852,7 @@ def main():
     driver = Driver(phase, fixture)
     try:
         getattr(driver, 'run_' + phase.replace('-', '_'))()
+        driver.failed_units_check('failed-units-final-check')
         driver.ev.write('done.json', {'phase': phase, 'time': now(), 'boot_id': boot_facts()['boot_id']})
     except BaseException:  # noqa: BLE001
         driver.ev.write('driver-crash.json', {'traceback': traceback.format_exc()})

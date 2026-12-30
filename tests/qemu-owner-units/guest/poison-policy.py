@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Explicit policy-foreign negative fixture, only on the NEXT trial boot.
+"""Explicit policy-foreign negative fixture, on the explicit NEXT trial or committed negative boot.
 Never staged in an image. Append an inert comment, not executable test code.
 """
 import hashlib
@@ -8,10 +8,14 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 
 
 def main():
-    if 'lumenos.qemutest=trial' not in Path('/proc/cmdline').read_text().split():return 2
+    if sys.argv[1:] not in ([],['--committed']):return 2
+    committed=sys.argv[1:]==['--committed']
+    phase='committed-foreign' if committed else 'trial'
+    if 'lumenos.qemutest='+phase not in Path('/proc/cmdline').read_text().split():return 2
     path='/etc/lumenos/update-dispatch';fd=os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
     try:
         row=os.fstat(fd)
@@ -20,12 +24,12 @@ def main():
         marker=b'\n# QEMU deliberate unrecognized-policy negative fixture\n'
         if os.write(fd,marker)!=len(marker):return 2
         os.fsync(fd)
-        fact={'before':hashlib.sha256(before).hexdigest(),'after':hashlib.sha256(before+marker).hexdigest(),'fixture':'policy-foreign'}
+        fact={'before':hashlib.sha256(before).hexdigest(),'after':hashlib.sha256(before+marker).hexdigest(),'fixture':'policy-foreign-committed' if committed else 'policy-foreign'}
         Path('/run/lumenos-qemu-policy-poison.json').write_text(json.dumps(fact))
     finally:os.close(fd)
     # Keep the unhealthy-trial verdict observable instead of powering off before
     # the driver can record it. This is a runtime-only negative fixture.
-    subprocess.run(['systemctl','mask','--runtime','reboot.target','systemd-reboot.service'],check=True)
+    if not committed:subprocess.run(['systemctl','mask','--runtime','reboot.target','systemd-reboot.service'],check=True)
     return 0
 
 if __name__=='__main__':raise SystemExit(main())
