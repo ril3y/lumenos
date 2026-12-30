@@ -1,4 +1,5 @@
-// One purpose group: a heading, an optional note and a box of compact rows.
+// One purpose group as a tile: its lowercase title, an optional note and its compact rows.
+import { Tile } from '../../components/Tile';
 import { ServiceCard } from './ServiceCard';
 import type { ChangeFn, ServiceRow } from './types';
 
@@ -18,8 +19,11 @@ interface Props {
 
 export function ServiceGroup({ title, note, rows, feedback, openDetails, ...rest }: Props) {
   return (
-    <section className="svc-group">
-      <h3>{title}</h3>
+    <Tile
+      title={title}
+      titleId={'svc-group-' + title.toLowerCase()}
+      className={rows.length > 1 ? 'svc-group svc-group-tall' : 'svc-group'}
+    >
       {note ? <p className="hint svc-group-note">{note}</p> : null}
       <div className="svc-box">
         {rows.map((row) => (
@@ -32,6 +36,6 @@ export function ServiceGroup({ title, note, rows, feedback, openDetails, ...rest
           />
         ))}
       </div>
-    </section>
+    </Tile>
   );
 }

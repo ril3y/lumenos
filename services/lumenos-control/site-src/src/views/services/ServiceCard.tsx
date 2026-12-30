@@ -41,7 +41,7 @@ export function ServiceCard({
     <article className="svc-row" data-id={row.id}>
       <div className="svc-main">
         <header>
-          <h2>{row.name}</h2>
+          <h4>{row.name}</h4>
           <Chip className="svc-state" state={chip.state}>
             {chip.text}
           </Chip>

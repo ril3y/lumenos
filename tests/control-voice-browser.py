@@ -11,6 +11,7 @@ import tempfile
 import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright, expect
+from owner_fit import fits, shoot
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'services/lumenos-control/server'
 sys.path.insert(0, str(BASE))
@@ -174,6 +175,9 @@ def main():
                     page.locator('.content').evaluate('c => c.scrollTo(0, 0)')
                     expect(page.locator('[data-tab=voice]')).to_be_in_viewport(ratio=.99)
                     page.screenshot(path=str(args.out / ('voice-%s-dpr%s.png' % (width, scale))), full_page=True)
+                    if width == 1120:  # one screen on laptops; tiles at 1440, 1120 and 390
+                        fits(page, 'voice')
+                        shoot(page, args.out, 'voice')
                     indicator.leases.clear()
                     view.get_by_role('button', name='Turn off', exact=True).click()
                     expect(page.locator('.voice-result')).to_have_text('Hey Lumen is off.')

@@ -1,7 +1,10 @@
 // Voice: the "Hey Lumen" wake word. On/off (password to turn on), the agent it talks to, and
-// timing. The microphone master in Camera & microphone must allow it first.
+// timing. The microphone master in Camera & microphone must allow it first. Two tiles: its state
+// and its settings (a two-column form on laptops, scrolling inside its tile if it must).
 import { useState, type FormEvent } from 'react';
 import { Chip } from '../../components/Chip';
+import { Tile } from '../../components/Tile';
+import { ViewIntro } from '../../components/ViewIntro';
 import { ViewSection } from '../../shell/ViewSection';
 import { STATE_TEXT, resultText, voiceMayBeOn } from './messages';
 import type { VoiceState } from './types';
@@ -11,23 +14,24 @@ export function VoiceView() {
   const { value, generation, locked, refreshLocked, unchecked, result, read, enable, disable } =
     useVoice();
   return (
-    <ViewSection aria-label="Voice" aria-busy={locked || undefined}>
-      <header className="view-head">
-        <h2 className="view-name">Voice</h2>
-        <p className="lede">
-          Say “Hey Lumen” and ask. The Mirror shows a listening card, sends what you said to your
-          agent, and the agent answers on the Mirror.
-        </p>
-        <button
-          type="button"
-          className="secondary"
-          disabled={refreshLocked}
-          onClick={() => void read()}
-        >
-          Refresh voice status
-        </button>
-      </header>
-      <p className="voice-result" role="status" data-tone={result.tone}>
+    <ViewSection aria-label="Voice" aria-busy={locked || undefined} className="fit voice-view">
+      <h2 className="view-name">Voice</h2>
+      <ViewIntro
+        actions={
+          <button
+            type="button"
+            className="secondary"
+            disabled={refreshLocked}
+            onClick={() => void read()}
+          >
+            Refresh voice status
+          </button>
+        }
+      >
+        Say “Hey Lumen” and ask. The Mirror shows a listening card, sends what you said to your
+        agent, and the agent answers on the Mirror.
+      </ViewIntro>
+      <p className="view-result voice-result" role="status" data-tone={result.tone}>
         {result.text}
       </p>
       {value ? (
@@ -40,7 +44,9 @@ export function VoiceView() {
           onDisable={() => void disable()}
         />
       ) : (
-        <p role="status">Checking voice status…</p>
+        <p className="view-result" role="status">
+          Checking voice status…
+        </p>
       )}
     </ViewSection>
   );
@@ -85,9 +91,9 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
   };
 
   return (
-    <div className="voice-list">
-      <article className="voice-card" data-state={value.state}>
-        <h2>Hey Lumen</h2>
+    <div className="voice-grid">
+      <article className="tile voice-card voice-status" data-state={value.state}>
+        <h3 className="tile-title">hey lumen</h3>
         <p className="voice-state">
           <Chip state={unchecked ? 'unknown' : value.state}>
             {unchecked
@@ -143,7 +149,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           </p>
         ) : null}
         {needsStop ? (
-          <div className="actions">
+          <div className="voice-actions">
             <button type="button" className="secondary" disabled={locked} onClick={onDisable}>
               {value.state === 'error' || !value.enabled
                 ? 'Stop Hey Lumen'
@@ -161,11 +167,18 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
                 : 'Hey Lumen is off. Enter its settings below to turn it on.'}
           </p>
         )}
+        <p className="hint voice-privacy">
+          Speech is sent to this agent only after the wake word, while the Mirror shows the
+          listening card. Nothing you say is stored on the Mirror.
+        </p>
       </article>
-      <article className="voice-card">
-        <h2>Settings</h2>
-        <form className="stack" onSubmit={onSubmit} aria-label="Hey Lumen settings">
-          <label className="field">
+      <Tile title="Settings" titleId="voice-settings-title" className="voice-card voice-settings">
+        <form
+          className="voice-form tile-scroll"
+          onSubmit={onSubmit}
+          aria-label="Hey Lumen settings"
+        >
+          <label className="field voice-threshold">
             Sensitivity threshold: {threshold.toFixed(2)}
             <input
               name="threshold"
@@ -195,28 +208,30 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
               https:// to an IP address, or http:// to an IP address on your home network.
             </small>
           </label>
-          <label className="field">
-            Agent token
-            <input
-              name="token"
-              type="password"
-              autoComplete="off"
-              maxLength={512}
-              placeholder={value.token_set ? 'Stored — leave blank to keep it' : 'Optional'}
-            />
-            <small className="hint">
-              Stored on the Mirror as a credential. It is never shown again.
-            </small>
-          </label>
-          {value.token_set ? (
-            <label className="check">
-              <input type="checkbox" name="clear_token" />
-              <span>
-                <b>Remove the stored token</b>
-              </span>
+          <div className="voice-token">
+            <label className="field">
+              Agent token
+              <input
+                name="token"
+                type="password"
+                autoComplete="off"
+                maxLength={512}
+                placeholder={value.token_set ? 'Stored — leave blank to keep it' : 'Optional'}
+              />
+              <small className="hint">
+                Stored on the Mirror as a credential. It is never shown again.
+              </small>
             </label>
-          ) : null}
-          <div className="pair">
+            {value.token_set ? (
+              <label className="check">
+                <input type="checkbox" name="clear_token" />
+                <span>
+                  <b>Remove the stored token</b>
+                </span>
+              </label>
+            ) : null}
+          </div>
+          <div className="pair voice-timing">
             <label className="field">
               Wait for speech (seconds)
               <input
@@ -244,17 +259,13 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
               <small className="hint">This much quiet ends your request.</small>
             </label>
           </div>
-          <div className="actions">
+          <div className="voice-actions">
             <button className="primary" disabled={locked || blocked || runtimeFailed}>
               {needsStop ? 'Save and restart' : 'Turn on Hey Lumen'}
             </button>
           </div>
         </form>
-        <p className="hint">
-          Speech is sent to this agent only after the wake word, while the Mirror shows the
-          listening card. Nothing you say is stored on the Mirror.
-        </p>
-      </article>
+      </Tile>
     </div>
   );
 }
