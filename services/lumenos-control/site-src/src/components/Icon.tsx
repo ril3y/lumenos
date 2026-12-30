@@ -23,7 +23,10 @@ export type IconName =
   | 'system'
   | 'more'
   | 'edit'
-  | 'back';
+  | 'back'
+  | 'lock'
+  | 'next'
+  | 'check';
 
 export function Icon({ name }: { name: IconName }) {
   return (

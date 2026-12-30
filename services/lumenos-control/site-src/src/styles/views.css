@@ -1,17 +1,98 @@
 /* Shared view pieces kept from the old single stylesheet: Home, the Display sample, agent keys
    and Connect. Slices that rebuild a view as tiles replace its part here. */
-/* Home */
+/* Home: status tiles that are links (views/home). */
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 1080px;
+}
+a.home-tile {
+  gap: 8px;
+  min-height: 190px;
+  min-width: 0;
+  color: var(--text);
+  text-decoration: none;
+  transition:
+    background-color 0.15s,
+    transform 0.1s;
+}
+a.home-tile:hover {
+  background: var(--tile-hover);
+}
+a.home-tile:active {
+  transform: scale(0.98);
+}
+.home-tile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.home-tile-head .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--tile-sub);
+}
+.home-value {
+  font-size: 36px;
+  font-weight: 300;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+.home-value[data-tone='live']::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin: 0 12px 0 2px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.home-value[data-tone='quiet'] {
+  color: var(--tile-sub);
+}
+.home-line {
+  font-size: 17px;
+}
+.home-meta {
+  color: var(--tile-sub);
+  font-size: 14px;
+}
+.home-pairs {
+  display: grid;
+}
+.home-pair {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #1e504a;
+  font-size: 16px;
+}
+.home-pair:first-child {
+  border-top: 0;
+}
+.home-pair b {
+  font-weight: 400;
+}
+.home-pair[data-tone='danger'] b {
+  color: var(--danger);
+}
 .face-state {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  margin-top: 14px;
-  color: var(--muted);
-  font-weight: 500;
+  margin: 0;
+  color: var(--tile-sub);
+  font-size: 15px;
 }
 .face-state i {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #55534e;
 }
@@ -24,15 +105,16 @@
 .home-check {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
   margin-top: 10px;
   color: var(--muted);
   font-size: 14px;
 }
 .home-check button {
-  min-height: 36px;
-  padding: 0 14px;
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 14px;
 }
 #home-checked[data-stale='true'] {
   color: var(--warn);
@@ -41,32 +123,67 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--line);
 }
 .showing li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 20px;
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
+  gap: 0 16px;
+  padding: 6px 0;
+  border-top: 1px solid #1e504a;
+}
+.showing li:first-child {
+  border-top: 0;
 }
 .showing b {
-  font-weight: 500;
-  font-size: 18px;
+  font-weight: 400;
+  font-size: 17px;
   overflow-wrap: anywhere;
 }
 .showing small {
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--tile-sub);
+  font-size: 13px;
   grid-column: 1;
 }
 .showing time {
-  color: var(--quiet);
-  font-size: 14px;
+  color: var(--tile-sub);
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   grid-row: 1 / span 2;
   grid-column: 2;
   align-self: center;
+}
+.home-tile .empty {
+  padding: 0;
+  border: 0;
+  color: var(--tile-sub);
+}
+@media (max-width: 760px) {
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  a.home-tile {
+    min-height: 0;
+    gap: 4px;
+    padding: 14px 16px 16px;
+  }
+  .home-tile .tile-title {
+    font-size: 24px;
+  }
+  .home-tile-head {
+    margin-bottom: 2px;
+  }
+  .home-value {
+    font-size: 22px;
+  }
+  .home-pair {
+    padding: 4px 0;
+    font-size: 15px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  a.home-tile:active {
+    transform: none;
+  }
 }
 .empty {
   color: var(--muted);

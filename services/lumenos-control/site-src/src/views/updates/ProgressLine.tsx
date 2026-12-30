@@ -1,4 +1,5 @@
-// The running step in plain words, with a byte bar while downloading or verifying.
+// The running step in plain words, with a byte bar while downloading or verifying. The file
+// being fetched is in the part's Details.
 import { formatBytes, PHASE_LABELS } from './messages';
 import type { UpdateProgress } from './types';
 
@@ -21,7 +22,6 @@ export function ProgressLine({ progress }: { progress: UpdateProgress }) {
       ) : (
         <progress aria-label={label} />
       )}
-      {progress.file ? <p className="hint">{progress.file}</p> : null}
     </div>
   );
 }
