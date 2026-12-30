@@ -8,6 +8,8 @@ PROFILE=mirror-cma256
 # The A/B slot kernel (kernel/config/profiles.json): the initramfs needs loop, overlay,
 # squashfs and erofs built in, so the slot never uses the flash image's kernel.
 AB_PROFILE=mirror-cma256-ab1
+INSTALLER_FORMAT=1
+RELEASE_REPOSITORY=ril3y/lumenos
 TAG=${LUMENOS_RELEASE_TAG:-}
 # OS release version recorded in slot.json (the factory slot's downgrade-guard identity and the only
 # version an OS channel for this slot may name); default 0.0.0-dev.<commit12>.
@@ -26,10 +28,13 @@ while (( $# )); do
         --ab-profile) AB_PROFILE=${2:?}; shift 2 ;;
         --tag) TAG=${2:?}; shift 2 ;;
         --version) OS_VERSION=${2:?}; shift 2 ;;
+        --installer-format) INSTALLER_FORMAT=${2:?}; shift 2 ;;
+        --repository) RELEASE_REPOSITORY=${2:?}; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 case "$MODE" in image|kernel|slot|reproducibility|checks) ;; *) echo "unknown mode" >&2; exit 2 ;; esac
+[[ "$INSTALLER_FORMAT" == 1 || "$INSTALLER_FORMAT" == 2 ]] || { echo "unsupported installer format" >&2; exit 2; }
 cd "$REPO"
 [[ "$WORK" != / && "$WORK" != "$REPO" && "$REPO" != "$WORK"/* ]] || { echo "unsafe build work directory" >&2; exit 2; }
 if [[ "$MODE" == checks ]]; then
@@ -45,7 +50,7 @@ if [[ "$MODE" == checks ]]; then
     command -v openssl >/dev/null || { echo "checks need openssl" >&2; exit 1; }
     node -e 'process.exit(Number(process.versions.node.split(".")[0])>=18?0:1)' \
         || { echo "checks need Node >= 18 for node --test" >&2; exit 1; }
-    for suite in test_overlay_copy.py test_source_identity.py test_stage_apt_trust.py test_release_slot.py test_make_candidate.py test_release_statement.py test_boot_slot.py test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_camera_broker.py test_camera_broker_process.py test_camera_private_persistence.py test_ab_persistence.py test_ab_prepare_userdata.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_os_delta_runtime.py test_os_delta_update.py test_os_delta_transport.py test_os_delta_tooling.py test_os_release.py test_update_unit_contract.py test_managed_media.py test_lumenos_media.py test_lumenos_media_stage.py test_prepare_button.py test_apps_tooling.py test_web_kiosk.py test_gc520_image.py test_cog_native_ack.py; do
+    for suite in test_overlay_copy.py test_source_identity.py test_stage_apt_trust.py test_release_slot.py test_make_candidate.py test_candidate_format2.py test_release_statement.py test_boot_slot.py test_image_packages.py test_image_profile.py test_compositor_gate.py test_amp_installer.py test_kernel_build.py test_system_build.py test_camera_sensors.py test_camera_broker.py test_camera_broker_process.py test_camera_private_persistence.py test_ab_persistence.py test_ab_prepare_userdata.py test_presence_diagnostic.py test_ui_image.py test_ui_state.py test_mesa_image.py test_mesa_dependencies.py test_dim_image.py test_lumenos_update.py test_lumenos_os_update.py test_os_channel.py test_os_delta_runtime.py test_os_delta_update.py test_os_delta_transport.py test_os_delta_tooling.py test_os_release.py test_update_unit_contract.py test_managed_media.py test_lumenos_media.py test_lumenos_media_stage.py test_prepare_button.py test_apps_tooling.py test_web_kiosk.py test_gc520_image.py test_cog_native_ack.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
     # Paired face-power/voice consent and hostile feed reads, including the dim application seam.
@@ -105,7 +110,8 @@ build_slot() {
 }
 package_bundle() {
     python3 -I scripts/package-system.py --kernel "$WORK/kernel/dist" --image "$WORK/image/dist" \
-        --ab-slot "$WORK/ab-slot" --ab-slot-receipt "$WORK/ab-slot-build.json" --output "$WORK/dist"
+        --ab-slot "$WORK/ab-slot" --ab-slot-receipt "$WORK/ab-slot-build.json" --output "$WORK/dist" \
+        --installer-format "$INSTALLER_FORMAT" --repository "$RELEASE_REPOSITORY" --tag "$TAG"
 }
 if [[ "$MODE" == slot ]]; then
     [[ -f "$WORK/image/dist/build-components.json" ]] || { echo "slot mode needs a finished image build in $WORK" >&2; exit 2; }

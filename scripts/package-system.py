@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 SLOT_FILES = ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')
 SLOT_DIR = 'image/ab-slot'
 SLOT_RECEIPT = 'image/ab-slot-build.json'
+EXTERNAL = 'image/external-ab-slot.json'
 AB_TOOLS = 'tools/ab-1'   # image/ab/host-tools.py closure: prepare-userdata + its pinned inputs
 
 
@@ -45,7 +46,16 @@ def check_slot(slot, receipt, image):
         raise ValueError('ab-slot-build.json does not name this slot.json and rootfs')
 
 
-def package(kernel, image, output, slot=None, slot_receipt=None):
+def package(kernel, image, output, slot=None, slot_receipt=None, installer_format=1, repository=None, tag=None):
+    if type(installer_format) is not int or installer_format not in (1, 2):
+        raise ValueError("unsupported installer format")
+    external = None
+    if installer_format == 2:
+        if slot is None or slot_receipt is None:
+            raise ValueError("format 2 requires a full fresh A/B slot")
+        spec = importlib.util.spec_from_file_location("candidate_format", REPO / "image/candidate-format.py")
+        fmt = importlib.util.module_from_spec(spec); spec.loader.exec_module(fmt)
+        external = fmt.create(slot, slot_receipt, repository, tag)
     kman = json.loads((kernel / 'kernel-build.json').read_text())
     components = json.loads((image / 'build-components.json').read_text())
     if kman.get('state') != 'compiled-and-offline-checked' or components.get('kernel_release') != kman.get('kernelrelease'):
@@ -125,9 +135,12 @@ def package(kernel, image, output, slot=None, slot_receipt=None):
         if source == kernel:
             shutil.copytree(kernel / 'LICENSES', dest / 'LICENSES')
     if slot is not None:
-        (output / SLOT_DIR).mkdir()
-        for name in ('slot.json', *SLOT_FILES):
-            shutil.copyfile(Path(slot) / name, output / SLOT_DIR / name)
+        if installer_format == 1:
+            (output / SLOT_DIR).mkdir()
+            for name in ('slot.json', *SLOT_FILES):
+                shutil.copyfile(Path(slot) / name, output / SLOT_DIR / name)
+        else:
+            (output / EXTERNAL).write_bytes(external)
         shutil.copyfile(slot_receipt, output / SLOT_RECEIPT)
         # The ab-1 installer's executable host tools travel with the slot, pinned by this archive's manifest.
         spec = importlib.util.spec_from_file_location('ab_host_tools', REPO / 'image/ab/host-tools.py')
@@ -162,7 +175,7 @@ def package(kernel, image, output, slot=None, slot_receipt=None):
     builder_inventory = Path('/usr/share/lumenos-builder-packages.tsv')
     if builder_inventory.is_file():
         shutil.copyfile(builder_inventory, output / 'builder-packages.tsv')
-    manifest = {'schema': 1, 'profile': kman['profile'], 'kernelrelease': kman['kernelrelease'],
+    manifest = {'schema': installer_format, 'profile': kman['profile'], 'kernelrelease': kman['kernelrelease'],
                 'scope': 'generic source-built inputs; boot image requires actual GPT/settings personalization',
                 'per_unit_firmware_shipped': False, 'hardware_qualified': False,
                 'byte_reproducibility': 'requires successful two-clean-build comparison',
@@ -179,8 +192,11 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--ab-slot', type=Path, help='A/B slot directory, packaged as ' + SLOT_DIR)
     parser.add_argument('--ab-slot-receipt', type=Path, help='its ab-slot-build.json, packaged as ' + SLOT_RECEIPT)
+    parser.add_argument('--installer-format', type=int, choices=(1, 2), default=1)
+    parser.add_argument('--repository')
+    parser.add_argument('--tag')
     args = parser.parse_args()
-    package(args.kernel, args.image, args.output, args.ab_slot, args.ab_slot_receipt)
+    package(args.kernel, args.image, args.output, args.ab_slot, args.ab_slot_receipt, args.installer_format, args.repository, args.tag)
     print('PASS generic release bundle assembled; personalization/hardware qualification still required')
 
 

@@ -7,6 +7,7 @@ The descriptor's two SHA256 pins must be distributed through a reviewed channel.
 import argparse
 import hashlib
 import json
+import importlib.util
 import os
 from pathlib import Path
 import stat
@@ -19,17 +20,32 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def export(bundle, archive, repository, tag):
+def export(bundle, archive, repository, tag, installer_format=1):
     if (not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}', repository)
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', tag) or tag.lower() == 'latest'):
         raise ValueError('fixed GitHub repository/tag required')
+    if type(installer_format) is not int or installer_format not in (1, 2):
+        raise ValueError('unsupported installer format')
     bundle, archive = Path(bundle).absolute(), Path(archive).absolute()
     manifest = bundle / 'release-manifest.json'
-    manifest_raw = manifest.read_bytes()
-    data = json.loads(manifest_raw)
-    if (data.get('schema') != 1 or data.get('per_unit_firmware_shipped') is not False
+    if installer_format == 2:
+        spec = importlib.util.spec_from_file_location('candidate_format', Path(__file__).resolve().parents[1]/'image/candidate-format.py')
+        fmt = importlib.util.module_from_spec(spec); spec.loader.exec_module(fmt)
+        manifest_raw = fmt.read_small(manifest, 4*1024*1024)
+        data = fmt.strict(manifest_raw)
+    else:
+        manifest_raw = manifest.read_bytes()
+        data = json.loads(manifest_raw)
+    if (type(data.get('schema')) is not int or data.get('schema') != installer_format or data.get('per_unit_firmware_shipped') is not False
             or data.get('hardware_qualified') is not False or not data.get('files')):
         raise ValueError('only a generic unpersonalized release can be exported')
+    if installer_format == 2:
+        if archive.name != 'lumenos-mirror-'+tag+'.tar' or len(archive.name) > 150:
+            raise ValueError('format-2 archive basename must match its fixed tag')
+        fmt.check_manifest(data)
+        external = fmt.check_external(fmt.read_small(bundle/fmt.EXTERNAL, fmt.META_MAX))
+        if (external['release']['repository'], external['release']['tag']) != (repository, tag):
+            raise ValueError('external release repository/tag differs')
     names = sorted(set(data['files']) | {'release-manifest.json', 'SHA256SUMS'})
     if len(names) != len(data['files']) + 2 or len(names) > 4098:
         raise ValueError('invalid release inventory')
@@ -70,7 +86,7 @@ def export(bundle, archive, repository, tag):
                 with tar.extractfile(name) as stream:
                     if hashlib.file_digest(stream, 'sha256').hexdigest() != want:
                         raise ValueError('archived component changed during export')
-        descriptor = {'schema': 1, 'repository': repository, 'tag': tag,
+        descriptor = {'schema': installer_format, 'repository': repository, 'tag': tag,
                       'asset': archive.name, 'bytes': archive.stat().st_size,
                       'sha256': digest(archive), 'release_manifest_sha256': hashlib.sha256(manifest_raw).hexdigest()}
         path = archive.with_suffix('.release.json')
@@ -93,5 +109,6 @@ if __name__ == '__main__':
     p.add_argument('--archive', type=Path, required=True)
     p.add_argument('--repository', required=True)
     p.add_argument('--tag', required=True)
+    p.add_argument('--installer-format', type=int, choices=(1, 2), default=1)
     a = p.parse_args()
-    print(json.dumps(export(a.bundle, a.archive, a.repository, a.tag), indent=2))
+    print(json.dumps(export(a.bundle, a.archive, a.repository, a.tag, a.installer_format), indent=2))
