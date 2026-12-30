@@ -12,6 +12,7 @@ import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
 from owner_nav import tab
+import owner_fit
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server'
 sys.path.insert(0,str(BASE));import runtime as R
 
@@ -73,6 +74,7 @@ def main():
 
                     expect(power.get_by_role('button',name='Turn on backlight control',exact=True)).to_be_enabled();assert backend.calls==[]
                     page.screenshot(path=str(args.out/f'sleep-dim-off-{width}.png'),full_page=True)
+                    if width==1120:owner_fit.fits(page,'schedules');owner_fit.shoot(page,args.out,'schedules')
                     if width==1120:
                         # A lost mutation reply is bounded and is never automatically replayed.
                         backend.stall=True;page.clock.install()
