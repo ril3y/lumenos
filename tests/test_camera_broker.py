@@ -594,9 +594,11 @@ c.publish(s,'f'*32,r.final_part,None,seconds=r.seconds,shorter=False,digest='c'*
             self.broker._cleanup_task('%032x' % (index + 1))
         old = copy.deepcopy(self.broker.authority.value)
         old_floor = dict(self.broker.authority.grant_floors)
+        old_retired = set(self.broker.authority.retired_generations)
         self.clock.advance(0.1)
         updated = copy.deepcopy(initial)
         updated['revision'] += 1
+        updated['control_generation'] = 'e' * 32
         updated['expires_ns'] = int((self.clock() + 5) * 1e9)
         for grant in updated['grants'].values():
             grant['revision'] += 1
@@ -604,6 +606,7 @@ c.publish(s,'f'*32,r.final_part,None,seconds=r.seconds,shorter=False,digest='c'*
             self.broker.snapshot(updated)
         self.assertEqual(self.broker.authority.value, old)
         self.assertEqual(self.broker.authority.grant_floors, old_floor)
+        self.assertEqual(self.broker.authority.retired_generations, old_retired)
         self.assertEqual(len(self.broker.cleanup), 15)
         self.assertFalse(self.broker.denied_installations)
         self.assertTrue(self.catalog.path(first).exists() and self.catalog.path(second).exists())
@@ -612,6 +615,18 @@ c.publish(s,'f'*32,r.final_part,None,seconds=r.seconds,shorter=False,digest='c'*
         self.assertEqual({t['installation'] for t in self.broker.cleanup}, {INSTALL, other})
         self.wait(lambda: not self.broker.cleanup)
         self.assertFalse(self.catalog.path(first).exists() or self.catalog.path(second).exists())
+
+    def test_cleanup_preflight_counts_an_already_queued_install_only_once(self):
+        self.fill()
+        self.broker._cleanup_task(INSTALL)
+        for index in range(15):
+            self.broker._cleanup_task('%032x' % (index + 1))
+        value = snapshot(self.clock, 2)
+        value['grants'][INSTALL]['revision'] += 1
+        self.broker.snapshot(value)
+        self.assertEqual(len(self.broker.cleanup), 16)
+        self.assertEqual(sum(row['installation'] == INSTALL for row in self.broker.cleanup), 1)
+        self.assertEqual(self.broker.authority.value['revision'], 2)
 
     def test_new_grant_cannot_read_a_capture_from_an_earlier_revision(self):
         row = self.fill()[0]
