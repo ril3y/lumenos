@@ -22,7 +22,7 @@
     "module.c": "8b307bf7f422b841e0ee2fabee20ace63123a13db847986adb82efdabed2c575",
     "patches/0001-frozen-atomic-scene.patch": "e282546070cc8e41b2f45cf60188a53ae74f4799915706dd02d82b0424b8c576",
     "surface-commit.h": "05fe4f51b23521b7cfa6a2659163c8fcee96020c7d8b0c7bca713dd8868fdac8",
-    "tests/atomic-handler-test.c": "de81e91b3900f4a7e83614262aff02a19cf4e20db3214293d17238505226bf42",
+    "tests/atomic-handler-test.c": "869f3370ff1ec6739058a2821efe14ec974cd59b0e8df2f0dca2d9aac742f13b",
     "tests/core-test.c": "b5899964e16abcde5538242ce832077744eb0a67387b465e90ea0193fbeeb5f3",
     "tests/module-test.c": "18d16a3b7409a9ce417125630d8fa6a93f91345cfda30c8a77f6febf44043126",
     "witness-abi.h": "91d462b8140bcba58d03203d4140c1d1b4bfe3d53ee17891524f023721edcedf",

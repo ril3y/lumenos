@@ -37,9 +37,16 @@ static uintptr_t token(struct drm_device *d,struct drm_output *o,struct drm_outp
 }
 int main(void) {
  struct drm_device d,foreign;struct drm_backend b;struct weston_compositor c;struct drm_crtc crtc;struct drm_output o;struct drm_output_state s,wrong;
+ struct lww_dispatch_scope inconsistent;
  setup(&d,&b,&c,&crtc,&o,&s);event_data=(void *)token(&d,&o,&s,17);on_drm_input(77,0,&d);assert(completed==1&&emitted==1&&!o.atomic_complete_pending&&o.base.msc==41);
  setup(&d,&b,&c,&crtc,&o,&s);event_data=(void *)((uintptr_t)0xffff1);on_drm_input(77,0,&d);assert(completed==1&&emitted==0&&cancelled==1&&!o.atomic_complete_pending);
  setup(&d,&b,&c,&crtc,&o,&s);foreign=d;foreign.drm.fd=78;event_data=(void *)token(&foreign,&o,&s,17);on_drm_input(77,0,&d);assert(completed==1&&emitted==0&&!o.atomic_complete_pending);lww_device_destroy(&foreign);
+ /* Equal fd values do not authorize another device's cookie. */
+ setup(&d,&b,&c,&crtc,&o,&s);foreign=d;event_data=(void *)token(&foreign,&o,&s,17);on_drm_input(77,0,&d);assert(completed==1&&emitted==0&&!o.atomic_complete_pending);lww_device_destroy(&foreign);
+ /* Synthetic inconsistent dispatch scopes independently exercise both guards.
+  * No actual DRM descriptor or kernel event is created by these cases. */
+ setup(&d,&b,&c,&crtc,&o,&s);event_data=(void *)token(&d,&o,&s,17);inconsistent=(struct lww_dispatch_scope){.device=&d,.fd=78,.witness_allowed=true};lww_dispatch=&inconsistent;atomic_flip_handler(77,event_seq,10,20,17,event_data);assert(completed==0&&emitted==0&&o.atomic_complete_pending);lww_dispatch=NULL;lww_device_destroy(&d);
+ setup(&d,&b,&c,&crtc,&o,&s);event_data=(void *)token(&d,&o,&s,17);d.drm.fd=78;inconsistent=(struct lww_dispatch_scope){.device=&d,.fd=77,.witness_allowed=true};lww_dispatch=&inconsistent;atomic_flip_handler(77,event_seq,10,20,17,event_data);assert(completed==0&&emitted==0&&o.atomic_complete_pending);lww_dispatch=NULL;lww_device_destroy(&d);
  setup(&d,&b,&c,&crtc,&o,&s);wrong=s;event_data=(void *)token(&d,&o,&wrong,17);on_drm_input(77,0,&d);assert(completed==1&&emitted==0&&!o.atomic_complete_pending);
  setup(&d,&b,&c,&crtc,&o,&s);event_data=(void *)token(&d,&o,&s,99);on_drm_input(77,0,&d);assert(completed==1&&emitted==0&&!o.atomic_complete_pending);lww_device_destroy(&d);
  setup(&d,&b,&c,&crtc,&o,&s);event_crtc=99;event_data=(void *)token(&d,&o,&s,17);on_drm_input(77,0,&d);assert(completed==0&&emitted==0&&o.atomic_complete_pending);lww_device_destroy(&d);
