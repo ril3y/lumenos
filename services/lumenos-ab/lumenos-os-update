@@ -670,7 +670,7 @@ def request_reboot(systemctl, status, phase, why):
             return True
         detail = ((getattr(result, 'stderr', '') or '').strip().splitlines() or ['exit %d' % result.returncode])[-1][:160]
     status.set(phase=phase, result='reboot-refused',
-               last_error='%s, but the restart was refused (%s). Restart the Mirror to continue.' % (why, detail))
+               last_error=U.public_error('%s, but the restart was refused (%s). Restart the Mirror to continue.' % (why, detail)))
     log('reboot-refused', phase=phase, error=detail)
     return False
 
@@ -804,12 +804,14 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify):
         if not ok:
             withdraw_layout_receipt()
             ordinary = [unit for unit in bad if unit != POLICY_UNIT]
-            details = ([', '.join(ordinary) + ' not active'] if ordinary else [])
-            if policy_error: details.append(policy_error)
+            # Keep the policy failure visible even when other unit names exhaust
+            # the public status field's 200-character bound.
+            details = [policy_error] if policy_error else []
+            if ordinary: details.append(', '.join(ordinary) + ' not active')
             detail = '; '.join(details)
             status.set(phase='rebooting', result='unhealthy',
-                       last_error='trial of %s is unhealthy: %s (%d tries left)'
-                       % (running['version'], detail, block['tries_left']))
+                       last_error=U.public_error('trial of %s is unhealthy: %s (%d tries left)'
+                       % (running['version'], detail, block['tries_left'])))
             log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
             if not request_reboot(systemctl, status, phase='trial',
                                   why='the trial of %s is unhealthy (%s)' % (running['version'], detail)):

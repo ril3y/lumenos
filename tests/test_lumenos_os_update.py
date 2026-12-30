@@ -1081,6 +1081,24 @@ class OsUpdate(unittest.TestCase):
         self.assertNotIn(('reboot',), self.calls)
         self.assertIsNone(self.receipt())
 
+    def test_policy_failure_stays_visible_and_bounded_with_many_health_failures(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        self.down.update(self.m.HEALTH_UNITS); self.policy_valid = False
+        self.assertEqual(self.boot_ok(), 'unhealthy')
+        self.assertLessEqual(len(self.status_doc()['last_error']), 200)
+        self.assertIn('scheduled update safeguards failed verification', self.status_doc()['last_error'])
+        self.refuse_reboot = True
+        self.assertEqual(self.boot_ok(), 'unhealthy-reboot-refused')
+        self.assertLessEqual(len(self.status_doc()['last_error']), 200)
+        self.assertIn('scheduled update safeguards failed verification', self.status_doc()['last_error'])
+
+    def test_healthy_policy_does_not_erase_an_ordinary_failed_update(self):
+        self.m.open_status().set(phase='failed', result='error', last_error='download failed')
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result'], self.status_doc()['last_error']),
+                         ('failed', 'error', 'download failed'))
+        self.assertIsNotNone(self.receipt())
+
     def test_owner_policy_ensure_calls_new_helper_for_verify_and_install(self):
         from unittest.mock import patch
         replies = [subprocess.CompletedProcess([], 1, stderr=b'scheduled policy is not installed'),
