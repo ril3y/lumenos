@@ -85,7 +85,7 @@ def covered(path, prefixes):
 
 LOCK_DIR = U.MUTATION_LOCK.parent                     # shared update mutation lock
 CONFIG_DIR = U.CONF.parent                            # update.conf, developer.json, their locks
-FLOORS = CONFIG_DIR / R.FLOOR_NAME                    # developer replay floors
+FLOORS = Path('/', *R.FLOOR_PARTS) / R.FLOOR_NAME      # developer replay floors (developer_runtime)
 UI_STATE = U.STATE_DIR
 UI_PAYLOAD = U.OPT / 'ui'
 OS_STATE = O.USERDATA / 'os-update'

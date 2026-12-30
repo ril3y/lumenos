@@ -23,8 +23,8 @@ CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
-# /etc/lumenos: an accepted developer channel raises its replay floor (developer-floors.json).
-ReadWritePaths=/opt/lumenos/ui /var/lib/lumenos-update /var/lib/lumenos-control-updates /etc/lumenos
+# /var/lib/lumenos-update: an accepted developer channel raises its replay floor (developer-floors.json).
+ReadWritePaths=/opt/lumenos/ui /var/lib/lumenos-update /var/lib/lumenos-control-updates
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
