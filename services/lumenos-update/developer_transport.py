@@ -95,6 +95,20 @@ class Verifier:
         return matches[0].decode('ascii')
 
 
+class OptionalUnavailable(RuntimeError):
+    """Only a missing optional object or a network deadline; never policy/TLS/I/O."""
+
+
+class OptionalPayloadInvalid(OptionalUnavailable):
+    def __init__(self, message, unreported_bytes=0):
+        super().__init__(message)
+        self.unreported_bytes = unreported_bytes
+
+
+class TransferTimeout(DeveloperError):
+    pass
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, _request, response, *_args, **_kwargs):
         response.close()
@@ -111,7 +125,7 @@ def _transfer_deadline(seconds):
     """
     require(not any(signal.getitimer(signal.ITIMER_REAL)), 'developer transfer deadline timer is already in use')
     old = signal.getsignal(signal.SIGALRM)
-    def expired(*_): raise DeveloperError('developer download exceeded its deadline')
+    def expired(*_): raise TransferTimeout('developer download exceeded its deadline')
     try: signal.signal(signal.SIGALRM, expired)
     except ValueError as exc: raise DeveloperError('developer transfers require the updater main thread') from exc
     try:
@@ -151,7 +165,7 @@ class HttpsTransport:
                 'developer download escaped its approved source')
         return value
 
-    def chunks(self, url, limit, progress=None):
+    def chunks(self, url, limit, progress=None, *, optional=False):
         require(type(limit) is int and 0 < limit <= 4 * 1024 ** 3,
                 'developer download limit is invalid')
         url = self._url(url)
@@ -166,20 +180,30 @@ class HttpsTransport:
                     if not chunk:
                         break
                     total += len(chunk)
+                    if optional and total > limit:
+                        raise OptionalPayloadInvalid('optional download exceeds its bound', len(chunk))
                     require(total <= limit, 'developer download exceeds its bounds')
                     if progress is not None:
                         progress(total)
                     yield chunk
+        except (TransferTimeout, TimeoutError) as exc:
+            if optional: raise OptionalUnavailable('optional download timed out') from exc
+            raise DeveloperError(str(exc) if isinstance(exc, TransferTimeout) else 'developer HTTPS download timed out') from exc
         except DeveloperError:
             raise
         except urllib.error.HTTPError as exc:
             exc.close()
+            if optional and exc.code in (404, 410):
+                raise OptionalUnavailable('optional download is missing') from exc
             raise DeveloperError('developer HTTPS request was refused') from exc
         except urllib.error.URLError as exc:
+            if optional and isinstance(exc.reason, TimeoutError):
+                raise OptionalUnavailable('optional download timed out') from exc
             if isinstance(exc.reason, ssl.SSLCertVerificationError):
                 raise DeveloperError('developer TLS verification failed; check CA, host name and clock') from exc
             raise DeveloperError('developer HTTPS download failed') from exc
-        except (OSError, TimeoutError) as exc:
+        except OSError as exc:
+            if optional: raise
             raise DeveloperError('developer HTTPS download failed') from exc
         self.check()
 

@@ -60,6 +60,7 @@ static const char *const PERSIST[] = {
 	"var/lib/lumenos-control", "var/lib/lumenos-control-bootstrap", "var/lib/lumenos-control-tls",
 	"var/lib/lumenos-control-updates", "var/lib/lumenos-service-control", "var/lib/lumenos-update",
 	"var/lib/lumenos-wakeword", "var/lib/lumenos-kiosk", "var/lib/mirror-firstboot",
+	"var/lib/private/lumenos-camera",
 };
 
 static void fail(const char *fmt, ...)
@@ -107,6 +108,21 @@ static int is_dir(const char *path)
 {
 	struct stat st;
 	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* DynamicUser StateDirectory backing only. The public path must remain systemd's symlink.
+ * Parent/layer/work are root-private; an existing upper keeps its owner for systemd's idmap/chown. */
+static int secure_dir(const char *path, int root_owner)
+{
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	int error = (root_owner && fchown(fd, 0, 0)) || fchmod(fd, 0700);
+	int saved = errno;
+	if (close(fd) && !error)
+		return -1;
+	errno = saved;
+	return error ? -1 : 0;
 }
 
 /* Value of key= in the kernel command line, or NULL. */
@@ -256,18 +272,32 @@ static void loop_mount_root(const char *slot)
 static void overlay(const char *name, const char *layer)
 {
 	char lower[256], upper[256], work[256], opts[1024];
+	int camera_private = !strcmp(name, "var/lib/private/lumenos-camera");
+	if (camera_private) {
+		mkdirs(NEWROOT "/var/lib/private", 0700);
+		if (secure_dir(NEWROOT "/var/lib/private", 1))
+			fail("camera private root parent");
+		mkdirs(USERDATA "/data/var/lib/private", 0700);
+		if (secure_dir(USERDATA "/data/var/lib/private", 1))
+			fail("camera private userdata parent");
+		mkdirs(layer, 0700);
+		if (secure_dir(layer, 1))
+			fail("camera private layer");
+	}
 	snprintf(lower, sizeof lower, NEWROOT "/%s", name);
 	if (!is_dir(lower)) {
 		if (strncmp(name, "var/", 4)) {
 			note("no /%s in this root; not overlaid", name);
 			return;
 		}
-		mkdirs(lower, 0755);   /* inside the writable per-slot /var */
+		mkdirs(lower, camera_private ? 0700 : 0755); /* inside the writable per-slot /var */
 	}
 	snprintf(upper, sizeof upper, "%s/upper", layer);
 	snprintf(work, sizeof work, "%s/work", layer);
-	mkdirs(upper, 0755);
+	mkdirs(upper, camera_private ? 0700 : 0755);
 	mkdirs(work, 0700);
+	if (camera_private && (secure_dir(lower, 1) || secure_dir(upper, 0) || secure_dir(work, 1)))
+		fail("camera private lower/upper/work");
 	snprintf(opts, sizeof opts, "lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work);
 	if (mount("overlay", lower, "overlay", MS_NODEV, opts))
 		fail("overlay /%s", name);

@@ -69,6 +69,19 @@ class Jobs(Fixture):
   self.tick=[1000.]
   self.c=P.Controller(backend=self.backend,state=self.base/'state',owner=os.getuid(),boot=lambda:BOOT,now=lambda:2000000000.,monotonic=lambda:self.tick[0])
 class Updates(Jobs):
+ def test_delta_progress_keeps_network_and_local_counters_separate_and_old_docs_valid(self):
+  old=doc('os',phase='downloading',bytes_done=5,bytes_total=10)
+  self.assertEqual(P.document(old,'os')['bytes_done'],5)
+  new={**old,'downloaded_bytes':5,'reused_bytes':1000000,'transfer_phase':'reusing','fallback_reason':None}
+  out=P.document(new,'os')
+  self.assertEqual((out['bytes_done'],out['bytes_total'],out['downloaded_bytes'],out['reused_bytes']),(5,10,5,1000000))
+  full={**new,'bytes_done':15,'bytes_total':20,'downloaded_bytes':15,'reused_bytes':0,
+        'transfer_phase':'fallback','fallback_reason':'optional download is missing'}
+  out=P.document(full,'os');self.assertLessEqual(out['bytes_done'],out['bytes_total'])
+  self.assertEqual(out['transfer_phase'],'fallback')
+  for change in ({'reused_bytes':True},{'downloaded_bytes':-1},{'transfer_phase':'pretend'}):
+   with self.assertRaises(P.UpdateError):P.document({**new,**change},'os')
+
  def test_settings_do_not_start_jobs_and_queued_or_busy_updates_refuse_mutation(self):
   self.assertEqual(self.c.dispatch({'op':'settings'})['schema'],1)
   value={'op':'settings-automatic','expected_revision':0,'components':{'ui':{},'os':{}}}
@@ -341,10 +354,11 @@ class RootFacts(Fixture):
   self.ui=write(b/'sbin/lumenos-update',(ROOT/'services/lumenos-update/lumenos-update').read_bytes())
   self.osu=write(b/'sbin/lumenos-os-update',(ROOT/'services/lumenos-ab/lumenos-os-update').read_bytes())
   self.abctl=write(b/'sbin/lumenos-abctl',(ROOT/'services/lumenos-ab/lumenos-abctl').read_bytes())
-  self.meta=write(b/'lib/updates-backend.json',json.dumps({'schema':1,**pin(self.ui),'os':{'updater':pin(self.osu),'abctl':pin(self.abctl)}}).encode())
+  self.delta=write(b/'lib/os_delta.py',(ROOT/'services/lumenos-update/os_delta.py').read_bytes())
+  self.meta=write(b/'lib/updates-backend.json',json.dumps({'schema':1,**pin(self.ui),'os':{'updater':pin(self.osu),'abctl':pin(self.abctl),'delta':pin(self.delta)}}).encode())
   write(b/'share/layout',b'ab-1\n');write(b/'cmdline',b'console=ttymxc1 lumenos.slot=a lumenos.datauuid=0f\n');(b/'userdata').mkdir()
   self.receipt({'active':'a','trial':None,'tries_left':0,'seq':3});self.mounted=True
-  self.backend=P.Backend(updater=self.ui,os_updater=self.osu,abctl=self.abctl,metadata=self.meta,owner=os.getuid(),layout=b/'share/layout',receipt=b/'run/layout.json',
+  self.backend=P.Backend(updater=self.ui,os_updater=self.osu,abctl=self.abctl,os_delta=self.delta,metadata=self.meta,owner=os.getuid(),layout=b/'share/layout',receipt=b/'run/layout.json',
    userdata=b/'userdata',cmdline=b/'cmdline',ui_lock=b/'var/lock',conf=b/'etc/update.conf',os_defaults=b/'share/os-update.conf',boot=lambda:self.boot,mounted=lambda p:self.mounted)
  def receipt(self,control,**fields):
   write(self.base/'run/layout.json',json.dumps({'schema':1,'layout':'ab-1','boot_id':'boot-1','booted':'a','control':control,'written_at':1,**fields}).encode())
@@ -378,6 +392,12 @@ class RootFacts(Fixture):
   finally:child.kill();child.wait()
   self.assertFalse(self.backend.lock_held(lock))
   self.backend.locks=self.base/'no-proc-locks';self.assertTrue(self.backend.lock_held(lock),'unknown is busy')
+ def test_delta_library_is_pinned_before_os_status_or_install(self):
+  self.delta.write_bytes(b'# changed library\n')
+  self.assertEqual(self.backend.os_layout()['reason'],'updater_mismatch')
+  with mock.patch.object(P.subprocess,'run')as command:
+   with self.assertRaisesRegex(P.UpdateError,'update_backend_mismatch'):self.backend.os_cli('status-json')
+   command.assert_not_called()
  def test_os_cli_runs_held_pinned_inodes_with_held_libraries(self):
   seen={}
   def run(args,**kw):
@@ -386,9 +406,10 @@ class RootFacts(Fixture):
    return subprocess.CompletedProcess(args,0,b'{"x":1}',b'')
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertEqual(self.backend.os_cli('status-json'),(0,{'x':1}))
   self.assertEqual(seen['args'][:3],['/usr/bin/python3','-I','-B']);self.assertEqual(seen['args'][4:],['status','--json'])
-  self.assertEqual(seen['bytes'],[self.osu.read_bytes(),self.ui.read_bytes(),self.abctl.read_bytes()])
+  self.assertEqual(seen['bytes'],[self.osu.read_bytes(),self.ui.read_bytes(),self.abctl.read_bytes(),self.delta.read_bytes()])
   self.assertEqual(seen['env']['LUMENOS_UPDATE_LIB'],'/proc/self/fd/'+str(seen['fds'][1]));self.assertEqual(seen['env']['LUMENOS_ABCTL_LIB'],'/proc/self/fd/'+str(seen['fds'][2]))
-  self.assertEqual(set(seen['env']),{'PATH','LANG','LUMENOS_UPDATE_LIB','LUMENOS_ABCTL_LIB'},'no device, userdata or channel override reaches the updater')
+  self.assertEqual(set(seen['env']),{'PATH','LANG','LUMENOS_UPDATE_LIB','LUMENOS_ABCTL_LIB','LUMENOS_OS_DELTA_LIB'},'no device, userdata or channel override reaches the updater')
+  self.assertEqual(seen['env']['LUMENOS_OS_DELTA_LIB'],'/proc/self/fd/'+str(seen['fds'][3]))
   for f in seen['fds']:
    with self.assertRaises(OSError):os.fstat(f)
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.backend.os_cli('install')

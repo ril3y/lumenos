@@ -146,7 +146,7 @@ def validate(root,receipt=None,*,owner=0):
     if os.path.lexists(updater):
         backend=json.loads((root/'usr/local/lib/lumenos-control/updates-backend.json').read_text())
         if updater.is_symlink()or not updater.is_file()or backend.get('bytes')!=updater.stat().st_size or backend.get('sha256')!=digest(updater.read_bytes()):raise ValueError('UI updater differs from the control backend pin')
-    for name,key in (('usr/local/sbin/lumenos-os-update','updater'),('usr/local/sbin/lumenos-abctl','abctl')):
+    for name,key in (('usr/local/sbin/lumenos-os-update','updater'),('usr/local/sbin/lumenos-abctl','abctl'),('usr/local/lib/lumenos-update/os_delta.py','delta')):
         path=root/name
         if os.path.lexists(path):
             pinned=json.loads((root/'usr/local/lib/lumenos-control/updates-backend.json').read_text()).get('os',{}).get(key,{})

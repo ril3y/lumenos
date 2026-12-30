@@ -1,0 +1,10 @@
+[Unit]
+Description=LumenOS privileged camera broker listener (not enabled by default)
+[Socket]
+ListenStream=/run/lumenos-camera-broker
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=no
+RemoveOnStop=yes
+Backlog=4

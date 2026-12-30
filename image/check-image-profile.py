@@ -68,6 +68,7 @@ RUNTIME_FILES = (
     "etc/pipewire/client-rt.conf.d/60-lumenos-woofers.conf",
     "etc/pipewire/pipewire-pulse.conf.d/60-lumenos-woofers.conf",
     "usr/local/sbin/mirror-firstboot",
+    "usr/local/lib/lumenos-update/os_delta.py",
 )
 # File presence/ELF checks only: these do not prove VPU registration or playback.
 MEDIA_ELF_FILES = (
