@@ -39,3 +39,22 @@ than continuing to say the boot is being confirmed.
 Host regressions use exact pinned old templates, private synthetic files and fake
 systemd. Real previous-image owner-path upgrades and rollbacks on the same persistent
 `/etc`, actual-unit credentials, and hardware qualification remain separate gates.
+
+Outside a trial the health check is deliberately one-shot. A transient lock or
+service failure pauses further updates; after repairing the cause, the device
+administrator must restart lumenos-boot-ok.service or reboot to obtain a fresh
+judgment. No automatic reboot is requested on an already committed/fallback boot.
+
+The same-origin trajectories above do not imply cross-baseline compatibility:
+c697 persistent state into an unpatched 0.7.2 root, or a2ec state into an unpatched
+0.7.0/0.7.1 root, is rejected by that old root. Release notes must retain this known
+limit. A policy fault is a separate boot-bound status facet; it never erases a
+recorded rolled_back/trial-failed outcome.
+
+The optional `policy_fault` status facet carries its own boot identity and is
+validated separately from operation history. Older documents without it remain
+accepted; an old-boot fault never pauses this boot. Old control software cannot
+parse this new optional facet until its own old updater/boot check rewrites the
+status using its known fields; this transient status limitation does not alter
+control-block rollback or the preserved dispatcher baseline. Owner copy does not
+claim that no OS update occurred merely because safeguard verification failed.

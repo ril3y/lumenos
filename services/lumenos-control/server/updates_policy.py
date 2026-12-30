@@ -110,7 +110,11 @@ def stamp(v):
  S.require(v is None or type(v)is int and 0<=v<2**53,'update_status_invalid');return v
 def document(value,component):
  """The validated status document, or UpdateError: nothing unverified reaches the page."""
- S.require(isinstance(value,dict)and set(FIELDS)<=set(value)<=set(FIELDS)|{'reused_bytes','downloaded_bytes','transfer_phase','fallback_reason'}and value['schema']==1 and value['component']==component and value['phase']in PHASES and (value['result']is None or value['result']in RESULTS)and type(value['known_bad'])is bool,'update_status_invalid')
+ S.require(isinstance(value,dict)and set(FIELDS)<=set(value)<=set(FIELDS)|{'reused_bytes','downloaded_bytes','transfer_phase','fallback_reason','policy_fault'}and value['schema']==1 and value['component']==component and value['phase']in PHASES and (value['result']is None or value['result']in RESULTS)and type(value['known_bad'])is bool,'update_status_invalid')
+ fault=value.get('policy_fault')
+ if fault is not None:
+  S.require(component=='os'and isinstance(fault,dict)and set(fault)=={'boot_id','reason','detail'}and fault['reason']=='update_policy_failed'and isinstance(fault['boot_id'],str)and re.fullmatch('[0-9a-f-]{36}',fault['boot_id']),'update_status_invalid')
+  plain(fault['detail'],200)
  parts=value['components'];S.require(isinstance(parts,list)and len(parts)<=len(COMPONENT_NAMES),'update_status_invalid')
  for row in parts:S.require(isinstance(row,dict)and set(row)=={'name','from','to'}and row['name']in COMPONENT_NAMES,'update_status_invalid')
  doc={'schema':1,'component':component,'phase':value['phase'],'result':value['result'],'known_bad':value['known_bad'],
@@ -118,6 +122,7 @@ def document(value,component):
   'notes':notes(value['notes']),'installed_notes':notes(value['installed_notes']),
   'components':[{'name':r['name'],'from':component_version(r['from'],True),'to':component_version(r['to'],False)}for r in parts],
   'file':None if value['file']is None else plain(value['file'],128),'last_error':None if value['last_error']is None else plain(value['last_error'],200),**writer(value)}
+ if 'policy_fault'in value:doc['policy_fault']=fault
  for key in ('bytes_done','bytes_total','last_check','phase_started_at','updated_at'):doc[key]=stamp(value[key])
  S.require(doc['bytes_done']is None or doc['bytes_total']is None or doc['bytes_done']<=doc['bytes_total'],'update_status_invalid')
  for key in ('reused_bytes','downloaded_bytes','transfer_phase','fallback_reason'):
@@ -323,6 +328,8 @@ class Controller:
   # the owner must restart: either way no updater is expected to move this document.
   waiting=(doc['phase']in ('staged','rebooting')or doc['result']=='reboot-refused')and this_boot
   view={k:v for k,v in doc.items()if k not in WRITER}
+  if 'policy_fault'in view:
+   fault=view['policy_fault'];view['policy_fault']={k:fault[k]for k in ('reason','detail')}if fault and fault['boot_id']==self.boot()else None
   return {**view,'this_boot':this_boot,'stale':doc['phase']in IN_PROGRESS and not working and not waiting,'operation':'job'if job is not None and operation=='job'else 'other'}
  def status(self):
   activity=self.backend.activity();job=self.store.read();phase=job.get('phase')if job else None
@@ -359,7 +366,7 @@ class Controller:
   installed=doc['current']if doc else None;available=doc['available']if doc else None;has=newer(available,installed)
   phase=progress['phase']if progress else None;this_boot=bool(progress and progress['this_boot'])
   refused=bool(doc and progress and doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'))
-  policy_failed=bool(doc and this_boot and phase=='failed'and doc['result']=='unhealthy')
+  policy_failed=bool(doc and doc.get('policy_fault')and doc['policy_fault']['boot_id']==self.boot())
   admitted=bool(facts['admitted']and not policy_failed)
   # A trial boot is not admitted until boot-ok decides, yet a refused restart there needs the
   # owner now. A judged unhealthy boot also needs its failure shown before the
@@ -368,6 +375,8 @@ class Controller:
                    (phase=='rebooting'and doc['result']=='unhealthy' or phase=='failed'and doc['result']in ('error','unhealthy')))
   if refused and not os_running and not busy:state='restart-needed'
   elif boot_failed and not admitted and not os_running and not busy:state='failed'
+  elif policy_failed and phase=='rolled_back':state='rolled-back'
+  elif policy_failed:state='failed'
   elif not admitted:state='unavailable'
   elif doc is None:state='status-unavailable'
   elif os_running:state='checking'if mine['op']=='os-check'else 'installing'
@@ -384,7 +393,7 @@ class Controller:
   else:state='available'if has else 'up-to-date'if available else 'not-checked'
   can_check=bool(admitted and activity['os_available']and doc is not None and not busy)
   can_install=bool(can_check and has and not doc['known_bad']and doc['phase']not in ('staged','rebooting','trial'))
-  return {'layout':facts['layout'],'admitted':admitted,'hardware_qualified':facts['hardware_qualified'],'reason':'boot_check_pending'if policy_failed else facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
+  return {'layout':facts['layout'],'admitted':admitted,'hardware_qualified':facts['hardware_qualified'],'reason':'update_policy_failed'if policy_failed else facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
    'installed':installed,'available':available,'has_update':has,'can_check':can_check,'can_install':can_install,'channel':channel,'last_check':doc['last_check']if doc else None,
    'state':state,'job':mine,'progress':progress,'progress_withheld':withheld}
  def dispatch(self,value):

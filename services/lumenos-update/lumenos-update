@@ -409,7 +409,7 @@ STATUS_PHASES = ('idle', 'checking', 'available', 'up_to_date', 'downloading', '
 STATUS_FIELDS = ('schema', 'component', 'phase', 'result', 'current', 'available', 'known_bad', 'notes',
                  'installed_notes', 'components', 'file', 'bytes_done', 'bytes_total', 'last_error',
                  'last_check', 'phase_started_at', 'updated_at', 'op_id', 'boot_id', 'monotonic_ms')
-STATUS_EXTRA_FIELDS = ('reused_bytes', 'downloaded_bytes', 'transfer_phase', 'fallback_reason')
+STATUS_EXTRA_FIELDS = ('reused_bytes', 'downloaded_bytes', 'transfer_phase', 'fallback_reason', 'policy_fault')
 TRANSFER_PHASES = ('downloading', 'verifying')
 
 
@@ -431,6 +431,7 @@ def operation_id():
 def blank_status(component):
     doc = dict.fromkeys(STATUS_FIELDS)
     doc.update(schema=1, component=component, phase='idle', known_bad=False, components=[])
+    if component == 'os': doc['policy_fault'] = None
     return doc
 
 

@@ -1030,7 +1030,7 @@ class OsUpdate(unittest.TestCase):
     def test_policy_verification_exception_is_an_unhealthy_verdict_not_a_skipped_trial(self):
         self.publish('1.1.0'); self.apply(); self.uboot()
         before = self.copies()
-        for error in (OSError('injected'), subprocess.TimeoutExpired(['policy'], 30)):
+        for error in (OSError('injected'), subprocess.TimeoutExpired(['policy'], 30), RuntimeError('unexpected')):
             def verify(): raise error
             self.calls.clear()
             self.assertEqual(self.m.boot_ok(self.conf(), systemctl=self.systemctl, wait=0,
@@ -1080,6 +1080,14 @@ class OsUpdate(unittest.TestCase):
         self.assertIn('1.1.0', self.m.load_state()['bad_versions'])
         self.assertNotIn(('reboot',), self.calls)
         self.assertIsNone(self.receipt())
+        fault=self.status_doc()['policy_fault']
+        self.assertEqual((self.status_doc()['phase'],self.status_doc()['result']),('rolled_back','trial-failed'))
+        self.assertIn('trial of 1.1.0 failed',self.status_doc()['last_error'])
+        self.assertEqual((fault['boot_id'],fault['reason']),(self.m.U.boot_id(),'update_policy_failed'))
+        self.policy_valid=True
+        self.assertEqual(self.boot_ok(),'unchanged')
+        self.assertIsNone(self.status_doc()['policy_fault'])
+        self.assertEqual(self.status_doc()['phase'],'rolled_back')
 
     def test_policy_failure_stays_visible_and_bounded_with_many_health_failures(self):
         self.publish('1.1.0'); self.apply(); self.uboot()
@@ -1117,6 +1125,12 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual(argv, ['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-policy', '--verify'])
         self.assertTrue(run.call_args.kwargs['close_fds'])
         self.assertEqual(run.call_args.kwargs['env'], {'PATH': '/usr/bin:/usr/local/sbin', 'LC_ALL': 'C'})
+
+    def test_policy_health_does_not_swallow_process_cancellation(self):
+        for error in (KeyboardInterrupt(),SystemExit(4)):
+            with self.assertRaises(type(error)):
+                self.m.policy_health(self.systemctl,lambda: (_ for _ in ()).throw(error))
+
 
 def SLOT_MANIFEST_REFUSALS(good, m):
     """(case, slot.json bytes) that both the device and scripts/make-os-channel.py refuse."""

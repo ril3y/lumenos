@@ -734,7 +734,7 @@ def policy_health(systemctl, verify):
             return False, 'scheduled update safeguards did not start'
         if verify() is not True:
             return False, 'scheduled update safeguards failed verification'
-    except (OSError, subprocess.SubprocessError, UpdateError) as exc:
+    except Exception as exc:
         log('policy-health-unavailable', error=U.public_error(exc))
         return False, 'scheduled update safeguards could not be verified'
     return True, None
@@ -780,8 +780,14 @@ def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sl
     try:
         return _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify)
     except BaseException as exc:
-        status.set(phase='failed', result='unhealthy' if isinstance(exc, PolicyUnhealthy) else 'error',
-                   last_error=U.public_error(exc))
+        if isinstance(exc, PolicyUnhealthy):
+            fields = {'policy_fault': {'boot_id': status.boot_id, 'reason': 'update_policy_failed',
+                      'detail': U.public_error(exc)}}
+            if not (status.doc['phase'] == 'rolled_back' and status.doc['result'] == 'trial-failed'):
+                fields.update(phase='failed', result='unhealthy', last_error=U.public_error(exc))
+            status.set(**fields)
+        else:
+            status.set(phase='failed', result='error', last_error=U.public_error(exc))
         raise
 
 
@@ -807,6 +813,8 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify):
             # Keep the policy failure visible even when other unit names exhaust
             # the public status field's 200-character bound.
             details = [policy_error] if policy_error else []
+            if policy_error:
+                status.set(policy_fault={'boot_id': status.boot_id, 'reason': 'update_policy_failed', 'detail': policy_error})
             if ordinary: details.append(', '.join(ordinary) + ' not active')
             detail = '; '.join(details)
             status.set(phase='rebooting', result='unhealthy',
@@ -885,6 +893,7 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify):
             # A repaired policy and a fresh verification withdraw this boot-health
             # refusal. Do not erase ordinary failed downloads/checks.
             status.set(phase='idle', result=None, last_error=None, current=running['version'])
+    status.set(policy_fault=None)
     write_layout_receipt(booted)
     return outcome
 
