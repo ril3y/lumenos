@@ -182,6 +182,19 @@ class OsUpdates(Jobs):
   self.assertEqual(os_['progress']['result'],'reboot-refused')
   self.backend.ab(phase='trial',result='unhealthy',updated_at=BOOTED_AT+60);self.backend.layout.update(admitted=False,reason='boot_check_pending')
   self.assertEqual(self.c.status()['os']['state'],'unavailable','only a refusal overrides the unadmitted answer')
+ def test_boot_policy_failure_is_visible_while_unadmitted_without_offering_updates(self):
+  for phase,result in (('rebooting','unhealthy'),('failed','error'),('failed','unhealthy')):
+   self.backend.ab(admitted=False,phase=phase,result=result,last_error='scheduled update safeguards failed verification',updated_at=BOOTED_AT+60)
+   os_=self.c.status()['os']
+   self.assertEqual((os_['state'],os_['admitted'],os_['can_check'],os_['can_install']),('failed',False,False,False))
+   self.assertIn('scheduled update safeguards',os_['progress']['last_error'])
+  self.backend.ab(admitted=True,phase='failed',result='unhealthy',last_error='scheduled update safeguards failed verification',updated_at=BOOTED_AT+60)
+  os_=self.c.status()['os']
+  self.assertEqual((os_['admitted'],os_['state'],os_['can_check'],os_['can_install']),
+                   (False,'failed',False,False),'health refusal withdraws even an older receipt from this boot')
+  self.backend.layout.update(admitted=False,reason='boot_check_pending')
+  self.backend.os_doc['boot_id']=OLD_BOOT
+  self.assertEqual(self.c.status()['os']['state'],'unavailable','a prior boot failure is not this boot judgment')
  def test_stale_phases_are_reported_not_assumed(self):
   self.backend.ab(phase='downloading',file='root.img',bytes_done=5,bytes_total=10,updated_at=BOOTED_AT+60);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['progress']['stale']),('stale',True),'no updater holds the lock: it will not finish')

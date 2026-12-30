@@ -359,10 +359,16 @@ class Controller:
   installed=doc['current']if doc else None;available=doc['available']if doc else None;has=newer(available,installed)
   phase=progress['phase']if progress else None;this_boot=bool(progress and progress['this_boot'])
   refused=bool(doc and progress and doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'))
+  policy_failed=bool(doc and this_boot and phase=='failed'and doc['result']=='unhealthy')
+  admitted=bool(facts['admitted']and not policy_failed)
   # A trial boot is not admitted until boot-ok decides, yet a refused restart there needs the
-  # owner now: say so before the admission answer, and never offer an install with it.
+  # owner now. A judged unhealthy boot also needs its failure shown before the
+  # generic boot-check-pending answer; neither case offers an install.
+  boot_failed=bool(doc and progress and this_boot and
+                   (phase=='rebooting'and doc['result']=='unhealthy' or phase=='failed'and doc['result']in ('error','unhealthy')))
   if refused and not os_running and not busy:state='restart-needed'
-  elif not facts['admitted']:state='unavailable'
+  elif boot_failed and not admitted and not os_running and not busy:state='failed'
+  elif not admitted:state='unavailable'
   elif doc is None:state='status-unavailable'
   elif os_running:state='checking'if mine['op']=='os-check'else 'installing'
   elif busy:state='busy'
@@ -376,9 +382,9 @@ class Controller:
   elif phase=='failed':state='interrupted'if doc['result']=='interrupted'else 'failed'
   elif has and doc['known_bad']:state='known-bad'
   else:state='available'if has else 'up-to-date'if available else 'not-checked'
-  can_check=bool(facts['admitted']and activity['os_available']and doc is not None and not busy)
+  can_check=bool(admitted and activity['os_available']and doc is not None and not busy)
   can_install=bool(can_check and has and not doc['known_bad']and doc['phase']not in ('staged','rebooting','trial'))
-  return {'layout':facts['layout'],'admitted':facts['admitted'],'hardware_qualified':facts['hardware_qualified'],'reason':facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
+  return {'layout':facts['layout'],'admitted':admitted,'hardware_qualified':facts['hardware_qualified'],'reason':'boot_check_pending'if policy_failed else facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
    'installed':installed,'available':available,'has_update':has,'can_check':can_check,'can_install':can_install,'channel':channel,'last_check':doc['last_check']if doc else None,
    'state':state,'job':mine,'progress':progress,'progress_withheld':withheld}
  def dispatch(self,value):

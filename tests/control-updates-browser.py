@@ -161,6 +161,16 @@ def main():
                         expect(osp.locator('.upd-state')).to_have_text('Confirming this system boot…'if reason=='boot_check_pending'else 'Not available on this install layout')
                         expect(osp.get_by_role('button')).to_have_count(0)
                         page.unroute('**/owner/updates')
+                    for phase in ('rebooting','failed'):
+                        blocked={**backend.os(),'admitted':False,'reason':'boot_check_pending','state':'failed','can_check':False,'can_install':False,
+                            'progress':doc('os',phase=phase,result='unhealthy',last_error='scheduled update safeguards failed verification')}
+                        page.route('**/owner/updates',lambda r,_request,doc=blocked:r.fulfill(json={'ui':backend.ui(),'os':doc,'apps':[]}))
+                        view.get_by_role('button',name='Refresh status',exact=True).click()
+                        expect(osp.locator('.upd-state')).to_have_text('Last update operation failed')
+                        expect(osp.locator('.upd-banner')).to_contain_text('scheduled update safeguards failed verification')
+                        expect(osp).not_to_contain_text('Confirming this system boot')
+                        expect(osp.get_by_role('button')).to_have_count(0)
+                        page.unroute('**/owner/updates')
                     view.get_by_role('button',name='Refresh status',exact=True).click()
                     # Admission (this boot's layout) is not hardware qualification, and the page says so.
                     expect(osp.get_by_test_id('os-qualification')).to_be_visible()
