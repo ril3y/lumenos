@@ -25,7 +25,7 @@ def decode(raw):
         value = json.loads(raw)
     except ValueError:
         raise P.SshError('ssh_fields_invalid') from None
-    P.require(type(value) is dict and value.get('op') in FIELDS, 'ssh_fields_invalid')
+    P.require(type(value) is dict and type(value.get('op')) is str and value['op'] in FIELDS, 'ssh_fields_invalid')
     P.require(set(value) == FIELDS[value['op']], 'ssh_fields_invalid')
     return value
 

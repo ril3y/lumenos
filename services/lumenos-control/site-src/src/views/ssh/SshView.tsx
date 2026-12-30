@@ -29,7 +29,7 @@ export function SshView() {
             keys={value.keys}
             otherLines={value.other_lines}
             busy={busy}
-            onRemove={(key, last) => void remove(key, last)}
+            onRemove={(key, last) => void remove(key, last, value.other_lines)}
           />
           <h2>Add a key</h2>
           <AddKeyForm busy={busy} full={value.keys.length >= value.limit} onAdd={add} />

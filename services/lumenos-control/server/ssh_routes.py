@@ -21,7 +21,8 @@ MAX_REPLY = 64 * 1024
 STATUS = {
     'ssh_fields_invalid': 400, 'ssh_key_invalid': 400, 'ssh_key_type_refused': 400,
     'ssh_key_options_refused': 400, 'ssh_key_comment_invalid': 400, 'ssh_key_too_weak': 400,
-    'ssh_key_not_found': 404, 'ssh_key_exists': 409, 'ssh_key_limit': 409, 'ssh_last_key': 409,
+    'ssh_key_not_found': 404, 'ssh_key_exists': 409, 'ssh_key_limit': 409, 'ssh_keys_full': 409,
+    'ssh_last_key': 409,
 }
 
 
@@ -100,7 +101,10 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         except Refused:
             audit('ssh.failed', subject)
             raise
-        need(audit('ssh.changed', subject), 503, 'ssh_audit_unavailable')
+        # The helper has already made the change: report it as made, and say the record is missing,
+        # instead of claiming nothing changed.
+        if not audit('ssh.changed', subject):
+            result = {**result, 'audit_recorded': False}
         return web.json_response(result, headers={'Cache-Control': 'no-store'})
 
     async def read(request):

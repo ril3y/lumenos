@@ -188,6 +188,18 @@ class StoreFiles(unittest.TestCase):
             store.add(Keys.get()['ed2'])
         self.assertEqual(str(caught.exception), 'ssh_key_limit')
 
+    def test_a_write_the_next_read_would_refuse_is_never_published(self):
+        (self.home / '.ssh').mkdir(mode=0o700)
+        filler = '# ' + 'x' * (P.MAX_FILE - 40) + '\n'
+        self.keys_file().write_text(filler)
+        os.chmod(self.keys_file(), 0o600)
+        with self.assertRaises(P.SshError) as caught:
+            self.store.add(Keys.get()['ed'])
+        self.assertEqual(str(caught.exception), 'ssh_keys_full')
+        self.assertEqual(self.keys_file().read_text(), filler)
+        self.assertEqual(sorted(p.name for p in (self.home / '.ssh').iterdir()), ['.lumenos-ssh.lock', 'authorized_keys'])
+        self.assertEqual(self.store.status()['other_lines'], 1)
+
     def test_links_and_loose_permissions_are_refused(self):
         target = Path(self.tmp.name) / 'elsewhere'
         target.mkdir(mode=0o700)
@@ -257,6 +269,7 @@ class Helper(unittest.TestCase):
         for value in good:
             self.assertEqual(H.decode((json.dumps(value) + '\n').encode()), value)
         bad = [b'{"op":"status"}', b'{"op":"status"}\n\n', b'[]\n', b'nope\n', b'{"op":"shell"}\n',
+               b'{"op":[]}\n', b'{"op":{}}\n', b'{"op":null}\n',
                b'{"op":"status","extra":1}\n', b'{"op":"add"}\n', b'{"op":"remove","fingerprint":"f"}\n']
         for raw in bad:
             with self.assertRaises(H.P.SshError):
@@ -399,6 +412,23 @@ class Routes(unittest.IsolatedAsyncioTestCase):
             status, value = await self.post('/owner/ssh/keys', {'key': Keys.get()['ed'], 'password': 'right'}, h)
         self.assertEqual((status, value['error']), (503, 'ssh_audit_unavailable'))
         self.assertEqual(self.backend.calls, [])
+
+    async def test_a_made_change_whose_record_fails_is_reported_as_made(self):
+        h = await self.login()
+        real = self.control.tokens.audit
+
+        def audit(utc, event, subject=''):
+            if event == 'ssh.changed':
+                raise OSError('full')
+            return real(utc, event, subject)
+
+        with mock.patch.object(self.control.tokens, 'audit', side_effect=audit):
+            status, value = await self.post('/owner/ssh/keys', {'key': Keys.get()['ed'], 'password': 'right'}, h)
+        self.assertEqual((status, value.get('audit_recorded')), (200, False))
+        self.assertEqual(len(self.backend.calls), 1)
+        status, value = await self.post('/owner/ssh/keys', {'key': Keys.get()['ed2'], 'password': 'right'}, h)
+        self.assertEqual(status, 200)
+        self.assertNotIn('audit_recorded', value)
 
     async def test_routes_documented(self):
         r = await self.client.get('/openapi.json', headers=self.headers)

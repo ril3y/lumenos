@@ -109,7 +109,8 @@ def main():
                 errors.append(error)
                 ready.set()
 
-        (base / 'state').mkdir()
+        (base / 'state').mkdir(mode=0o700)
+        os.chmod(base / 'state', 0o700)  # private regardless of the caller's umask
         worker = threading.Thread(target=thread)
         worker.start()
         assert ready.wait(5)
@@ -136,11 +137,16 @@ def main():
                     assert view.locator('input[type=password]').count() == 0
                     dialog = page.locator('dialog.pw-confirm')
 
-                    # A weak key is refused with its reason, before any password is asked.
+                    # A weak key: the password is asked first, then the Mirror refuses it with its reason
+                    # and nothing is written.
                     view.get_by_label('Public key').fill(weak)
                     view.get_by_role('button', name='Add key', exact=True).click()
-                    expect(page.locator('#status')).to_contain_text('too small')
+                    dialog.get_by_label('Mirror password', exact=True).fill(PASSWORD)
+                    dialog.get_by_role('button', name='Add key', exact=True).click()
                     expect(dialog).to_be_hidden()
+                    expect(page.locator('#status')).to_contain_text('too small')
+                    expect(keys.locator('li')).to_have_count(1)
+                    assert keys_file.read_text() == laptop + '\n'
 
                     # Cancel sends nothing; a wrong password reopens the dialog; the right one adds the key.
                     view.get_by_label('Public key').fill(desktop)

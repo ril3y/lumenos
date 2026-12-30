@@ -6,7 +6,7 @@ import { useOnShow } from '../../hooks/useOnShow';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
-import { addReason, keyName, removeReason, sshErrorMessage } from './messages';
+import { UNRECORDED, addReason, keyName, removeReason, sshErrorMessage } from './messages';
 import { isSshState, type SshKey, type SshState } from './types';
 
 export function useSsh() {
@@ -32,6 +32,7 @@ export function useSsh() {
       if (running.current) return false;
       running.current = true;
       setBusy(true);
+      let failed = false;
       try {
         const reply = await work();
         if (reply === null) {
@@ -40,14 +41,27 @@ export function useSsh() {
         }
         if (!isSshState(reply)) throw new Error('The SSH key reply was incomplete. Refresh.');
         setValue(reply);
-        if (done) status(done);
+        if (done)
+          status(
+            done + (reply.audit_recorded === false ? UNRECORDED : ''),
+            reply.audit_recorded === false ? 'error' : undefined,
+          );
         return true;
       } catch (error) {
         fail(error);
+        failed = true;
         return false;
       } finally {
         running.current = false;
         setBusy(false);
+        // A refused or unconfirmed change may still have reached the Mirror: show what is there now.
+        if (failed && done)
+          void api('/owner/ssh').then(
+            (next) => {
+              if (isSshState(next)) setValue(next);
+            },
+            () => undefined, // the refusal is already on screen; Refresh retries
+          );
       }
     },
     [fail, status],
@@ -65,10 +79,10 @@ export function useSsh() {
       return outcome.ok ? outcome.value : null;
     }, 'Key added. It can log in now.');
 
-  const remove = (key: SshKey, last: boolean) =>
+  const remove = (key: SshKey, last: boolean, otherLines: number) =>
     exclusive(async () => {
       const outcome = await withPassword(
-        { why: removeReason(keyName(key), last), verb: 'Remove key', danger: true },
+        { why: removeReason(keyName(key), last, otherLines), verb: 'Remove key', danger: true },
         (password) =>
           api('/owner/ssh/keys/remove', 'POST', {
             fingerprint: key.fingerprint,

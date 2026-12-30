@@ -14,6 +14,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   ssh_key_too_weak: 'This RSA key is too small. Use Ed25519, or RSA of at least 3072 bits.',
   ssh_key_exists: 'This key can already log in.',
   ssh_key_limit: 'The Mirror already has the most keys it allows. Remove one first.',
+  ssh_keys_full: 'The Mirror’s key file is full. Remove a key or an unused line first.',
   ssh_key_not_found: 'That key was already removed. Refresh to see the current list.',
   ssh_last_key: 'This is the last key that can log in. Confirm to remove it anyway.',
   ssh_home_untrusted:
@@ -34,6 +35,9 @@ export function sshErrorMessage(error: unknown): string {
 }
 
 /** The key's name on the page: its comment, else its type. */
+/** Shown after a change that was made but could not be written to the audit log. */
+export const UNRECORDED = ' The change was made, but it could not be written to the audit log.';
+
 export function keyName(key: Pick<SshKey, 'comment' | 'label'>): string {
   return key.comment || key.label + ' key';
 }
@@ -42,7 +46,15 @@ export function addReason(name: string): string {
   return 'Anyone with the private half of “' + name + '” will be able to log in to this Mirror.';
 }
 
-export function removeReason(name: string, last: boolean): string {
+export function removeReason(name: string, last: boolean, otherLines: number): string {
+  // Lines set up another way (e.g. the same key with options) may still let someone in: never
+  // claim SSH is closed while any remain.
+  if (otherLines > 0)
+    return (
+      '“' +
+      name +
+      '” will be removed from the keys added here. Lines in the key file set up another way are not changed and may still allow login.'
+    );
   return last
     ? 'This is the last key. After it is removed, nobody can log in over SSH until you add a key here again.'
     : '“' + name + '” will no longer be able to log in to this Mirror.';

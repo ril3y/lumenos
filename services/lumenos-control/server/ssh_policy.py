@@ -234,10 +234,12 @@ class Store:
 
     def _write(self, ssh, lines):
         """Replaces the file atomically: temp file in ~/.ssh, fsync, rename, fsync the directory."""
+        data = ''.join(line + '\n' for line in lines).encode('utf-8')
+        # Never publish a file the next read would refuse: that would lock the page out of it.
+        require(len(data) <= MAX_FILE, 'ssh_keys_full')
         name = '.%s.%d.tmp' % (KEYS_FILE, os.getpid())
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=ssh)
         try:
-            data = ''.join(line + '\n' for line in lines).encode('utf-8')
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]

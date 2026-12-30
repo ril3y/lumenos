@@ -23,6 +23,8 @@ export interface SshState {
   limit: number;
   host_keys: HostKey[];
   rsa_min_bits: number;
+  /** false when a change was made but its audit record could not be written. */
+  audit_recorded?: boolean;
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string';
