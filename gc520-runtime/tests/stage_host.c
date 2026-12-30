@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* Include the production unit to pin its static atomic emitter boundary too. */
+#include "../src/stage.c"
 static unsigned checks;
 static int diagnostic_fd=2;
 static int socket_stderr;
@@ -63,7 +65,10 @@ int main(void)
   good[7]="3";CHECK(gp_stage_arguments(8,good,fds)==-EINVAL);good[7]="05";CHECK(gp_stage_arguments(8,good,fds)==-EINVAL);
   good[7]="5";good[6]="--file";CHECK(gp_stage_arguments(8,good,fds)==-EINVAL);
  }
- config(raw,sizeof(raw),boot,"");CHECK(!open_stage(&s,raw,1));CHECK(s.held.seq==7 && s.held.state==GP_STAGE_LISTENING);
+ config(raw,sizeof(raw),boot,"");CHECK(!open_stage(&s,raw,1));
+ {char exact[513];memset(exact,'x',sizeof(exact));exact[511]='\n';CHECK(!emit(&s,exact,512));CHECK(read(out[0],output,sizeof(output))==512);CHECK(emit(&s,exact,513)==-EOVERFLOW);CHECK(read(out[0],output,sizeof(output))<0 && errno==EAGAIN);}
+ CHECK(gp_stage_progress(&s,s.held,1100000001ull,1,1100000000ull)==-EPROTO);CHECK(read(out[0],output,sizeof(output))<0 && errno==EAGAIN);
+ CHECK(s.held.seq==7 && s.held.state==GP_STAGE_LISTENING);
  {struct gp_stage foreign=s;foreign.run[4]='b';CHECK(command_from(&s,&foreign,"overlay",8,"none",1100000000ull)==-EPROTO);foreign=s;foreign.instance[0]='c';CHECK(command_from(&s,&foreign,"overlay",8,"none",1100000000ull)==-EPROTO);foreign=s;foreign.epoch[0]='e';CHECK(command_from(&s,&foreign,"overlay",8,"none",1100000000ull)==-EPROTO);}
  CHECK(command(&s,"overlay",7,"mic-listening",1100000000ull)==-ESTALE);
  CHECK(command(&s,"overlay",6,"none",1100000000ull)==-ESTALE);
@@ -90,7 +95,7 @@ int main(void)
  config(raw,sizeof(raw),boot,"");CHECK(open_stage(&s,raw,0)==-EINVAL);CHECK(!gp_stage_close(&s));
  config(raw,sizeof(raw),boot,",\"unknown\":1");CHECK(open_stage(&s,raw,1)==-EPROTO);CHECK(!gp_stage_close(&s));
  config(raw,sizeof(raw),boot,",\"v\":1");CHECK(open_stage(&s,raw,1)==-EPROTO);CHECK(!gp_stage_close(&s));
- {static const char *const bad[][2]={{"\"v\":1","\"v\":1.0"},{"\"v\":1","\"v\":true"},{"\"ind_seq\":7","\"ind_seq\":-1"},{"\"ind_seq\":7","\"ind_seq\":07"},{"\"ind_seq\":7","\"ind_seq\":\"7\""},{"\"ind_seq\":7","\"ind_seq\":9007199254740992"},{"\"deadline_ns\":6000000000","\"deadline_ns\":9223372036854775808"},{"\"v\":1,",""},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":7000000000"},{"\"deadline_ns\":6000000000","\"deadline_ns\":62000000000"},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":3000000001"},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":1000000000"},{"\"deadline_ns\":6000000000","\"deadline_ns\":1000000000"}};
+ {static const char *const bad[][2]={{"\"v\":1","\"v\":1.0"},{"\"v\":1","\"v\":true"},{"\"ind_seq\":7","\"ind_seq\":-1"},{"\"ind_seq\":7","\"ind_seq\":07"},{"\"ind_seq\":7","\"ind_seq\":\"7\""},{"\"ind_seq\":7","\"ind_seq\":9007199254740992"},{"\"deadline_ns\":6000000000","\"deadline_ns\":9223372036854775808"},{"\"v\":1,",""},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":7000000000"},{"\"deadline_ns\":6000000000","\"deadline_ns\":62000000000"},{"\"deadline_ns\":6000000000","\"deadline_ns\":2000000000"},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":3000000001"},{"\"first_frame_deadline_ns\":3000000000","\"first_frame_deadline_ns\":1000000000"},{"\"deadline_ns\":6000000000","\"deadline_ns\":1000000000"}};
   char base[4096],changed[4096];config(base,sizeof(base),boot,"");
   for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i){replace(changed,sizeof(changed),base,bad[i][0],bad[i][1]);CHECK(open_stage(&s,changed,1)==-EPROTO);CHECK(!gp_stage_close(&s));}
   CHECK(snprintf(changed,sizeof(changed),"%s {}",base)>0);CHECK(open_stage(&s,changed,1)==-EPROTO);CHECK(!gp_stage_close(&s));
@@ -100,6 +105,7 @@ int main(void)
   for(unsigned i=0;i<4;++i){int fds[]={blob(raw,strlen(raw),1),blob(NULL,64,0),blob(NULL,GP_STAGE_ATLAS_BYTES,1),-1};CHECK(!fcntl(fds[1],F_ADD_SEALS,need&~bits[i]));CHECK(gp_stage_open(&s,fds,1000000000ull)==-EINVAL);CHECK(!gp_stage_close(&s));}
   {int fds[]={blob(NULL,4097,1),blob(NULL,64,1),blob(NULL,GP_STAGE_ATLAS_BYTES,1),-1};CHECK(gp_stage_open(&s,fds,1000000000ull)==-EINVAL);CHECK(!gp_stage_close(&s));}
   {int fds[]={blob(raw,strlen(raw),1),blob(NULL,64,1),blob(NULL,GP_STAGE_ATLAS_BYTES-1u,1),-1};CHECK(gp_stage_open(&s,fds,1000000000ull)==-EINVAL);CHECK(!gp_stage_close(&s));}
+  {int fds[]={blob(raw,strlen(raw),1),blob(NULL,64,1),blob(NULL,GP_STAGE_ATLAS_BYTES,1),blob(NULL,GP_STAGE_APP_BYTES-1u,1)};CHECK(gp_stage_open(&s,fds,1000000000ull)==-EINVAL);CHECK(!gp_stage_close(&s));}
   {int fds[]={blob(raw,strlen(raw),1),blob(NULL,64,1),blob(NULL,GP_STAGE_ATLAS_BYTES,1),blob(NULL,GP_STAGE_APP_BYTES,1)};CHECK(!gp_stage_open(&s,fds,1000000000ull) && s.overlay && s.overlay_fd==fds[3]);CHECK(!gp_stage_close(&s));for(unsigned i=0;i<4;++i)CHECK(fcntl(fds[i],F_GETFD)<0 && errno==EBADF);}
  }
  config(raw,sizeof(raw),boot,"");CHECK(!open_stage(&s,raw,1));CHECK(gp_stage_tick(&s,3000000000ull)==-ETIMEDOUT && !strcmp(s.reason,"presentation"));CHECK(!gp_stage_close(&s));
@@ -107,6 +113,7 @@ int main(void)
  /* Arrival time is unknowable from the pipe: drain a compliant backlog after
   * a decode stall, while bounding total receiver work against a flood. */
  {char pending[32768];size_t size=0;CHECK(!open_stage(&s,raw,1));for(uint64_t seq=8;seq<24;++seq)size+=wire(pending+size,sizeof(pending)-size,&s,"overlay",seq,"none");fake_input=pending;fake_left=size;CHECK(!gp_stage_poll(&s,2100000000ull) && s.held.seq==23);fake_input=NULL;CHECK(!gp_stage_close(&s));
+  size=0;CHECK(!open_stage(&s,raw,1));for(uint64_t seq=8;seq<72;++seq)size+=wire(pending+size,sizeof(pending)-size,&s,"overlay",seq,"none");fake_input=pending;fake_left=size;CHECK(!gp_stage_poll(&s,2100000000ull) && s.held.seq==71);fake_input=NULL;CHECK(!gp_stage_close(&s));
   size=0;CHECK(!open_stage(&s,raw,1));for(uint64_t seq=8;seq<73;++seq)size+=wire(pending+size,sizeof(pending)-size,&s,"overlay",seq,"none");fake_input=pending;fake_left=size;CHECK(gp_stage_poll(&s,2100000000ull)==-EOVERFLOW);fake_input=NULL;CHECK(!gp_stage_close(&s));}
  {char lines[1024];size_t used;CHECK(!open_stage(&s,raw,1));used=wire(lines,sizeof(lines),&s,"stop",0,"none");memset(lines+used-1u,' ',512u-used);lines[511]='\n';CHECK(write(in[1],lines,512)==512);CHECK(gp_stage_poll(&s,1100000000ull)==-ECANCELED && !strcmp(s.reason,"stop"));CHECK(!gp_stage_close(&s));
   CHECK(!open_stage(&s,raw,1));used=wire(lines,sizeof(lines),&s,"stop",0,"none");memset(lines+used-1u,' ',513u-used);lines[512]='\n';CHECK(write(in[1],lines,513)==513);CHECK(gp_stage_poll(&s,1100000000ull)==-EPROTO && !s.stopping);CHECK(!gp_stage_close(&s));

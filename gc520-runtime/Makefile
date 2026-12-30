@@ -43,7 +43,7 @@ product: $(BUILD)/liblumenos-gc520.so.1 $(BUILD)/lumenos-gc520-player $(BUILD)/l
 $(BUILD)/gc520-policy-host: src/policy.c src/policy.h tests/policy_host.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) src/policy.c tests/policy_host.c -Wl,--gc-sections,--wrap=open,--wrap=openat,--wrap=close,--wrap=fstat,--wrap=pread,--wrap=read,--wrap=getuid,--wrap=geteuid $(LDFLAGS) -o $@
 $(BUILD)/gc520-stage-host: src/stage.c src/stage.h tests/stage_host.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) src/stage.c tests/stage_host.c -Wl,--gc-sections,--wrap=open,--wrap=mmap,--wrap=munmap,--wrap=fstat,--wrap=read $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/stage_host.c -Wl,--gc-sections,--wrap=open,--wrap=mmap,--wrap=munmap,--wrap=fstat,--wrap=read $(LDFLAGS) -o $@
 $(BUILD)/gc520-overlay-host: src/overlay.c src/overlay.h tests/overlay_host.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) src/overlay.c qualified/csc-panel/geometry.c tests/overlay_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
 $(BUILD)/gc520-api-host: src/api.c tests/api_host.c | $(BUILD)
@@ -58,6 +58,6 @@ check: $(BUILD)/gc520-api-host $(BUILD)/gc520-product-host $(BUILD)/gc520-policy
 
 # SDK include paths only; all IPC/timing used by this test is mocked.
 $(BUILD)/gc520-player-host: tests/player_host.c src/player.c src/stage.c $(HEADERS) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(GST_CFLAGS) $(CFLAGS) -Wno-unused-function tests/player_host.c src/stage.c -Wl,--gc-sections $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(GST_CFLAGS) $(CFLAGS) -Wno-unused-function tests/player_host.c src/stage.c -Wl,--gc-sections,--wrap=gp_stage_retired $(LDFLAGS) -o $@
 player-check: $(BUILD)/gc520-player-host
 	python3 tests/check_host.py $(BUILD)/gc520-player-host
