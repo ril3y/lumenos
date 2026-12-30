@@ -202,6 +202,26 @@ class MediaRole(unittest.TestCase):
             with self.assertRaises(M.Refused):manager.handle({'op':'status'},911)
 
 class SourceContract(unittest.TestCase):
+    def test_web_sandbox_groups_and_activation_limits_are_pinned(self):
+        def properties(path):
+            section=None;values={}
+            for raw in (ROOT/path).read_text().splitlines():
+                line=raw.strip()
+                if not line or line.startswith('#'):continue
+                if line.startswith('['):section=line[1:-1];continue
+                key,value=line.split('=',1);values.setdefault((section,key),[]).append(value)
+            return values
+        web=properties('services/lumenos-kiosk/lumenos-web.service')
+        self.assertEqual(web['Service','User'],['lumenos-web'])
+        self.assertEqual(web['Service','Group'],['lumenos-web'])
+        self.assertEqual(web['Service','SupplementaryGroups'],['lumenos-media-proxy'])
+        self.assertEqual(web['Service','NoNewPrivileges'],['yes'])
+        self.assertEqual(web['Service','ProtectSystem'],['strict'])
+        self.assertEqual(web['Unit','StartLimitIntervalSec'],['0'])
+        listener=properties('services/lumenos-kiosk/lumenos-web.socket')
+        self.assertEqual(listener['Socket','TriggerLimitBurst'],['0'])
+
+
     def test_unit_and_builder_boundaries(self):
         read=lambda p:(ROOT/p).read_text()
         unit=read('services/lumenos-kiosk/lumenos-web.service')
@@ -221,6 +241,7 @@ class SourceContract(unittest.TestCase):
         stage=read('services/lumenos-control/server/stage-control.py')
         self.assertIn('d /run/lumenos-kiosk-proxy 2750 lumenos-control lumenos-web -',stage)
         self.assertNotIn('m lumenos-web lumenos-control',stage)
+        self.assertIn('m mirror lumenos-control',stage) # retained for pre-A1 rollback roots only
         self.assertIn('lumenos-web.socket',read('image/build-image.sh'))
         self.assertIn('/usr/lib/sysusers.d/lumenos-web.conf',read('image/build-image.sh'))
         self.assertIn("('sockets.target', 'lumenos-web.socket')",read('image/derive-from-parent.py'))

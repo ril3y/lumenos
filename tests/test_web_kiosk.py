@@ -274,7 +274,9 @@ class Http(unittest.TestCase):
                 feed.unlink(); feed.symlink_to('/etc/passwd')
                 with self.assertRaises(urllib.error.HTTPError) as error: opener.open(base + '/ui/lumenos-ui/state.json')
                 self.assertEqual(error.exception.code, 503)
-                asset = release / 'www/index.html'; asset.write_text('tampered')
+                asset = release / 'www/index.html'; before = asset.read_bytes()
+                asset.write_bytes(bytes([before[0] ^ 1]) + before[1:])
+                self.assertEqual(asset.stat().st_size, len(before), 'same-size tampering isolates the per-asset SHA check')
                 with self.assertRaises(urllib.error.HTTPError) as error: opener.open(base + '/ui/lumenos-ui/')
                 self.assertEqual(error.exception.code, 503)
             finally:

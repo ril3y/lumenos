@@ -2,6 +2,7 @@
 Description=LumenOS read-only loopback web UI
 Requires=lumenos-web.socket lumenos-page-accounts.service systemd-tmpfiles-setup.service
 After=lumenos-web.socket lumenos-page-accounts.service systemd-tmpfiles-setup.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

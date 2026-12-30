@@ -93,8 +93,9 @@ The page labels it accordingly. Apps are visibly unavailable.
    expired passwords refuse. Actual PAM and on-device account policy are NOT
    hardware-tested here. Root helper is compiled locally only, never run as root.
 
-The Unix socket is under a non-group-writable service directory and permits the
-Mirror user. Both sides verify SO_PEERCRED. Main daemon failure drops cards and
+The private kiosk Unix socket is in a verified 2750 control:web directory and
+permits only the dedicated lumenos-web UID. The mirror wakeword/display-state
+adapter keeps its separate existing socket and UID policy. Both sides verify SO_PEERCRED. Main daemon failure drops cards and
 sessions; durable grants survive. The service does not authorize device writes.
 Password attempts have independent per-peer web budgets (4 per 5 minutes) and a
 bounded exponential shared failure delay (up to 2 seconds, no global token-bucket
@@ -188,9 +189,15 @@ untrusted local apps; do not expose that port on LAN or grant future app workers
 access to the host loopback service. A separate app sandbox/adapter review must
 close that boundary before third-party apps are enabled.
 
-Main service uses its dedicated group, not mirror. The trusted mirror account is
-added to the control group solely to traverse/read-write the private kiosk socket;
-state/key files remain owner-only, and the PAM socket is mode0600, not group-open.
+Main service uses its dedicated group. The current private kiosk socket is
+/run/lumenos-kiosk-proxy/kiosk.sock (control:web), with exact lumenos-web UID
+admission; web is never a member of mirror or control. The historical mirror
+membership in the control group is retained only because older A/B rollback
+roots still run their web proxy as mirror and need their old private socket.
+Current admission does not trust that group. State/key files remain owner-only,
+and the PAM socket is mode0600, not group-open. The root-retained TCP listener
+and unconditional account setup require the actual-image gates in
+[page-server-isolation](../../../docs/page-server-isolation.md) before activation.
 
 ## Network scope and manual dev installation
 
@@ -211,7 +218,9 @@ sudo systemctl restart lumenos-web.service
 sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer lumenos-control-bootstrap.timer
 ```
 
-The web restart loads mirror's new supplementary group. The service has no Install
+These older manual commands are insufficient for the A1 UID/socket migration;
+A1 requires the reviewed image build, account job and root-held socket. The control
+service has no Install
 section: enable the socket and both timers. Fresh provisioning requests the
 service once when ready. For a manually provisioned endpoint, an explicit
 `systemctl start lumenos-control.service` is also supported; discovery/SAN

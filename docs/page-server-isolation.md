@@ -11,7 +11,10 @@ separate prerequisites.
 lifetime. The service requires exactly one named activation fd, the current
 LISTEN_PID, AF_INET/TCP, a listening socket, that exact address and a socket inode
 owned by uid 0. It owns a CLOEXEC duplicate and closes the exec-inherited fd.
-Missing or malformed activation fails startup; there is no bind fallback. The
+Missing or malformed activation fails startup; there is no bind fallback.
+Socket TriggerLimitBurst=0 and service StartLimitIntervalSec=0 prevent systemd
+trigger/start limiting from failing the retained listener under client load or
+repeated child failures. The
 socket remains held while only the service restarts. Host tests demonstrate the
 adoption and restart mechanics, not systemd's target-image credentials.
 
@@ -23,7 +26,9 @@ middleware. The old default `/run/lumenos-control/kiosk.sock` in a persisted
 control.json is projected to the new path in memory. New bootstrap configs deliberately keep the legacy field value too, so an older
 root still binds the default its old web proxy expects after rollback. The new
 runtime never rewrites that stored value. Other configured paths are refused. Control's own runtime remains 0750 and its state remains 0700; web is
-never a member of lumenos-control.
+never a member of lumenos-control. The historical mirror membership in control
+is retained for pre-A1 rollback roots only; the current socket checks exact web
+UID and does not admit mirror through group membership.
 
 `lumenos-media-proxy` grants directory traversal/socket connection only. The web
 service gets that supplementary group, and checks that it has no other
@@ -63,7 +68,10 @@ fresh /etc and an upgraded persisted /etc, and record:
 - distinct mirror/control/web uid/gid; nologin web; web supplementary group only
   media-proxy; no mirror/control membership;
 - the actual root-owned systemd TCP fd, fixed address and name, successful strict
-  adoption, and the same listener surviving two web restarts with no rebind;
+  adoption, and the same listener surviving two web restarts with no rebind; then bounded client
+  floods plus repeated killed/failed web starts exceeding the default trigger and
+  start bursts, with the socket still active, its inode still held by PID1/uid0,
+  and an unrelated unprivileged UID continuously unable to bind 8080;
 - fixed control socket directory/socket owner/group/modes, successful web private
   feed and refused mirror/unrelated peer; wakeword's existing adapter unchanged;
 - health, static/feed reads and fixed demo start/stop; web refusal to stop an app

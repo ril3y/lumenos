@@ -8,6 +8,8 @@ ListenStream=127.0.0.1:8080
 Accept=no
 Service=lumenos-web.service
 FileDescriptorName=lumenos-web
+# A failed/restarted web child must never fail the root-held socket.
+TriggerLimitBurst=0
 
 [Install]
 WantedBy=sockets.target
