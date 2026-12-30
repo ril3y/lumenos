@@ -15,6 +15,7 @@ Each page matches a link in the site's sidebar.
 | [Updates](updates.md) | Check for and install signed updates. |
 | [Services](services.md) | Turn background services on or off. |
 | [Camera & microphone](camera-and-microphone.md) | Allow or block access to the sensors. |
+| [SSH access](ssh-access.md) | Add or remove the keys that can log in over SSH. |
 | [Voice](voice.md) | Set up the "Hey Lumen" wake word. |
 | [Connect](connect.md) | Connection details for an AI agent. |
 

@@ -20,6 +20,7 @@ LINKS={'etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer':
        'etc/systemd/system/sockets.target.wants/lumenos-service-control.socket':'../lumenos-service-control.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-updates.socket':'../lumenos-control-updates.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-privacy.socket':'../lumenos-control-privacy.socket',
+       'etc/systemd/system/sockets.target.wants/lumenos-control-ssh.socket':'../lumenos-control-ssh.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-voice.socket':'../lumenos-control-voice.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-control-apps.socket':'../lumenos-control-apps.socket',
        'etc/systemd/system/sockets.target.wants/lumenos-apps-admission.socket':'../lumenos-apps-admission.socket'}

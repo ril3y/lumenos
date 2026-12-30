@@ -1,0 +1,44 @@
+[Unit]
+Description=LumenOS owner SSH-key request
+
+# Runs as the account whose keys it edits: it can change only mirror's own ~/.ssh, with no privilege.
+[Service]
+Type=exec
+User=mirror
+Group=mirror
+ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/ssh-helper.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+TimeoutStartSec=30
+RuntimeMaxSec=30
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=no
+ReadWritePaths=/home/mirror
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=64M
+TasksMax=4
+LimitNOFILE=32

@@ -7,6 +7,7 @@ import './styles/face.css';
 import './styles/services.css';
 import './styles/updates.css';
 import './styles/privacy.css';
+import './styles/ssh.css';
 import './styles/voice.css';
 import './styles/apps.css';
 
