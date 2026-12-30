@@ -236,11 +236,18 @@ class Manager:
     def _spawn(self, path, clip):
         command = ([GC520, '--file', clip] if path == 'gc520' else
                    [APLAY, '-q', '--', clip] if path == 'audio' else [FALLBACK, '--clip', clip])
+        options = {}
+        if path == 'audio' and self.asset is not None and self.asset.startswith('app_'):
+            # Card+sound apps need the same manager-death guarantee as a stage
+            # pair: stdin is DEVNULL, so EOF cannot stop an orphan aplay.
+            STAGE.spawn_boundary(APLAY)
+            options['preexec_fn'] = STAGE.parent_death(os.getpid())
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, close_fds=True,
                                 pass_fds=(self.held,) if self.held is not None else (),
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
-                                     'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'})
+                                     'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'},
+                                **options)
 
     def _launch(self, path, clip):
         # Persist the in-flight latch before the player exists.

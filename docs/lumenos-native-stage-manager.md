@@ -54,6 +54,12 @@ spawning refuses if kernel thread count is not one, because the Python pre-exec 
 threaded process. Stage executables must not be setuid/setgid or have file capabilities, which could
 clear the parent-death setting on exec. No credential changes occur in these child launches.
 
+The same parent-death setup applies to the existing sealed `app_` audio-only child. Its stdin is
+DEVNULL, so a manager crash otherwise leaves no pipe-EOF stop signal. Demo/non-app launches are
+unchanged. Threaded or credential-changing app-audio launches refuse before spawn rather than run
+without the death signal. The active latch still quarantines a manager restart; child death alone is
+not a substitute for the playback/custody outcome.
+
 The player needs a positive `retired` record and a clean exit family before the pair is natively
 retired. Audio must also be reaped and all input fds closed. This enters `restoring`, not `idle`.
 The separate trusted restoration callback must prove Cog active and a fresh matching paint epoch.

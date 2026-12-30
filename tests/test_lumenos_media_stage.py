@@ -15,6 +15,7 @@ import tempfile
 import time
 import threading
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 loader = importlib.machinery.SourceFileLoader('media_stage_test', str(ROOT / 'services/lumenos-media/lumenos-media'))
@@ -560,6 +561,80 @@ class ManagerStageTests(unittest.TestCase):
         self.assertEqual(self.manager.status()['state'], 'idle')
         self.assertEqual(self.manager.last['result'], 'done')
         self.assertFalse((self.root / 'active').exists())
+class ExistingAppAudio(unittest.TestCase):
+    def test_only_app_audio_gets_the_parent_death_setup(self):
+        manager = M.Manager(state=None, active=None, indeterminate=None)
+        with mock.patch.object(M.subprocess, 'Popen', return_value=object()) as popen:
+            manager.asset = 'image-chime'
+            manager._spawn('audio', '/image/chime.wav')
+            self.assertNotIn('preexec_fn', popen.call_args.kwargs)
+            manager.asset = 'app_boo_sound'
+            with mock.patch.object(S, 'spawn_boundary') as boundary:
+                manager._spawn('audio', '/proc/self/fd/9')
+                boundary.assert_called_once_with(M.APLAY)
+            self.assertTrue(callable(popen.call_args.kwargs['preexec_fn']))
+
+    def test_existing_app_audio_stops_when_its_real_manager_dies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio, marker = root / 'audio', root / 'started.json'
+            audio.write_text('''#!/usr/bin/python3
+import ctypes,fcntl,json,os,pathlib,sys,time
+p=ctypes.c_int();assert ctypes.CDLL(None).prctl(2,ctypes.byref(p),0,0,0)==0 and p.value==15
+fd=int(sys.argv[-1].rsplit('/',1)[-1]);assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
+assert os.pread(fd,100,0)==b'admitted-wav'
+pathlib.Path(__file__).with_name('started.json').write_text(json.dumps({'pid':os.getpid(),'pdeathsig':p.value}))
+time.sleep(20)
+''')
+            audio.chmod(0o755)
+            driver = '''import importlib.machinery,importlib.util,os,pathlib,sys,time
+l=importlib.machinery.SourceFileLoader('manager',sys.argv[1]);m=importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name,l));l.exec_module(m);m.APLAY=sys.argv[2]
+r=pathlib.Path(sys.argv[3]);x=m.Manager(state=None,active=r/'active',indeterminate=None);x.asset='app_boo_sound';x.request='app-audio-test';x.held=m.STAGE.sealed(b'admitted-wav');x._launch('audio','/proc/self/fd/%d'%x.held)
+end=time.monotonic()+2
+while not (r/'started.json').exists() and time.monotonic()<end:time.sleep(.01)
+assert (r/'started.json').exists();os._exit(0)
+'''
+            result = subprocess.run([sys.executable, '-I', '-c', driver,
+                                     str(ROOT / 'services/lumenos-media/lumenos-media'), str(audio), str(root)],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / 'active').exists(), 'manager death must not erase its unconfirmed latch')
+            info = json.loads(marker.read_text())
+            self.assertEqual(info['pdeathsig'], signal.SIGTERM)
+            def running():
+                try:
+                    return Path('/proc/%d/stat' % info['pid']).read_text().split(') ', 1)[1][0] not in ('Z', 'X')
+                except FileNotFoundError:
+                    return False
+            try:
+                end = time.monotonic() + 2
+                while running() and time.monotonic() < end:
+                    time.sleep(.01)
+                self.assertFalse(running(), 'an app sound must not outlive its custody manager')
+            finally:
+                if running():
+                    os.kill(info['pid'], signal.SIGKILL)
+
+    def test_threaded_app_audio_refuses_before_any_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            executable = Path(tmp) / 'audio'
+            executable.write_text('#!/bin/sh\nexit 0\n')
+            executable.chmod(0o755)
+            manager = M.Manager(state=None, active=None, indeterminate=None)
+            manager.asset = 'app_boo_sound'
+            event = threading.Event()
+            thread = threading.Thread(target=event.wait)
+            thread.start()
+            try:
+                with mock.patch.object(M, 'APLAY', str(executable)), mock.patch.object(M.subprocess, 'Popen') as popen:
+                    with self.assertRaisesRegex(S.StageError, 'single-threaded'):
+                        manager._launch('audio', '/proc/self/fd/9')
+                    popen.assert_not_called()
+            finally:
+                event.set()
+                thread.join()
+
+
 class LocalStop(unittest.TestCase):
     def packets(self, data, gid=None, ancillary=()):
         left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
