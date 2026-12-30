@@ -96,5 +96,6 @@ export function defaultUpdatesTab(
     const note = s ? updatesTabNote(s.state, s.has_update) : undefined;
     return note === 'working' ? 3 : note === 'needs attention' ? 2 : note === 'update' ? 1 : 0;
   };
-  return rank(os) > rank(ui) ? 'os' : 'ui';
+  const system = rank(os);
+  return system > 0 && system >= rank(ui) ? 'os' : 'ui'; // a tie goes to the system
 }

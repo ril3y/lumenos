@@ -72,4 +72,16 @@ test('update tabs mark what needs the owner and open on it first', () => {
   assert.equal(M.defaultUpdatesTab({ state: 'available', has_update: true }, quiet), 'ui');
   assert.equal(M.defaultUpdatesTab({ state: 'available' }, { state: 'restart-needed' }), 'os');
   assert.equal(M.defaultUpdatesTab({ state: 'installing' }, { state: 'available' }), 'ui');
+  const offer = { state: 'available', has_update: true };
+  assert.equal(M.defaultUpdatesTab(offer, offer), 'os', 'both offer an update: system first');
+  assert.equal(
+    M.defaultUpdatesTab({ state: 'failed' }, { state: 'rolled-back' }),
+    'os',
+    'both need attention',
+  );
+  assert.equal(
+    M.defaultUpdatesTab({ state: 'checking' }, { state: 'checking' }),
+    'os',
+    'both working',
+  );
 });
