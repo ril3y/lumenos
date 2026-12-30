@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_make_candidate as T
@@ -53,9 +54,9 @@ class ProducerFormat2(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp)
 
-    def clone(self):
+    def clone(self, source=None):
         path = Path(tempfile.mkdtemp(dir=self.tmp)); path.rmdir()
-        shutil.copytree(self.candidate,path)
+        shutil.copytree(source or self.candidate,path)
         self.addCleanup(shutil.rmtree,path)
         return path
 
@@ -74,8 +75,55 @@ class ProducerFormat2(unittest.TestCase):
             for name,raw in sorted(members.items()):
                 info=tarfile.TarInfo(name);info.size=len(raw);tar.addfile(info,io.BytesIO(raw))
         desc['archive']=F.file_pin(archive);desc['release_manifest_sha256']=hashlib.sha256(members['release-manifest.json']).hexdigest()
-        if F.EXTERNAL in members:desc['ab_slot_source']={'kind':'external-ab-slot','member':F.EXTERNAL,**F.pin(members[F.EXTERNAL])}
+        if desc['schema'] == 2 and F.EXTERNAL in members:desc['ab_slot_source']={'kind':'external-ab-slot','member':F.EXTERNAL,**F.pin(members[F.EXTERNAL])}
         desc_path.write_bytes(F.canonical(desc))
+
+    def test_candidate_external_source_kind_is_exact(self):
+        c=self.clone();path=c/'candidate-descriptor.json';d=F.strict(path.read_bytes())
+        d['ab_slot_source']['kind']='other-external-kind';path.write_bytes(F.canonical(d))
+        with self.assertRaisesRegex(S.Refused,'external candidate source invalid'):S.build(c,VERSION)
+
+    def test_external_receipt_pin_matches_archived_receipt(self):
+        c=self.clone()
+        def mutate(m):
+            external=F.strict(m[F.EXTERNAL]);external['slot_build']['sha256']='0'*64
+            m[F.EXTERNAL]=F.canonical(external)
+        self.rewrite(c,mutate)
+        with self.assertRaisesRegex(S.Refused,'external receipt pin differs'):S.build(c,VERSION)
+
+    def test_external_slot_json_pin_is_signed_and_enforced(self):
+        c=self.clone()
+        def mutate(m):
+            external=F.strict(m[F.EXTERNAL]);external['slot_files']['slot.json']['sha256']='0'*64
+            m[F.EXTERNAL]=F.canonical(external)
+        self.rewrite(c,mutate)
+        with self.assertRaisesRegex(S.Refused,'^external flat file differs: slot.json$'):
+            S.build(c,VERSION)
+
+    def test_format1_rejects_external_member_and_schema2_manifest(self):
+        for which in ('external-member','schema2-manifest'):
+            with self.subTest(which=which):
+                c=self.clone(self.legacy)
+                def mutate(m):
+                    if which=='external-member':
+                        # Keep schema1 descriptor with no ab_slot_source. This is
+                        # a valid extra inventory row; only format isolation refuses.
+                        m[F.EXTERNAL]=b'foreign external metadata'
+                    else:
+                        manifest=F.strict(m['release-manifest.json']);manifest['schema']=2
+                        m['release-manifest.json']=F.canonical(manifest)
+                self.rewrite(c,mutate)
+                with self.assertRaisesRegex(S.Refused,'mixed installer format'):S.build(c,VERSION)
+
+    def test_reread_slot_json_bytes_are_compared_with_external_pin(self):
+        c=self.clone();path=c/'ab-slot/slot.json';old=path.read_bytes();read=F.read_small
+        def changed_after_pin(leaf,limit):
+            self.assertEqual(Path(leaf),path)
+            path.write_bytes(old+b' ')  # Same parsed fields, different signed bytes.
+            return read(leaf,limit)
+        with mock.patch.object(F,'read_small',side_effect=changed_after_pin):
+            with self.assertRaisesRegex(S.Refused,'external slot.json bytes changed after pinning'):
+                S.build(c,VERSION)
 
     def test_default_format1_export_retains_prechange_golden_bytes(self):
         # Golden produced by e005132's exporter from this exact synthetic bundle.
@@ -164,7 +212,7 @@ class ProducerFormat2(unittest.TestCase):
                 with self.assertRaises((S.Refused,OSError,ValueError)):S.build(c,VERSION)
 
     def test_external_identity_and_exact_field_matrix(self):
-        edits=[lambda e:e['release'].update(repository='other/repo'),lambda e:e['release'].update(tag='latest'),
+        edits=[lambda e:e.update(kind='foreign-external-kind'),lambda e:e['release'].update(repository='other/repo'),lambda e:e['release'].update(tag='latest'),
                lambda e:e['release'].update(version='9.1.3'),lambda e:e['release'].update(source_commit='f'*40),
                lambda e:e['release'].update(kernel_release='6.18.60-wrong-ab1'),lambda e:e.update(url='https://evil/'),
                lambda e:e.update(schema=True),lambda e:e['slot_files']['root.img'].update(bytes=True),

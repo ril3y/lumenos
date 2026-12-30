@@ -124,8 +124,6 @@ def check_external(raw):
 def create(slot_dir, receipt, repository, tag):
     slot_dir, receipt = Path(slot_dir), Path(receipt)
     raw = read_small(slot_dir/'slot.json', SLOT_MAX)
-    if len(raw) > SLOT_MAX:
-        raise ValueError('slot manifest exceeds bound')
     slot = strict(raw)
     files = {name: file_pin(slot_dir/name, SLOT_MAX if name == 'slot.json' else PAYLOAD_MAX) for name in FILES}
     if slot.get('files') != {name: files[name] for name in FILES[1:]}:

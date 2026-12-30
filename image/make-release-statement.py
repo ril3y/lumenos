@@ -320,6 +320,7 @@ def build(candidate, version):
             for name in _MC.FMT.FILES:
                 need(_MC.FMT.file_pin(candidate/'ab-slot'/name, _MC.FMT.SLOT_MAX if name == 'slot.json' else _MC.FMT.PAYLOAD_MAX) == external['slot_files'][name], 'external flat file differs: '+name)
             slot_raw = _MC.FMT.read_small(candidate/'ab-slot/slot.json', _MC.FMT.SLOT_MAX)
+            need(digest(slot_raw) == external['slot_files']['slot.json'], 'external slot.json bytes changed after pinning')
         except ValueError as error:
             raise Refused(str(error)) from error
     else:
