@@ -1,7 +1,11 @@
-.upd-body {
+.upd-body,
+.upd-body > div {
   display: grid;
   gap: 1.5rem;
   max-width: 56rem;
+}
+.upd-body > div[hidden] {
+  display: none;
 }
 .upd-panel {
   border-top: 1px solid var(--line, #39423e);
@@ -258,4 +262,13 @@
 }
 .upd-settings .facts.upd-prints {
   grid-template-columns: 1fr;
+}
+/* The tab strip already draws the divider above a section's first panel. */
+.upd-body > div > .upd-panel:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+/* Fixed labels of our own (not app text): never truncated; the strip scrolls when narrow. */
+.upd-tabs button {
+  max-width: none;
 }

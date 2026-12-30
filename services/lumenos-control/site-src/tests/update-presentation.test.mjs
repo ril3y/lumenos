@@ -54,3 +54,22 @@ test('a refused or unconfirmed restart asks the owner to restart, even on an unc
   assert.equal(M.mayRestart('restart-needed', 'staged'), false, 'nothing is restarting');
   assert.equal(M.mayRestart('restart-needed', 'trial'), false);
 });
+
+test('update tabs mark what needs the owner and open on it first', () => {
+  assert.equal(M.updatesTabNote('installing', false), 'working');
+  assert.equal(M.updatesTabNote('rebooting', false), 'working');
+  assert.equal(M.updatesTabNote('busy', false), undefined, 'waiting on the other update');
+  assert.equal(M.updatesTabNote('restart-needed', false), 'needs attention');
+  assert.equal(M.updatesTabNote('rolled-back', true), 'needs attention');
+  assert.equal(M.updatesTabNote('available', true), 'update');
+  assert.equal(M.updatesTabNote('not-checked', true), 'update');
+  assert.equal(M.updatesTabNote('up-to-date', false), undefined);
+  assert.equal(M.updatesTabNote(undefined, undefined), undefined);
+  const quiet = { state: 'up-to-date', has_update: false };
+  assert.equal(M.defaultUpdatesTab(quiet, quiet), 'ui');
+  assert.equal(M.defaultUpdatesTab(null, null), 'ui');
+  assert.equal(M.defaultUpdatesTab(quiet, { state: 'available', has_update: true }), 'os');
+  assert.equal(M.defaultUpdatesTab({ state: 'available', has_update: true }, quiet), 'ui');
+  assert.equal(M.defaultUpdatesTab({ state: 'available' }, { state: 'restart-needed' }), 'os');
+  assert.equal(M.defaultUpdatesTab({ state: 'installing' }, { state: 'available' }), 'ui');
+});

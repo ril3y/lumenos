@@ -861,3 +861,49 @@ input[type='checkbox'] {
 .pw-confirm .actions {
   margin-top: 20px;
 }
+
+/* Tab strips (components/Tabs): Apps sections, an app's own tabs, Updates */
+.tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+.tabs button {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+  max-width: 16rem;
+}
+.tabs button:hover {
+  color: var(--text);
+}
+.tabs button[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-note {
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: var(--warn);
+  background: rgba(240, 197, 107, 0.1);
+}
+.tabs button:active {
+  transform: none;
+}

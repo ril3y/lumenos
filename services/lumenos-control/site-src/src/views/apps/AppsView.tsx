@@ -5,7 +5,7 @@ import { AppFrame } from './AppFrame';
 import { ConsentCard, consentKey } from './ConsentCard';
 import { InstalledPanel } from './InstalledPanel';
 import { StorePanel } from './StorePanel';
-import { Tabs, type TabItem } from './Tabs';
+import { Tabs, type TabItem } from '../../components/Tabs';
 import type { AppsRoute } from './route';
 import { useApps } from './useApps';
 import { useAppsRoute } from './useAppsRoute';

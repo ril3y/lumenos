@@ -1,4 +1,5 @@
-// A row of tabs (role="tablist") with arrow-key movement. Labels may be app text: plain text only.
+// A row of tabs (role="tablist") with arrow-key movement (Apps sections, an app's own tabs, Updates).
+// Labels may be app text: plain text only.
 import type { KeyboardEvent } from 'react';
 
 export interface TabItem {
@@ -32,7 +33,7 @@ export function Tabs({ label, items, selected, onSelect, className, idPrefix }: 
   };
   return (
     <div
-      className={className ? 'app-tabs ' + className : 'app-tabs'}
+      className={className ? 'tabs ' + className : 'tabs'}
       role="tablist"
       aria-label={label}
       onKeyDown={onKey}
@@ -50,8 +51,8 @@ export function Tabs({ label, items, selected, onSelect, className, idPrefix }: 
             tabIndex={on ? 0 : -1}
             onClick={() => onSelect(item.key)}
           >
-            <span className="app-tab-label">{item.label}</span>
-            {item.note ? <span className="app-tab-note">{item.note}</span> : null}
+            <span className="tab-label">{item.label}</span>
+            {item.note ? <span className="tab-note">{item.note}</span> : null}
           </button>
         );
       })}
