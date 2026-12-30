@@ -8,6 +8,14 @@
 set -euo pipefail
 WORK=$1; NOTES=$2
 DESC="$WORK/candidate-descriptor.json"
+# Producer-only format 2: no reviewed installer bridge/tool table ships yet.
+# No environment flag, metadata claim or valid signature can bypass this gate.
+python3 -I - "$DESC" <<'PYFORMAT'
+import json,sys
+schema=json.load(open(sys.argv[1])).get('schema')
+if type(schema) is not int or schema != 1:
+    sys.exit('format 2 publication unavailable: reviewed installer bridge/tool policy is not shipped')
+PYFORMAT
 read -r REPO TAG ASSET SHA BYTES COMMIT < <(python3 -I -c '
 import json,sys; d=json.load(open(sys.argv[1]))
 print(d["github"]["repository"], d["github"]["tag"], d["github"]["asset"], d["archive"]["sha256"], d["archive"]["bytes"], d["source_commit"])' "$DESC")

@@ -9,7 +9,8 @@
 CANDIDATE is image/make-candidate.py's OUT. Its slot set is authenticated through the
 archive (which must match --archive-sha256 when given, and candidate-descriptor.json's
 archive and release_manifest_sha256 pins): the archived release-manifest.json's
-image/ab-slot/* entries are what every flat CANDIDATE/ab-slot file must equal. (ab-slot-descriptor.json is informational only.)
+image/ab-slot/* entries (format 1), or exact image/external-ab-slot.json pins (explicit format 2),
+are what every flat CANDIDATE/ab-slot file must equal. (ab-slot-descriptor.json is informational only.)
 The candidate's rootfs and kernel are what the channel offers. --slot DIR takes a bare
 image/ab/build-slot.py output instead (Image, imx8mm-mirror.dtb, initrd, root.img, slot.json).
 Every file is re-hashed and must equal slot.json. Optional --delta-dir arguments name
@@ -218,6 +219,23 @@ def candidate_slot(candidate, archive_sha256=None):
     candidate = Path(candidate)
     raw = (candidate / 'candidate-descriptor.json').read_bytes()
     descriptor = U.strict_json(raw, 'candidate-descriptor.json')
+    if type(descriptor.get('schema')) is int and descriptor['schema'] == 2:
+        # Release tooling only: authenticate exact archive inventory/external metadata
+        # and all flat sources. This does not teach any installer to accept format 2.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('release_statement', REPO/'image/make-release-statement.py')
+        statement = importlib.util.module_from_spec(spec); spec.loader.exec_module(statement)
+        try:
+            slot_raw = statement._MC.FMT.read_small(candidate/'ab-slot/slot.json', 1024*1024)
+            if len(slot_raw) > 1024*1024:
+                raise ValueError('slot manifest exceeds bound')
+            version = U.strict_json(slot_raw, 'slot.json').get('version')
+            admitted = statement.build(candidate, version)
+            if archive_sha256 is not None and admitted['archive']['sha256'] != archive_sha256:
+                raise ValueError('candidate archive differs from the reviewed pin')
+        except (ValueError, statement.Refused) as error:
+            raise U.UpdateError(str(error)) from error
+        return candidate/'ab-slot'
     if descriptor.get('schema') != 1 or descriptor.get('kind') != 'lumenos-generic-image-candidate':
         raise U.UpdateError('candidate-descriptor.json is not a schema-1 generic image candidate')
     asset = (descriptor.get('github') or {}).get('asset')
