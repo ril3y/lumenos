@@ -221,7 +221,7 @@ class Indicator:
     in production). Default: never awake (fail closed). `asleep` is accepted as its negation."""
 
     def __init__(self, *, clock=time.monotonic, utc=time.time, awake=None, asleep=None, toast=None,
-                 generation=None, boot=None):
+                 generation=None, boot=None, native_enabled=False):
         self.clock = clock
         self.utc = utc
         if awake is None:
@@ -251,7 +251,8 @@ class Indicator:
                 boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             except OSError:
                 boot = None  # Legacy software indication works; native takeover stays unavailable.
-        self.native = _NATIVE.NativeOwnership(boot=boot, generation=generation or secrets.token_hex(16), clock=clock)
+        self.native = _NATIVE.NativeOwnership(boot=boot, generation=generation or secrets.token_hex(16), clock=clock,
+                                               enabled=native_enabled)
         self.native.set_indicator(self.indicator_seq, 'none')
 
     # ---- state ----
@@ -366,14 +367,17 @@ class Indicator:
                                  and strict_int(card['revision'], 1, 2 ** 53) and card['state'] in ('shown', 'cleared')))
         require(epoch is None or (isinstance(epoch, str) and GENERATION.fullmatch(epoch) is not None))
         now = self.clock()
-        applied = (indicator_seq == self.indicator_seq and voice_seq == self.voice_seq
-                   and indicator == ('shown' if self.kind is not None else 'cleared')
-                   and voice == ('cleared' if self.voice is None or self.voice['state'] == 'answered' else 'shown'))
-        self.native.observe_dom(epoch if applied else None)
         self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'indicator': indicator, 'voice': voice, 'at': now,
                     'card': dict(card) if card else None}
         if indicator == 'shown' and indicator_seq == self.indicator_seq and self.kind is not None:
             self.shown_at = now
+        self.sweep()
+        # Expiry may change either surface. An ACK for the pre-sweep state cannot
+        # complete the native restoration barrier, even if its epoch matches.
+        applied = (indicator_seq == self.indicator_seq and voice_seq == self.voice_seq
+                   and indicator == ('shown' if self.kind is not None else 'cleared')
+                   and voice == ('cleared' if self.voice is None or self.voice['state'] == 'answered' else 'shown'))
+        self.native.observe_dom(epoch, applied=applied)
         self.sweep()
         if self._event is not None:
             self._event.set()
@@ -425,6 +429,22 @@ class Indicator:
             raise IndicatorError(str(exc)) from None
         self.ack = None
         return {'binding': binding, **held}
+
+    def require_native_reconciliation(self):
+        self.native.require_reconciliation()
+        self.ack = None
+        self.sweep()
+        self._notify()
+
+    def reconcile_native(self, proof):
+        try:
+            accepted = self.native.reconcile_software(proof)
+        except _NATIVE.OwnershipError as exc:
+            raise IndicatorError(str(exc)) from None
+        self.ack = None
+        self.sweep()
+        self._notify()
+        return accepted
 
     def native_receipt(self, binding, receipt):
         applied = self.native.receipt(binding, receipt)

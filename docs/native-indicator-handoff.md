@@ -5,6 +5,12 @@ atlas for native stage playback. It does **not** enable stage admission: the cre
 actor, manager authority/restoration provider and hardware qualification must be integrated first.
 The existing software glyph and its legacy ACK remain supported.
 
+Native support defaults to disabled. Enabling the internal provider first enters `reconciling`,
+including after a control restart; plain DOM ACKs cannot grant microphone leases there. Only the
+trusted custodian's fresh boot/generation-bound idle, latch-clear and compositor observations may
+reconcile it. These are internal facts, not an owner JSON operation. No such provider is wired here.
+The owner voice status exposes reconciling, restoring and quarantined phases and their reason.
+
 `native_ownership.py` is a pure monotonic-clock state machine owned by `Indicator`. Its cycle is
 software → entering → native → retiring → restoring → software, with quarantine for uncertainty.
 An ownership binding is boot, control_generation, own_epoch, run and manager instance. Late replies
@@ -53,7 +59,9 @@ mic-recording). The icon capsule/arc/stem follows the UI's platform mic, with a 
 and light outline; recording fills the capsule in the accent colour. Native v1 intentionally has no
 app-controlled text or dynamic wake phrase. All pixels lie inside the padded bottom protected band.
 The output and its exact SHA256/size metadata live under `/usr/share/lumenos/gc520`; all three image
-construction paths regenerate them from source. This is new artwork/geometry requiring on-glass
+construction paths regenerate them from integer-only geometry. `build/locks/indicator-atlas.json`
+commits the golden byte hash; generation and image-profile checks independently require it, rather
+than trusting metadata generated alongside the pixels. This is new artwork/geometry requiring on-glass
 qualification with the new OVER path; deterministic host pixel checks are not that qualification.
 
 Tests cover legacy indication, wrong/withdrawn epoch, stale/future/malformed native proof, first-frame

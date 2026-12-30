@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('atlas_test', ROOT / 'image/prepare-indicator-atlas.py')
@@ -19,6 +20,8 @@ class Atlas(unittest.TestCase):
     def test_exact_planes_premultiplication_and_protected_geometry(self):
         plane = 1080 * 84 * 4
         self.assertEqual(len(self.raw), 1088640)
+        self.assertEqual(hashlib.sha256(self.raw).hexdigest(),
+                         '140060f92348a187eac6de7c9eb61607924138c05058290af45c6342b424bbd2')
         self.assertEqual(self.raw[:plane], bytes(plane))
         self.assertNotEqual(self.raw[plane:plane * 2], self.raw[plane * 2:])
         for offset in range(0, len(self.raw), 4):
@@ -52,6 +55,29 @@ class Atlas(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'symlink'):
                 A.prepare(root)
             self.assertEqual(victim.read_bytes(), b'untouched')
+
+    def test_wrong_render_is_refused_against_golden_not_self_attested(self):
+        with tempfile.TemporaryDirectory() as name:
+            with mock.patch.object(A, 'atlas', return_value=bytes(A.BYTES)):
+                with self.assertRaisesRegex(ValueError, 'golden'):
+                    A.prepare(Path(name))
+
+    def test_image_profile_refuses_self_consistent_but_wrong_artwork(self):
+        spec = importlib.util.spec_from_file_location('atlas_profile_test', ROOT / 'image/check-image-profile.py')
+        profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(profile)
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            A.prepare(root)
+            self.assertEqual(profile.indicator_atlas(root, owner=root.stat().st_uid)['sha256'],
+                             '140060f92348a187eac6de7c9eb61607924138c05058290af45c6342b424bbd2')
+            raw = root / A.RAW_PATH
+            changed = bytes([raw.read_bytes()[0] ^ 1]) + raw.read_bytes()[1:]
+            raw.write_bytes(changed)
+            (root / A.META_PATH).write_text(json.dumps({'schema': 1, 'bytes': len(changed),
+                                                       'sha256': hashlib.sha256(changed).hexdigest()}))
+            with self.assertRaisesRegex(ValueError, 'committed pin'):
+                profile.indicator_atlas(root, owner=root.stat().st_uid)
 
 
 if __name__ == '__main__':

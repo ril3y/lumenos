@@ -115,6 +115,10 @@ def control_pin_mismatches(read):
         pin = pins.get(key) or {}
         if data is None or pin.get('bytes') != len(data) or pin.get('sha256') != hashlib.sha256(data).hexdigest():
             bad.append(rel)
+    # Native platform artwork is a source-pinned input, not a self-attested hash of
+    # whatever a builder happened to draw. Old control trees do not declare it.
+    if read('usr/local/lib/lumenos-control/native_ownership.py') is not None or read(ATLAS.RAW_PATH) is not None:
+        bad.extend(ATLAS.mismatches(read))
     return bad
 
 

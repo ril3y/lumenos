@@ -46,19 +46,56 @@ def binding_valid(value):
 
 
 class NativeOwnership:
-    def __init__(self, *, boot, generation, clock=time.monotonic, epoch=lambda: secrets.token_hex(16)):
+    def __init__(self, *, boot, generation, clock=time.monotonic, epoch=lambda: secrets.token_hex(16), enabled=False):
         self.boot, self.generation, self.clock, self.epoch = boot, generation, clock, epoch
-        self.phase = 'software'
+        self.enabled = enabled is True
+        self.phase = 'reconciling' if self.enabled else 'software'
         self.paint_epoch = self._epoch()
         self.dom_at = -math.inf
         self.binding = None
         self.started = self.stopped = None
+        self.restoring_at = None
         self.last = None
         self.seen = None
         self.ind_seq, self.state = 0, 'none'
-        self.reason = None
+        self.reason = 'native_owner_unconfirmed' if self.enabled else None
         self.effects = []
         self.loss = False
+
+    def require_reconciliation(self):
+        """A negative authority transition, before enabling a native custody provider.
+
+        A new control process cannot infer software ownership from its empty memory.
+        The privileged actor must obtain fresh independent observations before reconcile.
+        """
+        self.enabled = True
+        if self.phase in ('entering', 'native'):
+            self.stop('native_reconcile_required')
+        if self.phase == 'software':
+            self.phase, self.reason, self.loss = 'reconciling', 'native_owner_unconfirmed', True
+            self.dom_at = -math.inf
+
+    def reconcile_software(self, proof):
+        """Internal actor facts, never public JSON or a local type standing in for IPC auth."""
+        keys = {'boot', 'control_generation', 'manager_instance', 'manager_idle',
+                'latch_clear', 'cog_active', 'observed_ns'}
+        require(self.enabled and self.phase in ('reconciling', 'quarantined'), 'native_not_reconciling')
+        require(type(proof) is dict and set(proof) == keys
+                and type(self.boot) is str and BOOT.fullmatch(self.boot) is not None
+                and type(self.generation) is str and HEX32.fullmatch(self.generation) is not None
+                and proof['boot'] == self.boot and proof['control_generation'] == self.generation
+                and type(proof['manager_instance']) is str and INSTANCE.fullmatch(proof['manager_instance']) is not None
+                and all(proof[k] is True for k in ('manager_idle', 'latch_clear', 'cog_active'))
+                and integer(proof['observed_ns'], 1, 2 ** 63 - 1)
+                and 0 <= self.clock() - proof['observed_ns'] / 1_000_000_000 <= FRESH_S,
+                'native_reconciliation_unproven')
+        self.dom_at, self.last, self.seen = -math.inf, None, None
+        self.reason, self.effects, self.loss = None, [], True
+        if self.binding is not None:
+            self._restoring()
+        else:
+            self.phase = 'software'  # Positively idle/current Cog: old UI may still use legacy ACKs.
+        return True
 
     def _epoch(self):
         value = self.epoch()
@@ -79,24 +116,31 @@ class NativeOwnership:
             self.effects.append({'op': 'overlay', 'binding': dict(self.binding),
                                  'ind_seq': seq, 'state': state})
 
-    def observe_dom(self, epoch):
+    def observe_dom(self, epoch, *, applied=True):
         # A missing/withdrawn epoch removes takeover capability but legacy software ACKs still
         # work in the Indicator. Only a new exact painted epoch may leave restoring.
         if epoch != self.paint_epoch:
             self.dom_at = -math.inf
+            if self.phase in ('entering', 'native'):
+                self.stop('native_epoch_withdrawn')
             return False
         if self.phase not in ('software', 'restoring'):
+            return False
+        if applied is not True:
+            self.dom_at = -math.inf
             return False
         self.dom_at = self.clock()
         if self.phase == 'restoring':
             self.phase = 'software'
+            self.reason = None
             self.binding = self.last = None
             self.seen = None
             self.started = self.stopped = None
+            self.restoring_at = None
         return True
 
     def can_begin(self):
-        return (self.phase == 'software' and 0 <= self.clock() - self.dom_at <= DOM_FRESH_S
+        return (self.enabled and self.phase == 'software' and 0 <= self.clock() - self.dom_at <= DOM_FRESH_S
                 and type(self.boot) is str and BOOT.fullmatch(self.boot) is not None
                 and type(self.generation) is str and HEX32.fullmatch(self.generation) is not None)
 
@@ -176,6 +220,8 @@ class NativeOwnership:
             self.stop('native_proof_lost')
         if self.phase == 'retiring' and now - self.stopped >= QUARANTINE_S:
             self.phase, self.reason = 'quarantined', 'native_retirement_uncertain'
+        if self.phase == 'restoring' and now - self.restoring_at >= QUARANTINE_S:
+            self.phase, self.reason = 'quarantined', 'native_restore_timeout'
         loss, self.loss = self.loss, False
         return loss
 
@@ -184,21 +230,28 @@ class NativeOwnership:
             return False
         if self.phase == 'quarantined':
             return False
+        if self.phase in ('restoring', 'software'):
+            return False
         if self.phase == 'retiring' and self.clock() - self.stopped >= QUARANTINE_S:
             self.phase, self.reason = 'quarantined', 'native_retirement_uncertain'
             return False
         require(self.phase in ('entering', 'native', 'retiring'), 'native_not_retiring')
         require(all(v is True for v in (children_reaped, inputs_closed, native_retired, cog_active)),
                 'native_retirement_unproven')
+        self.effects = []
+        self._restoring()
+        return True
+
+    def _restoring(self):
         previous = self.paint_epoch
         next_epoch = self._epoch()
         if next_epoch == previous:
             self.phase, self.reason, self.loss = 'quarantined', 'native_epoch_reused', True
             raise OwnershipError('native_epoch_reused')
-        self.phase, self.loss = 'restoring', True
+        self.phase, self.reason, self.loss = 'restoring', 'native_waiting_for_paint', True
+        self.restoring_at = self.clock()
         self.paint_epoch = next_epoch
         self.dom_at, self.last, self.seen = -math.inf, None, None
-        return True
 
     def take_effects(self):
         effects, self.effects = self.effects, []
@@ -206,6 +259,7 @@ class NativeOwnership:
 
     def snapshot(self):
         return {'phase': self.phase, 'paint_epoch': self.paint_epoch,
+                'native_enabled': self.enabled,
                 'binding': dict(self.binding) if self.binding else None, 'reason': self.reason,
                 'last_presented': dict(self.last) if self.last else None,
                 'takeover_supported': self.can_begin()}
