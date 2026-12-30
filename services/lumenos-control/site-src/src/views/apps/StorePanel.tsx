@@ -13,10 +13,13 @@ interface Props {
 
 export function StorePanel({ store, busy, onCheck, onInstall, onOpen }: Props) {
   return (
-    <div className="apps-store">
-      <div className="apps-store-bar">
+    <section className="tile apps-tile apps-store" aria-labelledby="apps-store-title">
+      <div className="apps-tile-head">
+        <h3 id="apps-store-title" className="tile-title">
+          store
+        </h3>
         <p className="apps-checked">{checkedText(store.checked_utc)}</p>
-        <button type="button" className="secondary" disabled={busy} onClick={onCheck}>
+        <button type="button" className="apps-head-button" disabled={busy} onClick={onCheck}>
           Check store
         </button>
       </div>
@@ -26,7 +29,7 @@ export function StorePanel({ store, busy, onCheck, onInstall, onOpen }: Props) {
         </p>
       ) : null}
       {store.apps.length ? (
-        <ul className="apps-list" aria-label="Store apps">
+        <ul className="apps-list tile-scroll" aria-label="Store apps">
           {store.apps.map((app) => (
             <li key={app.id} className="apps-row">
               <div className="apps-row-main">
@@ -75,6 +78,6 @@ export function StorePanel({ store, busy, onCheck, onInstall, onOpen }: Props) {
             : 'Check the store to see its apps.'}
         </p>
       )}
-    </div>
+    </section>
   );
 }

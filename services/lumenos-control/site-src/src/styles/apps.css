@@ -1,7 +1,17 @@
-/* Apps: Installed, Store, consent, and each app's own frame. Built on the owner.css tokens. */
-
+/* Apps (views/apps): Installed, Store, consent, and each app's own frame. On laptops the shown
+   panel fills the column under the tabs and its list (or the app's body) scrolls inside it. An
+   app's frame is deliberately not a LumenOS tile: black, with a dashed edge, so it reads as
+   someone else's panel. */
+.apps-lede {
+  max-width: 66ch;
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+.apps-tabs {
+  margin-bottom: 8px;
+}
 .apps-result {
-  margin: -8px 0 16px;
+  margin: 4px 0 8px;
   color: var(--muted);
   font-size: 15px;
 }
@@ -11,44 +21,68 @@
 .apps-result[data-tone='error'] {
   color: var(--danger);
 }
-.apps-warning {
-  color: var(--warn);
-  margin-bottom: 16px;
+.apps-wait {
+  color: var(--muted);
 }
 
-/* Installed and Store lists */
+/* Installed and Store: a tile with a head row and a list of inset rows. */
+.apps-tile {
+  min-width: 0;
+}
+.apps-tile-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.apps-tile-head .tile-title {
+  margin-right: auto;
+}
+.apps-checked {
+  color: var(--tile-sub);
+  font-size: 14px;
+}
+.apps-head-button {
+  min-height: 40px;
+  padding: 0 16px;
+}
+.apps-warning {
+  color: var(--warn);
+}
 .apps-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--line);
+  display: grid;
+  align-content: start;
+  gap: 2px;
 }
 .apps-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px 24px;
+  gap: 12px 24px;
   align-items: center;
-  padding: 20px 2px;
-  border-bottom: 1px solid var(--line);
+  padding: 16px;
+  background: var(--inset);
 }
 .apps-row-main {
   min-width: 0;
 }
 .apps-name {
-  font-weight: 650;
-  font-size: 19px;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1.2;
   overflow-wrap: anywhere;
 }
 .apps-summary {
-  color: var(--text);
   margin-top: 4px;
   max-width: 60ch;
   overflow-wrap: anywhere;
 }
 .apps-meta {
-  color: var(--quiet);
-  font-size: 14px;
   margin-top: 4px;
+  color: var(--tile-sub);
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 ul.chips {
@@ -60,68 +94,65 @@ ul.chips {
   color: var(--warn);
   background: rgba(240, 197, 107, 0.1);
 }
+.apps-row .chip[data-state='off'],
+.apps-row .chip[data-state='unknown'] {
+  color: var(--tile-sub);
+  background: var(--tile);
+}
 .apps-row-actions {
   justify-content: flex-end;
+  gap: 8px;
 }
 .apps-row-actions button {
   min-height: 40px;
   padding: 0 16px;
 }
+.apps-row-actions .secondary {
+  background: var(--tile);
+}
 .apps-empty {
+  color: var(--tile-sub);
+}
+.apps-empty p {
+  font-size: 19px;
+}
+.apps-empty-grid {
   display: grid;
-  gap: 16px;
-  justify-items: start;
-  color: var(--muted);
-  padding: 20px 2px;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-.apps-store-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.apps-checked {
-  color: var(--muted);
-  font-size: 14px;
-}
-.apps-store-bar button {
-  min-height: 40px;
-  padding: 0 16px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 8px;
+  max-width: 900px;
 }
 
-/* Consent */
+/* Consent: what the app asks for, then the sensitive ticks and Allow. */
 .apps-consent {
   display: grid;
-  gap: 18px;
-  max-width: 560px;
-  padding: 28px;
-  border: 1px solid rgba(240, 197, 107, 0.35);
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(240, 197, 107, 0.06), rgba(240, 197, 107, 0) 55%);
+  gap: 20px 32px;
+  max-width: 1040px;
 }
-.apps-consent-kicker {
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--warn);
+.apps-consent-main,
+.apps-consent-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
 }
-h2.apps-consent-title {
+h3.apps-consent-title {
   margin: 0;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  text-transform: none;
-  color: var(--text);
+  font-size: 32px;
+  font-weight: 300;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
 .apps-by {
-  color: var(--muted);
+  color: var(--tile-sub);
+}
+.apps-consent-state {
+  align-self: flex-start;
+  padding: 2px 10px;
+  color: var(--warn);
+  background: rgba(240, 197, 107, 0.12);
+  font-size: 14px;
   font-weight: 500;
 }
 .apps-asks {
@@ -129,24 +160,20 @@ h2.apps-consent-title {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 8px;
+  gap: 2px;
 }
 .apps-asks li {
-  position: relative;
-  padding: 12px 16px 12px 40px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: var(--raise);
-  font-weight: 550;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--inset);
 }
 .apps-asks li::before {
   content: '';
-  position: absolute;
-  left: 18px;
-  top: 50%;
+  flex: none;
   width: 8px;
   height: 8px;
-  margin-top: -4px;
   border-radius: 50%;
   background: var(--warn);
 }
@@ -155,24 +182,24 @@ h2.apps-consent-title {
   padding: 0;
   border: 0;
   display: grid;
-  gap: 8px;
+  gap: 2px;
 }
 .apps-asks-sensitive legend {
   padding: 0;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-weight: 550;
+  margin-bottom: 10px;
+  color: var(--tile-sub);
 }
 .apps-ask-check {
   display: flex;
   align-items: flex-start;
   gap: 12px;
   padding: 12px 16px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: var(--raise);
-  font-weight: 550;
+  background: var(--inset);
   cursor: pointer;
+  transition: background-color 0.15s;
+}
+.apps-ask-check:hover {
+  background: var(--tile-hover);
 }
 .apps-ask-check input {
   margin-top: 3px;
@@ -182,69 +209,81 @@ h2.apps-consent-title {
   accent-color: var(--warn);
 }
 .apps-ask-check:has(input:checked) {
-  border-color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+.apps-ask-check:has(input:disabled) {
+  cursor: not-allowed;
+  color: var(--tile-sub);
 }
 .apps-consent .hint {
   margin: 0;
+  color: var(--tile-sub);
+}
+.apps-consent-actions {
+  gap: 8px;
+}
+.apps-consent-actions button {
+  min-width: 132px;
+}
+.apps-consent-actions .secondary {
+  background: var(--inset);
 }
 .apps-revision {
-  color: var(--quiet);
+  color: var(--tile-sub);
   font-size: 13px;
 }
 
 /* An app's frame: visibly not LumenOS's own page */
 .app-frame {
-  border: 1px solid var(--line-2);
-  border-radius: 14px;
-  background: var(--raise);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px dashed var(--line-2);
+  background: #000;
 }
 .app-frame-head {
+  flex: none;
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 4px 14px;
   padding: 14px 20px;
   border-bottom: 1px dashed var(--line-2);
-  background: repeating-linear-gradient(
-    -45deg,
-    rgba(255, 255, 255, 0.015) 0 8px,
-    rgba(255, 255, 255, 0) 8px 16px
-  );
-  border-radius: 14px 14px 0 0;
 }
 .app-frame-title {
-  font-weight: 700;
-  font-size: 18px;
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1.1;
   overflow-wrap: anywhere;
 }
 .app-frame-by {
-  color: var(--quiet);
+  color: var(--muted);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
 .app-subtabs {
-  padding: 0 12px;
+  flex: none;
+  padding: 12px 20px 0;
   margin-bottom: 0;
 }
 .app-frame-body {
   display: grid;
+  align-content: start;
   gap: 24px;
   padding: 20px;
 }
 .app-block-label {
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--quiet);
   margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 20px;
+  font-weight: 300;
+  text-transform: lowercase;
 }
 .app-block-quiet {
-  color: var(--quiet);
-  font-size: 14px;
   padding: 14px 16px;
-  border: 1px dashed var(--line-2);
-  border-radius: var(--r);
+  color: var(--muted);
+  font-size: 14px;
+  background: #0b0b0b;
 }
 
 /* Now playing */
@@ -263,7 +302,8 @@ h2.apps-consent-title {
 }
 .app-nowplaying-title b {
   display: block;
-  font-size: 18px;
+  font-size: 19px;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .app-nowplaying-title small {
@@ -289,15 +329,15 @@ h2.apps-consent-title {
   }
 }
 
-/* Media grid: big tiles */
+/* Media grid and gallery: flat squares; the one playing is accent-edged. */
 .app-grid,
 .app-gallery {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
 }
 .app-tile {
   display: grid;
@@ -314,16 +354,20 @@ h2.apps-consent-title {
   justify-content: flex-end;
   gap: 2px;
   padding: 16px;
-  border: 1px solid var(--line-2);
-  border-radius: 12px;
-  background: #151515;
+  border: 0;
+  background: #121716;
   color: var(--text);
   text-align: left;
 }
-.app-tile-main:hover,
+.app-tile-main:hover:not(:disabled),
 .app-gallery-item:hover {
-  border-color: var(--muted);
-  background: #1a1a1a;
+  background: #1a2321;
+}
+.app-tile-main:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  color: var(--muted);
+  background: #0b0b0b;
 }
 .app-tile-main .icon {
   width: 28px;
@@ -331,22 +375,24 @@ h2.apps-consent-title {
   color: var(--accent);
   margin-bottom: auto;
 }
+.app-tile-main:disabled .icon {
+  color: var(--muted);
+}
 .app-tile[data-live='true'] .app-tile-main {
-  border-color: rgba(193, 243, 226, 0.55);
   background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .app-tile[data-open='true'] .app-tile-main {
-  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .app-tile-title {
-  font-weight: 650;
-  font-size: 17px;
+  font-size: 19px;
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 .app-tile-meta {
   color: var(--muted);
   font-size: 13px;
-  font-weight: 500;
 }
 
 /* Gallery */
@@ -365,7 +411,7 @@ h2.apps-consent-title {
   width: 100%;
   aspect-ratio: 16 / 10;
   margin-bottom: 10px;
-  background: radial-gradient(120% 90% at 30% 0%, #1a1d1c 0%, #0a0a0a 70%);
+  background: #0a0a0a;
   color: var(--accent);
 }
 .app-poster img {
@@ -384,9 +430,8 @@ h2.apps-consent-title {
   width: min(40rem, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   padding: 0;
-  border: 1px solid var(--line-2);
-  border-radius: 14px;
-  background: var(--raise);
+  border: 0;
+  background: var(--tile);
   color: var(--text);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
   overflow: auto;
@@ -414,9 +459,14 @@ h2.apps-consent-title {
   padding: 18px 20px 20px;
 }
 .app-viewer-title {
-  font-weight: 650;
-  font-size: 19px;
+  font-size: 28px;
+  font-weight: 300;
+  line-height: 1.15;
   overflow-wrap: anywhere;
+}
+.app-viewer .apps-meta,
+.app-viewer .hint {
+  color: var(--tile-sub);
 }
 .app-viewer .hint {
   margin-top: 6px;
@@ -425,23 +475,16 @@ h2.apps-consent-title {
   margin-top: 14px;
 }
 
-/* Stop bar: in reach at the bottom of the scrolling page while this app plays */
+/* Stop bar: the frame's last row on laptops; on phones it stays in reach above the bottom bar. */
 .app-stopbar {
-  position: sticky;
-  /* Sticky offsets count from inside .content's 96px bottom padding: this pins the bar 12px above
-     the visible bottom edge, and leaves it in normal flow when the frame already fits. */
-  bottom: -84px;
-  z-index: 2;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 0 12px 12px;
-  padding: 10px 10px 10px 18px;
-  border: 1px solid rgba(193, 243, 226, 0.35);
-  border-radius: 12px;
+  padding: 10px 10px 10px 20px;
   background: #0d1412;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  border-top: 1px solid rgba(193, 243, 226, 0.35);
 }
 .app-stopbar p {
   display: flex;
@@ -457,6 +500,7 @@ h2.apps-consent-title {
 }
 .app-stopbar-text b {
   color: var(--text);
+  font-weight: 500;
 }
 .app-stopbar button,
 .app-nowplaying button {
@@ -468,6 +512,40 @@ h2.apps-consent-title {
   background: #1a0f0d;
 }
 
+@media (min-width: 761px) {
+  .apps-panel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .apps-panel > :is(.apps-tile, .apps-consent, .app-frame) {
+    min-height: 0;
+  }
+  .apps-panel > .apps-consent {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .apps-tile .apps-list {
+    flex: 1;
+  }
+  .app-frame-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+/* Wider laptops: the consent card puts its ticks and Allow beside what the app asks for. */
+@media (min-width: 1000px) {
+  .apps-consent {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .apps-consent-actions {
+    margin-top: 4px;
+  }
+}
 @media (max-width: 760px) {
   .apps-row {
     grid-template-columns: minmax(0, 1fr);
@@ -475,8 +553,11 @@ h2.apps-consent-title {
   .apps-row-actions {
     justify-content: flex-start;
   }
-  .apps-consent {
-    padding: 20px;
+  .apps-empty-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  h3.apps-consent-title {
+    font-size: 26px;
   }
   .app-frame-head,
   .app-frame-body {
@@ -484,19 +565,18 @@ h2.apps-consent-title {
     padding-right: 14px;
   }
   .app-subtabs {
-    padding: 0 6px;
+    padding: 10px 14px 0;
   }
   .app-stopbar {
-    margin: 0 8px 8px;
+    position: sticky;
+    /* Sticky offsets count from inside .content's bottom padding (84px, the bottom bar's height
+       and some air): this keeps the bar just above the bottom bar while the frame runs long. */
+    bottom: -10px;
+    z-index: 2;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-live {
     animation: none;
   }
-}
-/* Directly under the tab strip, its rule is the list's top edge. */
-.apps-panel > .apps-list,
-.apps-panel > .apps-empty {
-  border-top: 0;
 }

@@ -16,8 +16,8 @@ export function GainControl({ percent, locked, allowed, onSave }: Props) {
   const disabled = locked || !allowed;
   return (
     <>
-      <label className="field">
-        Microphone input gain
+      <label className="field privacy-gain">
+        <span className="privacy-gain-name">Microphone input gain</span>
         <input
           ref={input}
           type="range"

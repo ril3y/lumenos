@@ -13,6 +13,7 @@ import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
 from owner_nav import section
+from owner_fit import fits,shoot
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
 import runtime as R
 class Auth:
@@ -61,6 +62,7 @@ def main():
                     expect(camera.get_by_role('button',name='Block camera',exact=True)).to_have_attribute('aria-pressed','true')
                     expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','false')
                     page.screenshot(path=str(args.out/('privacy-camera-users-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    if width==1120:fits(page,'privacy camera users');shoot(page,args.out,'privacy-camera-users')
                     camera.get_by_role('button',name='Stop camera users',exact=True).click()
                     expect(camera.locator('.privacy-usage')).to_contain_text('No camera service is running');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
                     expect(camera.locator('.privacy-state')).to_contain_text('is off for Mirror services')
@@ -122,10 +124,11 @@ def main():
                     # Browser scroll offsets round to device pixels; allow the subpixel border.
                     expect(tab).to_be_in_viewport(ratio=.99)
                     page.screenshot(path=str(args.out/('privacy-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    if width==1120:fits(page,'privacy');shoot(page,args.out,'privacy')
                     mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('is off for Mirror services')
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)
         assert not errors,errors
-    print('Privacy HTTPS walkthrough PASS (1120/540/390px, DPR 1/2)')
+    print('Privacy HTTPS walkthrough PASS (1120/540/390px, DPR 1/2; one screen at 1440x900 and 1120x860)')
 if __name__=='__main__':main()

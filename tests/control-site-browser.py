@@ -1,4 +1,7 @@
-"""Local synthetic HTTPS owner-site walkthrough. Never calls PAM or a device."""
+"""Local synthetic HTTPS owner-site walkthrough. Never calls PAM or a device.
+
+Optional --out DIR also saves one-screen screenshots (1440x900, 1120x860, 390x844) there."""
+import argparse
 import asyncio
 import re
 from pathlib import Path
@@ -11,7 +14,10 @@ import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
 from owner_nav import SECTIONS,section,tab
+from owner_fit import fits,shoot
 ROOT=Path(__file__).resolve().parents[1]
+_parser=argparse.ArgumentParser();_parser.add_argument('--out',type=Path,default=None);SHOTS=_parser.parse_args().out
+if SHOTS:SHOTS.mkdir(parents=True,exist_ok=True)
 sys.path.insert(0,str(ROOT/'services/lumenos-control/server'))
 import runtime as R
 class FakeAuth:
@@ -197,6 +203,7 @@ with tempfile.TemporaryDirectory()as folder:
                 page.get_by_label('Key name').fill('Sample agent');assert page.locator('#owner input[type=password]').count()==0
                 dialog=page.locator('dialog.pw-confirm');page.get_by_role('button',name='Create key',exact=True).click();expect(dialog).to_contain_text('Sample agent');dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Create key',exact=True).click();expect(dialog).to_be_hidden();page.wait_for_selector('#secret:not([hidden])')
                 assert page.locator('#qr svg').count()==1
+                if width==1120:shoot(page,SHOTS,'agents-new-key')
                 secret=page.locator('#key').inner_text();assert len(secret)==43
                 import json
                 setup=json.loads(page.locator('#agent-setup').input_value())
@@ -214,6 +221,7 @@ with tempfile.TemporaryDirectory()as folder:
                 copied=page.evaluate('navigator.clipboard.readText()')
                 assert copied==page.locator('#agent-setup').input_value() and secret not in copied
                 page.get_by_role('button',name='I saved it — hide key').click();assert page.locator('#key').inner_text()==''
+                if width==1120:fits(page,'agents');shoot(page,SHOTS,'agents')
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''

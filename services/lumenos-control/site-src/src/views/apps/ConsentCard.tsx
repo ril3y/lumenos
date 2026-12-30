@@ -42,51 +42,55 @@ export function ConsentCard({ app, busy, onAllow, onLater }: Props) {
       on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item),
     );
   return (
-    <article className="apps-consent" aria-labelledby="apps-consent-title">
-      {off ? <p className="apps-consent-kicker">Turned off</p> : null}
-      <h2 id="apps-consent-title" className="apps-consent-title">
-        {app.title} <span className="apps-by">by {app.publisher}</span> asks to:
-      </h2>
-      <ul className="apps-asks">
-        {basic.map((capability) => (
-          <li key={capability}>{capabilitySentence(capability, app.limits)}</li>
-        ))}
-      </ul>
-      {app.consent_items.length ? (
-        <fieldset className="apps-asks-sensitive">
-          <legend>
-            {stale
-              ? 'It also asks for more. This page is out of date for those; reload it to review them.'
-              : 'It also asks for these. Tick only what you want; each needs your Mirror password.'}
-          </legend>
-          {app.consent_items.map((item) => (
-            <label key={item} className="apps-ask-check">
-              <input
-                type="checkbox"
-                checked={chosen.includes(item)}
-                disabled={busy || stale}
-                onChange={(event) => toggle(item, event.target.checked)}
-              />
-              <span>{consentItemSentence(item, app.title, app.limits)}</span>
-            </label>
+    <article className="tile apps-consent" aria-labelledby="apps-consent-title">
+      <div className="apps-consent-main">
+        <h3 id="apps-consent-title" className="apps-consent-title">
+          {app.title} <span className="apps-by">by {app.publisher}</span> asks to:
+        </h3>
+        {off ? <p className="apps-consent-state">Turned off</p> : null}
+        <ul className="apps-asks">
+          {basic.map((capability) => (
+            <li key={capability}>{capabilitySentence(capability, app.limits)}</li>
           ))}
-        </fieldset>
-      ) : null}
-      <p className="hint">
-        {app.title} is an installed app, separate from LumenOS itself. It can do only what you allow
-        here, and only when you press its buttons. You can turn it off any time.
-      </p>
-      <div className="actions">
-        <button type="button" className="primary" disabled={busy} onClick={() => onAllow(chosen)}>
-          {off ? 'Allow again' : 'Allow'}
-        </button>
-        <button type="button" className="secondary" disabled={busy} onClick={onLater}>
-          Not now
-        </button>
+        </ul>
+        <p className="hint">
+          {app.title} is an installed app, separate from LumenOS itself. It can do only what you
+          allow here, and only when you press its buttons. You can turn it off any time.
+        </p>
+        <p className="apps-revision">
+          Version {app.version} · permission set {app.grant_revision}
+        </p>
       </div>
-      <p className="apps-revision">
-        Version {app.version} · permission set {app.grant_revision}
-      </p>
+      <div className="apps-consent-side">
+        {app.consent_items.length ? (
+          <fieldset className="apps-asks-sensitive">
+            <legend>
+              {stale
+                ? 'It also asks for more. This page is out of date for those; reload it to review them.'
+                : 'It also asks for these. Tick only what you want; each needs your Mirror password.'}
+            </legend>
+            {app.consent_items.map((item) => (
+              <label key={item} className="apps-ask-check">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(item)}
+                  disabled={busy || stale}
+                  onChange={(event) => toggle(item, event.target.checked)}
+                />
+                <span>{consentItemSentence(item, app.title, app.limits)}</span>
+              </label>
+            ))}
+          </fieldset>
+        ) : null}
+        <div className="actions apps-consent-actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => onAllow(chosen)}>
+            {off ? 'Allow again' : 'Allow'}
+          </button>
+          <button type="button" className="secondary" disabled={busy} onClick={onLater}>
+            Not now
+          </button>
+        </div>
+      </div>
     </article>
   );
 }

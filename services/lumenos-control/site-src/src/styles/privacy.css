@@ -1,69 +1,237 @@
+/* Camera & microphone (views/privacy): a status bar, then one tile per sensor. On wide laptops
+   the microphone tile spans two columns, its test and gain beside its access (a subgrid, so the
+   three columns line up). On laptops each tile scrolls on its own if its text runs long. */
+.privacy-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 24px;
+  margin-bottom: 16px;
+}
+.privacy-lede {
+  max-width: 76ch;
+  color: var(--muted);
+}
+.privacy-bar-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+}
+.privacy-bar-side button {
+  flex: none;
+  min-height: 40px;
+  padding: 0 16px;
+  white-space: nowrap;
+}
+.privacy-checked {
+  max-width: 22ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: right;
+}
+.privacy-note {
+  grid-column: 1 / -1;
+  max-width: 100ch;
+  color: var(--quiet);
+  font-size: 14px;
+}
+.privacy-result {
+  grid-column: 1 / -1;
+  font-size: 15px;
+}
+.privacy-result:empty {
+  display: none;
+}
+.privacy-result[data-tone='error'] {
+  color: #ffb3aa;
+}
+
 .privacy-list {
   display: grid;
-  gap: 1.5rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.privacy-wait {
+  color: var(--muted);
 }
 .privacy-card {
-  padding: 1.5rem;
-  border: 1px solid var(--border, #38434a);
-  border-radius: 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
+  gap: 12px;
   min-width: 0;
 }
-.privacy-card h2,
+.privacy-access,
+.privacy-mic {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
 .privacy-card p {
   margin: 0;
 }
 .privacy-state {
-  font-weight: 650;
+  font-size: 19px;
+  line-height: 1.3;
+}
+.privacy-warning .privacy-state {
+  color: var(--warn);
+}
+.privacy-actions {
+  gap: 8px;
 }
 .privacy-modes {
-  display: flex;
-  gap: 4px;
+  flex: 1 1 220px;
 }
-.privacy-mode[aria-pressed='true'] {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-color: var(--accent);
+.privacy-mode {
+  min-width: 0;
+}
+.privacy-mode:disabled {
   opacity: 1;
+  cursor: default;
+}
+.privacy-mode:disabled:not([aria-pressed='true']) {
+  color: var(--tile-sub);
+}
+/* A failed read leaves no side chosen and every control off: show that plainly. */
+.privacy-modes:not(:has([aria-pressed='true'])) .privacy-mode:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.privacy-stop {
+  min-height: 42px;
+  padding: 0 16px;
 }
 .privacy-usage {
-  color: var(--ink, #edf1f3);
+  font-size: 16px;
 }
 .privacy-consumers {
-  padding-left: 1.2rem;
+  list-style: none;
   margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.privacy-consumers li {
+  padding: 8px 12px;
+  background: var(--inset);
+  font-size: 15px;
   overflow-wrap: anywhere;
 }
-.privacy-warning {
-  border-color: #e4b66b;
+.privacy-card .hint {
+  margin: 0;
+  color: var(--tile-sub);
+  max-width: 62ch;
 }
-.privacy-result[data-tone='error'] {
-  color: #ffada6;
-}
-.privacy-card input[type='range'] {
-  width: 100%;
-}
-.privacy-card > a {
+.privacy-manage {
   align-self: flex-start;
+  font-weight: 500;
 }
-.privacy-checked {
-  margin-bottom: 1rem;
-  color: var(--muted, #b8c2c8);
+.privacy-sub {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 300;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+}
+.privacy-test {
+  align-self: flex-start;
+  justify-self: start;
+  min-height: 42px;
+}
+.privacy-gain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+.privacy-gain input[type='range'] {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: 100%;
+  margin: 0;
+}
+.privacy-gain output {
+  grid-row: 1;
+  grid-column: 2;
+  font-size: 19px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+}
+.privacy-mic > button:last-child {
+  align-self: flex-start;
+  min-height: 42px;
+}
+/* The gain slider and its Save sit on one row. */
+.privacy-mic {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+}
+.privacy-mic > :not(.privacy-gain, button:last-child) {
+  grid-column: 1 / -1;
+}
+.privacy-mic > button:last-child {
+  align-self: end;
 }
 
-.privacy-list {
-  align-items: start;
+@media (min-width: 761px) {
+  .privacy-list {
+    flex: 1;
+    min-height: 0;
+    align-items: stretch;
+  }
+  .privacy-card {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .privacy-card,
+  .privacy-access,
+  .privacy-mic {
+    gap: 10px;
+  }
+  .privacy-card .hint {
+    font-size: 13.5px;
+  }
+  .privacy-state {
+    font-size: 18px;
+  }
 }
-.privacy-card .hint,
-#view-privacy .lede {
-  color: #b8c2c8;
+/* Wide laptops: camera | microphone access | microphone test and gain. */
+@media (min-width: 1280px) {
+  .privacy-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .privacy-card[data-sensor='microphone'] {
+    grid-column: span 2;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-content: start;
+    column-gap: 28px;
+  }
+  .privacy-mic {
+    padding-left: 20px;
+    border-left: 1px solid #1e504a;
+  }
 }
-.privacy-card input:focus-visible,
-.privacy-card button:focus-visible,
-.privacy-card a:focus-visible {
-  outline: 2px solid #b3e3d2;
-  outline-offset: 3px;
+@media (max-width: 760px) {
+  .privacy-bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .privacy-bar-side {
+    justify-content: space-between;
+  }
+  .privacy-checked {
+    text-align: left;
+  }
+  .privacy-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .privacy-mic {
+    padding-top: 14px;
+    border-top: 1px solid #1e504a;
+  }
 }

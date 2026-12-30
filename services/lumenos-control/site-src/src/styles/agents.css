@@ -1,0 +1,197 @@
+/* Agents (views/agents): the key list tile beside the "add a key" form and its accent Create key
+   tile; the one-time key opens in a side sheet. The shared key-row look (.keys, .key-name, .revoke)
+   stays in views.css, which SSH access uses too. */
+.agents-lede {
+  max-width: 62ch;
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+.agents-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.agents-keys {
+  min-width: 0;
+}
+.agents-keys-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agents-count {
+  color: var(--tile-sub);
+  font-size: 32px;
+  font-weight: 200;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.agents-keys .keys {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  border-top: 0;
+}
+.agents-keys .keys li {
+  padding: 14px 16px;
+  border-bottom: 0;
+  background: var(--inset);
+}
+.agents-keys .key-meta {
+  color: var(--tile-sub);
+}
+.agents-keys .revoke button {
+  background: transparent;
+}
+.agents-empty {
+  color: var(--tile-sub);
+}
+
+.agents-create {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.agents-form {
+  gap: 16px;
+}
+.agents-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.agents-fields .hint {
+  color: var(--tile-sub);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.agents-form .checks legend {
+  margin-bottom: 8px;
+}
+.agents-form .check {
+  padding: 12px 14px;
+}
+.agents-form .check:has(input:checked) {
+  background: var(--inset);
+}
+.agents-form .check small {
+  font-size: 13.5px;
+}
+button.agents-submit {
+  min-height: 132px;
+  padding: 18px 20px 20px;
+}
+button.agents-submit:disabled {
+  opacity: 0.6;
+}
+
+/* The one-time key, in its sheet. */
+.secret {
+  display: grid;
+  gap: 14px;
+}
+.secret > p:first-child {
+  color: var(--text);
+}
+.secret-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 168px;
+  gap: 16px;
+  align-items: start;
+}
+#key {
+  margin: 0;
+  padding: 16px;
+  font:
+    600 17px/1.5 ui-monospace,
+    'SFMono-Regular',
+    Menlo,
+    monospace;
+  background: var(--tile);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: all;
+}
+#qr svg {
+  display: block;
+  width: 168px;
+  height: 168px;
+  background: #fff;
+}
+.secret > label {
+  font-weight: 500;
+  font-size: 15px;
+}
+.secret textarea {
+  margin-top: -6px;
+}
+.secret .hint {
+  margin-top: 0;
+}
+.agents-secret-sheet .sheet-head h2 {
+  color: var(--accent);
+}
+
+@media (min-width: 761px) {
+  .agents-grid {
+    flex: 1;
+    min-height: 0;
+    align-items: stretch;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .agents-keys {
+    min-height: 0;
+  }
+  .agents-keys .keys {
+    flex: 1;
+  }
+  .agents-create {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .agents-form {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+@media (max-width: 1279px) and (min-width: 761px) {
+  .agents-lede {
+    max-width: none;
+    margin-bottom: 12px;
+  }
+  .agents-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .agents-form {
+    gap: 12px;
+  }
+  .agents-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .agents-form .check {
+    padding: 10px 12px;
+  }
+  button.agents-submit {
+    min-height: 92px;
+    padding: 14px 20px 16px;
+  }
+  button.agents-submit .tile-title {
+    font-size: 32px;
+  }
+}
+@media (max-width: 760px) {
+  .agents-grid,
+  .agents-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agents-keys .tile-title,
+  .agents-form .tile-title {
+    font-size: 26px;
+  }
+  .secret-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
