@@ -9,8 +9,9 @@ Output, exactly what goes into /slots/<x>/ on the unit's userdata:
 
 No mounts, no root, no target code run:
  1. Verify the root image bytes (sha256 of the uncompressed ext4).
- 2. Extract it with debugfs rdump under fakeroot (owners kept) and read every
-    extended attribute with debugfs ea_list (rdump drops them).
+ 2. Extract it with debugfs rdump under fakeroot (owners kept), put back the setuid,
+    setgid and sticky bits from the image's inodes, and read every extended attribute
+    with debugfs ea_list (rdump drops both).
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
@@ -229,6 +230,8 @@ def main(argv=None):
     state, stage = work / 'fakeroot.state', work / 'stage'
     stage.mkdir()
     in_fakeroot(state, DEBUGFS, '-R', f'rdump / {stage}', image, save=True, log=work / 'extract.log')
+    in_fakeroot(state, sys.executable, '-I', D.__file__, '_restore_modes', stage, image, save=True,
+                log=work / 'restore-modes.log')
     before = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                     capture_output=True).stdout)
     xattrs = read_xattrs(image, sorted(before))
