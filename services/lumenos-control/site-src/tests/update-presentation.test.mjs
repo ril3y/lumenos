@@ -55,33 +55,49 @@ test('a refused or unconfirmed restart asks the owner to restart, even on an unc
   assert.equal(M.mayRestart('restart-needed', 'trial'), false);
 });
 
-test('update tabs mark what needs the owner and open on it first', () => {
-  assert.equal(M.updatesTabNote('installing', false), 'working');
-  assert.equal(M.updatesTabNote('rebooting', false), 'working');
-  assert.equal(M.updatesTabNote('busy', false), undefined, 'waiting on the other update');
-  assert.equal(M.updatesTabNote('restart-needed', false), 'needs attention');
-  assert.equal(M.updatesTabNote('rolled-back', true), 'needs attention');
-  assert.equal(M.updatesTabNote('available', true), 'update');
-  assert.equal(M.updatesTabNote('not-checked', true), 'update');
-  assert.equal(M.updatesTabNote('up-to-date', false), undefined);
-  assert.equal(M.updatesTabNote(undefined, undefined), undefined);
-  const quiet = { state: 'up-to-date', has_update: false };
-  assert.equal(M.defaultUpdatesTab(quiet, quiet), 'ui');
-  assert.equal(M.defaultUpdatesTab(null, null), 'ui');
-  assert.equal(M.defaultUpdatesTab(quiet, { state: 'available', has_update: true }), 'os');
-  assert.equal(M.defaultUpdatesTab({ state: 'available', has_update: true }, quiet), 'ui');
-  assert.equal(M.defaultUpdatesTab({ state: 'available' }, { state: 'restart-needed' }), 'os');
-  assert.equal(M.defaultUpdatesTab({ state: 'installing' }, { state: 'available' }), 'ui');
-  const offer = { state: 'available', has_update: true };
-  assert.equal(M.defaultUpdatesTab(offer, offer), 'os', 'both offer an update: system first');
+test('each part says what it needs from the owner', () => {
+  assert.equal(M.attentionNote('installing', false), 'working');
+  assert.equal(M.attentionNote('rebooting', false), 'working');
+  assert.equal(M.attentionNote('busy', false), undefined, 'waiting on the other update');
+  assert.equal(M.attentionNote('restart-needed', false), 'needs attention');
+  assert.equal(M.attentionNote('rolled-back', true), 'needs attention');
+  assert.equal(M.attentionNote('available', true), 'update');
+  assert.equal(M.attentionNote('not-checked', true), 'update');
+  assert.equal(M.attentionNote('up-to-date', false), undefined);
+  assert.equal(M.attentionNote(undefined, undefined), undefined);
+});
+
+test('home sums both parts up in one line, the most urgent first', () => {
+  const quiet = { state: 'up-to-date', has_update: false, last_check: 1 };
+  const offer = (v) => ({ state: 'available', has_update: true, available: v });
+  assert.deepEqual(M.updatesSummary(quiet, quiet), { text: 'Up to date', note: undefined });
+  assert.equal(M.updatesSummary(quiet, offer('0.7.2')).text, '0.7.2 available');
+  assert.equal(M.updatesSummary(offer('0.4.1'), offer('0.7.2')).text, '2 updates available');
+  assert.equal(M.updatesSummary(offer('0.4.1'), { state: 'installing' }).text, 'Updating…');
+  assert.equal(M.updatesSummary(quiet, { state: 'rolled-back' }).text, 'Needs attention');
   assert.equal(
-    M.defaultUpdatesTab({ state: 'failed' }, { state: 'rolled-back' }),
-    'os',
-    'both need attention',
+    M.updatesSummary(quiet, { state: 'not-checked', last_check: null }).text,
+    'Not checked yet',
   );
   assert.equal(
-    M.defaultUpdatesTab({ state: 'checking' }, { state: 'checking' }),
-    'os',
-    'both working',
+    M.updatesSummary(quiet, { state: 'unavailable', has_update: false }).text,
+    'Up to date',
+    'a single-system layout offers nothing to check',
   );
+  const bad = { ...offer('1.1.0'), state: 'up-to-date', progress: { known_bad: true } };
+  assert.equal(
+    M.updatesSummary(quiet, bad).text,
+    'Waiting for a newer release',
+    'a release that failed earlier is not offered',
+  );
+});
+
+test('moving steps and install layouts read plainly', () => {
+  assert.equal(M.isMoving({ phase: 'downloading', stale: false }), true);
+  assert.equal(M.isMoving({ phase: 'downloading', stale: true }), false);
+  assert.equal(M.isMoving({ phase: 'committed', stale: false }), false);
+  assert.equal(M.isMoving(null), false);
+  assert.equal(M.layoutText('ab-1', 'b'), 'A/B · running slot B');
+  assert.equal(M.layoutText('single-root', null), 'Single system');
+  assert.equal(M.layoutText(undefined, null), 'Unknown');
 });

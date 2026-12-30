@@ -1,99 +1,251 @@
-.upd-body,
-.upd-body > div {
+/* Updates (views/updates): one screen of tiles. Each part is a status tile, an accent install
+   tile while an update is offered, and (for the system) the restart and qualification note. The
+   parts' wrappers are display: contents, so every tile is placed on the one grid below. */
+.upd-grid {
   display: grid;
-  gap: 1.5rem;
-  max-width: 56rem;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas:
+    'ui os autos'
+    'uiact osact .'
+    '. osnote .'
+    'feedback feedback feedback'
+    'foot foot foot';
+  max-width: 1180px;
 }
-.upd-body > div[hidden] {
-  display: none;
+.upd-part {
+  display: contents;
 }
-.upd-panel {
-  border-top: 1px solid var(--line, #39423e);
-  padding: 1.5rem 0;
-  min-width: 0;
+.upd-tile-ui {
+  grid-area: ui;
 }
-.upd-panel h2 {
-  font-size: 1.05rem;
-  letter-spacing: 0;
-  text-transform: none;
+.upd-tile-os {
+  grid-area: os;
 }
-.upd-state {
-  font-size: 1.1rem;
-  color: #c5f5df;
+.upd-install-ui {
+  grid-area: uiact;
 }
-.upd-warning {
-  color: #f2d3a5;
+.upd-install-os {
+  grid-area: osact;
 }
-.upd-channel {
-  overflow-wrap: anywhere;
-  font-size: 0.9rem;
-  color: #b8c8c0;
+.upd-note {
+  grid-area: osnote;
 }
-.upd-feedback:empty {
-  display: none;
+.upd-auto {
+  grid-area: autos;
 }
-.upd-feedback[data-tone='error'] {
-  color: #ffc0b8;
+.upd-grid > .upd-feedback {
+  grid-area: feedback;
 }
-.upd-panel .actions {
-  flex-wrap: wrap;
-}
-.upd-state[data-tone='quiet'] {
-  color: var(--muted);
-}
-.upd-panel h3 {
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--quiet);
-  margin: 0 0 8px;
+.upd-foot {
+  grid-area: foot;
 }
 
-/* Result of the last run: kept, rolled back, failed, stale. */
-.upd-banner {
-  margin: 20px 0 0;
-  padding: 12px 16px;
-  border-radius: var(--r);
-  border: 1px solid var(--line-2);
-  color: var(--text);
+/* A part's status tile. */
+.upd-tile {
+  gap: 6px;
+  min-width: 0;
+}
+.upd-tile .tile-title,
+.upd-auto .tile-title {
+  font-size: 30px;
+}
+.upd-version {
+  margin-top: 10px;
+  font-size: 46px;
+  font-weight: 200;
+  line-height: 1;
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
+.upd-version[data-long] {
+  font-size: 30px;
+  font-weight: 300;
+}
+.upd-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 17px;
+  line-height: 1.3;
+}
+.upd-state .icon {
+  width: 17px;
+  height: 17px;
+  color: var(--accent);
+}
+.upd-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.upd-state[data-tone='warn'] .upd-dot {
+  background: var(--warn);
+}
+.upd-state[data-tone='quiet'] {
+  color: var(--tile-sub);
+}
+.upd-meta {
+  color: var(--tile-sub);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.upd-meta[data-tone='error'] {
+  color: #ffc0b8;
+}
+.upd-tile progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.upd-tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+}
+.upd-check {
+  min-height: 38px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+.upd-tile .upd-check {
+  background: var(--inset);
+}
+.upd-more {
+  min-height: 38px;
+  margin-left: auto;
+  padding: 0 4px 0 10px;
+  gap: 4px;
+  background: transparent;
+  color: var(--tile-sub);
+  font-size: 14px;
+  font-weight: 400;
+}
+.upd-more:hover {
+  color: var(--text);
+}
+.upd-more .icon,
+.upd-row-value .icon,
+.upd-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The install tile: the accent action, title and password line on the left, lock on the right. */
+.tile-action.upd-install {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 4px;
+  min-height: 0;
+  padding: 16px 20px 18px;
+}
+.upd-install .tile-title {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 36px;
+  overflow-wrap: anywhere;
+}
+.upd-install .tile-hint {
+  grid-column: 1;
+  grid-row: 2;
+}
+.tile-action.upd-install .icon {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+}
+
+/* Unavailable actions (an update is running, nothing to install): plainly not pressable. The
+   base 0.55 opacity alone left a filled accent button reading as enabled on black glass. */
+.upd-grid button:disabled,
+.upd-grid button:disabled:hover {
+  opacity: 1;
+  background: transparent;
+  border: 1px dashed var(--line-2);
+  color: var(--quiet);
+  cursor: not-allowed;
+  transform: none;
+}
+.upd-grid .upd-install:disabled .tile-hint {
+  color: var(--quiet);
+}
+
+/* What the restart does, and the note that admission is not hardware qualification. */
+.upd-note {
+  padding: 2px 2px 4px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.upd-qualification,
+.upd-sheet .upd-warn-text {
+  color: var(--warn);
+}
+
+/* Result of the last run, as one compact line in its tile: kept, rolled back, failed, stale. */
+.upd-banner {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+/* A kept update is good news, not an alert: plain accent text, no box. */
 .upd-banner[data-tone='ok'] {
-  border-color: rgba(193, 243, 226, 0.35);
-  background: var(--accent-dim);
+  padding: 0;
+  border: 0;
   color: var(--accent);
 }
 .upd-banner[data-tone='error'] {
-  border-color: rgba(244, 176, 165, 0.35);
-  background: var(--danger-dim);
-  color: var(--danger);
+  border-color: rgba(255, 107, 91, 0.45);
+  background: var(--inset);
+  color: #ffc0b8;
 }
 .upd-banner[data-tone='warn'] {
-  border-color: rgba(240, 197, 107, 0.35);
-  background: rgba(240, 197, 107, 0.08);
+  border-color: rgba(240, 197, 107, 0.45);
+  background: var(--inset);
   color: var(--warn);
 }
 .upd-banner[data-tone='info'] {
-  color: var(--muted);
+  color: var(--tile-sub);
 }
 
 /* The running step: label, bytes and a thin bar. */
 .upd-progress {
-  margin-top: 20px;
+  margin: 4px 0 6px;
 }
 .upd-progress-label {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 4px 16px;
-  margin: 0 0 8px;
-  font-weight: 600;
+  gap: 2px 12px;
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 500;
 }
 .upd-progress-bytes {
-  color: var(--muted);
-  font-weight: 500;
+  color: var(--tile-sub);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
+}
+.upd-progress .hint {
+  margin-top: 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .upd-progress progress {
   appearance: none;
@@ -101,25 +253,22 @@
   width: 100%;
   height: 6px;
   border: 0;
-  border-radius: 999px;
   overflow: hidden;
-  background: var(--line);
+  background: var(--inset);
   color: var(--accent);
 }
 .upd-progress progress::-webkit-progress-bar {
-  background: var(--line);
+  background: var(--inset);
 }
 .upd-progress progress::-webkit-progress-value {
   background: var(--accent);
-  border-radius: 999px;
   transition: width 0.4s ease;
 }
 .upd-progress progress::-moz-progress-bar {
   background: var(--accent);
-  border-radius: 999px;
 }
 .upd-progress progress:indeterminate {
-  background: linear-gradient(90deg, var(--line) 0%, var(--accent-dim) 50%, var(--line) 100%);
+  background: linear-gradient(90deg, var(--inset) 0%, var(--accent-dim) 50%, var(--inset) 100%);
   background-size: 200% 100%;
   animation: upd-wait 1.8s ease-in-out infinite;
 }
@@ -140,10 +289,114 @@
   }
 }
 
-/* What's updating, and the signed notes. */
-.upd-changes,
-.upd-notes {
-  margin-top: 24px;
+/* Automatic installs: two switches and the install hours, as rows. */
+.upd-rows {
+  display: grid;
+  margin-top: 4px;
+}
+.upd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 0;
+  border-top: 1px solid #1e504a;
+  font-size: 16px;
+}
+.upd-row:first-child {
+  border-top: 0;
+}
+.upd-row-label small {
+  display: block;
+  color: var(--tile-sub);
+  font-size: 13px;
+}
+.upd-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--tile-sub);
+  font-size: 14px;
+  cursor: pointer;
+}
+button.upd-row-button {
+  width: 100%;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid #1e504a;
+  padding: 6px 0;
+  background: transparent;
+  color: var(--text);
+  font-weight: 400;
+  text-align: left;
+}
+button.upd-row-button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
+}
+.upd-grid button.upd-row-button:disabled {
+  border: 0;
+  border-top: 1px solid #1e504a;
+}
+.upd-row-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Feedback for update requests, and the row with advanced and Refresh status. */
+.upd-feedback {
+  color: var(--muted);
+  font-size: 14px;
+}
+.upd-feedback:empty {
+  display: none;
+}
+.upd-feedback[data-tone='error'] {
+  color: #ffc0b8;
+}
+.upd-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 6px;
+}
+button.upd-link {
+  min-height: 44px;
+  padding: 0 2px;
+  gap: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 300;
+}
+button.upd-link:hover {
+  background: transparent;
+  color: var(--accent);
+}
+.upd-refresh {
+  min-height: 40px;
+  font-size: 14px;
+}
+.chip[data-state='developer'] {
+  color: var(--warn);
+  border-color: rgba(240, 197, 107, 0.5);
+}
+
+/* Inside the Details sheets: what changes, the signed notes and the facts. */
+.upd-sheet {
+  display: grid;
+  gap: 22px;
+}
+.upd-sheet h3 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 500;
 }
 .upd-changes ul,
 .upd-notes ul {
@@ -163,7 +416,7 @@
   border-top: 1px solid var(--line);
 }
 .upd-change-name {
-  font-weight: 600;
+  font-weight: 500;
 }
 .upd-change-versions {
   color: var(--muted);
@@ -172,12 +425,12 @@
 }
 .upd-change-to {
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
 }
 .upd-notes-title {
   margin: 0 0 6px;
-  font-weight: 600;
-  font-size: 17px;
+  font-size: 20px;
+  font-weight: 300;
 }
 .upd-notes ul {
   padding-left: 1.2em;
@@ -187,40 +440,24 @@
   margin: 4px 0;
   overflow-wrap: anywhere;
 }
-
-/* Unavailable actions (an update is running, nothing to install): plainly not pressable. The
-   base 0.55 opacity alone left the filled accent button reading as enabled on black glass. */
-.upd-panel .actions button:disabled,
-.upd-panel .actions button:disabled:hover {
-  opacity: 1;
-  background: transparent;
-  border-color: var(--line-2);
-  border-style: dashed;
-  color: var(--quiet);
-  cursor: not-allowed;
-  transform: none;
+.upd-channel {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  color: var(--muted);
 }
-.upd-qualification {
-  color: var(--warn);
+.upd-sheet .hint {
+  margin-top: 0;
 }
 
-/* Update settings: automatic installs and the developer channel (views/updates/settings). */
-.upd-settings {
-  display: grid;
-  gap: 2.5rem;
+/* The advanced sheet: developer channel (views/updates/settings). */
+.side-sheet form h3 {
+  margin: 0;
 }
-.upd-settings form h3 {
-  margin-bottom: 0;
-}
-.upd-settings fieldset[disabled] {
+.side-sheet fieldset[disabled] {
   opacity: 0.55;
 }
-.upd-auto .field,
 .upd-endpoint {
   padding-left: 34px;
-}
-.upd-auto input[inputmode='numeric'] {
-  max-width: 10rem;
 }
 .hint[data-tone='error'] {
   color: #ffc0b8;
@@ -230,6 +467,9 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.facts.upd-prints {
+  grid-template-columns: 1fr;
+}
 .upd-settings-error {
   display: flex;
   flex-wrap: wrap;
@@ -237,10 +477,8 @@
   gap: 12px;
 }
 .upd-dev-badge {
-  margin: 0 0 1rem;
   padding: 12px 16px;
   border: 1px solid rgba(240, 197, 107, 0.45);
-  border-radius: var(--r);
   background: rgba(240, 197, 107, 0.08);
 }
 .upd-dev-badge ul {
@@ -251,24 +489,136 @@
   gap: 4px;
   overflow-wrap: anywhere;
 }
-.chip[data-state='developer'] {
-  color: var(--warn);
-  border-color: rgba(240, 197, 107, 0.5);
+.upd-hours input {
+  max-width: 10rem;
 }
-.upd-settings input:disabled,
-.upd-settings textarea:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+
+/* Narrower laptops: two columns, automatic installs below the parts. */
+@media (max-width: 1100px) {
+  .upd-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      'ui os'
+      'uiact osact'
+      'osnote osnote'
+      'autos autos'
+      'feedback feedback'
+      'foot foot';
+  }
 }
-.upd-settings .facts.upd-prints {
-  grid-template-columns: 1fr;
-}
-/* The tab strip already draws the divider above a section's first panel. */
-.upd-body > div > .upd-panel:first-child {
-  border-top: 0;
-  padding-top: 0;
-}
-/* Fixed labels of our own (not app text): never truncated; the strip scrolls when narrow. */
-.upd-tabs button {
-  max-width: none;
+
+/* Phones: the two parts side by side as in the comp, everything else full width. */
+@media (max-width: 760px) {
+  .upd-grid {
+    grid-template-areas:
+      'ui os'
+      'uiact uiact'
+      'osact osact'
+      'osnote osnote'
+      'autos autos'
+      'feedback feedback'
+      'foot foot';
+  }
+  .upd-grid {
+    gap: 5px;
+  }
+  .upd-tile,
+  .upd-auto {
+    padding: 12px 12px 8px;
+  }
+  .upd-tile {
+    gap: 3px;
+  }
+  .upd-tile .tile-title,
+  .upd-auto .tile-title {
+    font-size: 21px;
+    line-height: 1;
+  }
+  /* Both part names break the same way, so the versions line up. */
+  .upd-tile .tile-title {
+    width: min-content;
+  }
+  .upd-auto {
+    gap: 4px;
+  }
+  .upd-version {
+    margin-top: 3px;
+    font-size: 30px;
+  }
+  .upd-version[data-long] {
+    font-size: 20px;
+  }
+  .upd-state {
+    margin-top: 2px;
+    font-size: 15px;
+  }
+  .upd-meta,
+  .upd-banner,
+  .upd-note {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  /* The install layout is in Details; a phone tile keeps to version, state and check. */
+  .upd-place {
+    display: none;
+  }
+  .upd-tile-actions {
+    padding-top: 4px;
+  }
+  .upd-check,
+  .upd-more {
+    min-height: 34px;
+  }
+  .upd-check {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  /* "Details" stays the button's name; on a phone the chevron alone shows it. */
+  .upd-more span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .upd-more {
+    padding: 0 8px;
+  }
+  .tile-action.upd-install {
+    padding: 8px 14px 10px;
+  }
+  .upd-install .tile-title {
+    font-size: 26px;
+  }
+  /* The lock says it asks for the password (the button's name still does); a disabled tile
+     keeps its reason. */
+  .upd-install:not(:disabled) .tile-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .upd-install .tile-hint {
+    font-size: 13px;
+  }
+  .upd-auto .upd-rows {
+    margin-top: 0;
+  }
+  .upd-row {
+    min-height: 40px;
+    padding: 2px 0;
+    font-size: 15px;
+  }
+  .upd-note {
+    padding: 0 2px;
+  }
+  .upd-foot {
+    padding-top: 0;
+  }
+  button.upd-link {
+    min-height: 40px;
+  }
 }

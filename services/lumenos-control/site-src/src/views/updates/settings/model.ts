@@ -7,7 +7,7 @@ export type UpdateComponent = 'ui' | 'os';
 export const COMPONENTS: readonly UpdateComponent[] = ['ui', 'os'];
 
 export const COMPONENT_NAMES: Readonly<Record<UpdateComponent, string>> = {
-  ui: 'Display software',
+  ui: 'Mirror software',
   os: 'Operating system',
 };
 

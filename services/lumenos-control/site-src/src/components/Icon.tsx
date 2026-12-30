@@ -24,6 +24,8 @@ export type IconName =
   | 'more'
   | 'edit'
   | 'back'
+  | 'lock'
+  | 'next'
   | 'check';
 
 export function Icon({ name }: { name: IconName }) {

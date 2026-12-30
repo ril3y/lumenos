@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory()as folder:
         links=page.locator('.phonebar a, .rail nav a') if phone else page.locator('.rail nav a')
         if phone:
             expect(page.locator('.rail')).to_be_hidden();expect(page.locator('.phonebar a')).to_have_text(['Home','Mirror','Schedule','Updates'])
-            page.get_by_role('button',name='More',exact=True).click();sheet=page.locator('dialog.sheet')
+            page.get_by_role('button',name='More',exact=True).click();sheet=page.get_by_role('dialog',name='More',exact=True)
             expect(sheet).to_be_visible();expect(sheet.locator('nav a')).to_have_text(['Privacy','Agents','Apps','System']);expect(sheet.get_by_role('button',name='Sign out',exact=True)).to_be_visible()
             page.keyboard.press('Escape');expect(sheet).to_be_hidden();expect(page.get_by_role('button',name='More',exact=True)).to_be_focused()
         else:
@@ -134,6 +134,15 @@ with tempfile.TemporaryDirectory()as folder:
         expect(page.locator('#showing li')).to_have_count(1);expect(page.locator('#showing')).to_contain_text('Shown on show')
         expect(page.locator('#face-state')).to_have_text('Mirror display connected');expect(page.locator('#home-checked')).to_contain_text('Checked ')
         assert 'synthetic private body' not in page.content()
+        # Home is status only: four live tiles, each a link to its view, and no settings.
+        home=page.locator('#view-home');tiles=home.locator('a.home-tile')
+        expect(tiles).to_have_count(4);assert [tiles.nth(i).get_attribute('href') for i in range(4)]==['#mirror','#updates','#privacy','#agents']
+        expect(home.locator('select, input, textarea')).to_have_count(0);expect(home).not_to_contain_text('Text size');expect(home).not_to_contain_text('Temperature')
+        expect(tiles.nth(3)).to_contain_text('Shown on show');expect(tiles.nth(3)).to_contain_text('0 agent keys')
+        # No update or privacy service here: those tiles say so instead of guessing.
+        expect(tiles.nth(1)).to_contain_text('Status not available');expect(tiles.nth(2)).to_contain_text('Status not available')
+        tiles.nth(1).click();expect(page.locator('#view-updates')).to_be_visible();assert page.evaluate('location.hash')=='#updates'
+        section(page,'Home')
         section(page,'Mirror');chosen(page,'Text size','Default') # unsaved edit kept
         expect(page.locator('.mirror-save-state')).to_have_text('Unsaved changes')
         choose(page,'Text size','Extra large');section(page,'Home')
@@ -173,6 +182,9 @@ with tempfile.TemporaryDirectory()as folder:
         with sync_playwright()as p:
             browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
             for width,height,scale in [(1120,860,1),(540,960,2)]:
+                # Test-only: refill the per-peer request budget for each viewport. Home also reads the
+                # update, privacy and face status now, and both walkthroughs run inside one minute.
+                on_server(lambda c:(c.peer_buckets.clear(),c.buckets.clear()))
                 page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
                 errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 page.goto(origin);page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()

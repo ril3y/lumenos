@@ -1,93 +1,107 @@
-// Updates: one tab each for the display software, the operating system and update settings, so
-// the page never becomes one long scroll. Every panel stays mounted (hidden when not selected):
-// status keeps refreshing and a settings draft survives switching tabs.
-import { useState } from 'react';
-import { Tabs, type TabItem } from '../../components/Tabs';
+// Updates: one screen of tiles. Mirror software and operating system each show their version,
+// state and last check, with Check now; an offered update adds an accent install tile. Automatic
+// installs are one compact tile; release notes, details and the developer channel sit behind
+// sheets, so the page never becomes one long scroll.
 import { ViewSection } from '../../shell/ViewSection';
-import { AppsPanel } from './AppsPanel';
-import { OsPanel } from './OsPanel';
-import { UpdateSettingsPanel } from './settings/UpdateSettingsPanel';
+import { Advanced } from './settings/Advanced';
+import { AutomaticTile } from './settings/AutomaticTile';
 import { useSettled } from './settings/useSettled';
+import { useUpdateSettings } from './settings/useUpdateSettings';
 import { updatesRunning } from './messages';
-import { defaultUpdatesTab, updatesTabNote, type UpdatesTab } from './presentation';
-import { UiPanel } from './UiPanel';
+import { OsTile } from './OsTile';
+import { UiTile } from './UiTile';
 import { useUpdates } from './useUpdates';
 
-function Reading({ name, what }: { name: string; what: string }) {
+function Reading({ name, title, what }: { name: 'ui' | 'os'; title: string; what: string }) {
   return (
-    <article className="upd-panel" aria-label={name}>
-      <h2>{name}</h2>
-      <p role="status">Reading update status…</p>
-      <progress aria-label={'Reading ' + what + ' update status'} />
-    </article>
+    <div className="upd-part" data-component={name}>
+      <section className={'tile upd-tile upd-tile-' + name} aria-label={title}>
+        <h3 className="tile-title">{title}</h3>
+        <p className="upd-meta" role="status">
+          Reading update status…
+        </p>
+        <progress aria-label={'Reading ' + what + ' update status'} />
+      </section>
+    </div>
   );
 }
 
 export function UpdatesView() {
   const { value, feedback, bodyLocked, refreshLocked, read, request } = useUpdates();
   const settled = useSettled(value ? updatesRunning(value.ui, value.os) : false);
-  // Until the owner picks a tab, show the one that needs them most; then keep their choice.
-  const [chosen, setChosen] = useState<UpdatesTab | null>(null);
-  const shown: UpdatesTab = chosen ?? defaultUpdatesTab(value?.ui, value?.os);
-  const tabs: TabItem[] = [
-    {
-      key: 'ui',
-      label: 'Mirror software',
-      note: value ? updatesTabNote(value.ui.state, value.ui.has_update) : undefined,
-    },
-    {
-      key: 'os',
-      label: 'Operating system',
-      note: value ? updatesTabNote(value.os.state, value.os.has_update) : undefined,
-    },
-    { key: 'settings', label: 'Settings' },
-  ];
+  const settings = useUpdateSettings(settled);
+  // Saving stays off until a failed read is resolved, so nothing is saved over unknown state.
+  const saveLocked = settings.locked || settings.readError !== '';
+  const revision = settings.value
+    ? `${settings.value.automatic.revision}:${settings.value.developer.revision}`
+    : 'none';
   return (
     <ViewSection aria-label="Updates">
-      <header className="view-head">
-        <h2 className="view-name">Updates</h2>
-        <p className="lede">
-          Check for signed updates over Wi-Fi, see what each one changes, and install it.
+      <h2 className="view-name">Updates</h2>
+      <div className="upd-grid">
+        {value ? (
+          <>
+            <UiTile ui={value.ui} locked={bodyLocked} onRequest={(op) => void request(op)} />
+            <OsTile os={value.os} locked={bodyLocked} onRequest={(op) => void request(op)} />
+          </>
+        ) : (
+          <>
+            <Reading name="ui" title="mirror software" what="display" />
+            <Reading name="os" title="operating system" what="system" />
+          </>
+        )}
+        {settings.value ? (
+          <AutomaticTile
+            key={revision}
+            settings={settings.value}
+            locked={saveLocked}
+            onSave={(rev, components) => void settings.saveAutomatic(rev, components)}
+          />
+        ) : (
+          <section className="tile upd-auto" aria-label="Automatic installs">
+            <h3 className="tile-title">automatic installs</h3>
+            <p
+              className="upd-meta"
+              role="status"
+              data-tone={settings.readError ? 'error' : undefined}
+            >
+              {settings.readError || 'Reading update settings…'}
+            </p>
+            {settings.readError ? (
+              <button
+                type="button"
+                className="upd-check"
+                disabled={settings.locked}
+                onClick={() => void settings.read()}
+              >
+                Try again
+              </button>
+            ) : null}
+          </section>
+        )}
+        <p className="upd-feedback" role="status" data-tone={feedback.tone}>
+          {feedback.text || null}
         </p>
-        <button
-          type="button"
-          className="secondary"
-          data-refresh=""
-          disabled={refreshLocked}
-          onClick={() => void read()}
-        >
-          Refresh status
-        </button>
-      </header>
-      <Tabs
-        label="Update sections"
-        className="upd-tabs"
-        idPrefix="upd"
-        items={tabs}
-        selected={shown}
-        onSelect={(key) => setChosen(key as UpdatesTab)}
-      />
-      <p className="upd-feedback" role="status" data-tone={feedback.tone}>
-        {feedback.text || null}
-      </p>
-      <div className="upd-body" id="upd-panel" role="tabpanel" aria-labelledby={'upd-tab-' + shown}>
-        <div hidden={shown !== 'ui'}>
-          {value ? (
-            <UiPanel ui={value.ui} locked={bodyLocked} onRequest={(op) => void request(op)} />
-          ) : (
-            <Reading name="Mirror display software" what="display" />
-          )}
-          <AppsPanel />
-        </div>
-        <div hidden={shown !== 'os'}>
-          {value ? (
-            <OsPanel os={value.os} locked={bodyLocked} onRequest={(op) => void request(op)} />
-          ) : (
-            <Reading name="Operating system" what="system" />
-          )}
-        </div>
-        <div hidden={shown !== 'settings'}>
-          <UpdateSettingsPanel refresh={settled} />
+        <div className="upd-foot">
+          <Advanced
+            settings={settings.value}
+            readError={settings.readError}
+            feedback={settings.feedback}
+            locked={saveLocked}
+            onRetry={() => void settings.read()}
+            onSave={(rev, enabled, components) =>
+              void settings.saveDeveloper(rev, enabled, components)
+            }
+          />
+          <button
+            type="button"
+            className="ghost upd-refresh"
+            data-refresh=""
+            disabled={refreshLocked}
+            onClick={() => void read()}
+          >
+            Refresh status
+          </button>
         </div>
       </div>
     </ViewSection>

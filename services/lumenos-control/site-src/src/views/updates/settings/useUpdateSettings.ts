@@ -7,6 +7,7 @@ import { useLatest } from '../../../hooks/useLatest';
 import { useOnShow } from '../../../hooks/useOnShow';
 import { usePassword } from '../../../hooks/usePassword';
 import { useSession } from '../../../hooks/useSession';
+import { useStatus } from '../../../hooks/useStatus';
 import type { Tone } from '../../../status/StatusContext';
 import {
   automaticBody,
@@ -38,9 +39,10 @@ const UNREADABLE =
 export function useUpdateSettings(refresh: number) {
   const { signin } = useSession();
   const { withPassword } = usePassword();
+  const status = useStatus();
   const [value, setValue] = useState<UpdateSettings | null>(null);
   const [readError, setReadError] = useState('');
-  const [feedback, setFeedback] = useState<SettingsFeedback>(NONE);
+  const [feedback, setFeedbackState] = useState<SettingsFeedback>(NONE);
   const [locked, setLocked] = useState(false);
   const busy = useRef(false);
   const [fence] = useState(createFence);
@@ -71,14 +73,23 @@ export function useUpdateSettings(refresh: number) {
     }
   }
 
+  /**
+   * `toast`: also say it in the status toast. Automatic installs are saved from a tile on the
+   * page, where there is no room for a result line; the advanced sheet shows its own.
+   */
   async function save(
     prompt: { why: string; verb: string },
     send: (password: string) => Promise<unknown>,
     done: (saved: UpdateSettings) => string,
+    toast: boolean,
   ): Promise<void> {
     if (busy.current) return;
     busy.current = true;
     const ticket = fence.take(); // any GET still in flight can no longer apply
+    const setFeedback = (next: SettingsFeedback) => {
+      setFeedbackState(next);
+      if (toast) status(next.text, next.tone === 'error' ? 'error' : 'info');
+    };
     setLocked(true);
     setFeedback({ text: 'Saving…', tone: undefined });
     try {
@@ -137,6 +148,7 @@ export function useUpdateSettings(refresh: number) {
       (password) =>
         api('/owner/updates/automatic', 'POST', automaticBody(password, revision, components)),
       automaticSaved,
+      true,
     );
   }
 
@@ -159,6 +171,7 @@ export function useUpdateSettings(refresh: number) {
           developerBody(password, revision, enabled, components),
         ),
       developerSaved,
+      false,
     );
   }
 

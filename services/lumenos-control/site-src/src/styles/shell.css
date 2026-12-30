@@ -140,7 +140,8 @@
   }
   .content {
     --pad: 20px;
-    padding: 20px var(--pad) 104px;
+    /* The bar's height and a little air, so the last tile ends above the bar. */
+    padding: 20px var(--pad) calc(84px + env(safe-area-inset-bottom));
   }
   .subtabs a {
     padding: 0 12px;
@@ -243,6 +244,34 @@
   min-height: 52px;
   font-size: 18px;
   font-weight: 400;
+}
+/* A content sheet (components/Sheet): a bottom sheet on phones, a right-hand panel on laptops. */
+.sheet-body {
+  display: grid;
+  gap: 18px;
+  padding: 0 12px;
+}
+@media (min-width: 761px) {
+  .side-sheet {
+    margin: 0 0 0 auto;
+    width: min(500px, 100vw);
+    height: 100dvh;
+    max-height: none;
+    padding: 28px 24px 32px;
+  }
+  .side-sheet[open] {
+    animation-name: side-sheet-in;
+  }
+  /* The panel leaves to the right, so its close arrow points there. */
+  .side-sheet .sheet-head .ghost .icon {
+    transform: rotate(180deg);
+  }
+}
+@keyframes side-sheet-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet[open] {

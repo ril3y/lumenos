@@ -4,10 +4,9 @@ import type { ReleaseNotes as Notes } from './types';
 
 export function ReleaseNotes({ notes, heading }: { notes: Notes; heading: string }) {
   return (
-    <details className="upd-notes" aria-label={heading}>
-      <summary>
-        {heading}: {notes.title}
-      </summary>
+    <section className="upd-notes" aria-label={heading}>
+      <h3>{heading}</h3>
+      <p className="upd-notes-title">{notes.title}</p>
       {notes.items.length ? (
         <ul>
           {notes.items.map((item, index) => (
@@ -15,6 +14,6 @@ export function ReleaseNotes({ notes, heading }: { notes: Notes; heading: string
           ))}
         </ul>
       ) : null}
-    </details>
+    </section>
   );
 }
