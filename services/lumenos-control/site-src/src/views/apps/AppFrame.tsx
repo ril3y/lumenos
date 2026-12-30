@@ -5,7 +5,7 @@ import { blockFor } from './blocks';
 import { BlockBoundary } from './blocks/BlockBoundary';
 import type { Act } from './blocks/types';
 import { StopBar } from './StopBar';
-import { Tabs } from './Tabs';
+import { Tabs } from '../../components/Tabs';
 import type { InstalledApp } from './types';
 
 interface Props {

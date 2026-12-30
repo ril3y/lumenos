@@ -59,3 +59,43 @@ export function unadmittedHeadline(
   if (state === 'restart-needed') return 'restart-needed';
   return reason === 'boot_check_pending' ? 'confirming' : 'unavailable';
 }
+
+export type UpdatesTab = 'ui' | 'os' | 'settings';
+
+// 'busy' only means another update holds the shared lock: that tab is waiting, not working.
+const WORKING = ['checking', 'installing', 'rebooting'];
+const ATTENTION = [
+  'restart-needed',
+  'rolled-back',
+  'rollback-failed',
+  'failed',
+  'interrupted',
+  'recovery-required',
+  'result-unconfirmed',
+  'status-unavailable',
+  'stale',
+];
+
+/** The marker after a tab's label, so nothing that needs the owner hides behind another tab. */
+export function updatesTabNote(
+  state: string | undefined,
+  hasUpdate: boolean | undefined,
+): string | undefined {
+  if (WORKING.includes(state ?? '')) return 'working';
+  if (ATTENTION.includes(state ?? '')) return 'needs attention';
+  if (hasUpdate || state === 'available') return 'update';
+  return undefined;
+}
+
+/** The tab shown first: whichever needs the owner most (system before display), else the display. */
+export function defaultUpdatesTab(
+  ui: { state?: string; has_update?: boolean } | null | undefined,
+  os: { state?: string; has_update?: boolean } | null | undefined,
+): UpdatesTab {
+  const rank = (s?: { state?: string; has_update?: boolean } | null) => {
+    const note = s ? updatesTabNote(s.state, s.has_update) : undefined;
+    return note === 'working' ? 3 : note === 'needs attention' ? 2 : note === 'update' ? 1 : 0;
+  };
+  const system = rank(os);
+  return system > 0 && system >= rank(ui) ? 'os' : 'ui'; // a tie goes to the system
+}
