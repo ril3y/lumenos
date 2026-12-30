@@ -385,14 +385,14 @@ class RootFacts(Fixture):
    seen['bytes']=[Path('/proc/self/fd/'+str(f)).read_bytes()for f in kw['pass_fds']]
    return subprocess.CompletedProcess(args,0,b'{"x":1}',b'')
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertEqual(self.backend.os_cli('status-json'),(0,{'x':1}))
-  self.assertEqual(seen['args'][:5],['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null']);self.assertEqual(seen['args'][6:],['status','--json'])
+  self.assertEqual(seen['args'][:3],['/usr/bin/python3','-I','-B']);self.assertEqual(seen['args'][4:],['status','--json'])
   self.assertEqual(seen['bytes'],[self.osu.read_bytes(),self.ui.read_bytes(),self.abctl.read_bytes()])
   self.assertEqual(seen['env']['LUMENOS_UPDATE_LIB'],'/proc/self/fd/'+str(seen['fds'][1]));self.assertEqual(seen['env']['LUMENOS_ABCTL_LIB'],'/proc/self/fd/'+str(seen['fds'][2]))
   self.assertEqual(set(seen['env']),{'PATH','LANG','LUMENOS_UPDATE_LIB','LUMENOS_ABCTL_LIB'},'no device, userdata or channel override reaches the updater')
   for f in seen['fds']:
    with self.assertRaises(OSError):os.fstat(f)
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.backend.os_cli('install')
-  self.assertEqual(seen['args'][6:],['apply','--now'])
+  self.assertEqual(seen['args'][4:],['apply','--now'])
   self.abctl.write_bytes(b'# swapped\n')
   with mock.patch.object(P.subprocess,'run')as command:
    with self.assertRaisesRegex(P.UpdateError,'update_backend_mismatch'):self.backend.os_cli('status-json')
@@ -412,7 +412,7 @@ class RootFacts(Fixture):
   manifest=self.base/'backend.json';manifest.write_text(json.dumps({'schema':1,'bytes':updater.stat().st_size,'sha256':hashlib.sha256(updater.read_bytes()).hexdigest()}));manifest.chmod(0o644)
   backend=P.Backend(updater=updater,metadata=manifest,owner=os.getuid());seen=[]
   def run(args,**kw):
-   self.assertEqual(args[:5],['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null']);self.assertEqual(args[6:],['status','--component','ui']);self.assertFalse(kw.get('shell',False));seen.append(kw['pass_fds'][0]);self.assertEqual(Path(args[5]).read_bytes(),updater.read_bytes());return subprocess.CompletedProcess(args,0,b'{"installed":null,"state":{}}',b'')
+   self.assertEqual(args[:3],['/usr/bin/python3','-I','-B']);self.assertEqual(args[4:],['status','--component','ui']);self.assertFalse(kw.get('shell',False));seen.append(kw['pass_fds'][0]);self.assertEqual(Path(args[3]).read_bytes(),updater.read_bytes());return subprocess.CompletedProcess(args,0,b'{"installed":null,"state":{}}',b'')
   with mock.patch.object(P.subprocess,'run',side_effect=run):self.assertIsNone(backend.status()['installed'])
   with self.assertRaises(OSError):os.fstat(seen[0])
   updater.write_bytes(b'# changed updater\n')

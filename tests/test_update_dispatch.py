@@ -56,9 +56,9 @@ class UpdateDispatch(unittest.TestCase):
                 (b'SCHEDULE_POLICY = "lumenos-explicit-auto-v1"\n','scheduled')):
                 self.write(D.UPDATERS[component],source,0o755)
                 def run(argv,**kw):
-                    self.assertEqual(argv[1:5],['-I','-B','-X','pycache_prefix=/dev/null'])
-                    self.assertEqual(argv[6],command)
-                    self.assertEqual(argv[7:],['--component','ui']if component=='ui'else [])
+                    self.assertEqual(argv[1:3],['-I','-B'])
+                    self.assertEqual(argv[4],command)
+                    self.assertEqual(argv[5:],['--component','ui']if component=='ui'else [])
                     self.assertEqual(kw['env'],{'PATH':'/usr/bin:/usr/local/sbin','LC_ALL':'C'})
                     fd=kw['pass_fds'][0]
                     self.assertEqual(os.read(fd,1024),source)
