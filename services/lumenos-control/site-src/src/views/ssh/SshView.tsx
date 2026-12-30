@@ -13,7 +13,9 @@ export function SshView() {
   return (
     <ViewSection aria-labelledby="h-ssh" aria-busy={busy}>
       <header className="view-head">
-        <h1 id="h-ssh">SSH access</h1>
+        <h2 id="h-ssh" className="view-name">
+          SSH access
+        </h2>
         <p className="lede">
           Choose which computers can log in to this Mirror over SSH. Each one uses its own key;
           password login stays off.

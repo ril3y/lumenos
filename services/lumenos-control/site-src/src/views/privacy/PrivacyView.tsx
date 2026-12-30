@@ -21,7 +21,7 @@ export function PrivacyView() {
   return (
     <ViewSection aria-label="Camera & microphone" aria-busy={ariaBusy || undefined}>
       <header className="view-head">
-        <h1>Camera & microphone</h1>
+        <h2 className="view-name">Camera & microphone</h2>
         <p className="lede">
           Choose whether registered services may use these sensors. Access is blocked until you
           allow it.

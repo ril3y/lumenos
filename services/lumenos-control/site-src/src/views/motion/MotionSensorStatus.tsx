@@ -44,7 +44,7 @@ export function MotionSensorStatus() {
         {text}
       </p>
       <p className="fe-help">
-        <a href="#services">Services</a> · <a href="#privacy">Camera & microphone</a>
+        <a href="#system">Services</a> · <a href="#privacy">Camera & microphone</a>
         {checked && !error ? ' · Checked ' + checked : ''}
       </p>
       <button type="button" className="btn secondary" disabled={busy} onClick={() => void read()}>

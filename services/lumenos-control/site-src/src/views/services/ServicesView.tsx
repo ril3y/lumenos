@@ -11,7 +11,7 @@ export function ServicesView() {
   return (
     <ViewSection aria-label="Services" aria-busy={services.busy ? 'true' : undefined}>
       <header className="view-head">
-        <h1>Services</h1>
+        <h2 className="view-name">Services</h2>
         <p className="lede">
           Background services on your Mirror. Off stops a service. Manual lets you start it
           yourself. Automatic also starts it at boot.

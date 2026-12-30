@@ -11,7 +11,9 @@ export function SchedulesView() {
   return (
     <ViewSection aria-labelledby="h-schedules">
       <header className="view-head">
-        <h1 id="h-schedules">Schedules</h1>
+        <h2 id="h-schedules" className="view-name">
+          Schedules
+        </h2>
         <p className="lede">
           Choose when the face sleeps and when another page shows, on the Mirror's own clock. Saved
           with the face.

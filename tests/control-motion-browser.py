@@ -52,7 +52,7 @@ def main():
                     backend.active=True;evidence.update(status='fresh',reading_age_s=.05,motion_age_s=3.)
                     page=browser.new_page(viewport={'width':width,'height':900},ignore_https_errors=True)
                     js=[];page.on('pageerror',lambda error:js.append(str(error)))
-                    page.goto(origin+'/#motion');page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+                    page.goto(origin+'/#schedule/motion');page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
                     status=page.locator('.fe-motion-status .fe-sensor');refresh=page.get_by_role('button',name='Refresh motion status',exact=True)
                     expect(status).to_contain_text('Running · motion signal 3 s ago')
                     expect(page.locator('.fe-motion-status .fe-dot')).to_have_attribute('data-state','fresh')
@@ -74,17 +74,17 @@ def main():
                           window.__heldMotion=true;await new Promise(r=>setTimeout(r,4500));}
                         return reply;};}""")
                     refresh.click();page.wait_for_function('window.__heldMotion')
-                    page.evaluate("location.hash='#display'");page.wait_for_timeout(3100);backend.active=False
-                    page.evaluate("location.hash='#motion'");expect(status).to_have_text('Off — turn it on in Services.')
+                    page.evaluate("location.hash='#mirror'");page.wait_for_timeout(3100);backend.active=False
+                    page.evaluate("location.hash='#schedule/motion'");expect(status).to_have_text('Off — turn it on in Services.')
                     page.wait_for_timeout(1800);expect(status).to_have_text('Off — turn it on in Services.')
-                    page.evaluate("location.hash='#display'");page.wait_for_timeout(200);calls=backend.calls
+                    page.evaluate("location.hash='#mirror'");page.wait_for_timeout(200);calls=backend.calls
                     page.wait_for_timeout(2400);assert backend.calls==calls,'hidden Motion view kept polling'
                     # A fresh claim expires locally even when the next response stalls.
-                    page.evaluate("location.hash='#motion'");backend.active=True;refresh.click()
+                    page.evaluate("location.hash='#schedule/motion'");backend.active=True;refresh.click()
                     expect(status).to_contain_text('Running · motion signal')
                     backend.delay=7.
                     expect(status).to_contain_text('Status is out of date.',timeout=11000)
-                    page.evaluate("location.hash='#display'")
+                    page.evaluate("location.hash='#mirror'")
                     assert not js,js
                     page.close()
                 browser.close()

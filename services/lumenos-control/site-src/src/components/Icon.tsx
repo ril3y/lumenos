@@ -17,7 +17,13 @@ export type IconName =
   | 'copy'
   | 'sound'
   | 'video'
-  | 'stop';
+  | 'stop'
+  | 'privacy'
+  | 'agents'
+  | 'system'
+  | 'more'
+  | 'edit'
+  | 'back';
 
 export function Icon({ name }: { name: IconName }) {
   return (

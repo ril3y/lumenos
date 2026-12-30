@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright,expect
+import owner_nav
 ROOT=Path(__file__).resolve().parents[1];SITE=ROOT/'services/lumenos-control/server/site';FIX=ROOT/'tests/fixtures/face'
 OUT=ROOT/'services/lumenos-control/evidence' if os.environ.get('LUMENOS_EVIDENCE')=='1' else Path(tempfile.mkdtemp(prefix='face-editor-'));OUT.mkdir(exist_ok=True)
 ORIGIN='https://mirror.test';CSRF='csrf-synthetic'
@@ -16,7 +17,7 @@ DEFAULT=json.loads((FIX/'valid/default.json').read_text());CATALOG=json.loads((F
 HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'Permissions-Policy':'camera=(), microphone=(), geolocation=()'}
-STATIC={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css'),'/manrope.woff2':('manrope.woff2','font/woff2'),
+STATIC={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css'),'/manrope.woff2':('manrope.woff2','font/woff2'),'/outfit.woff2':('outfit.woff2','font/woff2'),
   '/face-model.js':('face-model.js','text/javascript')}
 
 def canon(v):return json.loads(json.dumps(v,sort_keys=True)) # the server replies canonical (sorted) JSON
@@ -72,6 +73,12 @@ def handle(page,id,edge):
     box(page,id).scroll_into_view_if_needed();loc=box(page,id).locator(f'.fe-h[data-edge="{edge}"]');bb=loc.bounding_box();return (bb['x']+bb['width']/2,bb['y']+bb['height']/2)
 def no_overflow(page):return page.evaluate('document.documentElement.scrollWidth<=innerWidth')
 def tab(page,name):page.get_by_role('tab',name=name,exact=True).click()
+def go(page,name):
+    # The editor views by their old names: Face is the Mirror page's edit tile (#mirror/edit);
+    # Schedules and Motion are the Schedule section's sub-tabs.
+    if name=='Face':owner_nav.section(page,'Mirror');page.get_by_role('link',name='edit layout Opens the layout editor').click()
+    elif name in ('Schedules','Motion'):owner_nav.tab(page,'Schedule',name)
+    else:owner_nav.section(page,name)
 INIT="window.__csp=[];document.addEventListener('securitypolicyviolation',e=>window.__csp.push(e.violatedDirective+' '+e.blockedURI));"
 
 with sync_playwright() as p:
@@ -79,8 +86,8 @@ with sync_playwright() as p:
     # Desktop: the full walkthrough.
     mock=Mock();ctx=browser.new_context(viewport={'width':1120,'height':860},device_scale_factor=1)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
-    expect(page.get_by_role('link',name='Face',exact=True)).to_have_attribute('aria-current','page')
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
+    expect(page.get_by_role('link',name='Mirror',exact=True)).to_have_attribute('aria-current','page');assert page.evaluate('location.hash')=='#mirror/edit'
     page.evaluate('document.fonts.ready.then(()=>true)');page.wait_for_timeout(300)
     expect(page.locator('.fe-note[data-tone="warn"]')).to_have_count(0)
     assert page.locator('.fe-board').evaluate("b=>getComputedStyle(b).transform")!='none'
@@ -195,9 +202,9 @@ with sync_playwright() as p:
     # Conflicts outside Save: a dirty draft kept across a view switch or a new sign-in must not rebase onto a face saved elsewhere.
     mock=Mock();ctx=browser.new_context(viewport={'width':1120,'height':860},device_scale_factor=1)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    rail=lambda name:page.get_by_role('link',name=name,exact=True).click()
+    rail=lambda name:go(page,name)
     amber=json.loads(json.dumps(DEFAULT));amber['theme']['preset']='amber'
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
     # Same revision: re-entering keeps the draft, no banner, and Save sends the base revision.
     box(page,'weather').focus();page.keyboard.press('ArrowDown');rail('Home');rail('Face')
     expect(page.locator('.fe-state')).to_contain_text('Unsaved changes');expect(page.locator('.fe-banner')).to_be_hidden();assert rect(page,'weather')['y']==68
@@ -237,7 +244,7 @@ with sync_playwright() as p:
     for _ in range(4):page.get_by_role('button',name='Bring forward').click()
     assert zi('main')>zi('toasts')>zi('weather'),(zi('main'),zi('toasts'))
     # A 401 while opening the editor asks for sign-in instead of hanging on "Loading".
-    rail('Home');mock.authed=False;rail('Face');expect(page.locator('#login')).to_be_visible();expect(page.locator('#status')).to_contain_text('Sign in again')
+    rail('Home');mock.authed=False;page.evaluate("location.hash='#mirror/edit'");expect(page.locator('#login')).to_be_visible();expect(page.locator('#status')).to_contain_text('Sign in again')
     page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
     expect(page.locator('.fe-board .fe-box')).to_have_count(7);expect(page.locator('#fe')).not_to_have_attribute('aria-busy','true')
     assert page.evaluate('window.__csp')==[],page.evaluate('window.__csp');assert not errors,errors;ctx.close()
@@ -245,10 +252,10 @@ with sync_playwright() as p:
     # Pages, app moves, schedules and motion: one document, one save bar, one revision.
     mock=Mock();ctx=browser.new_context(viewport={'width':1120,'height':860},device_scale_factor=1)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    rail=lambda name:page.get_by_role('link',name=name,exact=True).click()
+    rail=lambda name:go(page,name)
     order=lambda id:box(page,id).locator('.fe-content > .fe-app').evaluate_all("a=>a.map(x=>x.dataset.app)")
     ptab=lambda id:page.locator(f'.fe-pagetab[data-page="{id}"]')
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
     expect(ptab('home')).to_have_attribute('aria-selected','true');expect(page.get_by_role('tablist',name='Pages').get_by_role('tab')).to_have_count(1)
     expect(page.locator('.fe-now')).to_contain_text('The Mirror is showing Home now');expect(page.locator('.fe-now')).to_contain_text('Schedule prediction from the Mirror’s clock (America/New_York)')
     # Add a blank page: it starts with Home's two system slots and nothing else.
@@ -303,7 +310,7 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT/'face-editor-schedules-1120x860.png'),full_page=True)
     # Motion: one page, stay-for, fades; the sensor status links to Services and nothing turns it on.
     rail('Motion');page.locator('#fe-motion-page').select_option('morning');page.locator('#fe-motion-hold').fill('90');page.locator('#fe-motion-hold').press('Enter')
-    expect(page.locator('.fe-sensor')).to_contain_text('Running · motion signal 3 s ago');expect(page.locator('.fe-motion-status').get_by_role('link',name='Services',exact=True)).to_have_attribute('href','#services')
+    expect(page.locator('.fe-sensor')).to_contain_text('Running · motion signal 3 s ago');expect(page.locator('.fe-motion-status').get_by_role('link',name='Services',exact=True)).to_have_attribute('href','#system')
     expect(page.locator('#fe-motion-page option')).to_have_count(4) # None + Home + the two other pages (spec 8.9: Home may be the motion page)
     assert page.locator('#fe-motion-page option').evaluate_all('o=>o.map(x=>x.value)')==['','home','mornings','morning']
     expect(page.locator('#fe-motion')).to_contain_text('Choosing Home brings Home back over a scheduled page while someone is in front of the Mirror.')
@@ -341,7 +348,7 @@ with sync_playwright() as p:
     mock=Mock();low=two(json.loads(json.dumps(DEFAULT)));f=next(c for c in home(low) if c['id']=='footer');f.update(y=1596,h=264);mock.bump(low)
     ctx=browser.new_context(viewport={'width':1120,'height':860},device_scale_factor=1)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.evaluate('document.fonts.ready.then(()=>true)')
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.evaluate('document.fonts.ready.then(()=>true)')
     FOOT='''b=>{const r=b.getBoundingClientRect(),q=s=>b.querySelector(s),vis=e=>!!e&&e.getClientRects().length>0&&e.getBoundingClientRect().height>0;
       const kids=[...b.querySelectorAll('.fe-app:not(.dropped)')];return {tag:q('.fe-tag').textContent,fit:q('.fe-content').dataset.fit,
         days:b.querySelectorAll('.s-fc > div').length,icons:b.querySelectorAll('.s-fc i').length,lows:b.querySelectorAll('.s-fc small').length,
@@ -361,7 +368,7 @@ with sync_playwright() as p:
     mock=Mock();mock.bump(DEFAULT);mock.bump(amber)
     ctx=browser.new_context(viewport={'width':1120,'height':860})
     page=ctx.new_page();page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7)
     held=[]
     def hold_write(route,request):
         if request.method=='PUT':held.append((route,request))
@@ -398,7 +405,7 @@ with sync_playwright() as p:
     # Phone: artboard on top, panel below; tap selects, numeric fields edit, drag still works, no horizontal overflow.
     mock=Mock();ctx=browser.new_context(viewport={'width':540,'height':960},device_scale_factor=2,has_touch=True,is_mobile=True)
     page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.add_init_script(INIT);page.route(ORIGIN+'/**',mock.handle)
-    page.goto(ORIGIN+'/#face');expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.wait_for_timeout(300)
+    page.goto(ORIGIN+'/#mirror/edit');expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.wait_for_timeout(300)
     assert no_overflow(page);assert page.locator('.fe-side').bounding_box()['y']>page.locator('.fe-frame').bounding_box()['y']+page.locator('.fe-frame').bounding_box()['height']-1
     box(page,'weather').tap();expect(box(page,'weather')).to_have_attribute('aria-pressed','true')
     se=box(page,'weather').locator('.fe-h[data-edge="se"]');hb=se.bounding_box();pad=se.evaluate("h=>-parseFloat(getComputedStyle(h,'::before').left)")*scale(page)
@@ -408,7 +415,7 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT/'face-editor-phone-540x960.png'),full_page=True)
     tab(page,'Theme');assert no_overflow(page);page.screenshot(path=str(OUT/'face-editor-phone-theme-540x960.png'),full_page=True)
     page.get_by_role('button',name='+ Add page').click();page.get_by_role('button',name='Blank page').click();expect(page.locator('.fe-board .fe-box')).to_have_count(2);assert no_overflow(page)
-    page.goto(ORIGIN+'/#schedules');page.get_by_label('Let the face sleep at night').check();page.get_by_role('button',name='Add page time').click();assert no_overflow(page)
+    page.goto(ORIGIN+'/#schedule');page.get_by_label('Let the face sleep at night').check();page.get_by_role('button',name='Add page time').click();assert no_overflow(page)
     page.screenshot(path=str(OUT/'face-editor-phone-schedules-540x960.png'),full_page=True)
     assert page.evaluate('window.__csp')==[],page.evaluate('window.__csp');assert not errors,errors;ctx.close()
     browser.close()

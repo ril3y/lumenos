@@ -20,8 +20,12 @@ Layout:
 - `src/session/`, `src/status/`, `src/password/` – providers for the session, the `#status`
   toast and the one shared password `<dialog>`.
 - `src/hooks/` – shared hooks (`useSession`, `useStatus`, `usePassword`, `useOnShow`, …).
-- `src/components/` – shared UI (`Icon`, `Chip`, `Segmented`, `Fact`).
-- `src/shell/` – sign-in form, rail, hash routes and `ViewSection`.
+- `src/components/` – shared UI (`Icon`, `Chip`, `Segmented`, `Fact`, and the tiles world's
+  primitives `ViewTitle` and `Tile` / `ActionTile`).
+- `src/shell/` – sign-in form, nav (the rail on laptops; the bottom bar and its More sheet on
+  phones), hash routes and `ViewSection`. `routes.ts` maps the eight nav sections and their
+  sub-tabs (`#schedule/motion`, `#system/ssh`, `#mirror/edit`) to views, and the old one-view
+  hashes (`#display`, `#ssh`, …) to their new homes.
 - `src/views/<id>/` – one folder per view, registered in `src/views/registry.ts`.
 - `src/views/face/editor/` – the face editor shared by Face, Schedules and Motion:
   `state/` (pure reducers for the draft with its undo history, and for the server state),
@@ -29,7 +33,9 @@ Layout:
   save, conflict, preview, 401 retry), `sim/` (the simulator and the cycle timer, in their own
   contexts so a cycle tick redraws only the artboard) and `fields/`. Documents are never
   edited in place: commands clone the draft before calling the shared face-model mutators.
-- `src/styles/` – the site CSS, imported once from `main.tsx`.
+- `src/styles/` – the site CSS, imported once from `main.tsx`: `owner.css` (tokens, type and
+  shared controls; also the agent guide's stylesheet), `primitives.css`, `shell.css`, `views.css`
+  and one file per larger view.
 - `build/` – build-time helpers: the bundled code's license notices (prepended to `app.js`
   after minification) and the `owner.css` copy for the agent guide.
 

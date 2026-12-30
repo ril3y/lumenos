@@ -13,7 +13,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // `npm run dev` can proxy the owner API to a local synthetic control server, e.g.
 // LUMENOS_CONTROL_URL=https://127.0.0.1:8443 npm run dev. Never point this at a real Mirror.
 const control = process.env.LUMENOS_CONTROL_URL;
-const proxied = ['/owner', '/agent', '/openapi.json', '/manrope.woff2', '/health'];
+const proxied = ['/owner', '/agent', '/openapi.json', '/manrope.woff2', '/outfit.woff2', '/health'];
 
 export default defineConfig({
   base: '/',

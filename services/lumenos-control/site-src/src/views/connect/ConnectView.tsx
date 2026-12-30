@@ -9,7 +9,9 @@ export function ConnectView() {
   return (
     <ViewSection aria-labelledby="h-connect">
       <header className="view-head">
-        <h1 id="h-connect">Connect an agent</h1>
+        <h2 id="h-connect" className="view-name">
+          Connect an agent
+        </h2>
         <p className="lede">
           Everything an AI agent needs to learn this Mirror. These documents are public on your
           network and contain no keys.

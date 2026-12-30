@@ -45,7 +45,9 @@ class CommittedOutput(unittest.TestCase):
         for name in OUTPUTS:self.assertTrue((SITE/name).is_file(),name)
         self.assertEqual([p.name for p in SITE.glob('app-*')],[])
         self.assertNotIn('import(',(SITE/'app.js').read_text(),'single bundle: no dynamic imports')
-        self.assertIn('url(/manrope.woff2)',(SITE/'app.css').read_text())
+        css=(SITE/'app.css').read_text()
+        self.assertIn('url(/outfit.woff2)',css) # the owner UI
+        self.assertIn('url(/manrope.woff2)',css) # the face editor's sample glass (the Mirror's own type)
 
     def test_bundle_carries_the_third_party_license_notices(self):
         head=(SITE/'app.js').read_text()[:8000]
@@ -73,7 +75,7 @@ class CommittedOutput(unittest.TestCase):
 
 class SiteInventory(unittest.TestCase):
     # server/site holds exactly these. qrcode.js is build-only (imported by the bundle): never served or staged.
-    EXPECTED={'index.html','app.js','app.css','owner.css','face-model.js','agent.html','manrope.woff2','manrope-OFL.txt','qrcode.js'}
+    EXPECTED={'index.html','app.js','app.css','owner.css','face-model.js','agent.html','manrope.woff2','manrope-OFL.txt','outfit.woff2','outfit-OFL.txt','qrcode.js'}
     def test_site_folder_holds_only_known_files(self):
         self.assertEqual({p.name for p in SITE.iterdir()},self.EXPECTED)
     def test_served_and_staged_assets_exist_and_qrcode_is_build_only(self):

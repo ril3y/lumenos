@@ -49,7 +49,7 @@ export function AppsView() {
   return (
     <ViewSection aria-label="Apps" aria-busy={apps.busy || undefined}>
       <header className="view-head">
-        <h1>Apps</h1>
+        <h2 className="view-name">Apps</h2>
         <p className="lede">
           Add apps from the store. An app can do nothing until you allow it, and you can turn it off
           or remove it at any time.

@@ -12,7 +12,9 @@ export function AgentsView() {
   return (
     <ViewSection aria-labelledby="h-agents">
       <header className="view-head">
-        <h1 id="h-agents">Agents</h1>
+        <h2 id="h-agents" className="view-name">
+          Agents
+        </h2>
         <p className="lede">
           Give each agent its own key with only the permissions it needs. Revoking a key also clears
           what it is showing.

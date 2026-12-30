@@ -190,7 +190,7 @@ def main():
                     page.get_by_label('Mirror password', exact=True).fill('synthetic-password')
                     page.get_by_role('button', name='Sign in', exact=True).click()
                     view = page.locator('#view-apps')
-                    expect(page.locator('[data-view=apps]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.rail [data-view=apps]')).to_have_attribute('aria-current', 'page')
                     expect(page.locator('.planned')).to_have_count(0)
                     # Store
                     expect(view.get_by_role('tab', name='Store')).to_have_attribute('aria-selected', 'true')
@@ -315,9 +315,9 @@ def main():
                     row.get_by_role('button', name='Remove Boo').click()
                     row.get_by_role('button', name='Confirm remove').click()
                     expect(view.locator('.apps-empty')).to_contain_text('No apps installed yet.')
-                    # Unknown sub-routes of other views still go Home; unknown installs fall back to Installed.
+                    # Unknown sub-routes of other sections (and of old one-view aliases) still go Home; unknown installs fall back to Installed.
                     page.evaluate("location.hash='#voice/x'")
-                    expect(page.locator('[data-view=home]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.rail [data-view=home]')).to_have_attribute('aria-current', 'page')
                     page.evaluate("location.hash='#apps/ghost'")
                     expect(view.get_by_role('tab', name='Installed')).to_have_attribute('aria-selected', 'true')
                     assert not js, js

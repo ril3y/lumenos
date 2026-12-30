@@ -66,7 +66,7 @@ export function BacklightStatus({ sleep = false }: { sleep?: boolean }) {
     return (
       <div className="display-power" role="status">
         <p>
-          Backlight status is not confirmed. <a href="#services">Check Services</a>.
+          Backlight status is not confirmed. <a href="#system">Check Services</a>.
         </p>
         {result ? <p className="power-result">Last request: {result}</p> : null}
       </div>
@@ -109,7 +109,7 @@ export function BacklightStatus({ sleep = false }: { sleep?: boolean }) {
   return (
     <div className="display-power" role="status">
       <p className="hint">
-        {text} <a href="#services">Manage services</a>
+        {text} <a href="#system">Manage services</a>
       </p>
       {sleep && stopped ? (
         <>
@@ -135,7 +135,7 @@ export function BacklightStatus({ sleep = false }: { sleep?: boolean }) {
           {sleep
             ? 'Wake on motion needs fresh Motion & presence readings, even when backlight control is off.'
             : 'Without fresh readings, the idle timer keeps the screen lit.'}{' '}
-          <a href={blocked ? '#privacy' : '#services'}>
+          <a href={blocked ? '#privacy' : '#system'}>
             {blocked ? 'Allow camera access' : 'Turn on Motion & presence'}
           </a>
           .

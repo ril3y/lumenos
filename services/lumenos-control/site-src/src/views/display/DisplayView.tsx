@@ -1,4 +1,4 @@
-// Display: text size, temperature units and the requested idle timeout, with a live sample.
+// Display (the Mirror page for now): text size, temperature units and the requested idle timeout, with a live sample.
 import type { FormEvent } from 'react';
 import { ViewSection } from '../../shell/ViewSection';
 import { DisplayPreview } from './DisplayPreview';
@@ -6,6 +6,7 @@ import { TEXT_SIZES } from './textSizes';
 import { useDisplaySettings } from './useDisplaySettings';
 import { SetupCardSetting } from './SetupCardSetting';
 import { BacklightStatus } from './BacklightStatus';
+import { EditLayoutTile } from '../mirror/EditLayoutTile';
 
 export function DisplayView() {
   const { fields, change, save, busy } = useDisplaySettings();
@@ -18,7 +19,9 @@ export function DisplayView() {
   return (
     <ViewSection aria-labelledby="h-display">
       <header className="view-head">
-        <h1 id="h-display">Display</h1>
+        <h2 id="h-display" className="view-name">
+          Display
+        </h2>
         <p className="lede">How the Mirror draws its face and your agents&apos; cards.</p>
       </header>
       <form id="settings" className="stack" onSubmit={onSubmit}>
@@ -78,6 +81,7 @@ export function DisplayView() {
         </div>
       </form>
       <SetupCardSetting />
+      <EditLayoutTile />
     </ViewSection>
   );
 }

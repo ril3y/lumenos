@@ -12,7 +12,9 @@ export function FaceView() {
   return (
     <ViewSection aria-labelledby="h-face">
       <header className="view-head">
-        <h1 id="h-face">Face</h1>
+        <h2 id="h-face" className="view-name">
+          Face
+        </h2>
         <p className="lede">
           Arrange what the Mirror shows between your agents' cards, page by page. Drag boxes on the
           glass; nothing changes on the Mirror until you save.

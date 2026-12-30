@@ -13,7 +13,7 @@ export function VoiceView() {
   return (
     <ViewSection aria-label="Voice" aria-busy={locked || undefined}>
       <header className="view-head">
-        <h1>Voice</h1>
+        <h2 className="view-name">Voice</h2>
         <p className="lede">
           Say “Hey Lumen” and ask. The Mirror shows a listening card, sends what you said to your
           agent, and the agent answers on the Mirror.

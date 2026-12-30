@@ -11,6 +11,7 @@ import tempfile
 import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
+from owner_nav import tab
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server'
 sys.path.insert(0,str(BASE));import runtime as R
 
@@ -86,14 +87,14 @@ def main():
                     assert len(backend.calls)==attempts;page.unroute('**/owner/services/dim');page.unroute('**/owner/display')
                     expect(power.get_by_role('button',name='Turn on backlight control',exact=True)).to_be_enabled(timeout=7000)
                     power.get_by_role('button',name='Turn on backlight control',exact=True).click();expect(power).to_contain_text('Last request: Backlight control is running.')
-                    expect(power.get_by_role('link',name='Turn on Motion & presence',exact=True)).to_have_attribute('href','#services')
+                    expect(power.get_by_role('link',name='Turn on Motion & presence',exact=True)).to_have_attribute('href','#system')
                     assert len(backend.calls)==attempts+1 and all(c['id']=='dim'for c in backend.calls);assert page.locator('dialog[open]').count()==0
                     backend.blocked=True
                     expect(power.get_by_role('link',name='Allow camera access',exact=True)).to_have_attribute('href','#privacy',timeout=7000)
                     page.screenshot(path=str(args.out/f'sleep-presence-blocked-{width}.png'),full_page=True)
                     backend.blocked=False;backend.modes['presence-cam']='automatic';evidence.update(status='fresh',reading_age_s=.05,motion_age_s=3.)
                     expect(power.locator('.power-warning')).to_have_count(0,timeout=7000)
-                    page.get_by_role('link',name='Services',exact=True).click();dim=page.locator('.svc-row[data-id="dim"]')
+                    tab(page,'System','Services');dim=page.locator('.svc-row[data-id="dim"]')
                     evidence.update(status='unavailable',reading_age_s=None,motion_age_s=None)
                     expect(dim).to_contain_text('No fresh presence readings',timeout=7000)
                     assert len(backend.calls)==attempts+1,'a warning silently changed a service'

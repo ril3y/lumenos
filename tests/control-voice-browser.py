@@ -169,7 +169,10 @@ def main():
                     dialog.get_by_role('button', name='Save and restart', exact=True).click()
                     expect(page.locator('.voice-result')).to_contain_text('IP address, not a host name')
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), width
-                    expect(page.locator('[data-view=voice]')).to_be_in_viewport(ratio=.99)
+                    expect(page.get_by_role('navigation', name='System sections').get_by_role('link', name='Voice', exact=True)).to_have_attribute('aria-current', 'page')
+                    # Sub-tabs scroll with the view (no sticky bar): from the top, the shown tab is scrolled into the strip.
+                    page.locator('.content').evaluate('c => c.scrollTo(0, 0)')
+                    expect(page.locator('[data-tab=voice]')).to_be_in_viewport(ratio=.99)
                     page.screenshot(path=str(args.out / ('voice-%s-dpr%s.png' % (width, scale))), full_page=True)
                     indicator.leases.clear()
                     view.get_by_role('button', name='Turn off', exact=True).click()
@@ -220,7 +223,7 @@ def main():
                     expect(view.get_by_role('button',name='Save and restart',exact=True)).to_be_disabled()
                     assert view.locator('.voice-warning').filter(has_text='runtime failed its self-check').count()==1
                     expect(page.locator('#status')).not_to_contain_text('runtime')
-                    assert view.locator('.voice-state .chip').evaluate("e=>getComputedStyle(e).color")=='rgb(244, 176, 165)'
+                    assert view.locator('.voice-state .chip').evaluate("e=>getComputedStyle(e).color")=='rgb(255, 107, 91)'  # the danger colour
                     page.screenshot(path=str(args.out / ('voice-runtime-failed-%s.png'%width)),full_page=True)
                     view.get_by_role('button',name='Stop Hey Lumen',exact=True).click();expect(view.locator('.voice-state')).to_contain_text('Off')
                     services.row={'mode':'off','active':'inactive','runtime_check':{'state':'failed','reason':'illegal-instruction'}}

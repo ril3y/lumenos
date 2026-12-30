@@ -38,7 +38,7 @@ def main():
    with sync_playwright()as pw:
     browser=pw.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
     page=browser.new_page(ignore_https_errors=True,viewport={'width':1120,'height':900});js=[];page.on('pageerror',lambda e:js.append(str(e)))
-    page.goto(origin+'/#face');page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+    page.goto(origin+'/#mirror/edit');page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
     name=page.get_by_label('Home page name',exact=True);expect(name).to_have_value('Home')
     def held():
      entered.clear();state['delay']=1.5
@@ -49,13 +49,13 @@ def main():
      raise AssertionError('expected held face read')
     def remote_save(text):
      return page.evaluate('''async text=>{const s=await(await fetch('/owner/state')).json();const f=await(await fetch('/owner/face')).json();f.face.pages[0].name=text;const r=await fetch('/owner/face',{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({revision:f.revision,face:f.face})});if(!r.ok)throw Error(await r.text());return r.json();}''',text)
-    held();page.evaluate("location.hash='#schedules'");wait_entered();remote_save('New home')
-    page.evaluate("location.hash='#face'");expect(name).to_have_value('New home');page.wait_for_timeout(1800);expect(name).to_have_value('New home')
-    held();state['error']=True;page.evaluate("location.hash='#schedules'");wait_entered()
-    page.evaluate("location.hash='#face'");expect(name).to_have_value('New home');page.wait_for_timeout(1800)
+    held();page.evaluate("location.hash='#schedule'");wait_entered();remote_save('New home')
+    page.evaluate("location.hash='#mirror/edit'");expect(name).to_have_value('New home');page.wait_for_timeout(1800);expect(name).to_have_value('New home')
+    held();state['error']=True;page.evaluate("location.hash='#schedule'");wait_entered()
+    page.evaluate("location.hash='#mirror/edit'");expect(name).to_have_value('New home');page.wait_for_timeout(1800)
     expect(page.locator('#owner')).to_be_visible();expect(name).to_have_value('New home')
-    page.evaluate("location.hash='#schedules'");page.wait_for_timeout(100)
-    held();page.evaluate("location.hash='#face'");wait_entered();name.fill('Unsaved local');name.press('Tab')
+    page.evaluate("location.hash='#schedule'");page.wait_for_timeout(100)
+    held();page.evaluate("location.hash='#mirror/edit'");wait_entered();name.fill('Unsaved local');name.press('Tab')
     page.wait_for_timeout(1800);expect(name).to_have_value('Unsaved local')
     remote_save('Other window');page.get_by_role('button',name='Save',exact=True).first.click()
     expect(page.locator('#status')).to_contain_text('changed in another window')

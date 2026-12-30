@@ -1,0 +1,118 @@
+/* Primitives of the tiles world: giant cropped view titles (components/ViewTitle) and flat
+   live tiles (components/Tile). */
+.view-title {
+  position: relative;
+  /* Span the column and its side padding (--pad) and clip there: the first glyph is cropped
+     slightly at the column edge, as in the comps, and the peek never widens the page. */
+  margin: 0 calc(-1 * var(--pad, 0px));
+  padding-bottom: 0.14em;
+  overflow: hidden;
+  font-size: clamp(88px, 10.5vw, 150px);
+  line-height: 0.8;
+}
+.view-title-text {
+  margin-left: calc(var(--title-inset, 0px) - 0.1em);
+  font-size: 1em;
+  font-weight: 200;
+  line-height: inherit;
+  letter-spacing: -0.035em;
+  text-transform: lowercase;
+  white-space: nowrap;
+  padding-top: 0.04em;
+}
+.view-title-peek {
+  position: absolute;
+  top: 0.04em;
+  right: -1.4em;
+  font-weight: 200;
+  letter-spacing: -0.035em;
+  color: #232c2a;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+@media (max-width: 1100px) {
+  .view-title-peek {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .view-title {
+    --title-inset: var(--pad, 0px);
+    font-size: 26vw;
+  }
+  .view-title-text {
+    margin-left: calc(var(--title-inset) - 0.06em);
+  }
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 20px;
+  background: var(--tile);
+  color: var(--text);
+}
+.tile-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-transform: lowercase;
+}
+.tile .hint,
+.tile-hint {
+  color: var(--tile-sub);
+  font-size: 14px;
+}
+.tile :is(select, input:not([type='checkbox'], [type='radio'], [type='range'])) {
+  border-color: transparent;
+}
+.tile-action {
+  min-height: 168px;
+  justify-content: flex-end;
+  gap: 4px;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  text-align: left;
+  text-decoration: none;
+  align-items: flex-start;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    transform 0.1s;
+}
+.tile-action:hover,
+button.tile-action:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.tile-action:active {
+  transform: scale(0.98);
+}
+.tile-action .tile-title {
+  font-size: 38px;
+}
+.tile-action .tile-hint {
+  color: var(--accent-ink);
+}
+.tile-action .icon {
+  width: 24px;
+  height: 24px;
+  margin-bottom: auto;
+}
+.tile-action:focus-visible {
+  outline-offset: 3px;
+}
+.edit-layout {
+  margin-top: 32px;
+  max-width: 360px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile-action:active {
+    transform: none;
+  }
+}

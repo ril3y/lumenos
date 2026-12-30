@@ -102,7 +102,7 @@ export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) 
       {sensor === 'microphone' ? (
         <MicrophoneControls row={row} locked={locked} onChange={onChange} />
       ) : null}
-      <a href="#services">Manage services</a>
+      <a href="#system">Manage services</a>
     </article>
   );
 }

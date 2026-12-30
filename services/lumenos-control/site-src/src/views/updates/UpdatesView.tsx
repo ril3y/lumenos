@@ -45,7 +45,7 @@ export function UpdatesView() {
   return (
     <ViewSection aria-label="Updates">
       <header className="view-head">
-        <h1>Updates</h1>
+        <h2 className="view-name">Updates</h2>
         <p className="lede">
           Check for signed updates over Wi-Fi, see what each one changes, and install it.
         </p>

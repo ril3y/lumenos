@@ -1,38 +1,57 @@
-/* LumenOS owner site. Same world as the mirror face: black glass, warm white, one sea-glass accent. */
+/* LumenOS owner site: tokens, type and shared controls. Black ground, white ink, flat deep-teal
+   tiles and one sea-glass accent for every selected, live or primary state. This file is also the
+   agent guide's stylesheet (build/agentStyles.ts), so it holds no app-shell layout. */
+/* Manrope is the Mirror face's own type; the layout editor draws its sample glass in it. */
 @font-face {
   font-family: 'Manrope';
   src: url('/manrope.woff2') format('woff2');
   font-weight: 200 800;
   font-display: swap;
 }
+@font-face {
+  font-family: 'Outfit';
+  src: url('/outfit.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
 :root {
   --bg: #000;
-  --raise: #0d0d0d;
-  --field: #121212;
-  --line: #222;
-  --line-2: #34332f;
-  --text: #f4f2ee;
-  --muted: #a9a6a0;
-  --quiet: #8c8982;
+  /* Raised surfaces: flat tiles and the darker inset for controls inside them. */
+  --tile: #0f3b36;
+  --inset: #0a2a26;
+  --tile-hover: #14504a;
+  --raise: var(--tile);
+  --field: var(--inset);
+  /* Hairlines between list rows (decorative) and boundaries that must read (3:1 on black). */
+  --line: #1c2a28;
+  --line-2: #3f716a;
+  --text: #fff;
+  /* Secondary text passes 4.5:1 on black and on a tile; --tile-sub is tinted for tiles. */
+  --muted: #b4bab9;
+  --quiet: #9ea6a4;
+  --tile-sub: #c4d6d2;
   --accent: #c1f3e2;
+  --accent-hover: #d9f9ee;
   --accent-ink: #062a20;
   --accent-dim: rgba(193, 243, 226, 0.12);
-  --danger: #f4b0a5;
-  --danger-dim: rgba(244, 176, 165, 0.1);
+  --danger: #ff6b5b;
+  --danger-dim: rgba(255, 107, 91, 0.12);
   --warn: #f0c56b;
-  --r: 10px;
-  --rail: 240px;
+  --r: 0;
+  --rail: 232px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
   background: var(--bg);
   color: var(--text);
   /* Longhands rather than the font shorthand: the CSS minifier hoists font-feature-settings above
      a shorthand, which would then reset it. On :root the other font longhands are initial anyway. */
-  font-family: 'Manrope', system-ui, sans-serif;
+  font-family: 'Outfit', system-ui, sans-serif;
   font-size: 16px;
-  line-height: 1.55;
-  font-feature-settings: 'tnum' 0;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  scrollbar-color: #2b3b39 transparent;
 }
 * {
   box-sizing: border-box;
@@ -44,6 +63,20 @@ body {
 ::selection {
   background: var(--accent);
   color: var(--accent-ink);
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b3b39;
+  border: 2px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3f716a;
 }
 [hidden] {
   display: none !important;
@@ -60,26 +93,41 @@ body {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.visually-hidden,
+.view-name {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 
 h1 {
-  font-size: 34px;
-  line-height: 1.15;
-  font-weight: 600;
+  font-size: 40px;
+  line-height: 1.05;
+  font-weight: 300;
   letter-spacing: -0.02em;
   margin: 0;
   text-wrap: balance;
 }
+/* Group titles inside a view: lowercase and light, like the tiles' titles. */
 h2 {
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 48px 0 14px;
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: 300;
+  letter-spacing: -0.015em;
+  text-transform: lowercase;
+  color: var(--text);
+  margin: 44px 0 16px;
+  text-wrap: balance;
 }
 p {
   margin: 0;
@@ -94,7 +142,7 @@ p {
   color: var(--quiet);
   font-size: 14px;
   margin-top: 8px;
-  font-weight: 450;
+  font-weight: 400;
 }
 a {
   color: var(--accent);
@@ -106,14 +154,14 @@ a:hover {
 }
 :focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
-  border-radius: 6px;
+  outline-offset: 2px;
+  border-radius: 0;
 }
 
 /* Controls */
 button {
   font: inherit;
-  font-weight: 600;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -122,6 +170,8 @@ button {
   padding: 0 20px;
   border-radius: var(--r);
   border: 1px solid transparent;
+  background: var(--inset);
+  color: var(--text);
   cursor: pointer;
   transition:
     background-color 0.15s,
@@ -129,43 +179,49 @@ button {
     color 0.15s,
     transform 0.1s;
 }
-button:active {
-  transform: translateY(1px);
+/* Zero specificity, so a component's own button styles keep their hover and transforms. */
+:where(button:not(:disabled)):hover {
+  background: var(--tile-hover);
+}
+:where(button:not(:disabled)):active {
+  transform: scale(0.98);
 }
 button:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: progress;
 }
-.primary {
+.primary,
+button.primary {
   background: var(--accent);
   color: var(--accent-ink);
 }
-.primary:hover {
-  background: #d6f8ec;
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
 }
 .secondary {
-  background: transparent;
+  background: var(--inset);
   color: var(--text);
   border-color: var(--line-2);
 }
-.secondary:hover {
-  border-color: var(--muted);
+button.secondary:hover:not(:disabled) {
+  background: var(--tile-hover);
+  border-color: var(--tile-sub);
 }
 .ghost {
   background: transparent;
   color: var(--muted);
   padding: 0 12px;
 }
-.ghost:hover {
+button.ghost:hover:not(:disabled) {
   color: var(--text);
-  background: #141414;
+  background: #121716;
 }
 .danger {
   background: transparent;
   color: var(--danger);
-  border-color: rgba(244, 176, 165, 0.35);
+  border-color: rgba(255, 107, 91, 0.55);
 }
-.danger:hover {
+button.danger:hover:not(:disabled) {
   background: var(--danger-dim);
   border-color: var(--danger);
 }
@@ -175,13 +231,13 @@ button:disabled {
 
 .field {
   display: block;
-  font-weight: 550;
+  font-weight: 500;
   font-size: 15px;
 }
 .field > label {
   display: block;
 }
-input:not([type='checkbox']),
+input:not([type='checkbox'], [type='radio'], [type='range']),
 select,
 textarea {
   display: block;
@@ -190,9 +246,9 @@ textarea {
   min-height: 46px;
   padding: 10px 14px;
   font: inherit;
-  font-weight: 450;
+  font-weight: 400;
   color: var(--text);
-  background: var(--field);
+  background: var(--inset);
   border: 1px solid var(--line-2);
   border-radius: var(--r);
   caret-color: var(--accent);
@@ -200,33 +256,44 @@ textarea {
     border-color 0.15s,
     background-color 0.15s;
 }
-input::placeholder {
-  color: #75726c;
+input::placeholder,
+textarea::placeholder {
+  color: #8c9896;
 }
 input:hover,
 select:hover,
 textarea:hover {
-  border-color: #4a4843;
+  border-color: var(--tile-sub);
 }
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 select {
   appearance: none;
   padding-right: 40px;
   cursor: pointer;
   background-image:
-    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--text) 50%),
+    linear-gradient(135deg, var(--text) 50%, transparent 50%);
   background-position:
     calc(100% - 21px) 52%,
     calc(100% - 16px) 52%;
   background-size: 5px 5px;
   background-repeat: no-repeat;
+}
+select option {
+  background: var(--inset);
+  color: var(--text);
 }
 textarea {
   font:
@@ -246,15 +313,69 @@ textarea {
 }
 .suffix > span {
   color: var(--muted);
-  font-weight: 450;
+  font-weight: 400;
   margin-top: 8px;
 }
-input[type='checkbox'] {
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'],
+progress {
   accent-color: var(--accent);
+}
+input[type='checkbox'] {
   width: 20px;
   height: 20px;
   margin: 2px 0 0;
   flex: none;
+}
+/* A checkbox that is a switch (role="switch"): a flat track, accent when on. */
+input[type='checkbox'][role='switch'] {
+  appearance: none;
+  width: 46px;
+  height: 26px;
+  margin: 0;
+  border: 2px solid var(--line-2);
+  background: var(--inset);
+  position: relative;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+input[type='checkbox'][role='switch']::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background: var(--muted);
+  transition: transform 0.15s var(--ease);
+}
+input[type='checkbox'][role='switch']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type='checkbox'][role='switch']:checked::after {
+  background: var(--accent-ink);
+  transform: translateX(20px);
+}
+
+/* Segmented controls: a row of aria-pressed buttons; the chosen one is accent-filled. */
+.seg {
+  display: flex;
+  gap: 2px;
+}
+.seg > button {
+  flex: 1;
+  min-height: 42px;
+  padding: 0 14px;
+  background: var(--inset);
+  border: 0;
+}
+.seg > button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .stack {
@@ -277,10 +398,10 @@ input[type='checkbox'] {
   padding: 0;
   margin: 0;
   display: grid;
-  gap: 10px;
+  gap: 2px;
 }
 .checks legend {
-  font-weight: 550;
+  font-weight: 500;
   font-size: 15px;
   padding: 0;
   margin-bottom: 10px;
@@ -289,53 +410,53 @@ input[type='checkbox'] {
   display: flex;
   gap: 14px;
   padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
+  background: var(--inset);
   cursor: pointer;
-  transition:
-    border-color 0.15s,
-    background-color 0.15s;
+  transition: background-color 0.15s;
 }
 .check:hover {
-  border-color: var(--line-2);
+  background: var(--tile-hover);
 }
 .check:has(input:checked) {
-  border-color: rgba(193, 243, 226, 0.45);
-  background: var(--accent-dim);
+  background: var(--tile);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .check b {
   display: block;
-  font-weight: 600;
+  font-weight: 500;
 }
 .check small {
   display: block;
-  color: var(--muted);
+  color: var(--tile-sub);
   font-size: 14px;
   margin-top: 2px;
 }
 
 /* Sign in */
 .signin {
-  max-width: 400px;
+  max-width: 420px;
   margin: 0 auto;
   padding: 14vh 24px 48px;
   display: grid;
   gap: 22px;
+  overflow-y: auto;
 }
 .signin h1 {
-  font-size: 30px;
+  font-size: 44px;
+  font-weight: 200;
+  text-transform: lowercase;
+  letter-spacing: -0.03em;
 }
 .signin .lede {
   margin-top: -10px;
   font-size: 15px;
 }
-.signin-mark,
-.brand {
+.signin-mark {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: 22px;
+  font-weight: 300;
 }
 .signin-mark .icon {
   color: var(--accent);
@@ -350,369 +471,24 @@ input[type='checkbox'] {
   flex-direction: column;
   overflow: hidden;
 }
-.signin {
-  overflow-y: auto;
-}
-/* App shell */
-.app {
-  display: grid;
-  grid-template-columns: var(--rail) minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-.rail {
-  position: sticky;
-  top: 0;
-  height: 100%;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  padding: 28px 16px 20px;
-  border-right: 1px solid var(--line);
-}
-.brand {
-  padding: 0 10px;
-}
-.brand .icon {
-  color: var(--accent);
-}
-.rail nav {
-  display: grid;
-  gap: 2px;
-  flex: 1;
-  align-content: start;
-}
-.rail nav a {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  color: var(--muted);
-  text-decoration: none;
-  font-weight: 550;
-  transition:
-    background-color 0.15s,
-    color 0.15s;
-}
-.rail nav a:hover {
-  color: var(--text);
-  background: #111;
-}
-.rail nav a[aria-current='page'] {
-  color: var(--text);
-  background: #161616;
-}
-.rail nav a[aria-current='page'] .icon {
-  color: var(--accent);
-}
-.rail > .ghost {
-  justify-content: flex-start;
-  padding: 0 12px;
-}
-
 .content {
   min-height: 0;
   overflow-y: auto;
   padding: 56px clamp(24px, 5vw, 72px) 96px;
-  max-width: 900px;
 }
 .view {
-  animation: rise 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: view-in 0.24s var(--ease);
 }
-@keyframes rise {
+@keyframes view-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
 }
 .view-head {
-  margin-bottom: 36px;
+  margin-bottom: 32px;
 }
 .view-head + h2 {
   margin-top: 0;
-}
-
-/* Home */
-.face-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  color: var(--muted);
-  font-weight: 500;
-}
-.face-state i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #55534e;
-}
-.face-state[data-live='true'] i {
-  background: var(--accent);
-  box-shadow: 0 0 0 4px var(--accent-dim);
-}
-.face-state[data-live='false'] i {
-  background: var(--warn);
-}
-.home-check {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 14px;
-}
-.home-check button {
-  min-height: 36px;
-  padding: 0 14px;
-}
-#home-checked[data-stale='true'] {
-  color: var(--warn);
-}
-#status button {
-  margin-left: 10px;
-  min-height: 32px;
-  padding: 0 12px;
-}
-.showing {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-.showing li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 20px;
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.showing b {
-  font-weight: 600;
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-.showing small {
-  color: var(--muted);
-  font-size: 14px;
-  grid-column: 1;
-}
-.showing time {
-  color: var(--quiet);
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-  grid-row: 1 / span 2;
-  grid-column: 2;
-  align-self: center;
-}
-.empty {
-  color: var(--muted);
-  padding: 18px 2px;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-.facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  margin: 0;
-  border-top: 1px solid var(--line);
-}
-.facts div {
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.facts dt {
-  color: var(--quiet);
-  font-size: 14px;
-}
-.facts dd {
-  margin: 4px 0 0;
-  font-weight: 600;
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-
-/* Display preview: the mirror at the chosen size */
-.preview {
-  margin: 0;
-}
-.preview-glass {
-  --s: 1;
-  display: grid;
-  gap: calc(4px * var(--s));
-  padding: 22px 24px;
-  border-radius: var(--r);
-  border: 1px solid var(--line);
-  background: radial-gradient(120% 90% at 30% 0%, #0b0d0c 0%, #000 70%);
-  min-height: 150px;
-  align-content: center;
-  overflow: hidden;
-}
-.preview-glass b {
-  font-size: calc(44px * var(--s));
-  font-weight: 250;
-  line-height: 1;
-  letter-spacing: -0.02em;
-}
-.preview-glass span {
-  font-size: calc(20px * var(--s));
-  font-weight: 550;
-}
-.preview-glass small {
-  font-size: calc(15px * var(--s));
-  color: var(--muted);
-}
-.preview figcaption {
-  color: var(--quiet);
-  font-size: 14px;
-  margin-top: 8px;
-}
-
-/* Keys */
-.keys {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-.keys li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px 24px;
-  align-items: center;
-  padding: 18px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.key-name {
-  font-weight: 650;
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-.key-meta {
-  color: var(--quiet);
-  font-size: 14px;
-  margin-top: 4px;
-  font-variant-numeric: tabular-nums;
-}
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.chip {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 2px 10px;
-  border-radius: 999px;
-  color: var(--accent);
-  background: var(--accent-dim);
-}
-.chip[data-state='off'],
-.chip[data-state='unknown'] {
-  color: var(--muted);
-  background: #1c1c1c;
-}
-.chip[data-state='error'] {
-  color: var(--danger);
-  background: var(--danger-dim);
-}
-.revoke {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.revoke button {
-  min-height: 40px;
-  padding: 0 16px;
-}
-
-.secret {
-  border: 1px solid rgba(193, 243, 226, 0.5);
-  border-radius: 14px;
-  padding: 24px;
-  margin: 32px 0 8px;
-  background: linear-gradient(180deg, rgba(193, 243, 226, 0.07), rgba(193, 243, 226, 0) 60%);
-  display: grid;
-  gap: 14px;
-}
-.secret h2 {
-  margin: 0;
-  color: var(--accent);
-}
-.secret-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
-  gap: 20px;
-  align-items: start;
-}
-#key {
-  margin: 0;
-  padding: 16px;
-  font:
-    600 17px/1.5 ui-monospace,
-    'SFMono-Regular',
-    Menlo,
-    monospace;
-  background: var(--field);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: all;
-}
-#qr svg {
-  display: block;
-  width: 168px;
-  height: 168px;
-  background: #fff;
-  border-radius: 8px;
-}
-.secret > label {
-  font-weight: 550;
-  font-size: 15px;
-}
-
-/* Connect */
-.docs {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-.docs li {
-  display: grid;
-  gap: 4px;
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.docs a {
-  font-weight: 650;
-  font-size: 18px;
-  justify-self: start;
-}
-.docs span {
-  color: var(--muted);
-  max-width: 62ch;
-}
-.code {
-  margin: 0;
-  padding: 18px 20px;
-  background: var(--raise);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  color: #dcd9d3;
-  font:
-    13px/1.7 ui-monospace,
-    'SFMono-Regular',
-    Menlo,
-    monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* Status: one quiet line at the bottom edge */
@@ -724,80 +500,32 @@ input[type='checkbox'] {
   max-height: 25dvh;
   overflow-y: auto;
   padding: 12px 18px;
-  border-radius: 12px;
-  background: #161616;
-  border: 1px solid var(--line-2);
+  background: var(--tile);
   color: var(--text);
-  font-weight: 550;
+  font-weight: 500;
 }
 #status:empty {
   display: none;
 }
 #status[data-tone='error'] {
-  border-color: rgba(244, 176, 165, 0.5);
-  color: var(--danger);
+  background: #2a0f0c;
+  box-shadow: inset 0 0 0 1px var(--danger);
+  color: #ffb3aa;
+}
+#status button {
+  margin-left: 10px;
+  min-height: 32px;
+  padding: 0 12px;
 }
 
-/* Phone: rail becomes a top bar with scrolling tabs */
 @media (max-width: 760px) {
-  .app {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-  }
-  .rail {
-    position: sticky;
-    z-index: 5;
-    height: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-    padding: 12px 16px 0;
-    background: rgba(0, 0, 0, 0.92);
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .brand {
-    flex: 1;
-    padding: 0;
-  }
-  .rail > .ghost {
-    order: 2;
-    min-height: 40px;
-  }
-  .rail nav {
-    order: 3;
-    flex-basis: 100%;
-    display: flex;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin: 0 -16px;
-    padding: 0 12px;
-  }
-  .rail nav a {
-    flex: none;
-    padding: 12px;
-    border-radius: 0;
-    border-bottom: 2px solid transparent;
-  }
-  .rail nav a[aria-current='page'] {
-    background: none;
-    border-bottom-color: var(--accent);
-  }
-  .rail nav a .icon {
-    display: none;
-  }
   .content {
-    padding: 32px 20px 96px;
+    padding: 28px 20px 96px;
   }
   h1 {
-    font-size: 28px;
+    font-size: 32px;
   }
-  .pair,
-  .secret-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .keys li {
+  .pair {
     grid-template-columns: minmax(0, 1fr);
   }
   .signin {
@@ -808,12 +536,23 @@ input[type='checkbox'] {
   .view {
     animation: none;
   }
-  * {
+  *,
+  *::after {
     transition: none !important;
+  }
+  :where(button:not(:disabled)):active {
+    transform: none;
   }
 }
 .doc {
   margin: 0 auto;
+  max-width: 900px;
+}
+.doc h1 {
+  font-size: 64px;
+  font-weight: 200;
+  text-transform: lowercase;
+  letter-spacing: -0.035em;
 }
 .doc p {
   margin-top: 16px;
@@ -828,28 +567,25 @@ input[type='checkbox'] {
 .pw-confirm {
   width: min(28rem, calc(100vw - 32px));
   padding: 28px;
-  border: 1px solid var(--line-2);
-  border-radius: 14px;
-  background: var(--raise);
+  border: 0;
+  background: var(--tile);
   color: var(--text);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
 }
 .pw-confirm::backdrop {
-  background: rgba(0, 0, 0, 0.7);
+  background: rgba(0, 0, 0, 0.75);
 }
 .pw-confirm h2 {
   margin: 0 0 8px;
-  font-size: 18px;
-  letter-spacing: 0;
-  text-transform: none;
+  font-size: 28px;
 }
 .pw-confirm p {
   margin: 0 0 16px;
-  color: var(--muted);
+  color: var(--tile-sub);
   font-size: 15px;
 }
 .pw-confirm .pw-problem {
-  color: var(--danger);
+  color: #ffb3aa;
 }
 .pw-confirm p:empty {
   display: none;
@@ -865,30 +601,28 @@ input[type='checkbox'] {
 /* Tab strips (components/Tabs): Apps sections, an app's own tabs, Updates */
 .tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   overflow-x: auto;
   scrollbar-width: none;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 .tabs button {
   flex: none;
-  min-height: 44px;
-  padding: 0 14px;
+  min-height: 42px;
+  padding: 0 16px;
   border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: none;
+  background: #121716;
   color: var(--muted);
-  font-weight: 600;
+  font-weight: 500;
   max-width: 16rem;
 }
-.tabs button:hover {
+.tabs button:hover:not(:disabled) {
   color: var(--text);
+  background: #1a2321;
 }
 .tabs button[aria-selected='true'] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .tab-label {
   overflow: hidden;
@@ -898,11 +632,14 @@ input[type='checkbox'] {
 .tab-note {
   white-space: nowrap;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
   padding: 1px 8px;
-  border-radius: 999px;
   color: var(--warn);
-  background: rgba(240, 197, 107, 0.1);
+  background: rgba(240, 197, 107, 0.12);
+}
+.tabs button[aria-selected='true'] .tab-note {
+  color: #4a3300;
+  background: rgba(240, 197, 107, 0.6);
 }
 .tabs button:active {
   transform: none;

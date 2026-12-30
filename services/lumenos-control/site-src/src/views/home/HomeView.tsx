@@ -12,7 +12,9 @@ export function HomeView() {
   return (
     <ViewSection aria-labelledby="h-home">
       <header className="view-head">
-        <h1 id="h-home">Your Mirror</h1>
+        <h2 id="h-home" className="view-name">
+          Your Mirror
+        </h2>
         <FaceStatus connected={!!summary.face.connected} />
         <p className="home-check">
           <span id="home-checked" aria-live="polite" data-stale={String(summary.stale)}>
