@@ -7,6 +7,7 @@ import { useAction } from '../../hooks/useAction';
 import { usePassword } from '../../hooks/usePassword';
 import { useSession } from '../../hooks/useSession';
 import { createReason } from './scopes';
+import { Icon } from '../../components/Icon';
 
 interface Props {
   /** Clears any key still on screen before a new one is made. */
@@ -49,43 +50,48 @@ export function CreateKeyForm({ onBeforeCreate, onCreated }: Props) {
   };
 
   return (
-    <form id="create" className="stack" onSubmit={onSubmit}>
-      <div className="pair">
-        <label className="field">
-          Key name
-          <input name="name" maxLength={64} required placeholder="e.g. Hermes on zeus" />
-        </label>
-        <label className="field">
-          Expiry days
-          <input name="days" type="number" min="1" max="366" placeholder="Never" />
-          <small className="hint">Leave blank for no expiry.</small>
-        </label>
-      </div>
-      <fieldset className="checks">
-        <legend>Permissions</legend>
-        <label className="check">
-          <input type="checkbox" name="display" defaultChecked />
-          <span>
-            <b>Show cards and notifications</b>
-            <small>Draws typed cards on the Mirror. It cannot run code or change settings.</small>
-          </span>
-        </label>
-        <label className="check">
-          <input type="checkbox" name="state" defaultChecked />
-          <span>
-            <b>Read display capabilities</b>
-            <small>
-              What the Mirror can show and whether its display software is reporting. No camera or
-              microphone.
-            </small>
-          </span>
-        </label>
-      </fieldset>
-      <div className="actions">
-        <button className="primary" disabled={busy}>
-          Create key
-        </button>
-      </div>
+    <form id="create" className="agents-create" onSubmit={onSubmit}>
+      <section className="tile agents-form" aria-labelledby="agents-add-title">
+        <h3 id="agents-add-title" className="tile-title">
+          add a key
+        </h3>
+        <div className="agents-fields">
+          <label className="field">
+            Key name
+            <input name="name" maxLength={64} required placeholder="e.g. Hermes on zeus" />
+          </label>
+          <label className="field">
+            Expiry days
+            <input name="days" type="number" min="1" max="366" placeholder="Never" />
+            <small className="hint">Leave blank for no expiry.</small>
+          </label>
+        </div>
+        <fieldset className="checks">
+          <legend>Permissions</legend>
+          <label className="check">
+            <input type="checkbox" name="display" defaultChecked />
+            <span>
+              <b>Show cards and notifications</b>
+              <small>Draws typed cards on the Mirror. It cannot run code or change settings.</small>
+            </span>
+          </label>
+          <label className="check">
+            <input type="checkbox" name="state" defaultChecked />
+            <span>
+              <b>Read display capabilities</b>
+              <small>
+                What the Mirror can show and whether its display software is reporting. No camera or
+                microphone.
+              </small>
+            </span>
+          </label>
+        </fieldset>
+      </section>
+      <button className="tile tile-action agents-submit" disabled={busy} aria-label="Create key">
+        <Icon name="key" />
+        <span className="tile-title">Create key</span>
+        <span className="tile-hint">Asks for the Mirror password</span>
+      </button>
     </form>
   );
 }

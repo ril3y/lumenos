@@ -270,47 +270,6 @@ a.home-tile:active {
   padding: 0 16px;
 }
 
-.secret {
-  padding: 24px;
-  margin: 32px 0 8px;
-  background: var(--tile);
-  display: grid;
-  gap: 14px;
-}
-.secret h2 {
-  margin: 0;
-  color: var(--accent);
-}
-.secret-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
-  gap: 20px;
-  align-items: start;
-}
-#key {
-  margin: 0;
-  padding: 16px;
-  font:
-    600 17px/1.5 ui-monospace,
-    'SFMono-Regular',
-    Menlo,
-    monospace;
-  background: var(--inset);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: all;
-}
-#qr svg {
-  display: block;
-  width: 168px;
-  height: 168px;
-  background: #fff;
-}
-.secret > label {
-  font-weight: 550;
-  font-size: 15px;
-}
-
 /* Connect */
 .docs {
   list-style: none;
@@ -348,7 +307,6 @@ a.home-tile:active {
 }
 
 @media (max-width: 760px) {
-  .secret-body,
   .keys li {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -1,5 +1,6 @@
 // Apps: installed apps, the store, and one tab per installed app. An app tab shows its consent
-// card until the owner allows it, then the app's own panel inside a visibly separate frame.
+// card until the owner allows it, then the app's own panel inside a visibly separate frame. One
+// screen on laptops: the shown panel fills the column and its list or body scrolls inside it.
 import { ViewSection } from '../../shell/ViewSection';
 import { AppFrame } from './AppFrame';
 import { ConsentCard, consentKey } from './ConsentCard';
@@ -47,15 +48,14 @@ export function AppsView() {
   const open = (install: string) => navigate({ kind: 'app', install, tab: null });
 
   return (
-    <ViewSection aria-label="Apps" aria-busy={apps.busy || undefined}>
-      <header className="view-head">
-        <h2 className="view-name">Apps</h2>
-        <p className="lede">
-          Add apps from the store. An app can do nothing until you allow it, and you can turn it off
-          or remove it at any time.
-        </p>
-      </header>
+    <ViewSection aria-label="Apps" aria-busy={apps.busy || undefined} className="fit apps">
+      <h2 className="view-name">Apps</h2>
+      <p className="apps-lede">
+        Add apps from the store. An app can do nothing until you allow it, and you can turn it off
+        or remove it at any time.
+      </p>
       <Tabs
+        className="apps-tabs"
         label="Apps sections"
         idPrefix="apps"
         items={tabs}
@@ -72,7 +72,9 @@ export function AppsView() {
         className="apps-panel"
       >
         {!apps.reply ? (
-          <p role="status">Checking apps…</p>
+          <p role="status" className="apps-wait">
+            Checking apps…
+          </p>
         ) : shown.kind === 'store' ? (
           <StorePanel
             store={apps.reply.store}

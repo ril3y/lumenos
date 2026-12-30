@@ -22,7 +22,7 @@ function usageText(sensor: Sensor, row: SensorState, blockedRunning: boolean): s
       (names.length ? names.join(', ') : SENSOR_TITLES[sensor] + ' software') +
       ' is still running. Use Stop ' +
       sensor +
-      ' users below.'
+      ' users above.'
     );
   }
   if (row.activity_unknown) return 'Current use is not confirmed. Refresh to check.';
@@ -37,72 +37,77 @@ export function SensorCard({ sensor, row, locked, confirmed, onChange }: Props) 
 
   return (
     <article
-      className={blockedRunning ? 'privacy-card privacy-warning' : 'privacy-card'}
+      className={'tile privacy-card' + (blockedRunning ? ' privacy-warning' : '')}
       data-sensor={sensor}
+      aria-labelledby={'privacy-' + sensor}
     >
-      <h2>{SENSOR_TITLES[sensor]}</h2>
-      <p className="privacy-state">
-        {!confirmed
-          ? 'Access status not confirmed.'
-          : row.allowed
-            ? SENSOR_TITLES[sensor] + ' is allowed. Turn on a service when you need it.'
-            : SENSOR_TITLES[sensor] + ' is off for Mirror services.'}
-      </p>
-      <p className="privacy-usage">
-        {confirmed ? usageText(sensor, row, blockedRunning) : 'Current use is not confirmed.'}
-      </p>
-      <p className="hint">
-        This covers the Mirror services listed below. Other software and a physical mute switch have
-        not been checked.
-      </p>
-      {sensor === 'camera' ? (
-        <p className="hint">
-          Camera hardware and LED state have not been verified here. Live camera preview is not
-          available.
+      <div className="privacy-access">
+        <h3 id={'privacy-' + sensor} className="tile-title">
+          {SENSOR_TITLES[sensor].toLowerCase()}
+        </h3>
+        <p className="privacy-state">
+          {!confirmed
+            ? 'Access status not confirmed.'
+            : row.allowed
+              ? SENSOR_TITLES[sensor] + ' is allowed. Turn on a service when you need it.'
+              : SENSOR_TITLES[sensor] + ' is off for Mirror services.'}
         </p>
-      ) : null}
-      {confirmed ? <ConsumerList sensor={sensor} row={row} /> : null}
-      <div className="actions">
-        <Segmented
-          label={SENSOR_TITLES[sensor] + ' access'}
-          selected={confirmed ? (row.allowed ? 'allowed' : 'blocked') : null}
-          options={[
-            {
-              value: 'allowed',
-              label: 'Allowed',
-              ariaLabel: 'Allow ' + sensor,
-              disabled: locked || row.allowed,
-            },
-            {
-              value: 'blocked',
-              label: 'Blocked',
-              ariaLabel: 'Block ' + sensor,
-              disabled: locked || !row.allowed,
-            },
-          ]}
-          onSelect={(next) => onChange(path, { allowed: next === 'allowed' })}
-          className="privacy-modes"
-          optionClassName="secondary privacy-mode"
-        />
-        {!row.allowed && (blockedRunning || unknown) ? (
-          <button
-            type="button"
-            className="secondary"
-            disabled={locked}
-            onClick={() => onChange(path, { allowed: false })}
-          >
-            {'Stop ' + sensor + ' users'}
-          </button>
+        <div className="actions privacy-actions">
+          <Segmented
+            label={SENSOR_TITLES[sensor] + ' access'}
+            selected={confirmed ? (row.allowed ? 'allowed' : 'blocked') : null}
+            options={[
+              {
+                value: 'allowed',
+                label: 'Allowed',
+                ariaLabel: 'Allow ' + sensor,
+                disabled: locked || row.allowed,
+              },
+              {
+                value: 'blocked',
+                label: 'Blocked',
+                ariaLabel: 'Block ' + sensor,
+                disabled: locked || !row.allowed,
+              },
+            ]}
+            onSelect={(next) => onChange(path, { allowed: next === 'allowed' })}
+            className="seg privacy-modes"
+            optionClassName="privacy-mode"
+          />
+          {!row.allowed && (blockedRunning || unknown) ? (
+            <button
+              type="button"
+              className="danger privacy-stop"
+              disabled={locked}
+              onClick={() => onChange(path, { allowed: false })}
+            >
+              {'Stop ' + sensor + ' users'}
+            </button>
+          ) : null}
+        </div>
+        <p className="privacy-usage">
+          {confirmed ? usageText(sensor, row, blockedRunning) : 'Current use is not confirmed.'}
+        </p>
+        {confirmed ? <ConsumerList sensor={sensor} row={row} /> : null}
+        <p className="hint">
+          This covers the Mirror services listed above. Other software and a physical mute switch
+          have not been checked.
+        </p>
+        {sensor === 'camera' ? (
+          <p className="hint">
+            Camera hardware and LED state have not been verified here. Live camera preview is not
+            available.
+          </p>
         ) : null}
+        <a href="#system" className="privacy-manage">
+          Manage services
+        </a>
       </div>
-      <p className="hint">
-        Allowing access does not start anything. Choose Automatic or Manual in Services to use it.
-        Blocking access asks all listed services to stop and prevents them from starting.
-      </p>
       {sensor === 'microphone' ? (
-        <MicrophoneControls row={row} locked={locked} onChange={onChange} />
+        <div className="privacy-mic">
+          <MicrophoneControls row={row} locked={locked} onChange={onChange} />
+        </div>
       ) : null}
-      <a href="#system">Manage services</a>
     </article>
   );
 }
