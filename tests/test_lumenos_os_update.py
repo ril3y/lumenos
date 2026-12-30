@@ -105,6 +105,10 @@ class OsUpdate(unittest.TestCase):
         self.calls.append(args)
         code = 3 if args[:1] == ('is-active',) and args[-1] in self.down else 0
         if args == ('reboot',) and getattr(self, 'refuse_reboot', False):
+            if self.refuse_reboot == 'timeout':
+                raise subprocess.TimeoutExpired(['systemctl', 'reboot'], 60)
+            if self.refuse_reboot == 'oserror':
+                raise OSError(2, 'No such file or directory')
             return subprocess.CompletedProcess(args, 1, '', 'Failed to reboot: Access denied\n')
         return subprocess.CompletedProcess(args, code, '', '')
 
@@ -432,6 +436,25 @@ class OsUpdate(unittest.TestCase):
         self.refuse_reboot = False                     # the owner restarts: the trial runs as usual
         self.assertEqual(self.uboot(), 'b')
         self.assertEqual(self.boot_ok(), 'committed')
+
+    def unconfirmed_restart(self, how):
+        self.publish('1.1.0')
+        self.refuse_reboot = how
+        self.assertEqual(self.apply(), 'reboot-refused')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('staged', 'reboot-refused'))
+        self.assertIn('Restart the Mirror', doc['last_error'])
+        self.assertEqual(self.control()['trial'], 'b', 'the trial stays armed')
+        self.refuse_reboot = False
+        self.assertEqual(self.uboot(), 'b')
+        self.assertEqual(self.boot_ok(), 'committed')
+        return doc
+
+    def test_a_restart_that_times_out_is_reported_as_unconfirmed_not_failed(self):
+        self.assertIn('TimeoutExpired', self.unconfirmed_restart('timeout')['last_error'])
+
+    def test_a_restart_that_cannot_be_asked_for_is_reported_as_unconfirmed_not_failed(self):
+        self.assertIn('No such file or directory', self.unconfirmed_restart('oserror')['last_error'])
 
     def test_a_refused_restart_after_an_unhealthy_trial_is_reported(self):
         self.publish('1.1.0')

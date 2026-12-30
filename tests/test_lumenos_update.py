@@ -287,7 +287,9 @@ class UpdaterTests(unittest.TestCase):
             if a[0] == 'restart':
                 state['restarted'] += 1
                 fail = set(a[1:]) & set(refuse) and state['restarted'] <= times
-                if not fail:
+                if fail:
+                    up.difference_update(a[1:])      # a failed restart leaves the unit down
+                else:
                     up.update(a[1:])                 # a unit restarted successfully runs
                 return subprocess.CompletedProcess(a, 1 if fail else 0, '', 'unit failed')
             if a[0] == 'is-active':
