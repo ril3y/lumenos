@@ -1,5 +1,5 @@
 // Sleep time: the face schedule controls the backlight through the shared power policy.
-import { BacklightStatus } from '../display/BacklightStatus';
+import { BacklightStatus } from '../mirror/BacklightStatus';
 import { DayPicker } from '../face/editor/fields/DayPicker';
 import { TickField } from '../face/editor/fields/TickField';
 import { TimeField } from '../face/editor/fields/TimeField';

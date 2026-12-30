@@ -2,8 +2,8 @@
 // They edit the Display settings draft (useDisplaySettings); Save settings sends it.
 import { Segmented, type SegmentedOption } from '../../components/Segmented';
 import { Tile } from '../../components/Tile';
-import { TEXT_SIZES } from '../display/textSizes';
-import type { DisplayFields } from '../display/useDisplaySettings';
+import { TEXT_SIZES } from './textSizes';
+import type { DisplayFields } from './useDisplaySettings';
 import { screenOffChoices } from './screenOff';
 
 interface Props {

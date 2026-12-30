@@ -112,3 +112,29 @@ button.tile-action:hover:not(:disabled) {
     transform: none;
   }
 }
+
+/* One screen on laptops: a view marked `fit` (ViewSection className="fit …") fills the content
+   column under the section head and never makes the page scroll. Its own layout decides which
+   tile gives way; long lists scroll inside their tile (.tile-scroll). Phones stack as usual. */
+@media (min-width: 761px) {
+  .content:has(> .view.fit:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 24px;
+  }
+  .content:has(> .view.fit:not([hidden])) > .section-head {
+    flex: none;
+    margin-bottom: 24px;
+  }
+  .view.fit {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .tile-scroll {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

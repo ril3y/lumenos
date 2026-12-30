@@ -3,8 +3,8 @@
 // (and poll) only while it is open, which keeps the page's background reads few. Opening it brings
 // it into view (the settings column scrolls on laptops).
 import { useState, type SyntheticEvent } from 'react';
-import { BacklightStatus } from '../display/BacklightStatus';
-import { SetupCardSetting } from '../display/SetupCardSetting';
+import { BacklightStatus } from './BacklightStatus';
+import { SetupCardSetting } from './SetupCardSetting';
 
 export function MoreDisplaySettings() {
   const [open, setOpen] = useState(false);

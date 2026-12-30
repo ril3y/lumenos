@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { useOwnerState } from '../../hooks/useOwnerState';
 import { useView } from '../../hooks/useView';
 import { ViewSection } from '../../shell/ViewSection';
-import { useDisplaySettings } from '../display/useDisplaySettings';
+import { useDisplaySettings } from './useDisplaySettings';
 import { useNow } from '../face/editor/useNow';
 import { useFaceEditor } from '../face/editor/useFaceEditor';
 import { EditLayoutTile } from './EditLayoutTile';
