@@ -23,4 +23,12 @@ def validate(value):
     require(origin.scheme=='https'and origin.hostname and origin.username is None and origin.password is None and not origin.path and not origin.query and not origin.fragment and port==value['port'],'https_origin_required')
     for key in ('state','cert','key','auth_socket','kiosk_socket'):
         v=value[key];require(isinstance(v,str)and Path(v).is_absolute()and '..'not in Path(v).parts,'absolute_file_required')
+    kiosk_socket(value['kiosk_socket'])
     return addr,nets
+
+# Only this historical default is projected, read-only, for persisted /etc configs.
+LEGACY_KIOSK_SOCKET='/run/lumenos-control/kiosk.sock'
+KIOSK_SOCKET='/run/lumenos-kiosk-proxy/kiosk.sock'
+def kiosk_socket(value):
+    require(value in (LEGACY_KIOSK_SOCKET,KIOSK_SOCKET),'kiosk_socket_invalid')
+    return KIOSK_SOCKET

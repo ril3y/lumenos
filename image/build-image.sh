@@ -289,7 +289,7 @@ in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
 python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
 python3 "$REPO/image/prepare-indicator-atlas.py" --root "$ROOT"
-in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
+in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf /usr/lib/sysusers.d/lumenos-web.conf
 # >>> wakeword stage -- installed but OFF: no /etc/lumenos/wakeword.json, no enable marker,
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it
 # without control's protected indicator adapter fails closed (daemon exits 3, mic unopened).
@@ -311,7 +311,7 @@ python3 "$REPO/image/check-image-packages.py" verify \
 # (registry default "off"); camhub is pulled in on demand by its consumers' Wants=.
 in_root systemctl enable mirror-firstboot.service mirror-firstboot-optional.service \
     getty@tty1.service lumenos-compositor.service \
-    lumenos-web.service lumenos-kiosk.service lumenos-ui-state.service \
+    lumenos-page-accounts.service lumenos-web.socket lumenos-web.service lumenos-kiosk.service lumenos-ui-state.service \
     lumenos-conditions.service lumenos-brief.service \
     mirror-buttond.service bluetooth.service ssh.service NetworkManager.service \
     systemd-timesyncd.service serial-getty@ttymxc1.service

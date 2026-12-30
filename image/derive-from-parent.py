@@ -25,6 +25,7 @@ What it does, with no mounts, no root and no target code run:
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,7 @@ EPOCH = 1793365601
 DEBUGFS = '/usr/sbin/debugfs'
 # The runtime layer: paths this derivation may add, change or remove.
 ALLOWED = ('etc/', 'usr/local/', 'usr/share/lumenos/', 'opt/lumenos/ui', 'opt/lumenos/dim/', 'home/mirror/lumenos',
-           'var/lib/lumenos-update')
+           'var/lib/lumenos-update', 'usr/lib/sysusers.d/lumenos-web.conf')
 # With --gc520-dist only the component receipt may change: a reproducible rebuild
 # must give byte-identical binaries (anything else under the prefix is refused).
 GC520_RECEIPT = 'opt/lumenos/gc520/0.1.0/component.json'
@@ -161,9 +162,48 @@ def capture(root):
     return rows
 
 
+# This runtime-only tool does not replace the owner-control component. A1 moves
+# both sides of a private socket together, so retaining an old control source is
+# never a compatible web-only derivation. Use a full image build for that move.
+CONTROL_COUPLED_SOURCES = {
+    'usr/local/lib/lumenos-control/' + name: 'services/lumenos-control/server/' + name
+    for name in ('runtime.py', 'config_policy.py', 'bootstrap.py')}
+CONTROL_COUPLED_SOURCES.update({
+    'etc/systemd/system/' + name: 'services/lumenos-control/server/' + name
+    for name in ('lumenos-control.service', 'lumenos-control-apps@.service')})
+
+def require_control_compatible(root):
+    root = Path(root)
+    for name, source in CONTROL_COUPLED_SOURCES.items():
+        path = root / name
+        for part in (path, *path.parents):
+            if part == root:
+                break
+            if part.is_symlink():
+                raise ValueError('A1 requires a full image build: linked parent control ' + name)
+        if not path.is_file() or path.read_bytes() != (REPO / source).read_bytes():
+            raise ValueError('A1 requires a full image build: parent control differs: ' + name)
+    tmpfiles = root / 'usr/lib/tmpfiles.d/lumenos-indicator.conf'
+    if (not tmpfiles.is_file() or tmpfiles.is_symlink()
+            or 'd /run/lumenos-kiosk-proxy 2750 lumenos-control lumenos-web -' not in tmpfiles.read_text().splitlines()):
+        raise ValueError('A1 requires a full image build: parent control proxy directory is absent')
+
+
+def validate_parent_control(root):
+    spec = importlib.util.spec_from_file_location('derive_parent_control', REPO / 'image/prepare-control.py')
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    try:
+        policy.validate(root, owner=os.getuid())
+    except (OSError, ValueError, KeyError) as error:
+        raise ValueError('A1 requires a full image build: parent control receipt: ' + str(error)) from error
+
+
 def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
     """Runs under fakeroot: re-apply the runtime layer onto the parent extraction."""
     root = Path(root)
+    require_control_compatible(root)
+    validate_parent_control(root)
     # Old in-tree UI copies are replaced by the release under /opt/lumenos/ui.
     for name in ('usr/share/lumenos/www', 'usr/local/lib/lumenos-ui'):
         if (root / name).is_dir() and not (root / name).is_symlink():
@@ -225,13 +265,19 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):
         run(sys.executable, '-I', REPO / script, '--root', root, *extra)
+    # Host sysusers edits only this extracted root's account databases, never the
+    # host's /etc and never target executables. Boot sysusers repeats on shared /etc.
+    run('systemd-sysusers', '--root=' + str(Path(root).resolve()),
+        'lumenos-control.conf', 'lumenos-web.conf')
     # As build-image.sh: owner-controlled services start disabled, so a parent's stale
     # boot links (older images enabled them) are removed from the generic staged image.
     prune_default_off_links(root)
     remove_retired(root)
     restage_dim(root, out)
     # As `systemctl enable` in build-image.sh: [Install] WantedBy= links.
-    for target, unit in (('timers.target', 'lumenos-update.timer'),
+    for target, unit in (('sysinit.target', 'lumenos-page-accounts.service'),
+                         ('sockets.target', 'lumenos-web.socket'),
+                         ('timers.target', 'lumenos-update.timer'),
                          ('multi-user.target', 'lumenos-update-recover.service'),
                          ('timers.target', 'lumenos-debug-status.timer'),  # DEBUG build only
                          ('lumenos-compositor.service', 'lumenos-gc520-session.service'),

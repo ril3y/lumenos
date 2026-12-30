@@ -4,9 +4,10 @@ Description=LumenOS first-boot CRITICAL provisioning (Wi-Fi firmware, login, SSH
 # fast-exits once critical provisioning is done, and resumes the secret-wipe if a
 # crash interrupted it (the wipe is deliberately NOT gated by the DONE marker).
 DefaultDependencies=no
-After=local-fs.target systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service lumenos-page-accounts.service
 Before=NetworkManager.service ssh.service sysinit.target
 Wants=systemd-udev-settle.service
+Requires=lumenos-page-accounts.service
 
 [Service]
 Type=oneshot

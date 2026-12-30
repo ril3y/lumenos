@@ -7,11 +7,14 @@ After=lumenos-media-localstop.socket
 BindsTo=lumenos-compositor.service
 Wants=lumenos-gc520-session.service
 
+Requires=lumenos-page-accounts.service
+After=lumenos-page-accounts.service
+
 [Service]
 Type=simple
 User=mirror
-Group=mirror
-SupplementaryGroups=video render
+Group=lumenos-media-proxy
+SupplementaryGroups=mirror video render audio
 ExecStart=/usr/local/sbin/lumenos-media serve
 RuntimeDirectory=lumenos-media
 RuntimeDirectoryMode=0750

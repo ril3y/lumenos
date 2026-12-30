@@ -1,0 +1,20 @@
+[Unit]
+Description=LumenOS first-boot CRITICAL provisioning (Wi-Fi firmware, login, SSH)
+# No ConditionPathExists: this is a state-aware dispatcher that runs every boot,
+# fast-exits once critical provisioning is done, and resumes the secret-wipe if a
+# crash interrupted it (the wipe is deliberately NOT gated by the DONE marker).
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Before=NetworkManager.service ssh.service sysinit.target
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Type=oneshot has no default start timeout; bound the critical phase explicitly.
+TimeoutStartSec=180
+ExecStart=/usr/local/sbin/mirror-firstboot
+StandardOutput=journal+console
+
+[Install]
+WantedBy=sysinit.target

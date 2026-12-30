@@ -38,6 +38,18 @@ class Bootstrap(unittest.TestCase):
         result2=self.run_bootstrap(ready=True,synchronized=True)
         self.assertEqual(result,result2);self.assertEqual(len(self.calls),1)
         self.assertNotIn('password',json.dumps(result));self.assertNotIn('synthetic private key',json.dumps(result))
+    def test_new_config_remains_readable_by_the_pre_a1_root(self):
+        self.run_bootstrap(ready=True,synchronized=True)
+        before=self.config.read_bytes();cfg=json.loads(before)
+        spec=importlib.util.spec_from_file_location('pre_a1_config',BASE.parents[2]/'tests/fixtures/page-server-legacy/config_policy.py')
+        legacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(legacy)
+        legacy.validate(cfg)
+        self.assertEqual(cfg['kiosk_socket'],'/run/lumenos-control/kiosk.sock')
+        # The old web proxy connects this same fixed default, with no new directory.
+        self.b.C.validate(cfg)
+        self.assertEqual(self.b.C.kiosk_socket(cfg['kiosk_socket']),'/run/lumenos-kiosk-proxy/kiosk.sock')
+        self.assertEqual(self.config.read_bytes(),before)
+
     def test_waits_for_firstboot_clock_and_lan_before_writing(self):
         for ready,sync in ((False,False),(False,True),(True,False)):
             with self.subTest(ready=ready,sync=sync),self.assertRaises(ValueError):self.run_bootstrap(ready=ready,synchronized=sync)

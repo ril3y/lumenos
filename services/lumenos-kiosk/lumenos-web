@@ -9,6 +9,8 @@ lumenos-media manager (registered asset ids only); it requires the page's exact
 origin and a custom header, which a cross-origin page cannot send without a
 CORS preflight this server never grants.
 """
+import fcntl
+import grp
 import hashlib
 import http.client
 import pwd
@@ -20,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import socketserver
 import stat
 from urllib.parse import unquote, urlsplit
 
@@ -73,7 +76,7 @@ def media_request(request, control=MEDIA_CONTROL):
 # Fixed Unix requests only, never an arbitrary query: API4 renderers negotiate face schema 2 with exactly ?schema=2.
 CONTROL_OPERATIONS=(('GET','/display'),('GET','/display?layout=regions-v2'),('GET','/display?schema=2'),('GET','/display?layout=regions-v2&schema=2'),
                     ('GET','/face'),('GET','/face?schema=2'),('POST','/dismiss'),('GET','/indicator'),('POST','/ack'))
-def control_request(method,path,payload=None,*,socket_path='/run/lumenos-control/kiosk.sock'):
+def control_request(method,path,payload=None,*,socket_path='/run/lumenos-kiosk-proxy/kiosk.sock'):
     if (method,path) not in CONTROL_OPERATIONS:raise ValueError('control operation refused')
     limit=FACE_LIMIT if path.startswith('/face') else 1048576
     conn=http.client.HTTPConnection('localhost',timeout=3)
@@ -245,9 +248,11 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                     self.send_error(400);return
                 self.control_reply('POST','/ack',body);return
             if path == '/api/media/stop':
+                if body:
+                    self.send_error(400); return
                 self.media_reply({'op': 'stop'}); return
             rid, asset = body.get('request_id'), body.get('asset_id')
-            if not (isinstance(rid, str) and ID_RE.match(rid) and isinstance(asset, str) and ID_RE.match(asset)):
+            if not (set(body) == {'request_id', 'asset_id'} and isinstance(rid, str) and ID_RE.fullmatch(rid) and asset in ('demo-video', 'chime')):
                 self.send_error(400); return
             self.media_reply({'op': 'start', 'request_id': rid, 'asset_id': asset})
 
@@ -256,12 +261,82 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
     return Handler
 
 
+def validate_listener(listener, *, owner=0, address=('127.0.0.1', 8080)):
+    """The owner/address seams are for synthetic host tests; main uses the fixed defaults."""
+    info = os.fstat(listener.fileno())
+    if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != owner
+            or listener.family != socket.AF_INET
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) != socket.IPPROTO_TCP
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
+            or listener.getsockname() != address):
+        raise ValueError('untrusted web activation listener')
+
+
+def activated_listener():
+    # systemd clears CLOEXEC for exec. Own a new CLOEXEC descriptor, then retire
+    # the inherited copy; no child can inherit either after this point.
+    if (os.environ.get('LISTEN_PID') != str(os.getpid())
+            or os.environ.get('LISTEN_FDS') != '1'
+            or os.environ.get('LISTEN_FDNAMES') != 'lumenos-web'):
+        raise ValueError('web socket activation required')
+    original = 3
+    try:
+        owned = fcntl.fcntl(original, fcntl.F_DUPFD_CLOEXEC, 4)
+    finally:
+        os.close(original)
+    listener = socket.socket(fileno=owned)
+    try:
+        validate_listener(listener)
+        if os.get_inheritable(owned):
+            raise ValueError('web listener is inheritable')
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+
+
+def validate_account():
+    web = pwd.getpwnam('lumenos-web')
+    mirror, control = pwd.getpwnam('mirror'), pwd.getpwnam('lumenos-control')
+    proxy = grp.getgrnam('lumenos-media-proxy')
+    forbidden = {0, mirror.pw_uid, control.pw_uid}
+    forbidden_groups = {0, mirror.pw_gid, control.pw_gid}
+    if (os.geteuid() != web.pw_uid or web.pw_uid in forbidden
+            or web.pw_gid in forbidden_groups or proxy.gr_gid in forbidden_groups
+            or os.getegid() != web.pw_gid
+            or proxy.gr_gid not in os.getgroups()
+            or not set(os.getgroups()) <= {web.pw_gid, proxy.gr_gid}
+            or web.pw_shell != '/usr/sbin/nologin'):
+        raise ValueError('web account isolation required')
+
+
+class ActivatedHTTPServer(ThreadingHTTPServer):
+    def __init__(self, listener, request_handler):
+        # TCPServer.__init__ allocates/binds sockets; BaseServer does neither.
+        socketserver.BaseServer.__init__(self, listener.getsockname(), request_handler)
+        self.socket = listener
+        self.server_address = listener.getsockname()
+        self.server_name, self.server_port = self.server_address
+        self.daemon_threads = True
+
+    def server_bind(self):
+        raise RuntimeError('web listener must be inherited')
+
+    def server_activate(self):
+        raise RuntimeError('web listener must be inherited')
+
+
 def main():
-    body = regular_bytes('/usr/share/lumenos/web-component.json', 1024**2)
-    release, manifest = current_release()
-    server = ThreadingHTTPServer(('127.0.0.1', 8080), handler(release, manifest, body))
-    server.daemon_threads = True
-    server.serve_forever()
+    validate_account()
+    listener = activated_listener()
+    try:
+        body = regular_bytes('/usr/share/lumenos/web-component.json', 1024**2)
+        release, manifest = current_release()
+        with ActivatedHTTPServer(listener, handler(release, manifest, body)) as server:
+            server.serve_forever()
+    finally:
+        listener.close()
 
 
 if __name__ == '__main__':

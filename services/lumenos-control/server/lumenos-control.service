@@ -4,6 +4,9 @@ Wants=network-online.target time-sync.target
 After=network-online.target time-sync.target lumenos-control-auth.socket lumenos-service-control.socket lumenos-control-updates.socket lumenos-control-privacy.socket lumenos-control-voice.socket lumenos-control-apps.socket
 Requires=lumenos-control-auth.socket lumenos-service-control.socket lumenos-control-updates.socket lumenos-control-privacy.socket lumenos-control-voice.socket lumenos-control-apps.socket
 ConditionPathExists=/etc/lumenos/control.json
+Requires=lumenos-page-accounts.service systemd-tmpfiles-setup.service
+After=lumenos-page-accounts.service systemd-tmpfiles-setup.service
+
 [Service]
 Type=exec
 User=lumenos-control
@@ -22,7 +25,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 # The wake-word indicator adapter socket (tmpfiles lumenos-indicator.conf); optional.
-ReadWritePaths=-/run/lumenos-indicator
+ReadWritePaths=-/run/lumenos-indicator /run/lumenos-kiosk-proxy
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

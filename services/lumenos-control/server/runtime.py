@@ -438,11 +438,16 @@ def main():
     control.setup_card.configure(cfg['origin'],str(addr),control.certificate_sha256)
     async def run():
         mirror=pwd.getpwnam('mirror')
+        page=pwd.getpwnam('lumenos-web')
+        need(page.pw_uid not in (0,mirror.pw_uid,os.geteuid()),503,'kiosk_peer_account_invalid')
         app=create_app(control,origin=cfg['origin'],networks=cfg['networks'])
         runner=web.AppRunner(app,access_log=None,max_line_size=2048,max_field_size=4096,max_headers=32,keepalive_timeout=10)
-        local=web.AppRunner(create_kiosk_app(control,uid=mirror.pw_uid),access_log=None)
+        local=web.AppRunner(create_kiosk_app(control,uid=page.pw_uid),access_log=None)
         await runner.setup();await local.setup()
-        path=Path(cfg['kiosk_socket']);indicator_server=None;face_sleep_task=None
+        path=Path(CONFIG.kiosk_socket(cfg['kiosk_socket']));indicator_server=None;face_sleep_task=None
+        parent=path.parent.lstat()
+        need(stat.S_ISDIR(parent.st_mode) and parent.st_uid==os.geteuid() and parent.st_gid==page.pw_gid
+             and stat.S_IMODE(parent.st_mode)==0o2750,503,'kiosk_socket_directory_invalid')
         need(not path.exists() and not path.is_symlink(),503,'kiosk_socket_already_exists')
         try:
             await web.UnixSite(local,str(path)).start();os.chmod(path,0o660)

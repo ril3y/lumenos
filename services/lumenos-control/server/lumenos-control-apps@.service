@@ -9,7 +9,7 @@ User=root
 Group=root
 # CapabilityBoundingSet= below leaves root with no DAC override, so reaching lumenos-media's
 # control socket (/run/lumenos-media, mirror:mirror 0750; socket 0660) needs the mirror group.
-SupplementaryGroups=mirror
+SupplementaryGroups=lumenos-media-proxy
 ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/apps-helper.py
 StandardInput=socket
 StandardOutput=socket

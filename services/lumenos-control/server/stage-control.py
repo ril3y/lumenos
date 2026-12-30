@@ -63,7 +63,9 @@ def stage(output,helper):
         # The wake-word indicator adapter directory: setgid lumenos-wakeword so the socket control
         # binds there is 0660 lumenos-control:lumenos-wakeword without group membership. credstore
         # holds the Voice bridge token credential (root 0600, written by the voice helper).
-        write('usr/lib/tmpfiles.d/lumenos-indicator.conf',b'd /run/lumenos-indicator 2750 lumenos-control lumenos-wakeword -\nd /etc/credstore 0700 root root -\n')
+        write('usr/lib/tmpfiles.d/lumenos-indicator.conf',b'd /run/lumenos-indicator 2750 lumenos-control lumenos-wakeword -\nd /etc/credstore 0700 root root -\nd /run/lumenos-kiosk-proxy 2750 lumenos-control lumenos-web -\n')
+        # Retain mirror membership for older A/B rollback roots whose web UID is mirror.
+        # Current private kiosk admission is exact lumenos-web UID, not this group.
         write('usr/lib/sysusers.d/lumenos-control.conf',b'u lumenos-control - "LumenOS control" /var/lib/lumenos-control /usr/sbin/nologin\nm mirror lumenos-control\n')
         records={str(p.relative_to(output)):{'bytes':p.stat().st_size,'mode':oct(p.stat().st_mode&0o777),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}for p in output.rglob('*')if p.is_file()}
         write('control-component.json',(json.dumps({'schema':1,'state':'staged-not-enabled','files':records,'dependencies':['python3-aiohttp','libpam0g','iproute2','openssl'],'pam_source_sha256':hashlib.sha256((BASE/'pam-helper.c').read_bytes()).hexdigest(),'hardware_qualified':False},sort_keys=True,indent=2)+'\n').encode())
