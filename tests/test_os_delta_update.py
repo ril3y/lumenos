@@ -209,6 +209,35 @@ class DeltaOs(B.OsUpdate):
         self.assert_result()
         self.assertIn(B.BASE+'root.img',self.network)
 
+    def test_nonmissing_http_errors_on_stable_optional_urls_abort_without_full(self):
+        for code in (403,500):
+            with self.subTest(code=code):
+                self.delta_release()
+                original=self.opener
+                def refused(url):
+                    if url==B.BASE+self.base['pack']['file']:
+                        raise urllib.error.HTTPError(url,code,'refused',{},None)
+                    return original(url)
+                with self.assertRaises(urllib.error.HTTPError):
+                    self.m.apply(self.conf(),True,False,self.fetch,refused,
+                                 self.tmp/'allowed_signers',self.systemctl)
+                self.assertNotIn(B.BASE+'root.img',self.network)
+                self.assertIsNone(self.control()['trial'])
+
+    def test_preexisting_delta_scratch_is_cleared_before_optional_download(self):
+        self.delta_release()
+        scratch=self.m.delta_scratch();scratch.mkdir(mode=0o700,parents=True)
+        abandoned=scratch/'abandoned.pack';abandoned.write_bytes(b'old interrupted bytes')
+        original=self.opener
+        def checked(url):
+            if url==B.BASE+self.base['recipe']['file']:
+                self.assertFalse(abandoned.exists())
+            return original(url)
+        self.assertEqual(self.m.apply(self.conf(),True,False,self.fetch,checked,
+                         self.tmp/'allowed_signers',self.systemctl),'staged')
+        self.assert_result()
+        self.assertNotIn(B.BASE+'root.img',self.network)
+
     def test_overlong_optional_body_is_bounded_and_full_fallback_keeps_attempted_bytes(self):
         self.delta_release()
         recipe=self.base['recipe']

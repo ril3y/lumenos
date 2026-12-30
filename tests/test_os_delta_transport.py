@@ -91,3 +91,15 @@ class OptionalContext(B.PrivateHttps):
         self.assertFalse(ctx.failed)
         ctx.private.budget=2
         self.assertEqual(b''.join(ctx.chunks(self.url+'/dev/data',4,lambda *_:None)),b'data')
+
+    def test_nonmissing_http_errors_on_private_optional_urls_invalidate_without_full(self):
+        for code in (403,500):
+            with self.subTest(code=code):
+                ctx,_,_=self.admitted()
+                before=self.requests.count('/dev/data')
+                with self.assertRaises(T.DeveloperError):
+                    list(ctx.optional_chunks(self.url+'/dev/status-'+str(code),100,lambda *_:None))
+                self.assertTrue(ctx.failed)
+                with self.assertRaises(R.DeveloperError):
+                    list(ctx.chunks(self.url+'/dev/data',4,lambda *_:None))
+                self.assertEqual(self.requests.count('/dev/data'),before)

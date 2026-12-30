@@ -162,6 +162,22 @@ class RecipeCase(unittest.TestCase):
             R.parse(raw)
         loads.assert_not_called()
 
+    def test_token_bound_refuses_arrays_and_scalar_runs_before_json_allocation(self):
+        count=R.MAX_OPS*9+130
+        for item in (b'[]',b'0'):
+            raw=b'['+b','.join([item]*count)+b']\n'
+            with self.subTest(item=item), self.assertRaisesRegex(R.RecipeError,'token count exceeds bound'):
+                R.parse(raw)
+
+    def test_local_identical_copy_hashes_the_whole_seed_before_any_write(self):
+        os.pwrite(self.fds[0],b'X',0)
+        with mock.patch.object(R.os,'pwrite',wraps=os.pwrite) as writes, \
+             mock.patch.object(R.os,'ftruncate',wraps=os.ftruncate) as truncates:
+            with self.assertRaisesRegex(R.RecipeError,'local source differs'):
+                R.copy_identical(self.fds[0],self.fds[2],self.pin(self.seed))
+            writes.assert_not_called();truncates.assert_not_called()
+        self.assertEqual(os.fstat(self.fds[2]).st_size,0)
+
     def test_supported_65536_canonical_operations_fit_before_parsing(self):
         recipe = copy.deepcopy(self.recipe)
         target = b'x' * 65536

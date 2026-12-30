@@ -107,7 +107,8 @@ def artifacts(seed, target, scanner, directory, average=4096):
         (directory / 'delta.json').write_bytes(D.canonical(offer))
         return result
     except BaseException:
-        # Only our new directory is removed; an existing output is never claimed.
+        # A failed generation may leave partial output. Retry requires a fresh
+        # directory; never claim or remove an existing output on the caller's behalf.
         raise
 
 
