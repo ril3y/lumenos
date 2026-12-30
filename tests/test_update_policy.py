@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,99 @@ class UpdatePolicy(unittest.TestCase):
         target.write_bytes(raw); target.chmod(mode)
         return target
     def target(self): return self.root / P.TARGET.lstrip('/')
+    def test_files_refuse_hardlinked_and_nonregular_leaves(self):
+        leaf=self.write('/owned/guard',b'owned guard bytes\n')
+        alias=leaf.with_name('alias');os.link(leaf,alias)
+        with self.assertRaisesRegex(P.Refused,'file is unsafe'):self.files.read('/owned/guard')
+        alias.unlink();leaf.unlink()
+        for kind in ('symlink','fifo','directory'):
+            with self.subTest(kind=kind):
+                if kind=='symlink':leaf.symlink_to(self.root/P.TEMPLATE.lstrip('/'))
+                elif kind=='fifo':os.mkfifo(leaf)
+                else:leaf.mkdir()
+                with self.assertRaisesRegex(P.Refused,'file is unsafe'):self.files.read('/owned/guard')
+                if kind=='directory':leaf.rmdir()
+                else:leaf.unlink()
+
+    def test_files_refuse_foreign_owner_consistently_at_read_boundary(self):
+        leaf=self.write('/owned/guard',b'owned guard bytes\n');inode=leaf.stat().st_ino
+        real_fstat=P.os.fstat;real_stat=P.os.stat
+        def foreign(info):
+            if info.st_ino!=inode:return info
+            # Model a foreign-owned inode consistently without chown/accounts.
+            fields=('st_dev','st_ino','st_mode','st_uid','st_gid','st_nlink','st_size','st_mtime_ns','st_ctime_ns')
+            values={name:getattr(info,name) for name in fields}
+            values['st_uid']=self.files.owner+1
+            return SimpleNamespace(**values)
+        with patch.object(P.os,'fstat',side_effect=lambda fd:foreign(real_fstat(fd))), \
+             patch.object(P.os,'stat',side_effect=lambda *a,**kw:foreign(real_stat(*a,**kw))):
+            with self.assertRaisesRegex(P.Refused,'file is unsafe'):self.files.read('/owned/guard')
+        self.assertEqual(leaf.read_bytes(),b'owned guard bytes\n')
+
+    def test_files_refuse_group_or_other_writable_regular_leaf(self):
+        for mode in (0o664,0o646,0o666):
+            with self.subTest(mode=oct(mode)):
+                self.write('/owned/guard',b'owned guard bytes\n',mode)
+                with self.assertRaisesRegex(P.Refused,'file is unsafe'):self.files.read('/owned/guard')
+
+    def test_read_leaf_open_explicitly_uses_nofollow(self):
+        self.write('/owned/guard',b'owned guard bytes\n');opened=[];real=P.os.open
+        def observe(path,flags,*args,**kwargs):
+            if path=='guard':opened.append(flags)
+            return real(path,flags,*args,**kwargs)
+        with patch.object(P.os,'open',side_effect=observe):
+            self.assertEqual(self.files.read('/owned/guard'),b'owned guard bytes\n')
+        # Removing this flag can still meet a later name-stamp refusal on an
+        # actual symlink. Pin the first syscall boundary, not that later defense.
+        self.assertEqual(len(opened),1)
+        self.assertTrue(opened[0]&os.O_NOFOLLOW,'leaf must open with O_NOFOLLOW')
+
+    def test_parent_walk_refuses_an_owned_symlink_directory(self):
+        directory=self.root/'owned';directory.mkdir();directory.chmod(0o755)
+        (self.root/'alias').symlink_to(directory,target_is_directory=True)
+        with self.assertRaises(OSError):
+            fd,_=self.files.parent('/alias/guard')
+            os.close(fd)  # Also avoid fd leakage if a mutant unexpectedly returns.
+        self.assertTrue((self.root/'alias').is_symlink())
+
+    def test_directory_safety_refuses_writable_and_foreign_owner(self):
+        directory=self.root/'owned';directory.mkdir();fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+        self.addCleanup(os.close,fd)
+        for mode in (0o775,0o757):
+            directory.chmod(mode)
+            with self.assertRaisesRegex(P.Refused,'directory is unsafe'):self.files.directory(fd)
+        directory.chmod(0o755);real=P.os.fstat
+        def foreign(check_fd):
+            info=real(check_fd)
+            if check_fd!=fd:return info
+            return SimpleNamespace(st_mode=info.st_mode,st_uid=self.files.owner+1)
+        with patch.object(P.os,'fstat',side_effect=foreign):
+            with self.assertRaisesRegex(P.Refused,'directory is unsafe'):self.files.directory(fd)
+
+    def test_read_refuses_name_replaced_after_held_fd_read(self):
+        leaf=self.write('/owned/guard',b'original owned bytes\n')
+        replacement=self.write('/owned/replacement',b'other owned bytes\n')
+        directory,name=self.files.parent('/owned/guard');self.addCleanup(os.close,directory)
+        real=P.os.stat;changed=[]
+        def replace_name(path,*args,**kwargs):
+            if path==name and kwargs.get('dir_fd')==directory and kwargs.get('follow_symlinks') is False:
+                os.replace(replacement,leaf);changed.append(True)
+            return real(path,*args,**kwargs)
+        with patch.object(P.os,'stat',side_effect=replace_name):
+            with self.assertRaisesRegex(P.Refused,'scheduled policy name changed'):
+                self.files.read_at(directory,name)
+        self.assertEqual(changed,[True]);self.assertEqual(leaf.read_bytes(),b'other owned bytes\n')
+
+    def test_verify_requires_exact_guard_mode_without_repair(self):
+        P.install(self.files);target=self.target();raw=target.read_bytes()
+        for mode in (0o700,0o4755):
+            with self.subTest(mode=oct(mode)):
+                target.chmod(mode);inode=target.stat().st_ino
+                with self.assertRaisesRegex(P.Refused,'scheduled policy existing mode differs'):
+                    P.install(self.files,verify_only=True)
+                self.assertEqual((target.read_bytes(),target.stat().st_ino,stat.S_IMODE(target.stat().st_mode)),(raw,inode,mode))
+        target.chmod(0o755);P.install(self.files,verify_only=True)
+
     def test_exact_released_source_pins_and_frozen_fresh_body(self):
         for version, expected in PINS.items():
             self.assertEqual(hashlib.sha256((FIXTURES / ('dispatch-'+version+'.py')).read_bytes()).hexdigest(), expected)
