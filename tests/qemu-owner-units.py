@@ -95,7 +95,9 @@ def source_identity():
     def git(*a):
         r = subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
-    files = sorted([HERE / 'fixture.json', Path(__file__)] + list((HERE / 'guest').iterdir()))
+    # Every file that shapes a run, wherever it executes (host, guest or remote host).
+    files = sorted([HERE / 'fixture.json', Path(__file__)]
+                   + [p for d in ('guest', 'remote') for p in (HERE / d).iterdir() if p.is_file()])
     return {'head': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain', '--', 'tests')),
             'harness_files': {str(p.relative_to(ROOT)): sha256(p) for p in files}}
 
