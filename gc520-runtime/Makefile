@@ -47,7 +47,7 @@ $(BUILD)/gc520-stage-host: src/stage.c src/stage.h tests/stage_host.c | $(BUILD)
 $(BUILD)/gc520-overlay-host: src/overlay.c src/overlay.h tests/overlay_host.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) src/overlay.c qualified/csc-panel/geometry.c tests/overlay_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
 $(BUILD)/gc520-api-host: src/api.c tests/api_host.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) src/api.c tests/api_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections src/api.c tests/api_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
 check: $(BUILD)/gc520-api-host $(BUILD)/gc520-product-host $(BUILD)/gc520-policy-host $(BUILD)/gc520-stage-host $(BUILD)/gc520-overlay-host
 	python3 tests/check_host.py $(BUILD)/gc520-api-host
 	python3 tests/drm_nodes.py
