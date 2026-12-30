@@ -1,0 +1,51 @@
+[Unit]
+Description=LumenOS bounded owner-only camera broker (qualification required)
+Requires=lumenos-camera-broker.socket
+After=lumenos-camera-broker.socket
+[Service]
+Type=exec
+DynamicUser=yes
+User=lumenos-camera
+SupplementaryGroups=video
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lumenos-camera-broker/entry.py
+StateDirectory=lumenos-camera
+StateDirectoryMode=0700
+UMask=0077
+Restart=no
+KillMode=control-group
+TimeoutStopSec=6
+PrivateNetwork=yes
+IPAddressDeny=any
+# Do not map peer uid 0 through a user namespace: it means actual privileged platform peer.
+PrivateUsers=no
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/video10 rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=384M
+MemorySwapMax=0
+CPUQuota=150%
+TasksMax=24
+LimitNOFILE=64
+# Deliberately no [Install]: root wiring and device qualification are separate review gates.
