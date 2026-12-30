@@ -2,7 +2,7 @@
 """Turn a FRESH full build (scripts/build-system.sh --mode image) into a candidate.
 
     make-candidate.py --build WORK --out OUT --source-commit SHA [--tag TAG]
-                      [--repository ril3y/lumenos] [--without-slot]
+                      [--repository ril3y/lumenos] [--without-slot] [--installer-format 1|2]
 
 WORK is build-system.sh's --work: image/dist, kernel/dist, ab-slot/, ab-slot-build.json and
 dist (the installer bundle, which build-system.sh makes AFTER the slot, carrying it as
@@ -27,6 +27,11 @@ candidate-descriptor.json keeps the shape lemonshatter parses strictly (code-lul
 no offline-rootfs-derivation receipt is fabricated and no key is added.
 hardware_qualified stays false in both descriptors: the slot checks below are offline
 layout admission (ab-slot-descriptor.json lists them as layout_admitted), not a boot test.
+
+Explicit format 2 requires a fresh full A/B build and a schema-2 bundle, substitutes archive-authenticated
+image/external-ab-slot.json for the five embedded slot copies and emits schema-2 descriptor/record.
+It is producer-only and publication is hard-disabled until the reviewed installer bridge ships.
+See docs/candidate-format2-producer.md. Default format 1 retains the contract above.
 
 Binding, all before anything is reported:
 - image/dist: release flavor, receipts present, rootfs-layout.json is a schema-1 ext4
@@ -105,6 +110,7 @@ def _load(name, path):
 
 
 ROOTFS = _load('candidate_rootfs_receipt', 'image/rootfs-receipt.py')
+FMT = _load('candidate_format', 'image/candidate-format.py')
 
 
 def check_layout(layout):
@@ -190,13 +196,17 @@ def check_image(image, source_commit):
     return components, layout
 
 
-def image_inventory(image, slot):
+def image_inventory(image, slot, installer_format=1, repository=None, tag=None):
     """{path under image/: sha256} the archive must hold: image/dist's files, plus the A/B slot
     set and its receipt (ab-slot/*, ab-slot-build.json) when the candidate has one."""
     want = tree(image)
     if slot is not None:
         slot_dir, receipt_path = slot
-        want.update({(SLOT_MEMBER % name)[len('image/'):]: sha(slot_dir / name) for name in ('slot.json', *SLOT_FILES)})
+        if installer_format == 1:
+            want.update({(SLOT_MEMBER % name)[len('image/'):]: sha(slot_dir / name) for name in ('slot.json', *SLOT_FILES)})
+        else:
+            raw = FMT.create(slot_dir, receipt_path, repository, tag)
+            want[FMT.EXTERNAL[len('image/'):]] = hashlib.sha256(raw).hexdigest()
         want[RECEIPT_MEMBER[len('image/'):]] = sha(receipt_path)
     return want
 
@@ -219,7 +229,7 @@ def reviewed_closure(source_commit):
     return host_tools.expected_inventory()
 
 
-def bind_archive(archive, release, image, kernel, layout, source_commit, slot=None):
+def bind_archive(archive, release, image, kernel, layout, source_commit, slot=None, installer_format=1):
     """Hash what the archive really holds and require it to be this build."""
     with tarfile.open(archive, 'r:') as tar:
         members = tar.getmembers()
@@ -237,13 +247,17 @@ def bind_archive(archive, release, image, kernel, layout, source_commit, slot=No
     if hashlib.sha256(manifest_raw).hexdigest() != release['release_manifest_sha256']:
         raise ValueError('archived release manifest is not the one package-download recorded')
     manifest = json.loads(manifest_raw)
+    if type(manifest.get('schema')) is not int or manifest['schema'] != installer_format or release.get('schema') != installer_format:
+        raise ValueError('candidate/release manifest installer format differs')
+    if installer_format == 2:
+        FMT.check_manifest(manifest)
     listed = manifest.get('files') or {}
     if set(got) != set(listed) | {'release-manifest.json', 'SHA256SUMS'}:
         raise ValueError('archive inventory differs from its release manifest')
     bad = sorted(n for n in listed if got[n] != listed[n])
     if bad:
         raise ValueError('archive members differ from their release manifest: %s' % bad[:5])
-    for prefix, directory, want in (('image/', image, image_inventory(image, slot)),
+    for prefix, directory, want in (('image/', image, image_inventory(image, slot, installer_format, release['repository'], release['tag'])),
                                     ('kernel/', kernel, tree(kernel, ('LICENSES',)))):
         archived = {n[len(prefix):]: h for n, h in got.items() if n.startswith(prefix)}
         bad = differences(want, archived)
@@ -304,7 +318,11 @@ def check_slot(slot_dir, receipt_path, layout, image, source_commit, tag):
     return receipt, receipt_raw, slot, slot_raw
 
 
-def make(build, out, tag, repository, source_commit, with_slot=True):
+def make(build, out, tag, repository, source_commit, with_slot=True, installer_format=1):
+    if type(installer_format) is not int or installer_format not in (1, 2):
+        raise ValueError("unsupported installer format")
+    if installer_format == 2 and not with_slot:
+        raise ValueError("format 2 requires a full fresh A/B slot")
     build, out = Path(build).resolve(strict=True), Path(out).absolute()
     image, kernel, bundle = build / 'image' / 'dist', build / 'kernel' / 'dist', build / 'dist'
     slot_dir, slot_receipt = build / 'ab-slot', build / 'ab-slot-build.json'
@@ -322,26 +340,31 @@ def make(build, out, tag, repository, source_commit, with_slot=True):
         tag = tag or slot[4]['tag']
     if tag is None or not TAG.fullmatch(tag) or tag.lower() == 'latest':
         raise ValueError('a fixed --tag is required')
+    if installer_format == 2:
+        FMT.identity(repository, tag, slot[4])
     out.mkdir(parents=True)
     try:
-        return write(out, image, kernel, bundle, tag, repository, source_commit, components, layout, slot)
+        return write(out, image, kernel, bundle, tag, repository, source_commit, components, layout, slot, installer_format)
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)
         raise
 
 
-def write(out, image, kernel, bundle, tag, repository, source_commit, components, layout, slot):
+def write(out, image, kernel, bundle, tag, repository, source_commit, components, layout, slot, installer_format=1):
     archive = out / ('lumenos-mirror-%s.tar' % tag)
     subprocess.run([sys.executable, '-I', str(REPO / 'scripts/package-download.py'), '--bundle', str(bundle),
-                    '--archive', str(archive), '--repository', repository, '--tag', tag],
+                    '--archive', str(archive), '--repository', repository, '--tag', tag, '--installer-format', str(installer_format)],
                    check=True, stdout=subprocess.DEVNULL)
-    release = json.loads((out / ('lumenos-mirror-%s.release.json' % tag)).read_text())
+    release_raw = (out / ('lumenos-mirror-%s.release.json' % tag)).read_bytes()
+    release = FMT.strict(release_raw) if installer_format == 2 else json.loads(release_raw)
+    if installer_format == 2 and set(release) != {'schema', 'repository', 'tag', 'asset', 'bytes', 'sha256', 'release_manifest_sha256'}:
+        raise ValueError('format-2 download record fields differ')
     if release.get('sha256') != sha(archive) or release.get('bytes') != archive.stat().st_size:
         raise ValueError('archive does not match its release record')
     manifest = bind_archive(archive, release, image, kernel, layout, source_commit,
-                            None if slot is None else (slot[0], slot[1]))
+                            None if slot is None else (slot[0], slot[1]), installer_format)
     descriptor = {
-        'schema': 1, 'kind': 'lumenos-generic-image-candidate',
+        'schema': installer_format, 'kind': 'lumenos-generic-image-candidate',
         'github': {'repository': release['repository'], 'tag': release['tag'], 'asset': release['asset'],
                    'published': False},
         'archive': {'bytes': release['bytes'], 'sha256': release['sha256']},
@@ -357,6 +380,9 @@ def write(out, image, kernel, bundle, tag, repository, source_commit, components
         'scope': SCOPE}
     if descriptor['kernel_release'] != components['kernel_release']:
         raise ValueError('bundle kernel release differs from the image')
+    if installer_format == 2:
+        raw = FMT.create(slot[0], slot[1], repository, tag)
+        descriptor['ab_slot_source'] = {'kind': 'external-ab-slot', 'member': FMT.EXTERNAL, **FMT.pin(raw)}
     (out / 'candidate-descriptor.json').write_text(json.dumps(descriptor, indent=2, sort_keys=True) + '\n')
     result = {'candidate_descriptor_sha256': sha(out / 'candidate-descriptor.json'),
               'archive_sha256': release['sha256'], 'rootfs_sha256': layout['sha256'], 'tag': tag}
@@ -368,20 +394,31 @@ def write(out, image, kernel, bundle, tag, repository, source_commit, components
         target.mkdir()
         members = {}
         with tarfile.open(archive, 'r:') as tar:
+            external = FMT.check_external(tar.extractfile(FMT.EXTERNAL).read()) if installer_format == 2 else None
             for name in ('slot.json', *SLOT_FILES):
-                member = SLOT_MEMBER % name
-                with tar.extractfile(member) as stream, open(target / name, 'xb') as copy:
-                    shutil.copyfileobj(stream, copy)
-                members[member] = record(target / name)
-                if members[member]['sha256'] != manifest['files'][member]:
-                    raise ValueError('extracted slot file %s changed' % name)
+                if installer_format == 1:
+                    member = SLOT_MEMBER % name
+                    with tar.extractfile(member) as stream, open(target / name, 'xb') as copy:
+                        shutil.copyfileobj(stream, copy)
+                    members[member] = record(target / name)
+                    if members[member]['sha256'] != manifest['files'][member]:
+                        raise ValueError('extracted slot file %s changed' % name)
+                else:
+                    # Flat data is separate from the archive inventory. The archive
+                    # pins the external metadata which pins these five source bytes.
+                    with open(slot[0] / name, 'rb') as stream, open(target / name, 'xb') as copy:
+                        shutil.copyfileobj(stream, copy)
+                    if FMT.file_pin(target/name) != external['slot_files'][name]:
+                        raise ValueError('external flat slot file changed: ' + name)
             members[RECEIPT_MEMBER] = {'bytes': len(receipt_raw), 'sha256': manifest['files'][RECEIPT_MEMBER]}
+            if installer_format == 2:
+                members[FMT.EXTERNAL] = FMT.pin(tar.extractfile(FMT.EXTERNAL).read())
         if (target / 'slot.json').read_bytes() != slot_raw or any(
-                members[SLOT_MEMBER % n] != slot_json['files'][n] for n in SLOT_FILES):
-            raise ValueError('archived slot set differs from the one checked')
+                record(target / n) != slot_json['files'][n] for n in SLOT_FILES):
+            raise ValueError('authenticated slot set differs from the one checked')
         ab = {
-            'schema': 1, 'kind': 'lumenos-ab-slot-candidate', 'layout': LAYOUT,
-            'authority': AB_AUTHORITY,
+            'schema': installer_format, 'kind': 'lumenos-ab-slot-candidate', 'layout': LAYOUT,
+            'authority': AB_AUTHORITY if installer_format == 1 else 'informational: external slot files are pinned by archive-authenticated image/external-ab-slot.json; this file is not a pin',
             'candidate': {'repository': release['repository'], 'tag': tag, 'asset': release['asset'],
                           'archive_sha256': release['sha256'],
                           'release_manifest_sha256': release['release_manifest_sha256'],
@@ -400,6 +437,15 @@ def write(out, image, kernel, bundle, tag, repository, source_commit, components
         (out / 'ab-slot-descriptor.json').write_text(json.dumps(ab, indent=2, sort_keys=True) + '\n')
         result['ab_slot_descriptor_sha256'] = sha(out / 'ab-slot-descriptor.json')
         result['slot_json_sha256'] = ab['slot']['slot_json']['sha256']
+    if installer_format == 2:
+        # Re-admit the final output itself, including canonical descriptor and
+        # external binding; source changes between earlier checks cannot report
+        # an internally inconsistent successful candidate. No signing/execution.
+        statement = _load('candidate_statement', 'image/make-release-statement.py')
+        try:
+            statement.build(out, slot[4]['version'])
+        except statement.Refused as error:
+            raise ValueError('final format-2 candidate refused: '+str(error)) from error
     return result
 
 
@@ -411,9 +457,10 @@ def main(argv=None):
     parser.add_argument('--repository', default='ril3y/lumenos')
     parser.add_argument('--source-commit', required=True, help='exact 40-hex commit the build ran from')
     parser.add_argument('--without-slot', action='store_true', help='a candidate with no A/B slot set')
+    parser.add_argument('--installer-format', type=int, choices=(1, 2), default=1)
     args = parser.parse_args(argv)
     try:
-        result = make(args.build, args.out, args.tag, args.repository, args.source_commit, not args.without_slot)
+        result = make(args.build, args.out, args.tag, args.repository, args.source_commit, not args.without_slot, args.installer_format)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print('make-candidate FAILED: %s' % error, file=sys.stderr)

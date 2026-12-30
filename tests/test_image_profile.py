@@ -65,6 +65,7 @@ class ImageProfile(unittest.TestCase):
             self.put(name)
         for name in PROFILE.RUNTIME_FILES:
             source=REPO / 'rootfs/overlay' / name
+            if name=='usr/local/lib/lumenos-update/os_delta.py':source=REPO/'services/lumenos-update/os_delta.py'
             if not source.exists():source=REPO/'services/lumenos-dim'/Path(name).name
             self.put(name,source.read_bytes())
         self.put("packages.json", json.dumps({"target_architecture": "arm64", "packages": [{"package": "weston"}]}).encode())

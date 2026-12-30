@@ -112,7 +112,15 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
           <p className="voice-warning">
             {value.pause_reason === 'microphone_blocked'
               ? 'Hey Lumen is paused because microphone access is blocked.'
-              : 'Hey Lumen is paused because the display is asleep or is not reporting that it is lit. It only listens while the display is confirmed lit; saying the wake word does not wake a dark screen.'}
+              : value.pause_reason === 'native_display_unconfirmed'
+                ? 'The Mirror has not confirmed that its face and microphone sign are visible after playback. Microphone capture stays paused until display recovery is confirmed.'
+                : 'Hey Lumen is paused because the display is asleep or is not reporting that it is lit. It only listens while the display is confirmed lit; saying the wake word does not wake a dark screen.'}
+          </p>
+        ) : null}
+        {value.display_owner?.phase === 'quarantined' ? (
+          <p className="voice-warning">
+            Playback could not confirm a safe return to the Mirror face. Restart the Mirror if this
+            does not clear.
           </p>
         ) : null}
         {value.state === 'starting' && !value.renderer_ack_fresh ? (

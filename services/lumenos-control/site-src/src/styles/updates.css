@@ -85,6 +85,9 @@
 .upd-state[data-tone='warn'] .upd-dot {
   background: var(--warn);
 }
+.upd-state[data-tone='error'] .upd-dot {
+  background: var(--danger);
+}
 .upd-state[data-tone='quiet'] {
   color: var(--tile-sub);
 }
@@ -222,6 +225,18 @@
 }
 .upd-banner[data-tone='info'] {
   color: var(--tile-sub);
+}
+
+/* Updates paused: the message and the Mirror's report, in the tile or (phones) under the parts. */
+.upd-paused {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.upd-paused[data-place='below'] {
+  display: none;
+  grid-area: osnote;
 }
 
 /* The running step: label, bytes and a thin bar. */
@@ -603,6 +618,16 @@ button.upd-link:hover {
   .upd-note {
     font-size: 13px;
     line-height: 1.35;
+  }
+  .upd-paused[data-place='tile'] {
+    display: none;
+  }
+  .upd-paused[data-place='below'] {
+    display: flex;
+    gap: 4px;
+  }
+  .upd-paused .upd-banner {
+    margin: 0;
   }
   /* The install layout is in Details; a phone tile keeps to version, state and check. */
   .upd-place {

@@ -8,6 +8,14 @@
 set -euo pipefail
 WORK=$1; NOTES=$2
 DESC="$WORK/candidate-descriptor.json"
+# Producer-only format 2: no reviewed installer bridge/tool table ships yet.
+# No environment flag, metadata claim or valid signature can bypass this gate.
+python3 -I - "$DESC" <<'PYFORMAT'
+import json,sys
+schema=json.load(open(sys.argv[1])).get('schema')
+if type(schema) is not int or schema != 1:
+    sys.exit('format 2 publication unavailable: reviewed installer bridge/tool policy is not shipped')
+PYFORMAT
 read -r REPO TAG ASSET SHA BYTES COMMIT < <(python3 -I -c '
 import json,sys; d=json.load(open(sys.argv[1]))
 print(d["github"]["repository"], d["github"]["tag"], d["github"]["asset"], d["archive"]["sha256"], d["archive"]["bytes"], d["source_commit"])' "$DESC")
@@ -42,7 +50,10 @@ if [[ -n "${LUMENOS_OS_CHANNEL_DIR:-}" ]]; then
     (( ${#SLOT_ASSETS[@]} )) || { echo "an OS channel needs a candidate with its A/B slot set" >&2; exit 2; }
     # Exactly one signed channel for THIS candidate's tag and slot, verified as the device would.
     CHANNEL_FILE=$(python3 -I "$(dirname "$0")/prepare-os-release.py" --check-dir "$LUMENOS_OS_CHANNEL_DIR" "$WORK")
-    CHANNEL_ASSETS=("$LUMENOS_OS_CHANNEL_DIR/$CHANNEL_FILE" "$LUMENOS_OS_CHANNEL_DIR/$CHANNEL_FILE.sig")
+    # check-dir admitted this exact directory inventory, including signed delta refs.
+    for channel_asset in "$LUMENOS_OS_CHANNEL_DIR"/*; do
+        [[ "${channel_asset##*/}" == slot.json ]] || CHANNEL_ASSETS+=("$channel_asset")
+    done
     if [[ "$CHANNEL_FILE" == image-stable.json ]]; then
         RELEASE_FLAGS=(--latest); TITLE="LumenOS Mirror OS ${TAG#lumenos-}"
     fi
@@ -54,6 +65,11 @@ gh release create "$TAG" -R "$REPO" "${RELEASE_FLAGS[@]}" --target "$COMMIT" \
 CHECK=$(mktemp -d)
 gh release download "$TAG" -R "$REPO" -p "$ASSET" -D "$CHECK"
 [[ "$(sha256sum < "$CHECK/$ASSET" | cut -d' ' -f1)" == "$SHA" ]]
+for channel_asset in "${CHANNEL_ASSETS[@]}"; do
+    channel_name=${channel_asset##*/}
+    gh release download "$TAG" -R "$REPO" -p "$channel_name" -D "$CHECK"
+    cmp "$CHECK/$channel_name" "$channel_asset"
+done
 if [[ "$CHANNEL_FILE" == image-stable.json ]]; then
     # What a Mirror fetches: releases/latest must now serve exactly this signed channel.
     for f in "$CHANNEL_FILE" "$CHANNEL_FILE.sig"; do

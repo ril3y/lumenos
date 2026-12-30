@@ -110,7 +110,11 @@ def stamp(v):
  S.require(v is None or type(v)is int and 0<=v<2**53,'update_status_invalid');return v
 def document(value,component):
  """The validated status document, or UpdateError: nothing unverified reaches the page."""
- S.require(isinstance(value,dict)and set(value)==set(FIELDS)and value['schema']==1 and value['component']==component and value['phase']in PHASES and (value['result']is None or value['result']in RESULTS)and type(value['known_bad'])is bool,'update_status_invalid')
+ S.require(isinstance(value,dict)and set(FIELDS)<=set(value)<=set(FIELDS)|{'reused_bytes','downloaded_bytes','transfer_phase','fallback_reason','policy_fault'}and value['schema']==1 and value['component']==component and value['phase']in PHASES and (value['result']is None or value['result']in RESULTS)and type(value['known_bad'])is bool,'update_status_invalid')
+ fault=value.get('policy_fault')
+ if fault is not None:
+  S.require(component=='os'and isinstance(fault,dict)and set(fault)=={'boot_id','reason','detail'}and fault['reason']=='update_policy_failed'and isinstance(fault['boot_id'],str)and re.fullmatch('[0-9a-f-]{36}',fault['boot_id']),'update_status_invalid')
+  plain(fault['detail'],200)
  parts=value['components'];S.require(isinstance(parts,list)and len(parts)<=len(COMPONENT_NAMES),'update_status_invalid')
  for row in parts:S.require(isinstance(row,dict)and set(row)=={'name','from','to'}and row['name']in COMPONENT_NAMES,'update_status_invalid')
  doc={'schema':1,'component':component,'phase':value['phase'],'result':value['result'],'known_bad':value['known_bad'],
@@ -118,8 +122,15 @@ def document(value,component):
   'notes':notes(value['notes']),'installed_notes':notes(value['installed_notes']),
   'components':[{'name':r['name'],'from':component_version(r['from'],True),'to':component_version(r['to'],False)}for r in parts],
   'file':None if value['file']is None else plain(value['file'],128),'last_error':None if value['last_error']is None else plain(value['last_error'],200),**writer(value)}
+ if 'policy_fault'in value:doc['policy_fault']=fault
  for key in ('bytes_done','bytes_total','last_check','phase_started_at','updated_at'):doc[key]=stamp(value[key])
  S.require(doc['bytes_done']is None or doc['bytes_total']is None or doc['bytes_done']<=doc['bytes_total'],'update_status_invalid')
+ for key in ('reused_bytes','downloaded_bytes','transfer_phase','fallback_reason'):
+  if key not in value:continue
+  if key in ('reused_bytes','downloaded_bytes'):doc[key]=stamp(value[key])
+  elif key=='transfer_phase':
+   S.require(value[key]in (None,'preparing','downloading','reusing','verifying','fallback'),'update_status_invalid');doc[key]=value[key]
+  else:doc[key]=None if value[key]is None else plain(value[key],160)
  return doc
 def newer(available,installed):
  try:return bool(available and (installed is None or version_key(available)>version_key(installed)))
@@ -127,10 +138,10 @@ def newer(available,installed):
 
 class Backend:
  """Root-side facts and the pinned updaters. Every path here is fixed by the image (tests inject)."""
- def __init__(self,*,updater='/usr/local/sbin/lumenos-update',os_updater='/usr/local/sbin/lumenos-os-update',abctl='/usr/local/sbin/lumenos-abctl',metadata=None,owner=0,
+ def __init__(self,*,updater='/usr/local/sbin/lumenos-update',os_updater='/usr/local/sbin/lumenos-os-update',abctl='/usr/local/sbin/lumenos-abctl',os_delta='/usr/local/lib/lumenos-update/os_delta.py',metadata=None,owner=0,
   layout='/usr/share/lumenos/layout',receipt='/run/lumenos-os-update/layout.json',userdata='/lumenos/userdata',cmdline='/proc/cmdline',ui_lock='/var/lib/lumenos-update/lock',
   conf='/etc/lumenos/update.conf',os_defaults='/usr/share/lumenos/update/os-update.conf',locks='/proc/locks',mutation_lock='/run/lumenos-update/mutation.lock',boot=boot_id,mounted=None):
-  self.updater=Path(updater);self.os_updater=Path(os_updater);self.abctl=Path(abctl);self.metadata=Path(metadata)if metadata else Path(__file__).with_name('updates-backend.json');self.owner=owner
+  self.updater=Path(updater);self.os_updater=Path(os_updater);self.abctl=Path(abctl);self.os_delta=Path(os_delta);self.metadata=Path(metadata)if metadata else Path(__file__).with_name('updates-backend.json');self.owner=owner
   self.layout=Path(layout);self.receipt=Path(receipt);self.userdata=Path(userdata);self.cmdline=Path(cmdline);self.ui_lock=Path(ui_lock);self.os_lock=self.userdata/'os-update'/'lock'
   self.conf=Path(conf);self.os_defaults=Path(os_defaults);self.locks=Path(locks);self.mutation_lock=Path(mutation_lock);self.boot=boot;self.mounted=mounted or mount_point
  def read_root(self,path,limit):
@@ -179,12 +190,12 @@ class Backend:
   S.require(op in ('status-json','check','install'),'update_operation_invalid')
   pins=self.pins();pin=pins.get('os');S.require(isinstance(pin,dict),'update_backend_unpinned');held=[]
   try:
-   for path,row in ((self.os_updater,pin.get('updater')),(self.updater,pins),(self.abctl,pin.get('abctl'))):held.append(self.held(path,row))
+   for path,row in ((self.os_updater,pin.get('updater')),(self.updater,pins),(self.abctl,pin.get('abctl')),(self.os_delta,pin.get('delta'))):held.append(self.held(path,row))
   except BaseException:
    for f in held:os.close(f)
    raise
   argv={'status-json':['status','--json'],'check':['check'],'install':['apply','--now']}[op]
-  code,out=self.execute(held[0],{'LUMENOS_UPDATE_LIB':held[1],'LUMENOS_ABCTL_LIB':held[2]},argv,{'status-json':5,'check':840,'install':7000}[op],(0,1,BUSY_EXIT),op_id);S.require(code!=BUSY_EXIT,'update_busy')
+  code,out=self.execute(held[0],{'LUMENOS_UPDATE_LIB':held[1],'LUMENOS_ABCTL_LIB':held[2],'LUMENOS_OS_DELTA_LIB':held[3]},argv,{'status-json':5,'check':840,'install':7000}[op],(0,1,BUSY_EXIT),op_id);S.require(code!=BUSY_EXIT,'update_busy')
   return code,self.reply(out)if op=='status-json'else None
  def settings(self,op='settings',value=None):
   S.require(op in SETTINGS_OPS,'update_operation_invalid')
@@ -248,7 +259,7 @@ class Backend:
   facts['slot']=slots[0]
   try:
    pins=self.pins();pin=pins.get('os');S.require(isinstance(pin,dict),'update_backend_unpinned')
-   for path,row in ((self.os_updater,pin.get('updater')),(self.abctl,pin.get('abctl')),(self.updater,pins)):os.close(self.held(path,row))
+   for path,row in ((self.os_updater,pin.get('updater')),(self.abctl,pin.get('abctl')),(self.updater,pins),(self.os_delta,pin.get('delta'))):os.close(self.held(path,row))
   except FileNotFoundError:facts['reason']='updater_missing';return facts
   except (UpdateError,OSError):facts['reason']='updater_mismatch';return facts
   if not self.mounted(self.userdata):return facts
@@ -317,6 +328,8 @@ class Controller:
   # the owner must restart: either way no updater is expected to move this document.
   waiting=(doc['phase']in ('staged','rebooting')or doc['result']=='reboot-refused')and this_boot
   view={k:v for k,v in doc.items()if k not in WRITER}
+  if 'policy_fault'in view:
+   fault=view['policy_fault'];view['policy_fault']={k:fault[k]for k in ('reason','detail')}if fault and fault['boot_id']==self.boot()else None
   return {**view,'this_boot':this_boot,'stale':doc['phase']in IN_PROGRESS and not working and not waiting,'operation':'job'if job is not None and operation=='job'else 'other'}
  def status(self):
   activity=self.backend.activity();job=self.store.read();phase=job.get('phase')if job else None
@@ -353,10 +366,18 @@ class Controller:
   installed=doc['current']if doc else None;available=doc['available']if doc else None;has=newer(available,installed)
   phase=progress['phase']if progress else None;this_boot=bool(progress and progress['this_boot'])
   refused=bool(doc and progress and doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'))
+  policy_failed=bool(doc and doc.get('policy_fault')and doc['policy_fault']['boot_id']==self.boot())
+  admitted=bool(facts['admitted']and not policy_failed)
   # A trial boot is not admitted until boot-ok decides, yet a refused restart there needs the
-  # owner now: say so before the admission answer, and never offer an install with it.
+  # owner now. A judged unhealthy boot also needs its failure shown before the
+  # generic boot-check-pending answer; neither case offers an install.
+  boot_failed=bool(doc and progress and this_boot and
+                   (phase=='rebooting'and doc['result']=='unhealthy' or phase=='failed'and doc['result']in ('error','unhealthy')))
   if refused and not os_running and not busy:state='restart-needed'
-  elif not facts['admitted']:state='unavailable'
+  elif boot_failed and not admitted and not os_running and not busy:state='failed'
+  elif policy_failed and phase=='rolled_back':state='rolled-back'
+  elif policy_failed:state='failed'
+  elif not admitted:state='unavailable'
   elif doc is None:state='status-unavailable'
   elif os_running:state='checking'if mine['op']=='os-check'else 'installing'
   elif busy:state='busy'
@@ -370,9 +391,9 @@ class Controller:
   elif phase=='failed':state='interrupted'if doc['result']=='interrupted'else 'failed'
   elif has and doc['known_bad']:state='known-bad'
   else:state='available'if has else 'up-to-date'if available else 'not-checked'
-  can_check=bool(facts['admitted']and activity['os_available']and doc is not None and not busy)
+  can_check=bool(admitted and activity['os_available']and doc is not None and not busy)
   can_install=bool(can_check and has and not doc['known_bad']and doc['phase']not in ('staged','rebooting','trial'))
-  return {'layout':facts['layout'],'admitted':facts['admitted'],'hardware_qualified':facts['hardware_qualified'],'reason':facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
+  return {'layout':facts['layout'],'admitted':admitted,'hardware_qualified':facts['hardware_qualified'],'reason':'update_policy_failed'if policy_failed else facts['reason'],'slot':facts['slot'],'version':installed or self.backend.os_release(),
    'installed':installed,'available':available,'has_update':has,'can_check':can_check,'can_install':can_install,'channel':channel,'last_check':doc['last_check']if doc else None,
    'state':state,'job':mine,'progress':progress,'progress_withheld':withheld}
  def dispatch(self,value):

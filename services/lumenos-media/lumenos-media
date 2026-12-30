@@ -45,6 +45,8 @@ Playback stays hardware_qualified=false until watched on-glass qualification.
 import json
 import fcntl
 import hashlib
+import importlib.util
+import grp
 import re
 import os
 import secrets
@@ -79,6 +81,24 @@ REQUEST_BUDGET_S = 0.5  # whole read (or reply write) of one control request
 MAX_LEASE = 5          # seconds; app plays keep renewing a short lease while their card is seen
 APP_CLIP_MAX = 16 * 1024 * 1024
 SHUTDOWN_WAIT = 45   # below the unit's TimeoutStopSec
+LOCAL_STOP = Path('/run/lumenos-media-local-stop')
+STAGE_ATLAS = Path('/usr/share/lumenos/gc520/indicator-atlas.argb')
+STAGE_ATLAS_META = Path('/usr/share/lumenos/gc520/indicator-atlas.json')
+
+
+def stage_module():
+    # The installed daemon uses only the image-pinned library path. A sibling is
+    # accepted solely in the explicit services/lumenos-media source layout used
+    # by builds/tests, never as an installed-path search preference.
+    script = Path(__file__).absolute()
+    checkout = script.parent.name == 'lumenos-media' and script.parent.parent.name == 'services'
+    path = script.with_name('stage_run.py') if checkout else Path('/usr/local/lib/lumenos-media/stage_run.py')
+    if not checkout:
+        trusted_file(path)
+    spec = importlib.util.spec_from_file_location('lumenos_stage_run', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Refused(Exception):
@@ -102,6 +122,9 @@ def trusted_file(path, owner=0, boundary=Path('/')):
         raise Refused('not a regular file: ' + str(path))
 
 
+STAGE = stage_module()
+
+
 def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
     try:
         trusted_file(path, owner, boundary)
@@ -115,7 +138,7 @@ def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
         if not isinstance(asset_id, str) or not 0 < len(asset_id) <= 64 or not asset_id.replace('-', '').replace('_', '').isalnum():
             raise Refused('invalid asset id')
         if not isinstance(entry, dict) or not entry or not (
-                set(entry) <= {'gc520', 'fallback'} or set(entry) == {'audio'}):
+                set(entry) <= {'gc520', 'fallback'} or set(entry) in ({'audio'}, {'overlay'})):
             raise Refused('invalid asset entry: ' + asset_id)
         for kind, value in entry.items():
             if not isinstance(value, str) or not value.startswith('/') or '..' in Path(value).parts or '\0' in value:
@@ -166,7 +189,9 @@ def last_report(output):
 class Manager:
     def __init__(self, registry=REGISTRY, state=STATE, spawn=None, clock=time.monotonic,
                  registry_owner=0, registry_boundary=Path('/'), indeterminate=INDETERMINATE,
-                 active=ACTIVE, app_registry=APP_REGISTRY, app_root=APP_ROOT):
+                 active=ACTIVE, app_registry=APP_REGISTRY, app_root=APP_ROOT,
+                 stage_authorize=None, stage_restore=None, stage_spawn_video=None, stage_spawn_audio=None,
+                 stage_atlas=STAGE_ATLAS, stage_atlas_meta=STAGE_ATLAS_META):
         self.registry_path = registry
         self.app_registry_path, self.app_root = app_registry, app_root
         self.registry_owner, self.registry_boundary = registry_owner, registry_boundary
@@ -204,16 +229,35 @@ class Manager:
             active.unlink()
         self.last = None           # last finished playback summary
         self.seen_requests = {}    # request_id -> response (idempotency)
+        # Unwired until the real root-helper/control authority and paint-epoch hookup lands.
+        # A local StagePermit is only plumbing: it cannot authenticate another process.
+        self.stage_authorize, self.stage_restore = stage_authorize, stage_restore
+        self.stage_spawn_video, self.stage_spawn_audio = stage_spawn_video, stage_spawn_audio
+        self.stage_atlas, self.stage_atlas_meta = stage_atlas, stage_atlas_meta
+        self.stage = None
+        self._local_stop_listener = self._local_stop_identity = None
 
     # -- process control -------------------------------------------------
     def _spawn(self, path, clip):
         command = ([GC520, '--file', clip] if path == 'gc520' else
                    [APLAY, '-q', '--', clip] if path == 'audio' else [FALLBACK, '--clip', clip])
-        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        options = {}
+        stdin = subprocess.DEVNULL
+        inherited = (self.held,) if self.held is not None else ()
+        if path == 'audio' and self.asset is not None and self.asset.startswith('app_'):
+            # Card+sound apps need the same manager-death guarantee as a stage
+            # pair: stdin is DEVNULL, so EOF cannot stop an orphan aplay.
+            STAGE.spawn_boundary(APLAY)
+            STAGE.check_fd(self.held, 1, APP_CLIP_MAX)
+            command = [APLAY, '-q', '--', '-']
+            stdin, inherited = self.held, ()
+            options['preexec_fn'] = STAGE.parent_death(os.getpid())
+        return subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, close_fds=True,
-                                pass_fds=(self.held,) if self.held is not None else (),
+                                pass_fds=inherited,
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
-                                     'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'})
+                                     'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'},
+                                **options)
 
     def _launch(self, path, clip):
         # Persist the in-flight latch before the player exists.
@@ -232,6 +276,9 @@ class Manager:
             os.set_blocking(self.child.stdout.fileno(), False)
 
     def drain(self):
+        if self.stage is not None:
+            self.stage.drain()
+            return
         if self.child is None or self.child.stdout is None:
             return
         try:
@@ -246,6 +293,8 @@ class Manager:
 
     def poll(self):
         """Advance the state machine; call often. Returns True when something changed."""
+        if self.stage is not None:
+            return self._poll_stage()
         if self.child is None:
             return False
         end = min(x for x in (self.deadline, self.lease_end, float('inf')) if x is not None)
@@ -347,6 +396,11 @@ class Manager:
             os.fsync(fd)
         finally:
             os.close(fd)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def status(self):
         return {'state': 'playing' if self.child and self.stopping_since is None
@@ -354,7 +408,10 @@ class Manager:
                 'path': self.path, 'asset': self.asset, 'request_id': self.request, 'instance': self.instance,
                 'media': 'indeterminate-until-reboot' if self.indeterminate else 'available',
                 'indeterminate_reason': self.indeterminate, 'last': self.last,
-                'hardware_qualified': False}
+                'hardware_qualified': False,
+                'stage': self.stage.status() if self.stage is not None else None,
+                'local_stop_available': self.local_stop_available(),
+                'last_presented': self.stage.status()['last_presented'] if self.stage is not None else None}
 
     def _release(self):
         if self.held is not None:
@@ -362,37 +419,17 @@ class Manager:
             self.held = None
 
     def _hold(self, clip, digest):
-        """Read an app clip once, check it is exactly the admitted bytes, and keep a sealed
-        in-memory copy for the player: what plays can no longer change with the path."""
-        fd = os.open(clip, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > APP_CLIP_MAX:
-                raise Refused('app clip is not a bounded regular file')
-            data = b''
-            while len(data) < info.st_size:
-                chunk = os.read(fd, info.st_size - len(data))
-                if not chunk:
-                    break
-                data += chunk
-        finally:
-            os.close(fd)
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise Refused('app clip does not match its admitted sha256')
-        held = os.memfd_create('lumenos-app-clip', os.MFD_CLOEXEC | getattr(os, 'MFD_ALLOW_SEALING', 2))
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(held, view):]
-            os.lseek(held, 0, os.SEEK_SET)
-            seals = getattr(fcntl, 'F_SEAL_WRITE', 8) | getattr(fcntl, 'F_SEAL_GROW', 4) | getattr(fcntl, 'F_SEAL_SHRINK', 2) | getattr(fcntl, 'F_SEAL_SEAL', 1)
-            fcntl.fcntl(held, getattr(fcntl, 'F_ADD_SEALS', 1033), seals)
-        except BaseException:
-            os.close(held)
-            raise
-        return held
+        """Audio-only apps use the same post-seal commitment check as a native pair."""
+        return self._hold_stage(clip, digest, 1, APP_CLIP_MAX)
 
     def renew(self, expect, instance, lease_s):
+        if self.stage is not None:
+            if not self.stage.matches(expect, instance):
+                raise Refused('not current: another native run owns the output')
+            try:
+                return self.stage.renew(lease_s)
+            except STAGE.StageError as exc:
+                raise Refused(str(exc)) from None
         if instance != self.instance or self.child is None or expect != self.request or self.stopping_since is not None:
             raise Refused('not current: that run is not playing')
         if self.lease_end is None:
@@ -426,6 +463,8 @@ class Manager:
         entry = self._assets().get(asset_id)
         if entry is None:
             raise Refused('unknown asset')
+        if entry.get('overlay'):
+            raise Refused('an overlay cannot play by itself')
         if entry.get('audio'):
             path, clip = 'audio', entry['audio']
         elif entry.get('gc520'):
@@ -462,6 +501,10 @@ class Manager:
             return {'stopped': True, 'was': None}
         if expect is not None and expect != self.request:
             raise Refused('not current: another request owns the output')
+        if self.stage is not None:
+            self.stage.stop()
+            self.stopping_since = self.stage.stopping_at / 1e9
+            return {'stopping': True, 'path': 'stage'}
         if self.stopping_since is None:
             self.stopping_since = self.clock()
             self.child.send_signal(signal.SIGTERM)
@@ -476,7 +519,17 @@ class Manager:
             if not isinstance(rid, str) or not 0 < len(rid) <= 64 or not isinstance(asset, str):
                 raise Refused('start needs request_id and asset_id')
             return self.start(rid, asset, request.get('deadline_s'), request.get('lease_s'), request.get('sha256'))
+        if op == 'stage-start':
+            if uid != 0:
+                raise Refused('native stage needs the privileged platform authority')
+            return self.start_stage(request, uid)
+        if op == 'overlay':
+            if uid != 0:
+                raise Refused('native overlay needs the privileged platform authority')
+            return self.overlay(request)
         if op == 'renew':
+            if self.stage is not None and uid != 0:
+                raise Refused('native lease needs the privileged platform authority')
             expect, instance = request.get('expect_request_id'), request.get('expect_instance')
             if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (expect, instance)):
                 raise Refused('renew needs expect_request_id and expect_instance')
@@ -488,6 +541,200 @@ class Manager:
                     raise Refused('expect_request_id/expect_instance must be ids')
             return self.stop(expect, instance)
         raise Refused('unknown op')
+
+    def local_stop(self):
+        # No external identity or stale callback: stop only the currently owned app run.
+        if self.asset is None or not self.asset.startswith('app_'):
+            return False
+        self.stop()
+        return True
+
+    def attach_local_stop(self, listener, expected=LOCAL_STOP, owner=0, input_gid=None):
+        input_gid = grp.getgrnam('input').gr_gid if input_gid is None else input_gid
+        stamp = local_stop_identity(listener, expected, owner, input_gid)
+        self._local_stop_listener = listener
+        self._local_stop_identity = (Path(expected), owner, input_gid, stamp)
+
+    def local_stop_available(self):
+        if self._local_stop_listener is None:
+            return False
+        expected, owner, gid, stamp = self._local_stop_identity
+        try:
+            return local_stop_identity(self._local_stop_listener, expected, owner, gid) == stamp
+        except (OSError, Refused):
+            return False
+
+    def _hold_stage(self, path, digest, low, high):
+        """Hash the exact bytes copied to the inherited memfd, without a whole-clip Python copy."""
+        if type(digest) is not str or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise Refused('stage sha256 invalid')
+        trusted_file(path, self.registry_owner, self.registry_boundary)
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        held = None
+        try:
+            info = os.fstat(source)
+            if not stat.S_ISREG(info.st_mode) or not low <= info.st_size <= high:
+                raise Refused('stage input size invalid')
+            held = os.memfd_create('lumenos-stage-input', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+            remaining = info.st_size
+            while remaining:
+                chunk = os.read(source, min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise Refused('stage input shortened')
+                remaining -= len(chunk)
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(held, view)
+                    if written <= 0:
+                        raise Refused('stage input copy failed')
+                    view = view[written:]
+            if os.read(source, 1):
+                raise Refused('stage input size changed')
+            try:
+                STAGE.seal_verify(held, digest, info.st_size)
+            except (STAGE.StageError, OSError):
+                raise Refused('stage input does not match its admitted sha256 or could not be sealed') from None
+            return held
+        except BaseException:
+            if held is not None:
+                os.close(held)
+            raise
+        finally:
+            os.close(source)
+
+    def start_stage(self, request, uid):
+        if uid != 0:
+            raise Refused('native stage needs the privileged platform authority')
+        if self.stage_authorize is None or self.stage_restore is None:
+            raise Refused('app_stage_unavailable: native ownership authority is not integrated')
+        if not self.local_stop_available():
+            raise Refused('app_stage_unavailable: local stop is not available')
+        fingerprint = json.dumps(request, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        if self.stage is not None and request.get('request_id') == self.request:
+            if fingerprint != self.stage.request_fingerprint:
+                raise Refused('stage request id was reused with different arguments')
+            return {'accepted': True, 'path': 'stage', 'request_id': self.request, 'instance': self.instance,
+                    'own_epoch': self.stage.config['own_epoch']}
+        if self.child is not None or self.stage is not None:
+            raise Refused('media_busy: another playback owns the output')
+        if self.indeterminate:
+            raise Refused('media is indeterminate until reboot: ' + self.indeterminate)
+        try:
+            STAGE.exact(request, ('op', 'request_id', 'video', 'audio', 'overlay', 'authority', 'lease_s'))
+            if not isinstance(request['request_id'], str) or not re.fullmatch('app-[0-9a-f]{32}', request['request_id']):
+                raise Refused('stage request id invalid')
+            if type(request['authority']) is not str or not re.fullmatch('[0-9a-f]{32}', request['authority']):
+                raise Refused('stage authority token invalid')
+            permit = self.stage_authorize(dict(request), uid, self.instance)
+            if not isinstance(permit, STAGE.StagePermit):
+                raise Refused('app_stage_unavailable: native authority did not issue a permit')
+            config = STAGE.validate_config(permit.config, int(self.clock() * 1e9))
+            if config['run'] != request['request_id'] or config['instance'] != self.instance:
+                raise Refused('stage permit binding invalid')
+            if config['boot'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip():
+                raise Refused('stage permit belongs to another boot')
+            assets, inputs, installation = self._assets(), {}, None
+            try:
+                for kind, key, low, high in [('video', 'gc520', 1, STAGE.VIDEO_MAX),
+                                              ('audio', 'audio', 1, STAGE.AUDIO_MAX),
+                                              ('overlay', 'overlay', STAGE.OVERLAY_BYTES, STAGE.OVERLAY_BYTES)]:
+                    row = request[kind]
+                    if row is None and kind != 'video':
+                        continue
+                    STAGE.exact(row, ('asset_id', 'sha256'))
+                    aid = row['asset_id']
+                    if type(aid) is not str or not aid.startswith('app_') or aid not in assets or key not in assets[aid]:
+                        raise Refused('stage asset is not registered for this purpose')
+                    app = aid.split('_')[1]
+                    if installation is not None and app != installation:
+                        raise Refused('stage assets belong to different installations')
+                    installation = app
+                    inputs[kind] = self._hold_stage(assets[aid][key], row['sha256'], low, high)
+                trusted_file(self.stage_atlas_meta, self.registry_owner, self.registry_boundary)
+                if self.stage_atlas_meta.stat().st_size > 1024:
+                    raise Refused('stage atlas metadata too large')
+                meta = json.loads(self.stage_atlas_meta.read_bytes(), object_pairs_hook=STAGE.unique)
+                STAGE.exact(meta, ('schema', 'bytes', 'sha256'))
+                if type(meta['schema']) is not int or meta['schema'] != 1 or type(meta['bytes']) is not int or meta['bytes'] != STAGE.ATLAS_BYTES:
+                    raise Refused('stage atlas metadata invalid')
+                inputs['atlas'] = self._hold_stage(self.stage_atlas, meta['sha256'], STAGE.ATLAS_BYTES, STAGE.ATLAS_BYTES)
+                pair = STAGE.Pair(config, inputs, request['lease_s'], player=GC520, aplay=APLAY,
+                                  clock_ns=lambda: int(self.clock() * 1e9))
+                pair.request_fingerprint = fingerprint
+            except BaseException:
+                for fd in inputs.values():
+                    os.close(fd)
+                raise
+            if self.stage_spawn_video is not None:
+                pair.spawn_video = lambda: self.stage_spawn_video(pair)
+            if self.stage_spawn_audio is not None:
+                pair.spawn_audio = lambda: self.stage_spawn_audio(pair)
+            try:
+                self._durable_write(self.active_path, json.dumps({'stage': config}, sort_keys=True))
+            except BaseException:
+                pair.close_inputs()
+                raise
+            self.stage, self.path, self.asset, self.request = pair, 'stage', request['video']['asset_id'], config['run']
+            self.stopping_since = None
+            try:
+                pair.start()
+            finally:
+                self.child = pair.video
+                if self.child is None:
+                    pair.close_inputs()
+                    self.stage = self.path = self.asset = self.request = None
+                    if self.active_path is not None:
+                        self.active_path.unlink(missing_ok=True)
+            self._save()
+            return {'accepted': True, 'path': 'stage', 'request_id': config['run'], 'instance': self.instance,
+                    'own_epoch': config['own_epoch']}
+        except STAGE.StageError as exc:
+            raise Refused(str(exc)) from None
+
+    def overlay(self, request):
+        try:
+            STAGE.exact(request, ('op', 'expect_request_id', 'expect_instance', 'boot', 'control_generation',
+                                  'own_epoch', 'ind_seq', 'state'))
+            if self.stage is None or not self.stage.matches(request['expect_request_id'], request['expect_instance']):
+                raise Refused('not current: another native run owns the output')
+            for k in ('boot', 'control_generation', 'own_epoch'):
+                if request[k] != self.stage.config[k]:
+                    raise Refused('native overlay binding invalid')
+            return self.stage.overlay(request['ind_seq'], request['state'])
+        except STAGE.StageError as exc:
+            raise Refused(str(exc)) from None
+
+    def _poll_stage(self):
+        pair = self.stage
+        if not self.local_stop_available():
+            pair.stop('io')
+        pair.poll()
+        if pair.stopping_at is not None:
+            self.stopping_since = pair.stopping_at / 1e9
+        if pair.phase == 'restoring':
+            try:
+                proof = self.stage_restore(dict(pair.config))
+                if proof is not None:
+                    pair.restored(proof)
+            except (OSError, STAGE.StageError):
+                pass  # No false restoration; the bounded barrier below still applies.
+            if pair.phase == 'restoring' and int(self.clock() * 1e9) - pair.stopping_at > 10_000_000_000:
+                pair.phase = 'quarantined'
+        if pair.phase not in ('retired', 'quarantined') or not pair.closed:
+            return False
+        if pair.phase == 'quarantined':
+            self.mark_indeterminate('native stage retirement or fresh software paint unproven')
+        result = 'indeterminate' if pair.phase == 'quarantined' else (
+            'failed' if pair.error or pair.reason not in ('eos', 'stop', 'deadline') or pair.video_code != 0
+            else 'done' if pair.reason == 'eos' else 'stopped')
+        self.last = {'asset': self.asset, 'path': 'stage', 'request_id': self.request, 'instance': self.instance,
+                     'result': result, 'report': pair.status(), 'own_epoch': pair.config['own_epoch']}
+        self.stage = self.child = self.path = self.asset = self.request = None
+        self.stopping_since = None
+        self._save()
+        if self.active_path is not None:
+            self.active_path.unlink(missing_ok=True)
+        return True
 
     def _save(self):
         if self.state_path is None:
@@ -503,6 +750,62 @@ def peer_uid(conn):
     return uid
 
 
+def local_stop_identity(listener, expected, owner, input_gid):
+    info = Path(expected).lstat()
+    if (listener.family != socket.AF_UNIX or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_SEQPACKET
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
+            or listener.getsockname() != str(expected)
+            or not stat.S_ISSOCK(info.st_mode) or info.st_uid != owner or info.st_gid != input_gid
+            or stat.S_IMODE(info.st_mode) != 0o660):
+        raise Refused('invalid local-stop listener')
+    return info.st_dev, info.st_ino
+
+
+def activated_local_stop(env=None, expected=LOCAL_STOP, owner=0, input_gid=None):
+    """Take only systemd's named SEQPACKET listener; never bind a substitute socket."""
+    env = os.environ if env is None else env
+    if env.get('LISTEN_PID') != str(os.getpid()):
+        return None
+    try:
+        count = int(env.get('LISTEN_FDS', '0'))
+    except ValueError:
+        raise Refused('invalid systemd socket count') from None
+    names = env.get('LISTEN_FDNAMES', '').split(':')
+    if not 0 <= count <= 16 or len(names) != count or names.count('local-stop') != 1:
+        raise Refused('missing or ambiguous local-stop listener')
+    input_gid = grp.getgrnam('input').gr_gid if input_gid is None else input_gid
+    fd = os.dup(3 + names.index('local-stop'))
+    listener = socket.socket(fileno=fd)
+    try:
+        local_stop_identity(listener, expected, owner, input_gid)
+        listener.setblocking(False)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+
+
+def local_stop_packet(conn, manager, input_gid=None):
+    """Single-byte stop authority for primary input-group peers; no request arguments."""
+    input_gid = grp.getgrnam('input').gr_gid if input_gid is None else input_gid
+    _pid, _uid, gid = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                        struct.calcsize('3i')))
+    if gid != input_gid:
+        return False
+    conn.settimeout(0.05)  # a connecting peer that never sends cannot stall lease enforcement
+    try:
+        raw, ancillary, flags, _address = conn.recvmsg(2, socket.CMSG_SPACE(16), socket.MSG_CMSG_CLOEXEC)
+        for level, typ, data in ancillary:
+            if level == socket.SOL_SOCKET and typ == socket.SCM_RIGHTS:
+                for fd in struct.unpack('%di' % (len(data) // 4), data[:len(data) // 4 * 4]):
+                    os.close(fd)
+        if raw != b'S' or ancillary or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            return False
+        return manager.local_stop()
+    except OSError:
+        return False
+
+
 def serve(manager, control=CONTROL):
     if os.path.lexists(control):
         control.unlink()
@@ -511,16 +814,24 @@ def serve(manager, control=CONTROL):
     os.chmod(control, 0o660)
     server.listen(8)
     server.setblocking(False)
+    local_stop = activated_local_stop()
+    if local_stop is not None:
+        manager.attach_local_stop(local_stop)
     stopping = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.append(True))
     with selectors.DefaultSelector() as poller:
-        poller.register(server, selectors.EVENT_READ)
+        poller.register(server, selectors.EVENT_READ, 'control')
+        if local_stop is not None:
+            poller.register(local_stop, selectors.EVENT_READ, 'local-stop')
         while not stopping:
             for key, _ in poller.select(0.2):
                 manager.poll()  # a lapse is enforced before any request can renew it
-                conn, _addr = server.accept()
+                conn, _addr = key.fileobj.accept()
                 with conn:
+                    if key.data == 'local-stop':
+                        local_stop_packet(conn, manager)
+                        continue
                     # One overall read budget per request: a slow or partial client can never
                     # hold the loop (and with it lease and deadline enforcement) for long.
                     read_until = time.monotonic() + REQUEST_BUDGET_S
@@ -565,6 +876,8 @@ def serve(manager, control=CONTROL):
         if manager.child is not None:
             manager.mark_indeterminate('%s player still running at manager shutdown' % manager.path)
     server.close()
+    if local_stop is not None:
+        local_stop.close()  # systemd owns pathname removal and listener lifecycle
     control.unlink(missing_ok=True)
 
 

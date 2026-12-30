@@ -59,22 +59,27 @@ def source_map(repo=REPO):
     files['etc/lumenos/kiosk.conf'] = ('services/lumenos-kiosk/kiosk.conf', 0o644)
     # On-device updater (signed UI releases; see docs/lumenos-updates.md).
     files['usr/local/sbin/lumenos-update'] = ('services/lumenos-update/lumenos-update', 0o755)
-    for name in ('developer_policy', 'developer_store', 'developer_transport', 'developer_runtime', 'developer_settings'):
+    for name in ('developer_policy', 'developer_store', 'developer_transport', 'developer_runtime', 'developer_settings', 'os_delta'):
         files['usr/local/lib/lumenos-update/' + name + '.py'] = ('services/lumenos-update/' + name + '.py', 0o644)
     for name in ('lumenos-update.service', 'lumenos-update.timer', 'lumenos-update-recover.service'):
         files['etc/systemd/system/' + name] = ('services/lumenos-update/' + name, 0o644)
     files['etc/lumenos/update.conf'] = ('services/lumenos-update/update.conf', 0o644)
     files['usr/share/lumenos/update/update-dispatch'] = ('services/lumenos-update/update-dispatch', 0o644)
+    files['usr/share/lumenos/update/update-policy'] = ('services/lumenos-update/update-policy', 0o644)
     files['usr/lib/systemd/system/lumenos-update-policy.service'] = ('services/lumenos-update/lumenos-update-policy.service', 0o644)
     # These requirements belong to the current root image only. The ExecStart guard
     # copied into /etc survives rollback without requiring a missing old-slot unit.
-    for unit in ('lumenos-update', 'lumenos-os-update', 'lumenos-boot-ok'):
+    for unit in ('lumenos-update', 'lumenos-os-update'):
         files['usr/lib/systemd/system/' + unit + '.service.d/10-owner-update-policy.conf'] = ('services/lumenos-update/10-owner-update-policy.conf', 0o644)
+    # A failed policy job must not skip trial judgment; boot health verifies it explicitly.
+    files['usr/lib/systemd/system/lumenos-boot-ok.service.d/10-owner-update-policy.conf'] = ('services/lumenos-update/10-boot-update-policy.conf', 0o644)
     for name in ('platform.json', 'allowed_signers'):
         files['usr/share/lumenos/update/' + name] = ('services/lumenos-update/' + name, 0o644)
     # Media manager: GC520 first, Hantro fallback; plays registered assets only.
     files['usr/local/sbin/lumenos-media'] = ('services/lumenos-media/lumenos-media', 0o755)
+    files['usr/local/lib/lumenos-media/stage_run.py'] = ('services/lumenos-media/stage_run.py', 0o644)
     files['etc/systemd/system/lumenos-media.service'] = ('services/lumenos-media/lumenos-media.service', 0o644)
+    files['etc/systemd/system/lumenos-media-localstop.socket'] = ('services/lumenos-media/lumenos-media-localstop.socket', 0o644)
     files['etc/lumenos/media/assets.json'] = ('services/lumenos-media/assets.json', 0o644)
     # Demo media named by assets.json (scripts/media/make-demo-assets.py): LumenOS's CC0 video
     # and the CC-BY-3.0 freedesktop "complete" chime, shipped with its attribution and license.
@@ -127,6 +132,14 @@ def install(root, repo=REPO):
         target.write_bytes(data); target.chmod(mode)
         records[name] = {'source': source, 'bytes': len(data), 'mode': mode,
                          'sha256': hashlib.sha256(data).hexdigest()}
+    # A stop listener belongs to the running manager, not sockets.target. Remove
+    # the earlier engineering image's independent activation link on derivation.
+    old_stop = root / 'etc/systemd/system/sockets.target.wants/lumenos-media-localstop.socket'
+    if os.path.lexists(old_stop):
+        if not old_stop.is_symlink() or os.readlink(old_stop) not in (
+                '/etc/systemd/system/lumenos-media-localstop.socket', '../lumenos-media-localstop.socket'):
+            raise ValueError('unexpected standalone local-stop activation entry')
+        old_stop.unlink()
     # This is a generic profile default; firstboot may select another timezone.
     # Do not export TZ in a launcher and override the user's later choice.
     zone = root / 'usr/share/zoneinfo/America/New_York'

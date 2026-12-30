@@ -409,6 +409,7 @@ STATUS_PHASES = ('idle', 'checking', 'available', 'up_to_date', 'downloading', '
 STATUS_FIELDS = ('schema', 'component', 'phase', 'result', 'current', 'available', 'known_bad', 'notes',
                  'installed_notes', 'components', 'file', 'bytes_done', 'bytes_total', 'last_error',
                  'last_check', 'phase_started_at', 'updated_at', 'op_id', 'boot_id', 'monotonic_ms')
+STATUS_EXTRA_FIELDS = ('reused_bytes', 'downloaded_bytes', 'transfer_phase', 'fallback_reason', 'policy_fault')
 TRANSFER_PHASES = ('downloading', 'verifying')
 
 
@@ -430,6 +431,7 @@ def operation_id():
 def blank_status(component):
     doc = dict.fromkeys(STATUS_FIELDS)
     doc.update(schema=1, component=component, phase='idle', known_bad=False, components=[])
+    if component == 'os': doc['policy_fault'] = None
     return doc
 
 
@@ -451,12 +453,12 @@ class StatusFile:
         try:
             old = strict_json(self.path.read_bytes(), 'status')
             if isinstance(old, dict) and old.get('schema') == 1 and old.get('component') == component:
-                self.doc.update({k: old[k] for k in STATUS_FIELDS if k in old})
+                self.doc.update({k: old[k] for k in STATUS_FIELDS + STATUS_EXTRA_FIELDS if k in old})
         except (OSError, UpdateError):
             pass
 
     def set(self, **fields):
-        unknown = set(fields) - set(STATUS_FIELDS)
+        unknown = set(fields) - set(STATUS_FIELDS + STATUS_EXTRA_FIELDS)
         if unknown:
             raise ValueError('unknown status fields: %s' % sorted(unknown))
         phase = fields.get('phase', self.doc['phase'])
@@ -804,9 +806,18 @@ SCHEDULE_POLICY = 'lumenos-explicit-auto-v1'
 
 
 
+def verify_scheduled_policy():
+    """Fresh image-helper check; no execution of the persistent dispatcher."""
+    return subprocess.run(
+        ['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-policy', '--verify'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={'PATH': '/usr/bin:/usr/local/sbin', 'LC_ALL': 'C'}, timeout=30,
+        close_fds=True).returncode == 0
+
+
 def ensure_scheduled_policy():
     """Root CLI boundary: never arm an update before rollback-safe dispatch exists."""
-    argv = ['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-dispatch']
+    argv = ['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-policy']
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.PIPE,
                'env': {'PATH': '/usr/bin:/usr/local/sbin', 'LC_ALL': 'C'}, 'timeout': 30, 'close_fds': True}
     if subprocess.run(argv + ['--verify'], **options).returncode != 0:

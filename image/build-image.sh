@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a clean, flashable LemonadeMirror image from scratch on a Debian/Ubuntu PC.
+# Build a clean, flashable LumenOS image from scratch on a Debian/Ubuntu PC.
 # Output in OUT/: mirror-rootfs.img.xz, mirror-boot.img, SHA256SUMS.
 #
 # Contains no Wi-Fi details, passwords, SSH keys or vendor firmware. Those are added
@@ -234,7 +234,7 @@ fi
 rm -f "$ROOT/lib/modules/$KVER/build" "$ROOT/lib/modules/$KVER/source"
 in_root depmod -a "$KVER"
 
-echo "== 4/7 LemonadeMirror files and services"
+echo "== 4/7 LumenOS files and services"
 # System files must not inherit the checkout user's UID (mirror is normally
 # UID1000 in the image). In particular the compositor has privileged VT hooks.
 # Committed git blobs only; a release image omits the DEBUG-only files (the same set
@@ -250,9 +250,9 @@ python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-pro
 cp "$WORK/gc520-product/gc520-tests-0.1.0.tar.xz" "$OUT/gc520-tests-0.1.0.tar.xz"
 
 python3 "$REPO/image/prepare-dim.py" --root "$ROOT" --receipt "$OUT/dim-component.json"
+python3 -I "$REPO/image/prepare-button.py" --root "$ROOT" --receipt "$OUT/button-component.json"
 if [[ -n "$KERNEL_DIST" ]]; then
-    # Replace the legacy overlay binary and ABI-bound reboot module as a set.
-    install -m 755 "$KERNEL_DIST/mirror-buttond" "$ROOT/usr/local/sbin/mirror-buttond"
+    # The reboot module follows the kernel; the userland button helper was rebuilt above.
     install -m 644 "$KERNEL_DIST/modules/lib/modules/$KVER/extra/mirror_reset_now.ko" \
         "$ROOT/usr/local/lib/mirror-reboot/mirror_reset_now.ko"
 fi
@@ -280,7 +280,7 @@ tmpfs             /tmp  tmpfs  defaults,nosuid,nodev,mode=1777  0 0
 FSTAB
 echo mirror > "$ROOT/etc/hostname"
 printf '127.0.0.1\tlocalhost\n127.0.1.1\tmirror\n::1\t\tlocalhost ip6-localhost ip6-loopback\n' > "$ROOT/etc/hosts"
-sed -i -E '0,/^#?Name *=.*/s//Name = Lemonade Mirror/' "$ROOT/etc/bluetooth/main.conf"
+sed -i -E '0,/^#?Name *=.*/s//Name = LumenOS Mirror/' "$ROOT/etc/bluetooth/main.conf"
 mkdir -p "$ROOT/etc/ssh/sshd_config.d"
 echo 'PermitRootLogin no' > "$ROOT/etc/ssh/sshd_config.d/10-mirror.conf"
 in_root useradd -m -s /bin/bash -G sudo,input,video,audio,render mirror
@@ -288,6 +288,7 @@ in_root passwd -l mirror
 in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
 python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
+python3 "$REPO/image/prepare-indicator-atlas.py" --root "$ROOT"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # >>> wakeword stage -- installed but OFF: no /etc/lumenos/wakeword.json, no enable marker,
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it

@@ -337,7 +337,7 @@ INDICATOR=_indicator_module()
 def indicator_for(control):
     """The one wake-word indicator state of this daemon (feed, ACK, adapter socket, Voice status)."""
     if getattr(control,'indicator',None)is None:
-        control.indicator=INDICATOR.Indicator(clock=control.clock,utc=control._utc,toast=INDICATOR.toast_publisher(control,CORE.validate_display))
+        control.indicator=INDICATOR.Indicator(clock=control.clock,utc=control._utc,generation=control.generation,toast=INDICATOR.toast_publisher(control,CORE.validate_display))
     return control.indicator
 
 def create_kiosk_app(control,*,uid):
@@ -362,18 +362,21 @@ def create_kiosk_app(control,*,uid):
         version=schema(request,{'layout','schema'})
         control.touch_surface(control.kiosk_principal,layout=request.query.get('layout'))
         revision,value=control.read_settings(control.kiosk_principal)
-        return web.json_response({'display':control.frame(control.kiosk_principal),'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),
+        frame=control.frame(control.kiosk_principal)
+        frame['paint_epoch']=indicator.native.paint_epoch
+        return web.json_response({'display':frame,'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),
             # What /ack accepts beyond the four legacy keys. A renderer sends the optional card receipt only while
             # the latest feed advertises it, so a newer UI on an older control keeps the legacy ACK shape.
-            'ack':{'card':True},**indicator.feed()},headers={'Cache-Control':'no-store'})
+            'ack':{'card':True,'epoch':True},**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):
         # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
         need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})
     async def ack(request):
         # What the renderer actually drew. Only this kiosk principal (peer uid checked above) can confirm.
         value=await body(request)
-        need(isinstance(value,dict)and set(value)-{'card'}=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
-        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'],value.get('card'))
+        need(isinstance(value,dict)and set(value)-{'card','epoch'}=={'indicator_seq','voice_seq','indicator','voice'},400,'ack_invalid')
+        need('epoch'not in value or isinstance(value['epoch'],str)and INDICATOR.GENERATION.fullmatch(value['epoch'])is not None,400,'ack_invalid')
+        try:indicator.acknowledge(value['indicator_seq'],value['voice_seq'],value['indicator'],value['voice'],value.get('card'),value.get('epoch'))
         except INDICATOR.IndicatorError:raise Refused(400,'ack_invalid')from None
         return web.json_response({'status':'acknowledged'})
     async def face(request):

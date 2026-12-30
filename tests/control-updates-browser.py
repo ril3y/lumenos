@@ -303,6 +303,22 @@ def main():
                         expect(osp.locator('.upd-state')).to_have_text('Confirming this system boot…'if reason=='boot_check_pending'else 'Not available on this install layout')
                         expect(osp.get_by_role('button',name='Check now',exact=True)).to_have_count(0);expect(install(osp)).to_have_count(0)
                         page.unroute('**/owner/updates')
+                    for phase in ('rebooting','failed','rolled_back'):
+                        blocked={**backend.os(),'admitted':False,'reason':'update_policy_failed','state':'rolled-back'if phase=='rolled_back'else 'failed','can_check':False,'can_install':False,
+                            'progress':doc('os',phase=phase,result='trial-failed'if phase=='rolled_back'else 'unhealthy',last_error='trial failed; still on previous version'if phase=='rolled_back'else 'scheduled update safeguards failed verification',policy_fault={'reason':'update_policy_failed','detail':'verification refused'})}
+                        page.route('**/owner/updates',lambda r,_request,doc=blocked:r.fulfill(json={'ui':backend.ui(),'os':doc,'apps':[]}))
+                        view.get_by_role('button',name='Refresh status',exact=True).click()
+                        expect(osp.locator('.upd-state')).to_have_text('Update rolled back'if phase=='rolled_back'else 'Updates paused')
+                        expect(osp.locator('.upd-state')).to_have_attribute('data-tone','error')
+                        expect(osp.locator('.upd-paused:visible .upd-banner')).to_have_text('Updates are paused. A file that keeps updates safe on this Mirror doesn’t match a known version. Nothing was changed. Restarting the Mirror may clear it; if it doesn’t, it needs a repair over SSH.')
+                        expect(osp.locator('.upd-paused:visible .upd-banner')).to_have_attribute('data-tone','error');expect(osp.locator('.upd-paused:visible')).to_have_attribute('data-place','below'if width<=760 else 'tile')
+                        expect(osp).to_contain_text('trial failed; still on previous version'if phase=='rolled_back'else 'scheduled update safeguards failed verification')
+                        expect(osp.locator('.upd-paused:visible .upd-paused-report')).to_have_text('The Mirror reported: '+('trial failed; still on previous version'if phase=='rolled_back'else 'scheduled update safeguards failed verification'))
+                        expect(osp.locator('.upd-progress')).to_have_count(0)
+                        expect(osp).not_to_contain_text('Confirming this system boot')
+                        expect(osp.get_by_role('button',name='Check now',exact=True)).to_have_count(0);expect(install(osp)).to_have_count(0)
+                        page.screenshot(path=str(args.out/('updates-os-paused-%s-%s-dpr%s.png'%(phase,width,scale))));fits('os updates paused '+phase)
+                        page.unroute('**/owner/updates')
                     view.get_by_role('button',name='Refresh status',exact=True).click()
                     # Admission (this boot's layout) is not hardware qualification, and the page says so.
                     expect(osp.get_by_test_id('os-qualification')).to_be_visible()

@@ -15,7 +15,8 @@ No mounts, no root, no target code run:
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
-    - kernel modules, mirror-buttond and the reboot module come from --kernel-dist
+    - kernel modules and the reboot module come from --kernel-dist; the userland button
+      helper is rebuilt from current source, even when reusing a kernel dist
       (an ab1-profile kernel: everything the initramfs needs is built in);
     - /etc/fstab no longer mounts / (the initramfs did; a remount would fail);
     - /lumenos/userdata exists (the initramfs moves userdata there).
@@ -45,6 +46,7 @@ AB = 'services/lumenos-ab/'
 # The A/B runtime: control-block tool, system updater, its units and the watchdog setting.
 AB_FILES = ((AB + 'lumenos-abctl', 'usr/local/sbin/lumenos-abctl', 0o755),
             (AB + 'lumenos-os-update', 'usr/local/sbin/lumenos-os-update', 0o755),
+            ('services/lumenos-update/os_delta.py', 'usr/local/lib/lumenos-update/os_delta.py', 0o644),
             (AB + 'lumenos-os-update.service', 'etc/systemd/system/lumenos-os-update.service', 0o644),
             (AB + 'lumenos-os-update.timer', 'etc/systemd/system/lumenos-os-update.timer', 0o644),
             (AB + 'lumenos-boot-ok.service', 'etc/systemd/system/lumenos-boot-ok.service', 0o644),
@@ -57,6 +59,8 @@ _spec = importlib.util.spec_from_file_location('derive', REPO / 'image/derive-fr
 D = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(D)
 _spec = importlib.util.spec_from_file_location('initramfs', REPO / 'image/ab/build-initramfs.py')
 I = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(I)
+_spec = importlib.util.spec_from_file_location('slot_indicator_atlas', REPO / 'image/prepare-indicator-atlas.py')
+ATLAS = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ATLAS)
 sha, run, capture = D.sha, D.run, D.capture
 
 
@@ -96,7 +100,8 @@ CONTROL_BACKEND = 'usr/local/lib/lumenos-control/updates-backend.json'
 # The control backend (services/lumenos-control/server/stage-control.py) pins the OS updater
 # and control-block tool it may run; the slot installs them only here, after the image's
 # own pin check, so the slot must carry exactly the pinned bytes.
-CONTROL_OS_PINS = (('updater', 'usr/local/sbin/lumenos-os-update'), ('abctl', 'usr/local/sbin/lumenos-abctl'))
+CONTROL_OS_PINS = (('updater', 'usr/local/sbin/lumenos-os-update'), ('abctl', 'usr/local/sbin/lumenos-abctl'),
+                   ('delta', 'usr/local/lib/lumenos-update/os_delta.py'))
 
 
 def control_pin_mismatches(read):
@@ -111,6 +116,10 @@ def control_pin_mismatches(read):
         pin = pins.get(key) or {}
         if data is None or pin.get('bytes') != len(data) or pin.get('sha256') != hashlib.sha256(data).hexdigest():
             bad.append(rel)
+    # Native platform artwork is a source-pinned input, not a self-attested hash of
+    # whatever a builder happened to draw. Old control trees do not declare it.
+    if read('usr/local/lib/lumenos-control/native_ownership.py') is not None or read(ATLAS.RAW_PATH) is not None:
+        bad.extend(ATLAS.mismatches(read))
     return bad
 
 
@@ -126,13 +135,14 @@ def check_control_pins(root):
 def adapt(root, kdist, kver):
     """Runs under fakeroot."""
     root, kdist = Path(root), Path(kdist)
+    ATLAS.prepare(root)
     modules = root / ('usr/lib/modules' if (root / 'lib').is_symlink() else 'lib/modules')
     for old in modules.iterdir():
         shutil.rmtree(old)
     shutil.copytree(kdist / 'modules/lib/modules' / kver, modules / kver, symlinks=True)
-    for source, rel, mode in ((kdist / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    D.run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root)
+    for source, rel, mode in ((kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         (root / rel).chmod(mode)
     for directory, dirs, files in os.walk(modules / kver):
@@ -235,6 +245,13 @@ def main(argv=None):
     in_fakeroot(state, sys.executable, '-I', __file__, '_adapt', stage, kdist, kver, save=True)
     tree = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                   capture_output=True).stdout)
+    button_receipt = stage / 'usr/share/lumenos/button-component.json'
+    button = json.loads(button_receipt.read_bytes())
+    if button.get('sha256') != sha(stage / 'usr/local/sbin/mirror-buttond'):
+        raise SystemExit('button helper does not match its build receipt')
+    button_component = {'receipt_sha256': sha(button_receipt), 'receipt_bytes': button_receipt.stat().st_size,
+                        'binary_sha256': button['sha256'], 'source_sha256': button['source_sha256'],
+                        'toolchain_lock_sha256': button['toolchain_lock_sha256']}
     xattrs = {p: v for p, v in xattrs.items() if p in tree}
     pseudo = work / 'xattrs.pseudo'
     pseudo_file(xattrs, pseudo)
@@ -258,6 +275,7 @@ def main(argv=None):
              for name in ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')}
     slot = {'schema': 1, 'layout': LAYOUT, 'tag': a.tag, 'kernel_release': kver,
             'source_rootfs_sha256': a.rootfs_sha256, 'files': files,
+            'button_component': button_component,
             'root_paths': len(tree), 'xattrs': xattrs, **({'version': a.version} if a.version else {}),
             'source_commit': run('git', '-C', REPO, 'rev-parse', 'HEAD', capture_output=True,
                                  text=True).stdout.strip()}

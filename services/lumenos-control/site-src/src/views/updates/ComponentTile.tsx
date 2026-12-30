@@ -9,7 +9,7 @@ import { Sheet } from '../../components/Sheet';
 import { checkedShort } from './messages';
 import type { PartCheck } from './useChecks';
 
-export type StateTone = 'ok' | 'offer' | 'warn' | 'quiet' | undefined;
+export type StateTone = 'ok' | 'offer' | 'warn' | 'error' | 'quiet' | undefined;
 
 interface Props {
   name: 'ui' | 'os';
@@ -34,7 +34,8 @@ interface Props {
 
 function StateMark({ tone }: { tone: StateTone }) {
   if (tone === 'ok') return <Icon name="check" />;
-  if (tone === 'offer' || tone === 'warn') return <i className="upd-dot" aria-hidden="true" />;
+  if (tone === 'offer' || tone === 'warn' || tone === 'error')
+    return <i className="upd-dot" aria-hidden="true" />;
   return null;
 }
 

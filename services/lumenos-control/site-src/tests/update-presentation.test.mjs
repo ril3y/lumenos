@@ -101,3 +101,9 @@ test('moving steps and install layouts read plainly', () => {
   assert.equal(M.layoutText('single-root', null), 'Single system');
   assert.equal(M.layoutText(undefined, null), 'Unknown');
 });
+
+test('an unadmitted boot failure overrides the confirming headline', () => {
+  assert.equal(M.unadmittedHeadline('failed', 'boot_check_pending'), 'failed');
+  assert.equal(M.unadmittedHeadline('unavailable', 'boot_check_pending'), 'confirming');
+  assert.equal(M.attentionNote('failed', false), 'needs attention');
+});

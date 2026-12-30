@@ -17,6 +17,7 @@ import {
   restartNote,
 } from './messages';
 import { isMoving, layoutText, offeredVersion, unadmittedHeadline } from './presentation';
+import { PausedNote } from './PausedNote';
 import { offeredNotesTitle, ReleaseInfo } from './ReleaseInfo';
 import type { OsUpdateStatus, UpdateOp } from './types';
 import type { PartCheck } from './useChecks';
@@ -55,6 +56,8 @@ export function OsTile({ os, locked, run, onRequest }: Props) {
 
 function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
   const headline = unadmittedHeadline(os.state, os.reason);
+  // A safeguard file failed its check: updates are paused, whatever else this boot reports.
+  const paused = os.reason === 'update_policy_failed';
   const reason = OS_REASONS[os.reason ?? ''] ?? 'System updates are not offered on this boot.';
   return (
     <div className="upd-part" data-component="os">
@@ -62,18 +65,20 @@ function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
         name="os"
         title="operating system"
         version={os.version}
-        state={
-          headline === 'restart-needed'
-            ? OS_STATE_LABELS['restart-needed']!
-            : headline === 'confirming'
-              ? 'Confirming this system boot…'
-              : OS_STATE_LABELS.unavailable!
+        state={unadmittedLabel(headline, paused, os.state)}
+        tone={
+          paused || headline === 'failed'
+            ? 'error'
+            : headline === 'restart-needed'
+              ? 'warn'
+              : 'quiet'
         }
-        tone={headline === 'restart-needed' ? 'warn' : 'quiet'}
         check={null}
         details={
           <div className="upd-sheet">
-            {headline === 'restart-needed' ? null : <p className="hint">{reason}</p>}
+            {paused || headline === 'restart-needed' || headline === 'failed' ? null : (
+              <p className="hint">{reason}</p>
+            )}
             <ReleaseInfo progress={os.progress} offered={false} fallback={null} />
             <dl className="facts">
               <Fact label="Installed" value={os.version} />
@@ -83,10 +88,23 @@ function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
         }
       >
         <p className="upd-meta upd-place">{layoutText(os.layout, os.slot)}</p>
-        <LiveLines progress={os.progress} system />
+        {paused ? <PausedNote os={os} place="tile" /> : <LiveLines progress={os.progress} system />}
       </ComponentTile>
+      {paused ? <PausedNote os={os} place="below" /> : null}
     </div>
   );
+}
+
+/** The state line when this boot does not admit OS updates. */
+function unadmittedLabel(
+  headline: ReturnType<typeof unadmittedHeadline>,
+  paused: boolean,
+  state: string | undefined,
+): string {
+  if (headline === 'restart-needed') return OS_STATE_LABELS['restart-needed']!;
+  if (paused) return state === 'rolled-back' ? OS_STATE_LABELS['rolled-back']! : 'Updates paused';
+  if (headline === 'failed') return OS_STATE_LABELS.failed!;
+  return headline === 'confirming' ? 'Confirming this system boot…' : OS_STATE_LABELS.unavailable!;
 }
 
 function AdmittedTile({ os, locked, run, onRequest }: Props) {

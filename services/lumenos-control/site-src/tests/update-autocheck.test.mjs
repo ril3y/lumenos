@@ -141,3 +141,18 @@ test('a check is running when the state or a live document says so', () => {
   assert.equal(M.partChecking(os({ state: 'installing', progress: moving('downloading') })), false);
   assert.equal(M.partChecking(singleRoot()), false);
 });
+
+test('paused updates (a safeguard file failed its check) are never checked automatically', () => {
+  const paused = (state) =>
+    os({ admitted: false, reason: 'update_policy_failed', state, can_check: false });
+  for (const state of ['failed', 'rolled-back']) {
+    const status = { ui: ui(), os: paused(state) };
+    assert.equal(M.mayAutoCheck('os', status, NOW, {}), false, state);
+    assert.deepEqual(M.planAutoChecks(status, NOW, {}), ['ui'], state);
+    assert.deepEqual(M.nextAutoCheck(['os'], status, false, NOW, {}), { start: null, waiting: [] });
+    assert.equal(M.partChecking(status.os), false, state);
+  }
+  // Even if the row still claimed a check were allowed, a boot that is not admitted is left alone.
+  const claimed = { ui: ui(), os: { ...paused('failed'), can_check: true } };
+  assert.equal(M.mayAutoCheck('os', claimed, NOW, {}), false);
+});

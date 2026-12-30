@@ -55,8 +55,9 @@ export function restartNeeded(progress: BootBound | null | undefined): boolean {
 export function unadmittedHeadline(
   state: string | undefined,
   reason: string | null | undefined,
-): 'restart-needed' | 'confirming' | 'unavailable' {
+): 'restart-needed' | 'failed' | 'confirming' | 'unavailable' {
   if (state === 'restart-needed') return 'restart-needed';
+  if (state === 'failed') return 'failed';
   return reason === 'boot_check_pending' ? 'confirming' : 'unavailable';
 }
 
