@@ -95,6 +95,25 @@ Install phase (boot 1, slot a):
 9. confirm the OS update offer
 10. os-install through `lumenos-control-os-install.service`
 
+Cross-slot developer replay-floor gate: this runs in the trial boot on slot b, after
+boot-ok commits.
+- `replay-floor-carried-to-slot-b`: the floor file accepted on slot a (copied to
+  `results/install/floor-slot-a.json`) is byte-identical on slot b. It holds exactly one
+  row for the base channel's revision, sha256 and version.
+- `replay-lower-refused`: the fixture server switches to a channel signed at a LOWER
+  revision. The owner developer os-check must fail with `revision went backwards`. There
+  must be no offer, and the floor bytes must stay unchanged.
+- `replay-equal-different-refused`: the server switches to a channel at the EQUAL
+  revision with different signed bytes (changed notes). The check must fail with
+  `equal developer revision has different bytes`, with no offer and the floor unchanged.
+- How the variants work: all of them are signed with the same throwaway key and live
+  under `served/os/variants/`. The configured URL `/os/channel.json` serves the variant
+  named in `os/current-variant`. The guest driver switches it with the test-only
+  `GET /harness/select/<name>` on the same private-CA origin, and restores `base` at the
+  end. The base channel is at revision 2.
+- The developer version is the image's version core with patch+1, so it always sorts
+  newer than the image under test.
+
 Trial phase (boot 2): this boot happens only if the install armed a trial. The host
 emulates boot.scr, which counts one try and boots slot b. The phase then checks that
 boot-ok committed: active=b, no trial, owner OS state `committed`, installed version equal

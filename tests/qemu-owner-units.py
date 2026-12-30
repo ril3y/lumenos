@@ -131,36 +131,48 @@ def developer_fixtures(work, image, fixture, port):
                'components': {'rootfs': version},
                'development': {'schema': 1, 'revision': fixture['developer_revision']},
                'notes': {'title': 'QEMU harness developer build', 'items': ['Throwaway-key test fixture.']}}
-    raw = (json.dumps(channel, indent=1, sort_keys=True) + '\n').encode()
-    (served / 'os/channel.json').write_bytes(raw)
-    subprocess.run(['ssh-keygen', '-q', '-Y', 'sign', '-f', str(key), '-n', 'lumenos-os-update-dev',
-                    str(served / 'os/channel.json')], check=True)
-    # Prove the signature verifies for the role the Mirror will require, before booting anything.
     signers = keys / 'allowed_signers'
     signers.write_text('lumenos-development namespaces="lumenos-os-update-dev" %s\n' % public)
-    with open(served / 'os/channel.json', 'rb') as body:
-        subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', 'lumenos-development', '-n',
-                        'lumenos-os-update-dev', '-s', str(served / 'os/channel.json.sig')], stdin=body,
-                       check=True, stdout=subprocess.DEVNULL)
+
+    def publish(name, value):
+        """Sign one channel variant into served/os/variants/<name>/ and prove it verifies for the
+        role the Mirror will require (lumenos-development / lumenos-os-update-dev)."""
+        folder = served / 'os/variants' / name
+        folder.mkdir(parents=True)
+        body = (json.dumps(value, indent=1, sort_keys=True) + '\n').encode()
+        (folder / 'channel.json').write_bytes(body)
+        subprocess.run(['ssh-keygen', '-q', '-Y', 'sign', '-f', str(key), '-n', 'lumenos-os-update-dev',
+                        str(folder / 'channel.json')], check=True)
+        with open(folder / 'channel.json', 'rb') as data:
+            subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(signers), '-I', 'lumenos-development', '-n',
+                            'lumenos-os-update-dev', '-s', str(folder / 'channel.json.sig')], stdin=data,
+                           check=True, stdout=subprocess.DEVNULL)
+        return {'revision': value['development']['revision'], 'sha256': hashlib.sha256(body).hexdigest(),
+                'signature_sha256': sha256(folder / 'channel.json.sig'), 'notes': value['notes']}
+
+    variants = {'base': publish('base', channel)}
+    for name, spec in fixture['replay_variants'].items():
+        if name == 'comment':
+            continue
+        value = json.loads(json.dumps(channel))
+        value['development']['revision'] = spec['revision']
+        value['notes'] = {'title': channel['notes']['title'], 'items': [spec['notes_item']]}
+        variants[name] = publish(name, value)
+    # /os/channel.json(.sig) is served from variants/<current-variant> (remote/remote-run.py Served).
+    (served / 'os/current-variant').write_text('base\n')
+    raw = (served / 'os/variants/base/channel.json').read_bytes()
     endpoint = {'url': origin + '/os/channel.json', 'key': public,
                 'ca': {'pem': ca_pem, 'sha256': hashlib.sha256(der).hexdigest()}}
-    return endpoint, {'channel_sha256': hashlib.sha256(raw).hexdigest(),
-                      'signature_sha256': sha256(served / 'os/channel.json.sig'),
+    return endpoint, {'channel_sha256': hashlib.sha256(raw).hexdigest(), 'variants': variants,
+                      'signature_sha256': variants['base']['signature_sha256'],
                       'slot_json_sha256': hashlib.sha256(slot_bytes).hexdigest(), 'channel': channel,
                       'developer_key': public, 'ca_sha256': endpoint['ca']['sha256']}
 
 
-class Served(http.server.SimpleHTTPRequestHandler):
-    log_path = None
-
-    def log_message(self, fmt, *args):
-        with open(self.log_path, 'a') as f:
-            f.write('%s %s\n' % (time.strftime('%H:%M:%S'), fmt % args))
-
-
 def serve(work, port):
     """Plain static HTTPS for the OS developer layout (serve-dev-channel.py serves only /ui/)."""
-    Served.log_path = work / 'https-server.log'
+    Served = load_module('qemu_owner_units_remote_run', HERE / 'remote/remote-run.py').Served
+    Served.log_path = str(work / 'https-server.log')
     handler = lambda *a, **kw: Served(*a, directory=str(work / 'served'), **kw)
     server = http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -179,11 +191,11 @@ def selftest_slot_b(work, b, dev_meta):
     build = work / 'served/os/builds' / dev_meta['channel']['version']
     for name in SLOT_FILES + ('slot.json',):
         os.link(build / name, b / name)
-    shutil.copyfile(work / 'served/os/channel.json', b / 'channel.json')
-    shutil.copyfile(work / 'served/os/channel.json.sig', b / 'channel.json.sig')
+    shutil.copyfile(work / 'served/os/variants/base/channel.json', b / 'channel.json')
+    shutil.copyfile(work / 'served/os/variants/base/channel.json.sig', b / 'channel.json.sig')
 
 
-def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none'):
+def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none', variants=None):
     tree = work / 'userdata-tree'
     for name in SLOT_FILES + ('slot.json',):
         (tree / 'slots/a').mkdir(parents=True, exist_ok=True)
@@ -224,7 +236,9 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     shutil.copyfile(HERE / 'guest/owner-driver.py', drv / 'owner-driver.py')
     guest_fixture = {'case': case, 'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
                      'automatic_os_install_hours': fixture['automatic_os_install_hours'], 'network': network,
-                     'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True}
+                     'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True,
+                     'replay_variants': {k: {'revision': v['revision'], 'sha256': v['sha256']}
+                                         for k, v in (variants or {}).items()}}
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
     units = etc / 'systemd/system'
     (units / 'multi-user.target.wants').mkdir(parents=True)
@@ -462,6 +476,9 @@ def main():
               'network': not args.no_network}
     log('pinning image')
     report['image'] = copy_image(args.image.resolve(), work / 'image', fixture)
+    core = [int(x) for x in report['image']['slot']['version'].split('-', 1)[0].split('.')]
+    fixture['developer_version'] = fixture['developer_version'].replace(
+        '{next_patch}', '%d.%d.%d' % (core[0], core[1], core[2] + 1))
     dev_src = (args.dev_image or args.image).resolve()
     report['dev_image'] = report['image'] if dev_src == args.image.resolve() else copy_image(dev_src, work / 'dev-image-copy', fixture)
     (work / 'dev-image').symlink_to(work / ('image' if dev_src == args.image.resolve() else 'dev-image-copy'))
@@ -473,7 +490,8 @@ def main():
     server = None if args.remote else serve(work, args.port)
     log('building guest disks (fakeroot + mkfs.ext4 -d)')
     selftest = report['developer_channel'] if args.phase == 'trial-selftest' else None
-    tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest, args.case)
+    tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest, args.case,
+                                                      report['developer_channel']['variants'])
     report['guest_fixtures'] = {'update.conf': conf, 'driver_fixture': guest_fixture,
                                 'slot_b_entries': ownership, **fixture['guest_fixtures']}
     disk, results, size = build_disks(work, fixture, A, tree, ownership, trial=bool(selftest), case=args.case)

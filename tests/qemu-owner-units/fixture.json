@@ -14,8 +14,14 @@
  "userdata_bytes": 3221225472,
  "initial_control": {"active": "a", "seq": [6, 7]},
  "stable_os_channel": "https://github.com/ril3y/lumenos/releases/latest/download/image-stable.json",
- "developer_version": "0.7.1-dev.20261229.1",
- "developer_revision": 1,
+ "developer_version": "{next_patch}-dev.20261229.1",
+ "developer_version_comment": "{next_patch} = the image slot.json version core with patch+1, so the developer build always sorts newer than the image under test (0.7.0 -> 0.7.1-dev..., 0.7.1 -> 0.7.2-dev...)",
+ "developer_revision": 2,
+ "replay_variants": {
+  "comment": "Extra signed developer channels for the cross-slot replay-floor gate (trial boot, after commit). Same throwaway key, same version and slot; the guest driver selects one through the fixture server's /harness/select/<name> before each owner os-check.",
+  "lower": {"revision": 1, "notes_item": "Replay fixture: LOWER revision."},
+  "equal-different": {"revision": 2, "notes_item": "Replay fixture: EQUAL revision, different signed bytes."}
+ },
  "developer_host": "10.0.2.2",
  "automatic_os_install_hours": "03-05",
  "image_default_health_units": ["lumenos-compositor.service", "lumenos-kiosk.service", "lumenos-web.service",

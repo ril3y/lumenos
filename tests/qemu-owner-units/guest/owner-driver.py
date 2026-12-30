@@ -257,6 +257,34 @@ def load_policy():
     return module
 
 
+FLOORS = '/var/lib/lumenos-update/developer-floors.json'
+
+
+def select_variant(fixture, name):
+    """TEST FIXTURE control: ask the harness's channel server to serve variant <name> at the
+    configured developer channel URL (same origin, private CA). Not an owner operation."""
+    import ssl
+    import urllib.request
+    from urllib.parse import urlsplit
+    endpoint = fixture['developer_endpoint']
+    origin = urlsplit(endpoint['url'])
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=endpoint['ca']['pem'])
+    url = '%s://%s/harness/select/%s' % (origin.scheme, origin.netloc, name)
+    try:
+        with urllib.request.urlopen(url, context=context, timeout=20) as r:
+            return {'url': url, 'status': r.status, 'body': r.read(200).decode('ascii', 'replace')}
+    except Exception as exc:  # noqa: BLE001
+        return {'url': url, 'error': repr(exc)}
+
+
+def floor_rows(raw):
+    try:
+        return json.loads(raw).get('sources')
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def read_json(path):
     try:
         return json.loads(Path(path).read_text())
@@ -546,6 +574,8 @@ class Driver:
                                          '/etc/lumenos/developer-floors.json')]
         self.ev.step({'step': 'developer-floor-persisted', 'detail': floors,
                       'verdict': 'pass' if any(f.get('exists') for f in floors) else 'FAIL'})
+        # Carried to the trial boot (slot b) for the cross-slot replay-floor gate.
+        self.ev.write('floor-slot-a.json', {'boot': boot_facts(), 'floor': file_fact(FLOORS)})
         st = self.status()
         osv = ((st.get('result') or {}).get('os') or {})
         doc = read_json('/lumenos/userdata/os-update/status.json') or {}
@@ -602,6 +632,69 @@ class Driver:
         self.settings_step('settings-get-after-trial', 'settings')
         tree = run(['find', '/lumenos/userdata/slots', '-maxdepth', '2', '-printf', '%M %u:%g %s %p\n']).get('out')
         self.ev.step({'step': 'slots-after-trial', 'verdict': 'info', 'detail': tree})
+        if ok:
+            self.replay_gate()
+        else:
+            self.ev.step({'step': 'replay-gate', 'verdict': 'SKIP', 'detail': 'trial boot did not commit'})
+
+    def replay_gate(self):
+        """Cross-slot developer replay floor, on slot b after boot-ok committed."""
+        fx = self.fixture
+        variants = fx.get('replay_variants') or {}
+        carried = read_json(str(RESULTS / 'install' / 'floor-slot-a.json')) or {}
+        slot_a = (carried.get('floor') or {})
+        now_fact = file_fact(FLOORS)
+        rows_a, rows_b = floor_rows(slot_a.get('text')), floor_rows(now_fact.get('text'))
+        base = variants.get('base') or {}
+        matches = [r for r in (rows_a or {}).values() if r.get('revision') == base.get('revision')
+                   and r.get('sha256') == base.get('sha256') and r.get('version') == fx['developer_version']]
+        ok = (bool(slot_a.get('exists')) and len(matches) == 1 and now_fact.get('sha256') == slot_a.get('sha256')
+              and rows_b == rows_a)
+        selftest = not carried
+        self.ev.step({'step': 'replay-floor-carried-to-slot-b',
+                      'verdict': 'SKIP' if selftest else ('pass' if ok else 'FAIL'),
+                      'detail': {'note': 'trial-selftest: no install phase ran, nothing to carry' if selftest else None,
+                                 'slot_a_boot': (carried.get('boot') or {}).get('boot_id'),
+                                 'slot_a_slot': (carried.get('boot') or {}).get('slot'),
+                                 'slot_a_floor': slot_a, 'slot_b_floor': now_fact,
+                                 'expected_base': base, 'base_rows_on_slot_a': matches}})
+        if selftest:
+            # HARNESS SELF-TEST ONLY: establish developer settings and a floor on this slot through the
+            # owner path, so the variant plumbing below is exercised.
+            got = self.settings_step('replay-selftest-settings-get', 'settings')
+            dev = (got.get('result') or {}).get('developer') or {}
+            if not dev.get('enabled'):
+                self.settings_step('replay-selftest-developer-save', 'settings-developer',
+                                   {'expected_revision': dev.get('revision') or 0, 'enabled': True,
+                                    'components': {'ui': None, 'os': fx['developer_endpoint']}})
+            self.ev.step({'step': 'replay-selftest-select-base', 'verdict': 'info', 'detail': select_variant(fx, 'base')})
+            self.job_step('replay-selftest-base-os-check-developer', 'os-check', 900, expect_outcome=('checked',))
+            slot_a = file_fact(FLOORS)
+        expect = {'lower': 'revision went backwards', 'equal-different': 'equal developer revision has different bytes'}
+        for name in ('lower', 'equal-different'):
+            if name not in variants:
+                self.ev.step({'step': 'replay-%s-refused' % name, 'verdict': 'SKIP', 'detail': 'variant not served'})
+                continue
+            selected = select_variant(fx, name)
+            before = file_fact(FLOORS)
+            rec = self.job_step('replay-%s-os-check-developer' % name, 'os-check', 900, expect_outcome=('failed',))
+            after = file_fact(FLOORS)
+            st = self.status()
+            osv = ((st.get('result') or {}).get('os') or {})
+            text = ' '.join(str(x) for x in (rec.get('detail'), rec.get('last_error')) if x)
+            ok = (rec.get('mode') == 'owner' and rec.get('outcome') == 'failed' and expect[name] in text
+                  and bool(slot_a.get('exists')) and before.get('sha256') == after.get('sha256') == slot_a.get('sha256')
+                  and st.get('ok') and not osv.get('has_update') and not osv.get('can_install')
+                  and osv.get('available') in (None, fx['developer_version']))
+            self.ev.step({'step': 'replay-%s-refused' % name, 'verdict': 'pass' if ok else 'FAIL',
+                          'error': rec.get('detail'),
+                          'detail': {'variant': variants[name], 'select': selected, 'expected_error': expect[name],
+                                     'updater_error': rec.get('detail'), 'public_error': rec.get('last_error'),
+                                     'job_outcome': rec.get('outcome'), 'floor_before': before.get('sha256'),
+                                     'floor_after': after.get('sha256'), 'floor_slot_a': slot_a.get('sha256'),
+                                     'offer': {k: osv.get(k) for k in ('state', 'installed', 'available',
+                                                                       'has_update', 'can_install')}}})
+        self.ev.step({'step': 'replay-restore-base-variant', 'verdict': 'info', 'detail': select_variant(fx, 'base')})
 
 
 def main():

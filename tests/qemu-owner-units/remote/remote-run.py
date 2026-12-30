@@ -9,7 +9,9 @@ import argparse
 import functools
 import http.server
 import json
+import os
 import platform
+import re
 import ssl
 import subprocess
 import sys
@@ -18,7 +20,32 @@ import time
 
 
 class Served(http.server.SimpleHTTPRequestHandler):
+    """Static files, except that /os/channel.json(.sig) come from os/variants/<os/current-variant>/,
+    and GET /harness/select/<variant> (TEST FIXTURE control, used by the guest driver between replay
+    steps) switches that variant. Variant names are restricted to the directories that exist."""
     log_path = None
+
+    def do_GET(self):
+        root = os.path.realpath(self.directory)
+        variants = os.path.join(root, 'os', 'variants')
+        if self.path.startswith('/harness/select/'):
+            name = self.path.rsplit('/', 1)[1]
+            if not re.fullmatch(r'[a-z0-9-]{1,40}', name) or not os.path.isdir(os.path.join(variants, name)):
+                self.send_error(404)
+                return
+            with open(os.path.join(root, 'os', 'current-variant'), 'w') as f:
+                f.write(name + '\n')
+            body = ('selected %s\n' % name).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ('/os/channel.json', '/os/channel.json.sig'):
+            with open(os.path.join(root, 'os', 'current-variant')) as f:
+                current = f.read().strip()
+            self.path = '/os/variants/%s/%s' % (current, self.path.rsplit('/', 1)[1])
+        return super().do_GET()
 
     def log_message(self, fmt, *args):
         with open(self.log_path, 'a') as f:
