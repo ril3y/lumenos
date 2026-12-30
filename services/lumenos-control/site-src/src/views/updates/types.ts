@@ -30,6 +30,7 @@ export type OsUpdateState =
   | 'result-unconfirmed'
   | 'stale'
   | 'rebooting'
+  | 'restart-needed'
   | 'committed'
   | 'rolled-back'
   | 'failed'

@@ -221,7 +221,8 @@ class UpdaterTests(unittest.TestCase):
         self.calls.clear()
         self.probe = lambda c, v: (v == '1.0.0', 'probe')
         self.assertEqual(self.apply(), 'rolled-back')
-        restarts = [c for c in self.calls if c[0] == 'restart']
+        must = self.m.COMPONENTS['ui']['must_be_active']
+        restarts = [c for c in self.calls if c[0] == 'restart' and c[1:] == must]
         self.assertEqual(len(restarts), 2, 'candidate and restored version are both started')
         self.assertEqual(restarts[-1][1:], ('lumenos-web.service', 'lumenos-kiosk.service'))
         self.assertNotIn('try-restart', [c[0] for c in restarts])
@@ -242,6 +243,46 @@ class UpdaterTests(unittest.TestCase):
         self.publish('1.1.0')
         self.m.systemctl = lambda *a: subprocess.CompletedProcess(a, 1 if a[0] == 'restart' else 0, '', 'boom')
         self.assertEqual(self.apply(), 'rollback-failed')
+
+    def feeders(self, running, refuse=(), dead_after=(), times=1):
+        """systemd as the health check sees it: which feeders ran before, which restarts fail and
+        which units are down once the new release started."""
+        state = {'restarted': False}
+        def systemctl(*a):
+            self.calls.append(a)
+            if a[0] == 'restart':
+                state['restarted'] = state.get('restarted', 0) + 1
+                fail = set(a[1:]) & set(refuse) and state['restarted'] <= times
+                return subprocess.CompletedProcess(a, 1 if fail else 0, '', 'unit failed')
+            if a[0] == 'is-active':
+                # Down only while the candidate runs (its first restarts), not after restoration.
+                down = dead_after if 0 < state['restarted'] <= 2 else ()
+                ok = (a[-1] in running or a[-1] in self.m.COMPONENTS['ui']['must_be_active']) and a[-1] not in down
+                return subprocess.CompletedProcess(a, 0 if ok else 3, '', '')
+            return subprocess.CompletedProcess(a, 0, '', '')
+        self.m.systemctl = systemctl
+
+    def test_a_feeder_that_was_running_must_restart_and_stay_up_or_the_release_is_rolled_back(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.feeders(running={'lumenos-brief.service'}, refuse={'lumenos-brief.service'})
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertIn('restart of lumenos-brief.service failed', self.m.load_state()['components']['ui']['last_error'])
+        self.publish('1.2.0')
+        self.feeders(running={'lumenos-brief.service'}, dead_after={'lumenos-brief.service'})
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertIn('lumenos-brief.service did not come back', self.m.load_state()['components']['ui']['last_error'])
+
+    def test_a_feeder_that_was_stopped_is_neither_started_nor_required(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.calls.clear()
+        self.feeders(running=set())
+        self.assertEqual(self.apply(), 'installed')
+        restarted = {u for a in self.calls if a[0] == 'restart' for u in a[1:]}
+        self.assertEqual(restarted, set(self.m.COMPONENTS['ui']['must_be_active']))
 
     def test_state_is_fsynced_before_and_after_rename(self):
         events = []

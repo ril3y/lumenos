@@ -87,7 +87,7 @@ class Store:
 FIELDS=('schema','component','phase','result','current','available','known_bad','notes','installed_notes','components','file','bytes_done','bytes_total','last_error','last_check','phase_started_at','updated_at','op_id','boot_id','monotonic_ms')
 WRITER=('op_id','boot_id','monotonic_ms') # who wrote it: root's judgement input, never sent to the page
 PHASES=('idle','checking','available','up_to_date','downloading','verifying','staged','rebooting','trial','committed','failed','rolled_back')
-RESULTS=('checked','up-to-date','known-bad','deferred','installed','staged','committed','trial-pending','unhealthy','trial-failed','interrupted','rolled-back','rollback-failed','error')
+RESULTS=('checked','up-to-date','known-bad','deferred','installed','staged','committed','trial-pending','unhealthy','trial-failed','interrupted','rolled-back','rollback-failed','reboot-refused','error')
 IN_PROGRESS=('checking','downloading','verifying','staged','rebooting','trial')
 COMPONENT_NAMES=('kernel','rootfs','ui','gpu')
 COMPONENT_VERSION=re.compile(r'[0-9A-Za-z][0-9A-Za-z.+~:_-]{0,63}\Z')
@@ -280,7 +280,7 @@ class Backend:
    S.require(self.os_layout()['admitted'],'update_layout_not_admitted')
    code,_=self.os_cli('check'if op=='os-check'else 'install',op_id);S.require(code==0,'update_command_failed')
    if op=='os-check':return 'checked'
-   result=self.os_document()['result'];S.require(result in ('staged','up-to-date','known-bad','deferred','trial-pending'),'update_reply_invalid');return result
+   result=self.os_document()['result'];S.require(result in ('staged','reboot-refused','up-to-date','known-bad','deferred','trial-pending'),'update_reply_invalid');return result
   code,row=self.cli(op,op_id)
   if op=='check':return 'checked'
   event=row.get('event')
@@ -313,7 +313,9 @@ class Controller:
   operation=self.bind(doc,job)
   if operation is None:return None
   this_boot=doc['boot_id']is not None and doc['boot_id']==self.boot()
-  waiting=doc['phase']in ('staged','rebooting')and this_boot # the restart into the trial is coming
+  # The restart into (or out of) the trial is coming, or root reported that it was refused and
+  # the owner must restart: either way no updater is expected to move this document.
+  waiting=(doc['phase']in ('staged','rebooting')or doc['result']=='reboot-refused')and this_boot
   view={k:v for k,v in doc.items()if k not in WRITER}
   return {**view,'this_boot':this_boot,'stale':doc['phase']in IN_PROGRESS and not working and not waiting,'operation':'job'if job is not None and operation=='job'else 'other'}
  def status(self):
@@ -357,6 +359,7 @@ class Controller:
   # The last job left no document of its own: say what the job knows, never the older run's result.
   elif withheld:state='busy-refused'if mine['outcome']=='busy-refused'else 'failed'if mine['phase']=='failed'else 'result-unconfirmed'if mine['phase']=='done'else 'interrupted'
   elif progress['stale']:state='stale'
+  elif doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'):state='restart-needed'
   elif phase in ('staged','rebooting'):state='rebooting'
   elif phase=='committed'and this_boot:state='committed'
   elif phase=='rolled_back'and this_boot:state='rolled-back'

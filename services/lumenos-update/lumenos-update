@@ -698,34 +698,48 @@ def systemctl(*args):
 
 def restart_and_check(component, version, settle=20, probe=None):
     spec = COMPONENTS[component]
-    # Actively (re)start the units that must run, even if a failed candidate left
-    # them failed/inactive; feeders restart only if they were running.
+    feeders = [u for u in spec['restart'] if u not in spec['must_be_active']]
+    # Feeders that were running before the switch must come back on the new release; those
+    # that were stopped, disabled or condition-gated stay as they were (never started here).
+    running = [u for u in feeders if systemctl('is-active', '--quiet', u).returncode == 0]
+    # Actively (re)start the units that must run, even if a failed candidate left them
+    # failed/inactive. reset-failed only clears old failure records: its result decides nothing.
     systemctl('reset-failed', *spec['restart'])
-    systemctl('try-restart', *[u for u in spec['restart'] if u not in spec['must_be_active']])
+    if running:
+        result = systemctl('restart', *running)
+        if result.returncode != 0:
+            return False, 'restart of %s failed: %s' % (', '.join(running), (result.stderr or '').strip()[:200])
     result = systemctl('restart', *spec['must_be_active'])
     if result.returncode != 0:
         return False, 'restart failed: ' + (result.stderr or '').strip()[:200]
     if probe is not None:
-        return probe(component, version)
-    want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
-    deadline = time.monotonic() + settle
-    served_ok = False
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(spec['health_url'], timeout=3) as response:
-                served_ok = hashlib.sha256(response.read()).hexdigest() == want
-        except OSError:
-            served_ok = False
-        if served_ok:
-            break
-        time.sleep(1)
-    if not served_ok:
-        return False, 'web server does not serve the new release'
-    time.sleep(5)  # the kiosk must survive startup, not just launch
-    for unit in spec['must_be_active']:
+        ok, why = probe(component, version)
+        if not ok:
+            return False, why
+    else:
+        want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
+        deadline = time.monotonic() + settle
+        served_ok = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(spec['health_url'], timeout=3) as response:
+                    served_ok = hashlib.sha256(response.read()).hexdigest() == want
+            except OSError:
+                served_ok = False
+            if served_ok:
+                break
+            time.sleep(1)
+        if not served_ok:
+            return False, 'web server does not serve the new release'
+        time.sleep(5)  # the kiosk must survive startup, not just launch
+        for unit in spec['must_be_active']:
+            if systemctl('is-active', '--quiet', unit).returncode != 0:
+                return False, unit + ' is not active'
+        why = 'healthy'
+    for unit in running:
         if systemctl('is-active', '--quiet', unit).returncode != 0:
-            return False, unit + ' is not active'
-    return True, 'healthy'
+            return False, unit + ' did not come back on the new release'
+    return True, why
 
 
 def prune(component, keep):

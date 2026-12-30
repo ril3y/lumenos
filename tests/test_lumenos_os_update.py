@@ -104,6 +104,8 @@ class OsUpdate(unittest.TestCase):
     def systemctl(self, *args):
         self.calls.append(args)
         code = 3 if args[:1] == ('is-active',) and args[-1] in self.down else 0
+        if args == ('reboot',) and getattr(self, 'refuse_reboot', False):
+            return subprocess.CompletedProcess(args, 1, '', 'Failed to reboot: Access denied\n')
         return subprocess.CompletedProcess(args, code, '', '')
 
     def sign(self, data, key=None, namespace='lumenos-os-update'):
@@ -390,6 +392,32 @@ class OsUpdate(unittest.TestCase):
         self.publish('1.2.0')
         self.down = set()
         self.assertEqual(self.apply(), 'staged', 'a newer version is still taken, into the same slot')
+
+    def test_a_refused_restart_after_staging_is_reported_and_keeps_the_armed_trial(self):
+        self.publish('1.1.0')
+        self.refuse_reboot = True
+        self.assertEqual(self.apply(), 'reboot-refused')
+        self.assertIn(('reboot',), self.calls)
+        self.assertEqual(self.control()['trial'], 'b', 'the trial stays armed for the next restart')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('staged', 'reboot-refused'))
+        self.assertIn('restart was refused (Failed to reboot: Access denied)', doc['last_error'])
+        self.assertIn('Restart the Mirror', doc['last_error'])
+        self.refuse_reboot = False                     # the owner restarts: the trial runs as usual
+        self.assertEqual(self.uboot(), 'b')
+        self.assertEqual(self.boot_ok(), 'committed')
+
+    def test_a_refused_restart_after_an_unhealthy_trial_is_reported(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.down = {'lumenos-web.service'}
+        self.assertEqual(self.uboot(), 'b')
+        self.refuse_reboot = True
+        self.assertEqual(self.boot_ok(), 'unhealthy-reboot-refused')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('trial', 'reboot-refused'))
+        self.assertIn('unhealthy (lumenos-web.service not active)', doc['last_error'])
+        self.assertEqual(self.control()['trial'], 'b', 'boot.scr still counts the trial on the next restart')
 
     def test_a_dead_screen_path_is_unhealthy(self):
         for unit in ('lumenos-compositor.service', 'lumenos-kiosk.service'):
