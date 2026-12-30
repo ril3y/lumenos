@@ -205,7 +205,7 @@ def foreign_trial_ok(snapshot,unit,document,block,booted,reply,poison,expected):
         view=reply['result']['os']
         return (unhealthy_judged(unit,snapshot['unit'],document,block,booted)
                 and owner_policy_reason(reply) and poison_matches(snapshot,poison,expected)
-                and view.get('state') in ('restart-needed','failed'))
+                and view.get('state')=='restart-needed')
     except (KeyError,TypeError,AttributeError):return False
 
 

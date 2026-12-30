@@ -321,6 +321,20 @@ class NonblockingFollowups(unittest.TestCase):
             bad=copy.deepcopy(good);bad['result']['os']['state']=state;self.assertFalse(C.owner_policy_reason(bad))
         for reason in ('policy is broken','safeguards','boot_check_pending',None):
             bad=copy.deepcopy(good);bad['result']['os']['reason']=reason;self.assertFalse(C.owner_policy_reason(bad))
+    def test_masked_foreign_trial_requires_restart_needed_not_failed(self):
+        source=ReviewRegressions().inputs()
+        snapshot,unit,document,reply,poison,expected=copy.deepcopy(source[:6])
+        poison['fixture']='policy-foreign'
+        block={'active':'a','trial':'b','tries_left':2}
+        reply['result']['os']['state']='restart-needed'
+        args=(snapshot,unit,document,block,'b',reply,poison,expected)
+        self.assertTrue(C.foreign_trial_ok(*args))
+        reply['result']['os']['state']='failed'
+        self.assertFalse(C.foreign_trial_ok(*args))
+        committed=ReviewRegressions().inputs()
+        self.assertTrue(C.committed_foreign_ok(*committed))
+        committed[3]['result']['os']['state']='restart-needed'
+        self.assertFalse(C.committed_foreign_ok(*committed))
     def test_phase_errors_surface_in_aggregate(self):
         entries=[PhaseVerdicts().entry(phase) for phase in ('seed','install','trial','rollback')]
         entries[2]['driver_done']=False

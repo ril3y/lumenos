@@ -335,7 +335,8 @@ verdict, not full upgrade qualification.
 
 Healthy upgrade trials must PASS all three replay checks. SKIP cannot qualify a
 required check. Trial foreign-policy status must have exact reason
-`update_policy_failed` and state `failed` or `restart-needed`; the committed
+`update_policy_failed` and state exactly `restart-needed` in the masked-reboot
+trial; the committed
 foreign-policy case requires state `failed`. Text mentioning policy or safeguards
 is insufficient. Aggregate `qualification.errors` includes the phase prefix for
 every refused phase. Offline tests call the actual host main with synthetic IO
