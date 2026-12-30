@@ -1,0 +1,49 @@
+{
+  "activation": false,
+  "architecture": "64-bit Linux; target arm64 ABI/build not yet qualified",
+  "archives": {
+    "debian": {
+      "file": "weston_14.0.2-1.debian.tar.xz",
+      "sha256": "f447cbea007d795d3d375c2ced9ce8a9e4ff8cdbc757fd8d028912d986197c3b"
+    },
+    "upstream": {
+      "file": "weston_14.0.2.orig.tar.xz",
+      "sha256": "b47216b3530da76d02a3a1acbf1846a9cd41d24caa86448f9c46f78f20b6e0ac"
+    }
+  },
+  "dsc": {
+    "file": "weston_14.0.2-1.dsc",
+    "sha256": "7c06118894b6274212f68e61c138a87ccbb869a5d3835aaa543570c004f8ec65",
+    "signature_chain_verified_by_this_prototype": false
+  },
+  "payloads": {
+    "backend-hook.h": "1996a071c8e778b973b0fb8850bd028bcd0ce34823700f189f5a6f1b73e4956b",
+    "check.py": "8353146939fc4c3c942e37856f2e5ac0869c1468e32e70c38ef637d1e3829a9f",
+    "module.c": "8b307bf7f422b841e0ee2fabee20ace63123a13db847986adb82efdabed2c575",
+    "patches/0001-frozen-atomic-scene.patch": "e282546070cc8e41b2f45cf60188a53ae74f4799915706dd02d82b0424b8c576",
+    "surface-commit.h": "05fe4f51b23521b7cfa6a2659163c8fcee96020c7d8b0c7bca713dd8868fdac8",
+    "tests/atomic-handler-test.c": "869f3370ff1ec6739058a2821efe14ec974cd59b0e8df2f0dca2d9aac742f13b",
+    "tests/core-test.c": "b5899964e16abcde5538242ce832077744eb0a67387b465e90ea0193fbeeb5f3",
+    "tests/module-test.c": "18d16a3b7409a9ce417125630d8fa6a93f91345cfda30c8a77f6febf44043126",
+    "witness-abi.h": "91d462b8140bcba58d03203d4140c1d1b4bfe3d53ee17891524f023721edcedf",
+    "witness-core.c": "f5cf4856ee7f020cb285f2d48b5583681024e87933b467f4c1ad41d0a109841d"
+  },
+  "private_hook_abi": 2,
+  "qualification_receipt_supplied": false,
+  "schema": 1,
+  "source_files": {
+    "frontend/meson.build": "9655216b4699e89207cdc17dc129841cc7ad1dc5ebe80b3bf6ad0db2216701e5",
+    "include/libweston/libweston.h": "226cf3bc0f4e29e7e7752702172edbb3216b8db31762b27084034c527e6c2cd3",
+    "include/libweston/plugin-registry.h": "233c62630d02b59b7f9834127eafb1428edf943f40dc71f6b98ed1c82778bec0",
+    "libweston/backend-drm/drm-internal.h": "69b516ec337644b0cc3590bb990e698c2ca0be352a61b0108cd373765154ccd6",
+    "libweston/backend-drm/drm.c": "555685820a63258d35504f525ae15c8ba92ba789308081d3a988b79641c04a3a",
+    "libweston/backend-drm/kms.c": "bc7533ef8e6d435e28be6b4ab60f114928e185f12b2519af1ae85d1ca0ce80d8",
+    "libweston/backend-drm/meson.build": "dec48dd0700515378245667c3405457454c902b350fba21c7c88a14c67fca8f7",
+    "libweston/backend-drm/state-helpers.c": "e8af9b33cb3f7445b1c41564c032e795479598abd22b07800ca72850c33e458e",
+    "libweston/compositor.c": "a2b9a752e2343fa26fa3d108e9b5f27a77a248d117f70b1dd966503e42bd0266",
+    "libweston/libweston-internal.h": "dbffca62b71a3de39c96d4de1d8371afd07949408b418c0f9aff26eb44f6a1e3",
+    "meson.build": "13093bc61dcb0c63d7181a4a30d871b848f78edae5fa865755e35f70737b8494",
+    "meson_options.txt": "a500b3e54d3de4f15a045571b06c38efaa223f8538391cbfd5a72f78e12ff592"
+  },
+  "source_package": "weston 14.0.2-1"
+}
