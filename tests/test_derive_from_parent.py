@@ -1,4 +1,10 @@
 import importlib.machinery
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import importlib.util
 from pathlib import Path
 import stat
@@ -192,6 +198,72 @@ class DimRestage(unittest.TestCase):
 _prep_loader = importlib.machinery.SourceFileLoader('derive_prep_dim', str(REPO / 'image/prepare-dim.py'))
 DERIVE_PREP = importlib.util.module_from_spec(importlib.util.spec_from_loader('derive_prep_dim', _prep_loader)); _prep_loader.exec_module(DERIVE_PREP)
 
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ('fakeroot',)) and Path('/usr/sbin/mkfs.ext4').exists()
+                     and Path(DERIVE.DEBUGFS).exists(), 'needs fakeroot and e2fsprogs')
+class SpecialModes(unittest.TestCase):
+    """debugfs rdump writes only rwx bits; restore_special_modes puts setuid/setgid/sticky back."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: (os.chmod(self.tmp / 'images', 0o755), shutil.rmtree(self.tmp)))
+        src = self.tmp / 'src'
+        (src / 'usr/bin').mkdir(parents=True)
+        (src / 'var/tmp').mkdir(parents=True)
+        for name, mode in (('sudo', 0o4755), ('crontab', 0o2755), ('ls', 0o755)):
+            (src / 'usr/bin' / name).write_bytes(name.encode())
+            (src / 'usr/bin' / name).chmod(mode)
+        (src / 'var/tmp').chmod(0o1777)
+        images = self.tmp / 'images'
+        images.mkdir()
+        self.image = images / 'rootfs.img'
+        with open(self.image, 'wb') as f:
+            f.truncate(16 << 20)
+        subprocess.run(['/usr/sbin/mkfs.ext4', '-q', '-F', '-d', str(src), str(self.image)], check=True)
+        self.sentinel = images / 'rootfs.img.ls-commands'
+        self.sentinel.write_text('keep me\n')
+        images.chmod(0o555)   # the input artifact's directory is never written
+        self.state, self.out = self.tmp / 'state', self.tmp / 'out'
+        self.out.mkdir()
+        subprocess.run(['fakeroot', '-s', self.state, '--', DERIVE.DEBUGFS, '-R', 'rdump / %s' % self.out,
+                        self.image], check=True, capture_output=True)
+
+    def fakeroot(self, *args):
+        return subprocess.run(['fakeroot', '-i', self.state, '-s', self.state, '--', sys.executable, '-I',
+                               str(REPO / 'image/derive-from-parent.py'), *map(str, args)],
+                              capture_output=True, text=True)
+
+    def mode(self, rel):
+        return stat.S_IMODE((self.out / rel).lstat().st_mode)
+
+    def test_restores_setuid_setgid_sticky_without_touching_the_image_directory(self):
+        self.assertEqual(self.mode('usr/bin/sudo'), 0o755, 'rdump drops setuid (the bug)')
+        r = self.fakeroot('_restore_modes', self.out, self.image)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(json.loads(r.stdout)), ['usr/bin/crontab', 'usr/bin/sudo', 'var/tmp'])
+        self.assertEqual((self.mode('usr/bin/sudo'), self.mode('usr/bin/crontab'), self.mode('var/tmp')),
+                         (0o4755, 0o2755, 0o1777))
+        self.assertEqual(self.mode('usr/bin/ls'), 0o755)
+        self.assertEqual(self.sentinel.read_text(), 'keep me\n')
+        self.assertEqual(sorted(p.name for p in self.image.parent.iterdir()), ['rootfs.img', 'rootfs.img.ls-commands'])
+
+    def test_refuses_an_ordinary_mode_difference(self):
+        subprocess.run(['fakeroot', '-i', self.state, '-s', self.state, '--', 'chmod', '0700',
+                        self.out / 'usr/bin/ls'], check=True)
+        r = self.fakeroot('_restore_modes', self.out, self.image)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('differs from the image', r.stderr)
+        mode = lambda rel: int(subprocess.run(['fakeroot', '-i', self.state, '--', 'stat', '-c', '%a',
+                                               self.out / rel], capture_output=True, text=True,
+                                              check=True).stdout, 8)
+        self.assertEqual((mode('usr/bin/crontab'), mode('usr/bin/sudo')), (0o755, 0o755),
+                         'a refusal restores nothing')
+
+    def test_refuses_a_tree_difference(self):
+        (self.out / 'usr/bin/extra').write_bytes(b'x')
+        r = self.fakeroot('_restore_modes', self.out, self.image)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('extracted tree and image listing differ', r.stderr)
 
 if __name__ == '__main__':
     unittest.main()

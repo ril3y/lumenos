@@ -33,6 +33,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 EPOCH = 1793365601
@@ -63,22 +64,28 @@ def run(*args, log=None, **kw):
         return subprocess.run(list(map(str, args)), check=True, stdout=out, stderr=subprocess.STDOUT, **kw)
 
 
+def debugfs_script(image, commands):
+    """stdout of `debugfs -f` running commands on image. The command file lives in a private
+    temporary directory: the image's own directory is never written (it may be read-only, shared
+    or hold other files)."""
+    with tempfile.TemporaryDirectory(prefix='lumenos-debugfs-') as tmp:
+        script = Path(tmp) / 'commands'
+        with open(script, 'x') as stream:
+            stream.write(commands)
+        return run(DEBUGFS, '-f', script, image, capture_output=True, text=True).stdout
+
+
 LS_ROW = re.compile(r'/(\d+)/([0-7]+)/(\d+)/(\d+)/([^/]*)/(\d*)/')
 
 
 def ext4_modes(image):
     """{path: st_mode} for every entry under / of an ext4 image, read with debugfs ls -p."""
     modes, level = {}, ['']
-    commands = Path(str(image) + '.ls-commands')
     while level:
         bad = [d for d in level if '"' in d or '\n' in d]
         if bad:
             raise ValueError('path debugfs cannot quote: %r' % bad[:3])
-        commands.write_text(''.join('ls -p "/%s"\n' % d for d in level))
-        try:
-            out = run(DEBUGFS, '-f', commands, image, capture_output=True, text=True).stdout
-        finally:
-            commands.unlink()
+        out = debugfs_script(image, ''.join('ls -p "/%s"\n' % d for d in level))
         below, current, seen = [], None, 0
         for line in out.splitlines():
             if line.startswith('debugfs: ls -p "/'):
@@ -118,7 +125,7 @@ def restore_special_modes(root, image):
         diff = sorted(have.keys() ^ want.keys())
         raise ValueError('extracted tree and image listing differ at %d paths, e.g. %s' % (len(diff), diff[:5]))
     restored = []
-    for path in sorted(have):
+    for path in sorted(have):   # check everything first: a refusal changes nothing
         got, mode = have[path], want[path]
         if stat.S_IFMT(got) != stat.S_IFMT(mode):
             raise ValueError('file type differs from the image at ' + path)
@@ -126,10 +133,12 @@ def restore_special_modes(root, image):
             continue
         if stat.S_IMODE(got) != stat.S_IMODE(mode) & 0o777:
             raise ValueError('mode %o differs from the image (%o) at %s' % (got, mode, path))
+        restored.append(path)
+    for path in restored:
+        mode = want[path]
         os.chmod(root / path, stat.S_IMODE(mode))
         if stat.S_IMODE((root / path).lstat().st_mode) != stat.S_IMODE(mode):
             raise ValueError('could not restore mode %o at %s' % (stat.S_IMODE(mode), path))
-        restored.append(path)
     return restored
 
 

@@ -69,13 +69,10 @@ def in_fakeroot(state, *args, save=False, **kw):
 
 def read_xattrs(image, paths):
     """{path: {name: hex}} for every path with extended attributes, via debugfs ea_list."""
-    commands = Path(str(image) + '.ea-commands')
     bad = [p for p in paths if '"' in p or '\n' in p]
     if bad:
         raise ValueError('path debugfs cannot quote: %r' % bad[:3])
-    commands.write_text(''.join('ea_list "/%s"\n' % p for p in paths))
-    out = run(DEBUGFS, '-f', commands, image, capture_output=True, text=True).stdout
-    commands.unlink()
+    out = D.debugfs_script(image, ''.join('ea_list "/%s"\n' % p for p in paths))
     found, current, seen = {}, None, 0
     for line in out.splitlines():
         if line.startswith('debugfs: ea_list "'):
