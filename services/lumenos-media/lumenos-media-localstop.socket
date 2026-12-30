@@ -1,5 +1,7 @@
 [Unit]
 Description=Local bottom-button stop for app playback
+PartOf=lumenos-media.service
+StopWhenUnneeded=yes
 
 [Socket]
 ListenSequentialPacket=/run/lumenos-media-local-stop
@@ -9,6 +11,6 @@ SocketMode=0660
 Service=lumenos-media.service
 FileDescriptorName=local-stop
 RemoveOnStop=yes
-
-[Install]
-WantedBy=sockets.target
+FlushPending=yes
+TriggerLimitIntervalSec=30s
+TriggerLimitBurst=8

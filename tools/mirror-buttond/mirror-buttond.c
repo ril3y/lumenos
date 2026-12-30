@@ -153,7 +153,7 @@ int main(int argc, char **argv)
 		case 'i': input_path = optarg; break;
 		case 'S': stop_path = optarg; break;
 		default:
-			fprintf(stderr, "usage: %s [-s socket] [-H hold_ms] [-d double_ms] [-i input]\n",
+			fprintf(stderr, "usage: %s [-s socket] [-H hold_ms] [-d double_ms] [-i input] [-S local_stop_socket]\n",
 				argv[0]);
 			return 2;
 		}

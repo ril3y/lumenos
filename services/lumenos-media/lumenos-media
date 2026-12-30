@@ -87,17 +87,18 @@ STAGE_ATLAS_META = Path('/usr/share/lumenos/gc520/indicator-atlas.json')
 
 
 def stage_module():
-    # Source checkout and installed paths are fixed, not selected by a request or environment.
-    path = Path(__file__).resolve().with_name('stage_run.py')
-    if not path.is_file():
-        path = Path('/usr/local/lib/lumenos-media/stage_run.py')
+    # The installed daemon uses only the image-pinned library path. A sibling is
+    # accepted solely in the explicit services/lumenos-media source layout used
+    # by builds/tests, never as an installed-path search preference.
+    script = Path(__file__).absolute()
+    checkout = script.parent.name == 'lumenos-media' and script.parent.parent.name == 'services'
+    path = script.with_name('stage_run.py') if checkout else Path('/usr/local/lib/lumenos-media/stage_run.py')
+    if not checkout:
+        trusted_file(path)
     spec = importlib.util.spec_from_file_location('lumenos_stage_run', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-STAGE = stage_module()
 
 
 class Refused(Exception):
@@ -119,6 +120,9 @@ def trusted_file(path, owner=0, boundary=Path('/')):
         current = current.parent
     if not stat.S_ISREG(path.lstat().st_mode):
         raise Refused('not a regular file: ' + str(path))
+
+
+STAGE = stage_module()
 
 
 def load_registry(path=REGISTRY, owner=0, boundary=Path('/')):
@@ -231,20 +235,26 @@ class Manager:
         self.stage_spawn_video, self.stage_spawn_audio = stage_spawn_video, stage_spawn_audio
         self.stage_atlas, self.stage_atlas_meta = stage_atlas, stage_atlas_meta
         self.stage = None
+        self._local_stop_listener = self._local_stop_identity = None
 
     # -- process control -------------------------------------------------
     def _spawn(self, path, clip):
         command = ([GC520, '--file', clip] if path == 'gc520' else
                    [APLAY, '-q', '--', clip] if path == 'audio' else [FALLBACK, '--clip', clip])
         options = {}
+        stdin = subprocess.DEVNULL
+        inherited = (self.held,) if self.held is not None else ()
         if path == 'audio' and self.asset is not None and self.asset.startswith('app_'):
             # Card+sound apps need the same manager-death guarantee as a stage
             # pair: stdin is DEVNULL, so EOF cannot stop an orphan aplay.
             STAGE.spawn_boundary(APLAY)
+            STAGE.check_fd(self.held, 1, APP_CLIP_MAX)
+            command = [APLAY, '-q', '--', '-']
+            stdin, inherited = self.held, ()
             options['preexec_fn'] = STAGE.parent_death(os.getpid())
-        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        return subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, close_fds=True,
-                                pass_fds=(self.held,) if self.held is not None else (),
+                                pass_fds=inherited,
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
                                      'XDG_RUNTIME_DIR': '/run/user/1000', 'WAYLAND_DISPLAY': 'wayland-lumenos'},
                                 **options)
@@ -400,6 +410,7 @@ class Manager:
                 'indeterminate_reason': self.indeterminate, 'last': self.last,
                 'hardware_qualified': False,
                 'stage': self.stage.status() if self.stage is not None else None,
+                'local_stop_available': self.local_stop_available(),
                 'last_presented': self.stage.status()['last_presented'] if self.stage is not None else None}
 
     def _release(self):
@@ -408,35 +419,8 @@ class Manager:
             self.held = None
 
     def _hold(self, clip, digest):
-        """Read an app clip once, check it is exactly the admitted bytes, and keep a sealed
-        in-memory copy for the player: what plays can no longer change with the path."""
-        fd = os.open(clip, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > APP_CLIP_MAX:
-                raise Refused('app clip is not a bounded regular file')
-            data = b''
-            while len(data) < info.st_size:
-                chunk = os.read(fd, info.st_size - len(data))
-                if not chunk:
-                    break
-                data += chunk
-        finally:
-            os.close(fd)
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise Refused('app clip does not match its admitted sha256')
-        held = os.memfd_create('lumenos-app-clip', os.MFD_CLOEXEC | getattr(os, 'MFD_ALLOW_SEALING', 2))
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(held, view):]
-            os.lseek(held, 0, os.SEEK_SET)
-            seals = getattr(fcntl, 'F_SEAL_WRITE', 8) | getattr(fcntl, 'F_SEAL_GROW', 4) | getattr(fcntl, 'F_SEAL_SHRINK', 2) | getattr(fcntl, 'F_SEAL_SEAL', 1)
-            fcntl.fcntl(held, getattr(fcntl, 'F_ADD_SEALS', 1033), seals)
-        except BaseException:
-            os.close(held)
-            raise
-        return held
+        """Audio-only apps use the same post-seal commitment check as a native pair."""
+        return self._hold_stage(clip, digest, 1, APP_CLIP_MAX)
 
     def renew(self, expect, instance, lease_s):
         if self.stage is not None:
@@ -565,6 +549,21 @@ class Manager:
         self.stop()
         return True
 
+    def attach_local_stop(self, listener, expected=LOCAL_STOP, owner=0, input_gid=None):
+        input_gid = grp.getgrnam('input').gr_gid if input_gid is None else input_gid
+        stamp = local_stop_identity(listener, expected, owner, input_gid)
+        self._local_stop_listener = listener
+        self._local_stop_identity = (Path(expected), owner, input_gid, stamp)
+
+    def local_stop_available(self):
+        if self._local_stop_listener is None:
+            return False
+        expected, owner, gid, stamp = self._local_stop_identity
+        try:
+            return local_stop_identity(self._local_stop_listener, expected, owner, gid) == stamp
+        except (OSError, Refused):
+            return False
+
     def _hold_stage(self, path, digest, low, high):
         """Hash the exact bytes copied to the inherited memfd, without a whole-clip Python copy."""
         if type(digest) is not str or not re.fullmatch('[0-9a-f]{64}', digest):
@@ -577,12 +576,11 @@ class Manager:
             if not stat.S_ISREG(info.st_mode) or not low <= info.st_size <= high:
                 raise Refused('stage input size invalid')
             held = os.memfd_create('lumenos-stage-input', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
-            remaining, sha = info.st_size, hashlib.sha256()
+            remaining = info.st_size
             while remaining:
                 chunk = os.read(source, min(remaining, 1024 * 1024))
                 if not chunk:
                     raise Refused('stage input shortened')
-                sha.update(chunk)
                 remaining -= len(chunk)
                 view = memoryview(chunk)
                 while view:
@@ -590,11 +588,12 @@ class Manager:
                     if written <= 0:
                         raise Refused('stage input copy failed')
                     view = view[written:]
-            if os.read(source, 1) or sha.hexdigest() != digest:
-                raise Refused('stage input does not match its admitted sha256')
-            os.fchmod(held, 0o444)
-            fcntl.fcntl(held, fcntl.F_ADD_SEALS, STAGE.SEALS)
-            os.lseek(held, 0, os.SEEK_SET)
+            if os.read(source, 1):
+                raise Refused('stage input size changed')
+            try:
+                STAGE.seal_verify(held, digest, info.st_size)
+            except (STAGE.StageError, OSError):
+                raise Refused('stage input does not match its admitted sha256 or could not be sealed') from None
             return held
         except BaseException:
             if held is not None:
@@ -608,6 +607,8 @@ class Manager:
             raise Refused('native stage needs the privileged platform authority')
         if self.stage_authorize is None or self.stage_restore is None:
             raise Refused('app_stage_unavailable: native ownership authority is not integrated')
+        if not self.local_stop_available():
+            raise Refused('app_stage_unavailable: local stop is not available')
         fingerprint = json.dumps(request, sort_keys=True, separators=(',', ':'), allow_nan=False)
         if self.stage is not None and request.get('request_id') == self.request:
             if fingerprint != self.stage.request_fingerprint:
@@ -705,6 +706,8 @@ class Manager:
 
     def _poll_stage(self):
         pair = self.stage
+        if not self.local_stop_available():
+            pair.stop('io')
         pair.poll()
         if pair.stopping_at is not None:
             self.stopping_since = pair.stopping_at / 1e9
@@ -747,6 +750,17 @@ def peer_uid(conn):
     return uid
 
 
+def local_stop_identity(listener, expected, owner, input_gid):
+    info = Path(expected).lstat()
+    if (listener.family != socket.AF_UNIX or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_SEQPACKET
+            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
+            or listener.getsockname() != str(expected)
+            or not stat.S_ISSOCK(info.st_mode) or info.st_uid != owner or info.st_gid != input_gid
+            or stat.S_IMODE(info.st_mode) != 0o660):
+        raise Refused('invalid local-stop listener')
+    return info.st_dev, info.st_ino
+
+
 def activated_local_stop(env=None, expected=LOCAL_STOP, owner=0, input_gid=None):
     """Take only systemd's named SEQPACKET listener; never bind a substitute socket."""
     env = os.environ if env is None else env
@@ -763,13 +777,7 @@ def activated_local_stop(env=None, expected=LOCAL_STOP, owner=0, input_gid=None)
     fd = os.dup(3 + names.index('local-stop'))
     listener = socket.socket(fileno=fd)
     try:
-        info = Path(expected).lstat()
-        if (listener.family != socket.AF_UNIX or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_SEQPACKET
-                or listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1
-                or listener.getsockname() != str(expected)
-                or not stat.S_ISSOCK(info.st_mode) or info.st_uid != owner or info.st_gid != input_gid
-                or stat.S_IMODE(info.st_mode) != 0o660):
-            raise Refused('invalid local-stop listener')
+        local_stop_identity(listener, expected, owner, input_gid)
         listener.setblocking(False)
         return listener
     except BaseException:
@@ -807,6 +815,8 @@ def serve(manager, control=CONTROL):
     server.listen(8)
     server.setblocking(False)
     local_stop = activated_local_stop()
+    if local_stop is not None:
+        manager.attach_local_stop(local_stop)
     stopping = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.append(True))
@@ -867,7 +877,7 @@ def serve(manager, control=CONTROL):
             manager.mark_indeterminate('%s player still running at manager shutdown' % manager.path)
     server.close()
     if local_stop is not None:
-        local_stop.close()  # systemd owns the pathname and its own listener fd across restart
+        local_stop.close()  # systemd owns pathname removal and listener lifecycle
     control.unlink(missing_ok=True)
 
 

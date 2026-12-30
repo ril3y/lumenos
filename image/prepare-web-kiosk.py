@@ -129,6 +129,14 @@ def install(root, repo=REPO):
         target.write_bytes(data); target.chmod(mode)
         records[name] = {'source': source, 'bytes': len(data), 'mode': mode,
                          'sha256': hashlib.sha256(data).hexdigest()}
+    # A stop listener belongs to the running manager, not sockets.target. Remove
+    # the earlier engineering image's independent activation link on derivation.
+    old_stop = root / 'etc/systemd/system/sockets.target.wants/lumenos-media-localstop.socket'
+    if os.path.lexists(old_stop):
+        if not old_stop.is_symlink() or os.readlink(old_stop) not in (
+                '/etc/systemd/system/lumenos-media-localstop.socket', '../lumenos-media-localstop.socket'):
+            raise ValueError('unexpected standalone local-stop activation entry')
+        old_stop.unlink()
     # This is a generic profile default; firstboot may select another timezone.
     # Do not export TZ in a launcher and override the user's later choice.
     zone = root / 'usr/share/zoneinfo/America/New_York'

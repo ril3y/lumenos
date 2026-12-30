@@ -189,6 +189,144 @@ class PairTests(unittest.TestCase):
         self.show(pair, pseq=3, presented=3, ind_seq=13, state='mic-recording')
         self.assertEqual(pair.renew(3), {'renewed': True})
 
+    def test_progress_flood_exhausts_rate_budget_and_stops_both_children(self):
+        pair = self.pair()
+        for seq in range(1, 18):
+            self.now += 1
+            self.show(pair, pseq=seq, presented=seq)
+        self.assertEqual(pair.phase, 'retiring')
+        self.assertEqual(pair.error, 'stage_protocol_failed')
+        self.assertIn(signal.SIGTERM, pair.video.signals)
+        self.assertIn(signal.SIGTERM, pair.audio.signals)
+
+    def test_overlay_flood_stops_instead_of_merely_refusing_the_command(self):
+        pair = self.pair()
+        for seq in range(13, 21):
+            pair.overlay(seq, 'none')
+        with self.assertRaisesRegex(S.StageError, 'rate'):
+            pair.overlay(21, 'none')
+        self.assertEqual(pair.phase, 'retiring')
+        self.assertIn(signal.SIGTERM, pair.video.signals)
+
+    def test_audio_nonzero_exit_stops_video(self):
+        pair = self.pair()
+        self.show(pair)
+        pair.audio.finish(1)
+        pair.poll()
+        self.assertEqual(pair.reason, 'stage_audio_failed')
+        self.assertEqual(pair.phase, 'retiring')
+        self.assertIn(signal.SIGTERM, pair.video.signals)
+
+    def test_renew_is_capped_by_the_original_hard_deadline(self):
+        pair = self.pair()
+        self.show(pair)
+        self.now += 2_500_000_000
+        self.show(pair, pseq=2, presented=2)
+        pair.renew(5)
+        self.assertEqual(pair.lease_end, pair.config['deadline_ns'])
+
+    def test_progress_after_exit_invalidates_even_an_otherwise_clean_retirement(self):
+        pair = self.pair()
+        self.show(pair)
+        pair.video.emit({'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 1})
+        self.now += 1
+        pair.video.emit(self.progress(pair, pseq=2, presented=2))
+        pair.video.emit({'t': 'retired', **pair.binding(), 'software_restored': True})
+        pair.video.finish(0)
+        pair.audio.finish(0)
+        pair.poll()
+        self.assertEqual(pair.phase, 'quarantined')
+        self.assertFalse(pair.native_retired())
+
+    def test_complete_record_line_accepts_512_bytes_but_not_513(self):
+        for size in (512, 513):
+            pair = self.pair()
+            raw = json.dumps(self.progress(pair), separators=(',', ':')).encode()
+            raw += b' ' * (size - 1 - len(raw)) + b'\n'
+            self.assertEqual(len(raw), size)
+            os.write(pair.video.output_writer, raw)
+            pair.poll()
+            self.assertEqual(pair.phase, 'native' if size == 512 else 'retiring')
+
+    def test_parent_death_race_check_cannot_silently_exec_under_a_new_parent(self):
+        class ChildExited(Exception):
+            pass
+        setup = S.parent_death(100)
+        with mock.patch.object(S.signal, 'signal'), mock.patch.object(S._LIBC, 'prctl', return_value=0), \
+                mock.patch.object(S.os, 'getppid', return_value=101), \
+                mock.patch.object(S.os, 'getpid', return_value=200), \
+                mock.patch.object(S.os, 'kill') as kill, \
+                mock.patch.object(S.os, '_exit', side_effect=ChildExited) as exit_child:
+            with self.assertRaises(ChildExited):
+                setup()
+            kill.assert_called_once_with(200, signal.SIGTERM)
+            exit_child.assert_called_once_with(126)
+
+    def test_audio_spawn_closes_other_descriptors_and_uses_only_sealed_stdin(self):
+        pair = self.pair()
+        with mock.patch.object(S, 'spawn_boundary'), mock.patch.object(S.subprocess, 'Popen', return_value=object()) as popen:
+            pair._spawn_audio()
+        self.assertIs(popen.call_args.kwargs['close_fds'], True)
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], ())
+        self.assertEqual(popen.call_args.kwargs['stdin'], pair.inputs['audio'])
+        self.assertEqual(popen.call_args.args[0][-1], '-')
+
+    def test_forced_audio_kill_cannot_turn_clean_video_into_positive_pair_retirement(self):
+        pair = self.pair()
+        self.show(pair)
+        self.exit(pair)
+        pair.poll()  # video has retired, audio has not yet honored its SIGTERM
+        self.now += 10_000_000_000
+        pair.poll()
+        self.assertTrue(pair.audio.killed)
+        pair.audio.finish(-signal.SIGKILL)
+        pair.poll()
+        self.assertEqual(pair.video_code, 0)
+        self.assertIsNotNone(pair.retired_record)
+        self.assertEqual(pair.phase, 'quarantined')
+        self.assertFalse(pair.native_retired())
+
+    def test_final_drain_keeps_cleanup_records_after_more_than_4k_of_valid_progress(self):
+        pair = self.pair(audio=False, lease=5)
+        self.show(pair)
+        records = []
+        for count in range(2, 26):
+            records.append(self.progress(pair, pseq=count, presented=count,
+                                         pts_ns=1_000_000_000 + (count - 1) * 125_000_000))
+        records += [{'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 25},
+                    {'t': 'retired', **pair.binding(), 'software_restored': True}]
+        raw = b''.join((json.dumps(r, separators=(',', ':')) + '\n').encode() for r in records)
+        self.assertGreater(len(raw), S.BUFFER_MAX)
+        # A completed byte stream models already-buffered pipe bytes deterministically,
+        # independent of the host's variable pipe capacity.
+        pair.video.stdout.close()
+        pair.video.stdout = os.fdopen(S.sealed(raw, 'completed-test-output'), 'rb', buffering=0)
+        pair.video.finish(0)
+        self.now = 4_000_000_000
+        pair.poll()
+        self.assertEqual(pair.phase, 'restoring', pair.status())
+        self.assertTrue(pair.native_retired())
+
+    def test_audio_never_starts_from_a_progress_record_read_after_video_has_ended(self):
+        pair = self.pair()
+        pair.video.emit(self.progress(pair))
+        pair.video.emit({'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 1})
+        pair.video.emit({'t': 'retired', **pair.binding(), 'software_restored': True})
+        pair.video.finish(0)
+        pair.poll()
+        self.assertFalse(pair.audio_started)
+        self.assertIsNone(pair.audio)
+        self.assertEqual(pair.reason, 'stage_video_ended_before_audio')
+        self.assertTrue(pair.native_retired())
+
+    def test_audio_spawn_subprocess_error_is_a_playback_failure_not_bad_protocol(self):
+        pair = self.pair()
+        pair.spawn_audio = lambda: (_ for _ in ()).throw(subprocess.SubprocessError('exec failed'))
+        self.show(pair)
+        self.assertEqual(pair.reason, 'stage_audio_failed')
+        self.assertIsNone(pair.error)
+        self.assertEqual(pair.phase, 'retiring')
+
     def test_bad_progress_binding_counter_clock_and_schema_stop(self):
         for changes in ({'run': 'app-' + 'f' * 32}, {'own_epoch': 'e' * 32}, {'pts_ns': self.now + 1},
                         {'pseq': True}, {'ind_seq': 999}, {'state': 'unknown'}, {'extra': 1}):
@@ -310,10 +448,13 @@ for fd in fds.values():
  assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
 assert os.pread(fds['--video-fd'],100,0)==b'qualified-fixture'
 for entry in os.listdir('/proc/self/fd'):
- try: assert os.pread(int(entry),100,0)!=b'admitted-wav'
+ try: assert os.pread(int(entry),100,0) not in (b'admitted-wav',b'not-an-audio-input')
  except OSError: pass
 b={k:c[k] for k in ('run','instance','own_epoch')}
 print(json.dumps(dict(t='progress',**b,pseq=1,pts_ns=time.monotonic_ns(),presented=1,ind_seq=c['ind_seq'],state=c['state'])),flush=True)
+marker=os.path.join(os.path.dirname(__file__),'audio-ready');end=time.monotonic()+1
+while not os.path.exists(marker) and time.monotonic()<end:time.sleep(.01)
+assert os.path.exists(marker)
 time.sleep(.1)
 print(json.dumps(dict(t='exit',**b,reason='eos',error=0,presented=1)),flush=True)
 for fd in fds.values():os.close(fd)
@@ -322,14 +463,22 @@ print(json.dumps(dict(t='retired',**b,software_restored=True)),flush=True)
             audio.write_text('''#!/usr/bin/python3
 import ctypes,fcntl,os,sys,time
 a=ctypes.c_int();assert ctypes.CDLL(None).prctl(2,ctypes.byref(a),0,0,0)==0 and a.value==15
-fd=int(sys.argv[-1].rsplit('/',1)[-1]);assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
+fd=0;assert sys.argv[-1]=='-';assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
 assert os.pread(fd,100,0)==b'admitted-wav'
+for entry in os.listdir('/proc/self/fd'):
+ if int(entry)>=3:
+  try: assert os.pread(int(entry),100,0)!=b'not-an-audio-input'
+  except OSError: pass
+open(os.path.join(os.path.dirname(__file__),'audio-ready'),'w').close()
 time.sleep(20)
 ''')
             video.chmod(0o755)
             audio.chmod(0o755)
             inputs = {'video': S.sealed(b'qualified-fixture'), 'atlas': S.sealed(bytes(S.ATLAS_BYTES)),
                       'audio': S.sealed(b'admitted-wav')}
+            probe = S.sealed(b'not-an-audio-input')
+            os.set_inheritable(probe, True)
+            self.addCleanup(os.close, probe)
             config = self.config()
             now = time.monotonic_ns()
             config['first_frame_deadline_ns'], config['deadline_ns'] = now + 2_000_000_000, now + 6_000_000_000
@@ -345,6 +494,7 @@ time.sleep(20)
                 self.assertTrue(pair.audio_started)
                 self.assertEqual(pair.video.returncode, 0)
                 self.assertIsNotNone(pair.audio.returncode)
+                self.assertIn(pair.audio.returncode, (0, -signal.SIGTERM))
                 self.assertTrue(pair.closed)
             finally:
                 for child in (pair.video, pair.audio):
@@ -449,6 +599,13 @@ class ManagerStageTests(unittest.TestCase):
                                  app_registry=apps, app_root=self.root / 'apps', clock=lambda: self.now,
                                  stage_atlas=self.atlas, stage_atlas_meta=meta,
                                  stage_spawn_video=lambda _: self.child(), stage_spawn_audio=lambda _: self.child(False))
+        self.stop_path = self.root / 'local-stop'
+        self.stop_listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(self.stop_listener.close)
+        self.stop_listener.bind(str(self.stop_path))
+        self.stop_path.chmod(0o660)
+        self.stop_listener.listen(8)
+        self.manager.attach_local_stop(self.stop_listener, self.stop_path, os.getuid(), os.getgid())
         self.request = {'op': 'stage-start', 'request_id': 'app-' + 'a' * 32,
                         'video': {'asset_id': 'app_boo_face', 'sha256': hashlib.sha256(self.video.read_bytes()).hexdigest()},
                         'audio': {'asset_id': 'app_boo_sound', 'sha256': hashlib.sha256(self.audio.read_bytes()).hexdigest()},
@@ -561,9 +718,59 @@ class ManagerStageTests(unittest.TestCase):
         self.assertEqual(self.manager.status()['state'], 'idle')
         self.assertEqual(self.manager.last['result'], 'done')
         self.assertFalse((self.root / 'active').exists())
+
+    def test_restore_timeout_quarantines_instead_of_reporting_retired(self):
+        self.enable_fixture_provider()
+        self.manager.handle(self.request, 0)
+        pair = self.manager.stage
+        pair.video.emit({'t': 'progress', **pair.binding(), 'pseq': 1, 'pts_ns': int(self.now * 1e9),
+                         'presented': 1, 'ind_seq': pair.current_seq, 'state': pair.current_kind})
+        self.manager.poll()
+        pair.video.emit({'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 1})
+        pair.video.emit({'t': 'retired', **pair.binding(), 'software_restored': True})
+        pair.video.finish(0)
+        pair.audio.finish(0)
+        self.manager.poll()
+        self.now += 11
+        self.manager.poll()
+        self.assertIsNotNone(self.manager.indeterminate)
+        self.assertTrue((self.root / 'quarantine').exists())
+        self.assertEqual(self.manager.last['result'], 'indeterminate')
+        self.assertEqual(self.manager.last['report']['phase'], 'quarantined')
+
+    def test_status_binds_the_run_before_its_first_frame_and_exposes_retirement_facts(self):
+        self.enable_fixture_provider()
+        self.manager.handle(self.request, 0)
+        pair = self.manager.stage
+        stage = self.manager.status()['stage']
+        self.assertIsNone(stage['last_presented'])
+        self.assertEqual(stage['binding'], {k: pair.config[k] for k in
+                                          ('boot', 'control_generation', 'own_epoch', 'run', 'instance')})
+        self.assertFalse(stage['retirement']['video_reaped'])
+        self.assertFalse(stage['retirement']['inputs_closed'])
+        self.assertFalse(stage['retirement']['retired_record'])
+
+    def test_losing_the_local_stop_listener_stops_an_active_native_run(self):
+        self.enable_fixture_provider()
+        self.manager.handle(self.request, 0)
+        pair = self.manager.stage
+        self.stop_path.unlink()
+        self.manager.poll()
+        self.assertIn(signal.SIGTERM, pair.video.signals)
+        self.assertIsNotNone(pair.stopping_at)
+
+    def test_missing_or_replaced_local_stop_refuses_new_native_playback(self):
+        self.enable_fixture_provider()
+        self.stop_path.unlink()
+        with self.assertRaisesRegex(M.Refused, 'local stop'):
+            self.manager.handle(self.request, 0)
+        self.assertFalse(self.children)
+        self.assertFalse(self.manager.local_stop_available())
 class ExistingAppAudio(unittest.TestCase):
     def test_only_app_audio_gets_the_parent_death_setup(self):
         manager = M.Manager(state=None, active=None, indeterminate=None)
+        manager.held = S.sealed(b'admitted-wav')
+        self.addCleanup(manager._release)
         with mock.patch.object(M.subprocess, 'Popen', return_value=object()) as popen:
             manager.asset = 'image-chime'
             manager._spawn('audio', '/image/chime.wav')
@@ -581,7 +788,7 @@ class ExistingAppAudio(unittest.TestCase):
             audio.write_text('''#!/usr/bin/python3
 import ctypes,fcntl,json,os,pathlib,sys,time
 p=ctypes.c_int();assert ctypes.CDLL(None).prctl(2,ctypes.byref(p),0,0,0)==0 and p.value==15
-fd=int(sys.argv[-1].rsplit('/',1)[-1]);assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
+fd=0;assert sys.argv[-1]=='-';assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&15==15
 assert os.pread(fd,100,0)==b'admitted-wav'
 pathlib.Path(__file__).with_name('started.json').write_text(json.dumps({'pid':os.getpid(),'pdeathsig':p.value}))
 time.sleep(20)
@@ -635,6 +842,73 @@ assert (r/'started.json').exists();os._exit(0)
                 thread.join()
 
 
+class SealedByteVerification(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.root.chmod(0o755)
+        self.clip = self.root / 'clip'
+        self.clip.write_bytes(b'admitted-wav')
+        self.clip.chmod(0o644)
+        self.manager = M.Manager(state=None, active=None, indeterminate=None,
+                                 registry_owner=os.getuid(), registry_boundary=self.root)
+
+    def tampered_copy_refuses(self, call, error):
+        # Only this test's freshly-created synthetic memfd is touched. Hold a
+        # second writable alias before chmod, then alter an already-copied byte
+        # immediately before sealing. No external process or target is involved.
+        aliases, checked, result = {}, [], None
+        real_chmod, real_fcntl, real_pread = os.fchmod, fcntl.fcntl, os.pread
+        def chmod(fd, mode):
+            self.assertTrue(os.readlink('/proc/self/fd/%d' % fd).startswith('/memfd:'))
+            aliases[fd] = os.open('/proc/self/fd/%d' % fd, os.O_RDWR | os.O_CLOEXEC)
+            return real_chmod(fd, mode)
+        def control(fd, op, arg=0):
+            if op == fcntl.F_ADD_SEALS:
+                os.pwrite(aliases[fd], b'!', 0)
+            return real_fcntl(fd, op, arg)
+        def read(fd, size, offset):
+            self.assertEqual(real_fcntl(fd, fcntl.F_GET_SEALS) & S.SEALS, S.SEALS)
+            checked.append(fd)
+            return real_pread(fd, size, offset)
+        try:
+            with mock.patch.object(S.os, 'fchmod', side_effect=chmod), \
+                    mock.patch.object(S.fcntl, 'fcntl', side_effect=control), \
+                    mock.patch.object(S.os, 'pread', side_effect=read):
+                with self.assertRaises(error):
+                    result = call()
+            self.assertTrue(checked, 'verification must read the sealed fd itself')
+        finally:
+            if type(result) is int:
+                os.close(result)
+            for alias in aliases.values():
+                os.close(alias)
+
+    def test_config_commitment_is_checked_after_sealing(self):
+        self.tampered_copy_refuses(lambda: S.sealed(b'{"deadline_ns":123456789}'), S.StageError)
+
+    def test_stage_media_commitment_is_checked_after_sealing(self):
+        digest = hashlib.sha256(self.clip.read_bytes()).hexdigest()
+        self.tampered_copy_refuses(lambda: self.manager._hold_stage(self.clip, digest, 1, 1024), M.Refused)
+
+    def test_existing_app_audio_uses_the_same_post_seal_check(self):
+        digest = hashlib.sha256(self.clip.read_bytes()).hexdigest()
+        self.tampered_copy_refuses(lambda: self.manager._hold(self.clip, digest), M.Refused)
+
+    def test_installed_module_loader_uses_the_pinned_path_not_a_sbin_sibling(self):
+        spec = mock.Mock()
+        module = object()
+        with mock.patch.object(M, '__file__', '/usr/local/sbin/lumenos-media'), \
+                mock.patch.object(M, 'trusted_file') as trust, \
+                mock.patch.object(M.importlib.util, 'spec_from_file_location', return_value=spec) as load, \
+                mock.patch.object(M.importlib.util, 'module_from_spec', return_value=module):
+            self.assertIs(M.stage_module(), module)
+        path = Path('/usr/local/lib/lumenos-media/stage_run.py')
+        trust.assert_called_once_with(path)
+        load.assert_called_once_with('lumenos_stage_run', path)
+
+
 class LocalStop(unittest.TestCase):
     def packets(self, data, gid=None, ancillary=()):
         left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -678,6 +952,13 @@ class LocalStop(unittest.TestCase):
         button = (ROOT / 'rootfs/overlay/etc/systemd/system/mirror-buttond.service').read_text()
         for text in ('User=nobody', 'Group=input', 'NoNewPrivileges=yes'):
             self.assertIn(text, button)
+        media = (ROOT / 'services/lumenos-media/lumenos-media.service').read_text()
+        self.assertIn('Wants=lumenos-media-localstop.socket', media)
+        self.assertNotIn('Requires=lumenos-media-localstop.socket', media)
+        self.assertNotIn('WantedBy=sockets.target', unit)
+        for text in ('PartOf=lumenos-media.service', 'StopWhenUnneeded=yes', 'FlushPending=yes',
+                     'TriggerLimitIntervalSec=30s', 'TriggerLimitBurst=8'):
+            self.assertIn(text, unit)
 
     def test_actual_named_inherited_seqpacket_listener_is_validated(self):
         with tempfile.TemporaryDirectory() as tmp:

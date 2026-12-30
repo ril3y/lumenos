@@ -7,6 +7,7 @@ lands. All child communication is nonblocking and bounded.
 import fcntl
 import ctypes
 import errno
+import hashlib
 import json
 import math
 import os
@@ -18,6 +19,8 @@ import time
 
 LINE_MAX = 512
 BUFFER_MAX = 4096
+FINAL_RECORDS_MAX = 1024  # 60 s at <=16/s plus the bounded burst and terminal records
+FINAL_BYTES_MAX = FINAL_RECORDS_MAX * LINE_MAX
 STDERR_MAX = 32768
 VIDEO_MAX = 64 * 1024 * 1024
 AUDIO_MAX = 16 * 1024 * 1024
@@ -93,6 +96,7 @@ def unique(pairs):
 
 
 def sealed(raw, name='lumenos-stage-config'):
+    raw = bytes(raw)  # immutable expectation; never compare against a mutable caller buffer
     fd = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
         view = memoryview(raw)
@@ -100,12 +104,32 @@ def sealed(raw, name='lumenos-stage-config'):
             n = os.write(fd, view)
             need(n > 0, 'stage short write')
             view = view[n:]
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
-        os.lseek(fd, 0, os.SEEK_SET)
+        seal_verify(fd, hashlib.sha256(raw).hexdigest(), len(raw))
+        need(os.pread(fd, len(raw) + 1, 0) == raw, 'sealed bytes differ from the original input')
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+def seal_verify(fd, expected_sha256, expected_bytes):
+    """Seal first, then verify the exact immutable bytes the child will receive.
+
+    Hashing chunks on their way into a writable memfd is insufficient: an alias
+    may still rewrite an earlier chunk. Permission changes alone do not revoke
+    an already open writable fd. The post-seal hash is the commitment check.
+    """
+    os.fchmod(fd, 0o400)
+    fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
+    check_fd(fd, expected_bytes, expected_bytes)
+    sha, offset = hashlib.sha256(), 0
+    while offset < expected_bytes:
+        chunk = os.pread(fd, min(1024 * 1024, expected_bytes - offset), offset)
+        need(bool(chunk), 'sealed stage input shortened')
+        sha.update(chunk)
+        offset += len(chunk)
+    need(sha.hexdigest() == expected_sha256, 'sealed stage input differs from commitment')
+    os.lseek(fd, 0, os.SEEK_SET)
 
 
 def check_fd(fd, low, high):
@@ -189,6 +213,7 @@ class Pair:
         self.closed = False
         self.audio_started = False
         self.video_code = self.audio_code = None
+        self.records = 0
 
     def _spawn_video(self):
         spawn_boundary(self.player)
@@ -205,9 +230,9 @@ class Pair:
     def _spawn_audio(self):
         spawn_boundary(self.aplay)
         fd = self.inputs['audio']
-        return subprocess.Popen([self.aplay, '-q', '--', '/proc/self/fd/%d' % fd],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                close_fds=True, pass_fds=(fd,),
+        return subprocess.Popen([self.aplay, '-q', '--', '-'],
+                                stdin=fd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                close_fds=True, pass_fds=(),
                                 preexec_fn=parent_death(os.getpid()),
                                 env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'})
 
@@ -336,6 +361,7 @@ class Pair:
             pass
 
     def _record(self, raw):
+        self.records += 1
         need(len(raw) + 1 <= LINE_MAX and b'\0' not in raw, 'stage record too large')
         try:
             record = json.loads(raw.decode('ascii'), object_pairs_hook=unique,
@@ -359,19 +385,29 @@ class Pair:
                  'stage presentation time repeated')
             need(integer(record['ind_seq'], 0, SAFE_INT)
                  and self.accepted_tags.get(record['ind_seq']) == record['state'], 'stage tag unknown')
-            self.progress_tokens = min(16., self.progress_tokens + (now - self.progress_at) / 1e9 * 16)
-            self.progress_at = now
+            need(record['pts_ns'] >= self.progress_at, 'stage presentation predates the run')
+            # Account for the proved presentation clock, not the burst at which a
+            # stalled manager reads its pipe. Old queued records stay stale for
+            # custody, but valid buffered output must not lose cleanup evidence.
+            self.progress_tokens = min(16., self.progress_tokens + (record['pts_ns'] - self.progress_at) / 1e9 * 16)
+            self.progress_at = record['pts_ns']
             need(self.progress_tokens >= 1, 'stage progress rate exceeded')
             self.progress_tokens -= 1
             self.last_presented = record
             if self.phase == 'starting' and self.fresh(now):
                 need(now < min(self.lease_end, self.config['deadline_ns'], self.config['first_frame_deadline_ns']),
                      'stage first frame too late')
-                if 'audio' in self.inputs:
+                if 'audio' in self.inputs and self.video.poll() is not None:
+                    self.reason = 'stage_video_ended_before_audio'
+                elif 'audio' in self.inputs:
                     try:
                         self.audio = self.spawn_audio()
                         self.nonblocking(self.audio)
                         self.audio_started = True
+                    except (OSError, subprocess.SubprocessError, StageError):
+                        self.reason = 'stage_audio_failed'
+                        self.stop('io')
+                        return
                     except BaseException:
                         self.reason = 'stage_audio_failed'
                         self.stop('io')
@@ -403,14 +439,15 @@ class Pair:
             self._record(line)
         need(len(self.output) < LINE_MAX, 'stage partial record too large')
 
-    def drain(self):
+    def drain(self, final=False):
         if self.video is None or self.closed:
             return
         try:
-            total = 0
-            while not self.stdout_eof and total < BUFFER_MAX:
+            total, records_before = 0, self.records
+            budget = FINAL_BYTES_MAX if final else BUFFER_MAX
+            while not self.stdout_eof and total < budget:
                 try:
-                    data = os.read(self.video.stdout.fileno(), min(BUFFER_MAX - total, BUFFER_MAX - len(self.output)))
+                    data = os.read(self.video.stdout.fileno(), min(budget - total, BUFFER_MAX - len(self.output)))
                 except BlockingIOError:
                     break
                 if not data:
@@ -419,6 +456,9 @@ class Pair:
                     break
                 total += len(data)
                 self.feed(data)
+                need(self.records - records_before <= FINAL_RECORDS_MAX, 'stage final record budget exceeded')
+            if final:
+                need(self.stdout_eof, 'stage final output exceeds bounded drain')
         except (OSError, StageError, ValueError):
             self.error = 'stage_protocol_failed'
             self.stop('protocol')
@@ -434,7 +474,7 @@ class Pair:
     def poll(self):
         if self.phase in ('restoring', 'quarantined', 'retired'):
             return False
-        self.drain()
+        self.drain(final=self.video is not None and self.video.poll() is not None)
         now = self.clock_ns()
         if self.stopping_at is None:
             if now >= min(self.lease_end, self.config['deadline_ns']):
@@ -460,7 +500,7 @@ class Pair:
                     child.kill()
         gone = self.video is not None and self.video.poll() is not None and (self.audio is None or self.audio.poll() is not None)
         if gone:
-            self.drain()
+            self.drain(final=True)
             self.close_inputs()
             for child in (self.video, self.audio):
                 for name in ('stdin', 'stdout', 'stderr'):
@@ -499,7 +539,13 @@ class Pair:
     def status(self):
         receipt = None if self.last_presented is None else {
             k: self.last_presented[k] for k in ('run', 'instance', 'own_epoch', 'pseq', 'pts_ns', 'ind_seq', 'state')}
-        return {'phase': self.phase, 'last_presented': receipt,
+        binding = {k: self.config[k] for k in ('boot', 'control_generation', 'own_epoch', 'run', 'instance')}
+        facts = {'video_reaped': self.video is not None and self.video_code is not None,
+                 'audio_reaped': self.audio is None or self.audio_code is not None,
+                 'inputs_closed': self.closed, 'exit_record': self.exit_record is not None,
+                 'retired_record': self.retired_record is not None, 'forced_kill': self.killed,
+                 'protocol_failed': self.error is not None}
+        return {'phase': self.phase, 'binding': binding, 'retirement': facts, 'last_presented': receipt,
                 'presented': 0 if self.last_presented is None else self.last_presented['presented'],
                 'native_retired': self.native_retired(), 'audio_started': self.audio_started,
                 'reason': self.reason, 'error': self.error, 'video_exit': self.video_code,

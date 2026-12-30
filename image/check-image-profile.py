@@ -221,8 +221,7 @@ MEDIA_WIRING = {
     "etc/lumenos/media/assets.json": 0o644,
 }
 MEDIA_WANTS = ("etc/systemd/system/lumenos-compositor.service.wants/lumenos-gc520-session.service",
-               "etc/systemd/system/lumenos-compositor.service.wants/lumenos-media.service",
-               "etc/systemd/system/sockets.target.wants/lumenos-media-localstop.socket")
+               "etc/systemd/system/lumenos-compositor.service.wants/lumenos-media.service")
 
 
 def media_activation(root, owner=0):

@@ -333,7 +333,7 @@ in_root systemctl enable lumenos-update.timer lumenos-update-recover.service
 # overlay; set their modes explicitly because the overlay copy keeps checkout modes.
 chmod 755 "$ROOT/etc/lumenos/gc520" "$ROOT/etc/lumenos/media"
 chmod 644 "$ROOT/etc/lumenos/gc520/enable-player-prototype" "$ROOT/etc/lumenos/media/enable-player-prototype"
-in_root systemctl enable lumenos-gc520-session.service lumenos-media.service lumenos-media-localstop.socket
+in_root systemctl enable lumenos-gc520-session.service lumenos-media.service
 echo "UI $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$OUT/ui-component.json") installed; updater timer enabled"
 
 echo "== 5/7 OpenCV environment"

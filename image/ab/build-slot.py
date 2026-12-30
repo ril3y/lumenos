@@ -236,6 +236,13 @@ def main(argv=None):
     in_fakeroot(state, sys.executable, '-I', __file__, '_adapt', stage, kdist, kver, save=True)
     tree = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                   capture_output=True).stdout)
+    button_receipt = stage / 'usr/share/lumenos/button-component.json'
+    button = json.loads(button_receipt.read_bytes())
+    if button.get('sha256') != sha(stage / 'usr/local/sbin/mirror-buttond'):
+        raise SystemExit('button helper does not match its build receipt')
+    button_component = {'receipt_sha256': sha(button_receipt), 'receipt_bytes': button_receipt.stat().st_size,
+                        'binary_sha256': button['sha256'], 'source_sha256': button['source_sha256'],
+                        'toolchain_lock_sha256': button['toolchain_lock_sha256']}
     xattrs = {p: v for p, v in xattrs.items() if p in tree}
     pseudo = work / 'xattrs.pseudo'
     pseudo_file(xattrs, pseudo)
@@ -259,6 +266,7 @@ def main(argv=None):
              for name in ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')}
     slot = {'schema': 1, 'layout': LAYOUT, 'tag': a.tag, 'kernel_release': kver,
             'source_rootfs_sha256': a.rootfs_sha256, 'files': files,
+            'button_component': button_component,
             'root_paths': len(tree), 'xattrs': xattrs, **({'version': a.version} if a.version else {}),
             'source_commit': run('git', '-C', REPO, 'rev-parse', 'HEAD', capture_output=True,
                                  text=True).stdout.strip()}
