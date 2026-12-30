@@ -220,6 +220,7 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
     if (root / 'opt/lumenos/ui').is_dir() and not (root / 'opt/lumenos/ui').is_symlink():
         shutil.rmtree(root / 'opt/lumenos/ui')
     for script, extra in (('image/prepare-web-kiosk.py', ['--receipt', out / 'web-component.json']),
+                          ('image/prepare-indicator-atlas.py', []),
                           ('image/prepare-ui-release.py', ['--lock', REPO / 'build/locks/lumenos-ui.json',
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):

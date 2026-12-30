@@ -3,6 +3,7 @@
 #define GP_ENGINE_H
 #include "lumenos-gc520.h"
 #include "../qualified/native-decoded/native.h"
+#include "overlay.h"
 #define GP_SLOTS 2u
 #define gp_context lumenos_gc520
 enum gp_phase {GP_FREE,GP_WRITING,GP_READY,GP_CONSUMER};
@@ -10,6 +11,7 @@ struct gp_slot {struct lm_context owner;struct lm_result result;enum gp_phase ph
 struct lumenos_gc520 {
  struct gp_slot slots[GP_SLOTS];struct lumenos_gc520_producer producer;
  struct ld_source source;struct lt_packet packet;uint64_t last_ns,last_pts;
+ struct gp_layers layers;unsigned glyph;
  uint64_t pending_index,next_index,submissions,source_imports,source_releases;
  uint32_t pending_slot,render_opens,render_close_calls;
  int used,setup_complete,failed,error,quarantined,pending,acquire_attempted,cleanup_called,finish_called,render_fd,eos;

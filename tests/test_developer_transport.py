@@ -175,6 +175,8 @@ class PrivateHttps(unittest.TestCase):
                             for _ in range(100):self.wfile.write(b'x');self.wfile.flush();time.sleep(0.02)
                     except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
                     return
+                if self.path in ('/dev/status-403','/dev/status-500'):
+                    self.send_error(int(self.path.rsplit('-',1)[1]));return
                 if self.path == '/dev/redirect':
                     self.send_response(302)
                     self.send_header('Location', cls.url + '/dev/data')

@@ -1,6 +1,6 @@
 # Exact-image delta OS updates (design for review)
 
-Status: measurements and proposal only. No updater, release format, signature rule, timer or device is changed by this branch. The patch-capable updater would ship in **0.7.3**; **0.7.4** would be the first release to offer small downloads. Candidate-archive deduplication is a separate compatibility migration.
+Status: accepted design; the bounded production implementation is under independent review. Runtime and release-side behavior are documented in [Optional exact-image OS deltas](os-delta-updates.md). No release or device qualification is conferred. The patch-capable updater would ship in **0.7.3**; **0.7.4** would be the first release to offer small downloads. Candidate-archive deduplication is a separate compatibility migration.
 
 ## Recommendation and measurement
 

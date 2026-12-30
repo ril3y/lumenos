@@ -9,6 +9,7 @@ struct suite {
  unsigned calls,fail_at,hit,finished,finish_full,alias,render_opens,render_closes,not_ready,partial_again;
  uint64_t eof_after;
  uint64_t time;uint8_t *targets[2],*source;
+ unsigned layers,layer_submits,layer_order[2];
 };
 static int step(struct bridge *b)
 {struct suite *s=b->suite;++s->calls;if(s->calls==s->fail_at){++s->hit;return -EIO;}return 0;}
@@ -36,6 +37,20 @@ static int w_request(void *u,int fd,unsigned long op,void *arg)
  if(op==DRM_IOCTL_GEM_CLOSE){struct drm_gem_close copy=*(struct drm_gem_close *)arg;slot=copy.handle>=100u?1u:0u;copy.handle-=slot*100u;return request(&s->f[slot],7,op,&copy);}
  if(op==DRM_IOCTL_ETNAVIV_GEM_SUBMIT){struct drm_etnaviv_gem_submit *a=arg,copy=*a;struct drm_etnaviv_gem_submit_bo bos[2];unsigned old;
   slot=s->ring->pending_slot;f=&s->f[slot];old=f->submits;memcpy(bos,(void *)(uintptr_t)a->bos,sizeof(bos));
+  if(s->layers){
+   const struct drm_etnaviv_gem_submit_bo *all=(void *)(uintptr_t)a->bos;
+   const struct drm_etnaviv_gem_submit_reloc *relocs=(void *)(uintptr_t)a->relocs;
+   struct lt_packet app,atlas;const uint32_t *words=(void *)(uintptr_t)a->stream;
+   CHECK(a->nr_bos==4 && a->nr_relocs==7 && all[2].handle==13 && all[3].handle==14);
+   CHECK(!gp_overlay_packet(11u+slot*100u,13,0,0,&app) && !gp_overlay_packet(11u+slot*100u,14,1,2,&atlas));
+   CHECK(a->stream_size==(1774u+app.record.word_count+atlas.record.word_count)*4u &&
+    !memcmp(words,s->ring->packet.record.words,1774u*4u) &&
+    !memcmp(words+1774u,app.record.words,(size_t)app.record.word_count*4u) &&
+    !memcmp(words+1774u+app.record.word_count,atlas.record.words,(size_t)atlas.record.word_count*4u));
+   CHECK(relocs[3].reloc_idx==2 && relocs[4].reloc_idx==1 && relocs[5].reloc_idx==3 && relocs[6].reloc_idx==1);
+   s->layer_order[0]=13;s->layer_order[1]=14;s->layer_submits=2;
+   copy.nr_bos=2;copy.nr_relocs=3;copy.stream_size=1774u*4u;
+  }
   for(unsigned i=0;i<2;++i)bos[i].handle-=slot*100u;
   copy.bos=(uint64_t)(uintptr_t)bos;
   f->submits=0;f->completed=0;e=request(f,7,op,&copy);f->submits+=old;a->fence_fd=copy.fence_fd>=0?copy.fence_fd+(int)slot*100:copy.fence_fd;return e;}
@@ -135,6 +150,11 @@ int main(void)
  setup_ring(&s,c,a,b,expected);CHECK(!gp_setup(c));s.not_ready=2;CHECK(gp_prefetch(c,0,0)==-EAGAIN && !c->pending && !c->failed && !c->source_releases);CHECK(gp_prefetch(c,0,0)==-EAGAIN);CHECK(!gp_prefetch(c,0,0) && !gp_draw(c,0) && !gp_cleanup(c));
  setup_ring(&s,c,a,b,expected);CHECK(!gp_setup(c));s.partial_again=1;CHECK(gp_prefetch(c,0,0)==-EPROTO && c->failed && !c->submissions);CHECK(!gp_cleanup(c));
  setup_ring(&s,c,a,b,expected);CHECK(!first_job(c) && !gp_commit(c,0));CHECK(gp_release(c,0,9)==-EPROTO && gp_cleanup(c)==-EBUSY);CHECK(!gp_release(c,0,1));(void)gp_cleanup(c);
+ /* Stage order: CSC completion, app OVER completion, then platform OVER.
+  * Static layer storage lifetime/fault cleanup is covered by overlay_host. */
+ setup_ring(&s,c,a,b,expected);s.layers=1;c->layers.ready=1;c->layers.app.handle=13;c->layers.atlas.handle=14;c->glyph=2;
+ CHECK(!first_job(c) && c->submissions==1 && s.layer_submits==2 && s.layer_order[0]==13 && s.layer_order[1]==14 && c->source_releases==1);
+ c->layers=(struct gp_layers){0};CHECK(!gp_cleanup(c));
  printf("{\"pass\":true,\"assertions\":%u,\"setup_callbacks\":%u,\"setup_plus_job_callbacks\":%u,\"cleanup_callbacks\":%u,\"policy_frames\":1001,\"device_execution\":false,\"source_oracle_reads\":0}\n",checks,setup_calls,job_calls,cleanup_calls);
  free(c);free(a);free(b);free(expected);return 0;
 }

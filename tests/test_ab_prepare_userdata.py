@@ -118,6 +118,11 @@ class PrepareUserdata(unittest.TestCase):
         listing = self.debugfs(part, 'ls -p /data/var/lib/lumenos').decode()
         self.assertIn('/upper/', listing)
         self.assertIn('/work/', listing)
+        for rel in P.PRIVATE_CAMERA:
+            self.assertEqual(P.inode_fields(self.debugfs(part, 'stat /' + rel).decode()),
+                             (0o700, '0', '0'), rel)
+        self.assertNotIn('/lumenos-camera/', self.debugfs(part, 'ls -p /data/var/lib').decode(),
+                         'the public systemd-created symlink is never an overlay mountpoint')
         with A.Transaction(str(part), writable=False) as tx:
             _, block = A.choose(tx.read())
         self.assertEqual(A.describe(block), {'active': 'a', 'trial': None, 'tries_left': 0, 'seq': 1})
@@ -301,6 +306,18 @@ class PrepareUserdata(unittest.TestCase):
 
     def test_persisted_directories_match_the_initramfs(self):
         P.check_init_matches_persist()
+
+    def test_private_directory_permission_corruption_is_caught_by_readback(self):
+        real = P.make_filesystem
+        def corrupt(tree, image, fs_bytes, fs_uuid):
+            real(tree, image, fs_bytes, fs_uuid)
+            subprocess.run([P.DEBUGFS, '-w', '-R', 'set_inode_field /data/var/lib/private mode 040755',
+                            str(image)], check=True, capture_output=True)
+        P.make_filesystem = corrupt
+        try:
+            self.refused()
+        finally:
+            P.make_filesystem = real
 
 
 @unittest.skipUnless(SANDBOX and Path(SANDBOX).is_file() and all(Path(t).exists() for t in TOOLS)

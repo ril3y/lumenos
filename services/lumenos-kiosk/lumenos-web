@@ -239,7 +239,9 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 card_ok=card is None or (isinstance(card,dict) and set(card)=={'publisher','id','revision','generation','state'} and all(isinstance(card[k],str) and ID_RE.fullmatch(card[k]) for k in ('publisher','id'))
                                          and isinstance(card['generation'],str) and re.fullmatch(r'[0-9a-f]{32}',card['generation']) is not None
                                          and type(card['revision']) is int and 1<=card['revision']<=2**53 and card['state'] in ('shown','cleared'))
-                if not set(body)-{'card'}=={'indicator_seq','voice_seq','indicator','voice'} or not card_ok or not seq(body['indicator_seq']) or not seq(body['voice_seq']) or not surface(body['indicator']) or not surface(body['voice']):
+                epoch=body.get('epoch')
+                epoch_ok='epoch'not in body or (isinstance(epoch,str) and re.fullmatch(r'[0-9a-f]{32}',epoch) is not None)
+                if not set(body)-{'card','epoch'}=={'indicator_seq','voice_seq','indicator','voice'} or not card_ok or not epoch_ok or not seq(body['indicator_seq']) or not seq(body['voice_seq']) or not surface(body['indicator']) or not surface(body['voice']):
                     self.send_error(400);return
                 self.control_reply('POST','/ack',body);return
             if path == '/api/media/stop':
