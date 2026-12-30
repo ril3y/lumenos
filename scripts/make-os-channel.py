@@ -12,7 +12,9 @@ archive and release_manifest_sha256 pins): the archived release-manifest.json's
 image/ab-slot/* entries are what every flat CANDIDATE/ab-slot file must equal. (ab-slot-descriptor.json is informational only.)
 The candidate's rootfs and kernel are what the channel offers. --slot DIR takes a bare
 image/ab/build-slot.py output instead (Image, imx8mm-mirror.dtb, initrd, root.img, slot.json).
-Every file is re-hashed and must equal slot.json. OUT (new) receives:
+Every file is re-hashed and must equal slot.json. Optional --delta-dir arguments name
+make-os-delta output; every recipe/pack and target is checked before signing and copied
+as the exact optional signed delta references. OUT (new) receives:
 
     image-<channel>.json   the channel file to sign, pinning slot.json by sha256
     slot.json              byte-identical copy (the manifest the channel pins)
@@ -89,7 +91,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def build(slot_dir, version, base_url, notes=None, components=None, channel_name='stable'):
+def build(slot_dir, version, base_url, notes=None, components=None, channel_name='stable', delta_dirs=()):
     """Return (channel dict, slot.json bytes) after checking the slot directory."""
     slot_dir = Path(slot_dir)
     U.parse_version(version)
@@ -130,12 +132,63 @@ def build(slot_dir, version, base_url, notes=None, components=None, channel_name
     }
     if notes is not None:
         channel['notes'] = U.release_notes(notes)
+    if delta_dirs:
+        channel['delta'], _ = delta_artifacts(delta_dirs, files['root.img'])
     # The channel as the device parses it (signature aside), and the slot.json it pins.
     S.parse_channel(serialize(channel), LAYOUT)
     S.validate_slot_manifest(slot_bytes, channel['tag'], channel['version'])
     return channel, slot_bytes
 
 
+
+
+def delta_artifacts(directories, target):
+    """Recheck optional closure against the authenticated target before signing/publication."""
+    if not 1 <= len(directories) <= 3:
+        raise U.UpdateError('one to three delta directories required')
+    bases, artifacts = [], {}
+    try:
+        for directory in map(Path, directories):
+            raw = (directory / 'delta.json').read_bytes()
+            S.D.need(len(raw) <= U.MAX_CHANNEL, 'delta offer file too large')
+            value = S.D.offer(S.D.parse(raw))
+            for row in value['bases']:
+                expected = {'algorithm': S.D.ALGORITHM, 'base': {k: row[k] for k in ('bytes', 'sha256')},
+                            'target': target, **{kind: {k: row[kind][k] for k in ('bytes', 'sha256')}
+                                                for kind in ('recipe', 'pack')}}
+                for kind in ('recipe', 'pack'):
+                    ref, path = row[kind], directory / row[kind]['file']
+                    S.D.need(path.is_file() and not path.is_symlink() and S.D.file_pin(path) == expected[kind],
+                             'delta artifact differs from offer')
+                    S.D.need(ref['file'] not in artifacts, 'duplicate delta artifact')
+                    artifacts[ref['file']] = path
+                S.D.validate((directory / row['recipe']['file']).read_bytes(), expected)
+                S.D.need(row['recipe']['bytes'] + row['pack']['bytes'] < target['bytes'],
+                         'delta is not smaller than full root')
+                bases.append(row)
+        return S.D.offer({'schema': 1, 'algorithm': S.D.ALGORITHM, 'file': 'root.img', 'bases': bases}), artifacts
+    except S.D.RecipeError as exc:
+        raise U.UpdateError(str(exc)) from exc
+
+
+def validate_delta_files(value, directory, target):
+    try:
+        S.D.offer(value)
+        directory = Path(directory)
+        names = []
+        for row in value['bases']:
+            expected = {'algorithm': S.D.ALGORITHM, 'base': {k: row[k] for k in ('bytes', 'sha256')},
+                        'target': target, **{kind: {k: row[kind][k] for k in ('bytes', 'sha256')}
+                                            for kind in ('recipe', 'pack')}}
+            for kind in ('recipe', 'pack'):
+                ref, path = row[kind], directory / row[kind]['file']
+                S.D.need(path.is_file() and not path.is_symlink() and S.D.file_pin(path) == expected[kind],
+                         'delta artifact differs from signed offer')
+                names.append(ref['file'])
+            S.D.validate((directory / row['recipe']['file']).read_bytes(), expected)
+        return names
+    except S.D.RecipeError as exc:
+        raise U.UpdateError(str(exc)) from exc
 
 def image_kernel_component(path, release):
     """The built Image's banner, streamed without changing slot.json or channel schema."""
@@ -216,6 +269,7 @@ def main(argv=None):
     ap.add_argument('--component', action='append', type=parse_component, default=[])
     ap.add_argument('--channel', default='stable', choices=('stable', 'beta'))
     ap.add_argument('--out', required=True, type=Path)
+    ap.add_argument('--delta-dir', type=Path, action='append', default=[], help='make-os-delta output, at most three bases')
     a = ap.parse_args(argv)
     try:
         notes = (N.load_notes(a.notes) if a.notes else
@@ -226,12 +280,17 @@ def main(argv=None):
         if a.archive_sha256 and not a.candidate:
             raise U.UpdateError('--archive-sha256 applies to --candidate')
         slot_dir = candidate_slot(a.candidate, a.archive_sha256) if a.candidate else a.slot
-        channel, slot_bytes = build(slot_dir, a.version, a.base_url, notes, components, a.channel)
+        channel, slot_bytes = build(slot_dir, a.version, a.base_url, notes, components, a.channel, a.delta_dir)
         a.out.mkdir()
         try:
             name = 'image-%s.json' % a.channel
             (a.out / name).write_bytes(serialize(channel))
             (a.out / 'slot.json').write_bytes(slot_bytes)
+            if a.delta_dir:
+                _, artifacts = delta_artifacts(a.delta_dir, S.validate_slot_manifest(slot_bytes)['files']['root.img'])
+                for artifact_name, source in artifacts.items():
+                    shutil.copyfile(source, a.out / artifact_name)
+                validate_delta_files(channel['delta'], a.out, S.validate_slot_manifest(slot_bytes)['files']['root.img'])
         except BaseException:
             shutil.rmtree(a.out, ignore_errors=True)
             raise

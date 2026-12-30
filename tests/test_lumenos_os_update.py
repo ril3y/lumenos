@@ -945,7 +945,7 @@ class OsUpdate(unittest.TestCase):
         self.apply(reboot=False)
         path = self.tmp / 'userdata/os-update/status.json'
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
-        self.assertEqual(set(self.status_doc()), set(self.m.U.STATUS_FIELDS))
+        self.assertEqual(set(self.status_doc()), set(self.m.U.STATUS_FIELDS + self.m.U.STATUS_EXTRA_FIELDS))
         out = io.StringIO()
         with mock.patch('sys.stdout', out):
             self.assertEqual(self.m.main(['status', '--json']), 0)

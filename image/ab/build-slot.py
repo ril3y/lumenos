@@ -44,6 +44,7 @@ AB = 'services/lumenos-ab/'
 # The A/B runtime: control-block tool, system updater, its units and the watchdog setting.
 AB_FILES = ((AB + 'lumenos-abctl', 'usr/local/sbin/lumenos-abctl', 0o755),
             (AB + 'lumenos-os-update', 'usr/local/sbin/lumenos-os-update', 0o755),
+            ('services/lumenos-update/os_delta.py', 'usr/local/lib/lumenos-update/os_delta.py', 0o644),
             (AB + 'lumenos-os-update.service', 'etc/systemd/system/lumenos-os-update.service', 0o644),
             (AB + 'lumenos-os-update.timer', 'etc/systemd/system/lumenos-os-update.timer', 0o644),
             (AB + 'lumenos-boot-ok.service', 'etc/systemd/system/lumenos-boot-ok.service', 0o644),
@@ -98,7 +99,8 @@ CONTROL_BACKEND = 'usr/local/lib/lumenos-control/updates-backend.json'
 # The control backend (services/lumenos-control/server/stage-control.py) pins the OS updater
 # and control-block tool it may run; the slot installs them only here, after the image's
 # own pin check, so the slot must carry exactly the pinned bytes.
-CONTROL_OS_PINS = (('updater', 'usr/local/sbin/lumenos-os-update'), ('abctl', 'usr/local/sbin/lumenos-abctl'))
+CONTROL_OS_PINS = (('updater', 'usr/local/sbin/lumenos-os-update'), ('abctl', 'usr/local/sbin/lumenos-abctl'),
+                   ('delta', 'usr/local/lib/lumenos-update/os_delta.py'))
 
 
 def control_pin_mismatches(read):

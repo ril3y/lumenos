@@ -39,7 +39,7 @@ class Stage(unittest.TestCase):
             import hashlib
             backend=json.loads((d/'overlay'/'usr/local/lib/lumenos-control/updates-backend.json').read_text())
             pin=lambda p:{'bytes':len(p.read_bytes()),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
-            self.assertEqual(backend,{'schema':1,**pin(ROOT/'services/lumenos-update/lumenos-update'),'os':{'updater':pin(ROOT/'services/lumenos-ab/lumenos-os-update'),'abctl':pin(ROOT/'services/lumenos-ab/lumenos-abctl')}})
+            self.assertEqual(backend,{'schema':1,**pin(ROOT/'services/lumenos-update/lumenos-update'),'os':{'updater':pin(ROOT/'services/lumenos-ab/lumenos-os-update'),'abctl':pin(ROOT/'services/lumenos-ab/lumenos-abctl'),'delta':pin(ROOT/'services/lumenos-update/os_delta.py')}})
             for unit in ('lumenos-control-os-check.service','lumenos-control-os-install.service'):self.assertIn('etc/systemd/system/'+unit,rows)
             helper.write_bytes(b'not ARM64')
             with self.assertRaises(ValueError):load('stage-control').stage(d/'bad',helper)

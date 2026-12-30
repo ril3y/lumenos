@@ -79,6 +79,10 @@ export interface UpdateProgress {
   file: string | null;
   bytes_done: number | null;
   bytes_total: number | null;
+  downloaded_bytes?: number | null;
+  reused_bytes?: number | null;
+  transfer_phase?: 'preparing' | 'downloading' | 'reusing' | 'verifying' | 'fallback' | null;
+  fallback_reason?: string | null;
   last_error: string | null;
   last_check: number | null;
   updated_at: number | null;
