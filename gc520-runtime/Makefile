@@ -43,10 +43,13 @@ product: $(BUILD)/liblumenos-gc520.so.1 $(BUILD)/lumenos-gc520-player $(BUILD)/l
 $(BUILD)/gc520-policy-host: src/policy.c src/policy.h tests/policy_host.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) src/policy.c tests/policy_host.c -Wl,--gc-sections,--wrap=open,--wrap=openat,--wrap=close,--wrap=fstat,--wrap=pread,--wrap=read,--wrap=getuid,--wrap=geteuid $(LDFLAGS) -o $@
 $(BUILD)/gc520-stage-host: src/stage.c src/stage.h tests/stage_host.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) src/stage.c tests/stage_host.c -Wl,--gc-sections,--wrap=open,--wrap=mmap,--wrap=munmap $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) src/stage.c tests/stage_host.c -Wl,--gc-sections,--wrap=open,--wrap=mmap,--wrap=munmap,--wrap=fstat,--wrap=read $(LDFLAGS) -o $@
 $(BUILD)/gc520-overlay-host: src/overlay.c src/overlay.h tests/overlay_host.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) src/overlay.c tests/overlay_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
-check: $(BUILD)/gc520-product-host $(BUILD)/gc520-policy-host $(BUILD)/gc520-stage-host $(BUILD)/gc520-overlay-host
+	$(CC) $(CPPFLAGS) $(CFLAGS) src/overlay.c qualified/csc-panel/geometry.c tests/overlay_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
+$(BUILD)/gc520-api-host: src/api.c tests/api_host.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) src/api.c tests/api_host.c -Wl,--gc-sections $(LDFLAGS) -o $@
+check: $(BUILD)/gc520-api-host $(BUILD)/gc520-product-host $(BUILD)/gc520-policy-host $(BUILD)/gc520-stage-host $(BUILD)/gc520-overlay-host
+	python3 tests/check_host.py $(BUILD)/gc520-api-host
 	python3 tests/drm_nodes.py
 	python3 tests/check_host.py $(BUILD)/gc520-product-host
 	python3 tests/check_host.py $(BUILD)/gc520-policy-host

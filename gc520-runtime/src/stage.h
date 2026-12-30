@@ -5,6 +5,7 @@
 #include <stddef.h>
 #define GP_STAGE_LINE 512u
 #define GP_STAGE_BUFFER 4096u
+#define GP_STAGE_COMMAND_BATCH 64u
 #define GP_STAGE_APP_BYTES (1080u*1920u*4u)
 #define GP_STAGE_PLANE_BYTES (1080u*84u*4u)
 #define GP_STAGE_ATLAS_BYTES (3u*GP_STAGE_PLANE_BYTES)
@@ -15,7 +16,6 @@ struct gp_stage {
  char run[37],instance[17],epoch[33],boot[37],control_generation[33];
  struct gp_stage_tag held,last_command,last_emitted;
  uint64_t first_deadline,deadline,pseq,last_pts,last_presented,last_output;
- uint64_t credit_at,credit;
  int enabled,command_seen,stopping,exited,retired,output_error;
  int config_fd,video_fd,atlas_fd,overlay_fd;
  void *atlas,*overlay;

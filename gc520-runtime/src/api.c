@@ -2,7 +2,7 @@
 #include "engine.h"
 #include <errno.h>
 #include <stdlib.h>
-struct lumenos_gc520 *lumenos_gc520_new(const struct lumenos_gc520_producer *producer)
+static struct lumenos_gc520 *new_context(const struct lumenos_gc520_producer *producer,int stage)
 {
  struct lumenos_gc520 *c;
  struct lm_owner_ops owner[2];
@@ -11,9 +11,13 @@ struct lumenos_gc520 *lumenos_gc520_new(const struct lumenos_gc520_producer *pro
  if(!c)return NULL;
  owner[0]=*lm_linux_owner();
  owner[1]=owner[0];
- gp_init(c,gp_overlay_linux_ops(),owner,producer);
+ gp_init(c,stage?gp_overlay_linux_ops():ld_linux_ops(),owner,producer);
  return c;
 }
+struct lumenos_gc520 *lumenos_gc520_new(const struct lumenos_gc520_producer *producer)
+{return new_context(producer,0);}
+struct lumenos_gc520 *lumenos_gc520_new_stage(const struct lumenos_gc520_producer *producer)
+{return new_context(producer,1);}
 int lumenos_gc520_setup(struct lumenos_gc520 *c){return gp_setup(c);
  }
 int lumenos_gc520_layers(struct lumenos_gc520 *c,const void *app,size_t app_bytes,const void *atlas,size_t atlas_bytes)

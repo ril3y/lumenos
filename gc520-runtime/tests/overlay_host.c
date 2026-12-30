@@ -36,6 +36,22 @@ int main(void)
 {
  uint8_t *app=calloc(1,GP_STAGE_APP_BYTES),*atlas=calloc(1,GP_STAGE_ATLAS_BYTES);struct gp_layers layers;struct lp_context g;struct fake f;struct lt_packet packet;unsigned calls;
  CHECK(app && atlas);
+ /* Inverse sampling follows the qualified CSC packet's rotation, independent
+  * of the static uploader's forward coordinate formula. Literal corners pin
+  * the physical panel orientation as a second oracle. */
+ {struct le2d_frame frame;uint8_t *rotated=malloc(GP_STAGE_APP_BYTES);lp_frame(&frame);
+  CHECK(rotated && frame.ops[0].rotation==270 && frame.ops[0].source.width==1080 && frame.ops[0].source.height==1920);
+  for(unsigned y=0;y<1920;++y)for(unsigned x=0;x<1080;++x){size_t at=((size_t)y*1080u+x)*4u;app[at]=(uint8_t)(x%251u);app[at+1u]=(uint8_t)(y%253u);app[at+2u]=(uint8_t)((x+y)%255u);app[at+3u]=255;}
+  CHECK(!gp_overlay_rotate(rotated,GP_STAGE_APP_BYTES,app,1080,1920));
+  for(unsigned dy=0;dy<frame.target.height;++dy)for(unsigned dx=0;dx<frame.target.width;++dx){unsigned sx,sy;
+   switch(frame.ops[0].rotation){case 270:sx=frame.ops[0].source.width-1u-dy;sy=dx;break;case 90:sx=dy;sy=frame.ops[0].source.height-1u-dx;break;default:abort();}
+   if(memcmp(rotated+((size_t)dy*frame.target.width+dx)*4u,app+((size_t)sy*frame.ops[0].source.width+sx)*4u,4))CHECK(0);
+  }CHECK(1);
+  const unsigned corners[][4]={{0,0,0,1079},{1079,0,0,0},{0,1919,1919,1079},{1079,1919,1919,0}};
+  for(unsigned i=0;i<4;++i)CHECK(!memcmp(app+((size_t)corners[i][1]*1080u+corners[i][0])*4u,rotated+((size_t)corners[i][3]*1920u+corners[i][2])*4u,4));
+  free(rotated);memset(app,0,GP_STAGE_APP_BYTES);
+ }
+
  /* Asymmetric corner markers establish the exact 270-degree mapping. */
  const uint8_t red[]={0,0,128,128},blue[]={255,0,0,255},green[]={0,255,0,255};
  memcpy(app,red,4);memcpy(app+1079u*4u,blue,4);memcpy(atlas+GP_STAGE_PLANE_BYTES+((size_t)83u*1080u+1079u)*4u,green,4);

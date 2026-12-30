@@ -204,7 +204,7 @@ static int submit_packet(struct gp_context *c,struct gp_slot *s,const struct lt_
  struct sync_file_info fence={0};
  uint64_t stamp,limit;
  int e;
- if(g->fence_fd>=0){int fd=g->fence_fd;g->fence_fd=-1;e=g->ops.close_fd(g->ops.user,fd);if(e)return failure(c,e);}
+ if(g->fence_fd>=0)return failure(c,-EPROTO);
  submit.pipe=s->result.identity.core;
  submit.exec_state=ETNA_PIPE_2D;
  submit.nr_bos=packet->nr_bos;

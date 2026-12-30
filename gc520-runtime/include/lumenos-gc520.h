@@ -33,6 +33,7 @@ struct lumenos_gc520_producer {
 struct lumenos_gc520;
 struct lumenos_gc520_buffer {int fd;uint32_t width,height,pitch,offset,fourcc;uint64_t modifier,bytes;};
 GC520_PUBLIC struct lumenos_gc520 *lumenos_gc520_new(const struct lumenos_gc520_producer *);
+GC520_PUBLIC struct lumenos_gc520 *lumenos_gc520_new_stage(const struct lumenos_gc520_producer *);
 GC520_PUBLIC int lumenos_gc520_setup(struct lumenos_gc520 *);
 /* Engineering stage-v1 extension. Static premultiplied layers are uploaded
  * once; video and scanout remain DMA-backed. Not hardware qualification. */

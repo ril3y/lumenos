@@ -77,7 +77,7 @@ int gp_stage_stdio(void)
 {
  struct stat in,out,err;
  if(fstat(STDIN_FILENO,&in) || fstat(STDOUT_FILENO,&out) || fstat(STDERR_FILENO,&err) ||
-    !S_ISFIFO(in.st_mode) || !S_ISFIFO(out.st_mode) || (!S_ISFIFO(err.st_mode) && !S_ISSOCK(err.st_mode)))return -EINVAL;
+    !S_ISFIFO(in.st_mode) || !S_ISFIFO(out.st_mode) || !S_ISFIFO(err.st_mode))return -EINVAL;
  if(nonblock(STDIN_FILENO) || nonblock(STDOUT_FILENO) || nonblock(STDERR_FILENO))return -EIO;
  return 0;
 }
@@ -133,20 +133,17 @@ int gp_stage_open(struct gp_stage *s,const int fds[4],uint64_t now)
  if(s->atlas==MAP_FAILED){s->atlas=NULL;return -errno;}
  if(fds[3]>=0){s->overlay=mmap(NULL,GP_STAGE_APP_BYTES,PROT_READ,MAP_PRIVATE,fds[3],0);if(s->overlay==MAP_FAILED){s->overlay=NULL;return -errno;}}
  if(gp_stage_stdio())return -EIO;
- s->enabled=1;s->credit_at=now;s->credit=8000000000ull;return 0;
+ s->enabled=1;return 0;
 }
 int gp_stage_command(struct gp_stage *s,const char *raw,size_t n,uint64_t now)
 {
- struct object o;const char *t,*run,*instance,*epoch;struct gp_stage_tag tag;uint64_t delta;
+ struct object o;const char *t,*run,*instance,*epoch;struct gp_stage_tag tag;
+ (void)now;
  if(!s || !s->enabled || s->stopping || !n || n+1u>GP_STAGE_LINE || object(raw,n,&o))return -EPROTO;
  t=text(&o,"t");run=text(&o,"run");instance=text(&o,"instance");epoch=text(&o,"own_epoch");
  if(!t || !run || !instance || !epoch || strcmp(run,s->run) || strcmp(instance,s->instance) || strcmp(epoch,s->epoch))return -EPROTO;
  if(!strcmp(t,"stop")){if(o.count!=4)return -EPROTO;s->stopping=1;s->reason="stop";return 0;}
- if(strcmp(t,"overlay") || o.count!=6 || number(&o,"ind_seq",&tag.seq) || tag.seq>GP_STAGE_MAX_SEQUENCE || kind(text(&o,"state"),&tag.state) || now<s->credit_at)return -EPROTO;
- delta=now-s->credit_at;s->credit_at=now;
- if(delta>=1000000000ull || s->credit>=8000000000ull-delta*8u)s->credit=8000000000ull;else s->credit+=delta*8u;
- if(s->credit<1000000000ull)return -EOVERFLOW;
- s->credit-=1000000000ull;
+ if(strcmp(t,"overlay") || o.count!=6 || number(&o,"ind_seq",&tag.seq) || tag.seq>GP_STAGE_MAX_SEQUENCE || kind(text(&o,"state"),&tag.state))return -EPROTO;
  if((!s->command_seen && tag.seq<=s->held.seq) || tag.seq<s->held.seq)return -ESTALE;
  if(s->command_seen && tag.seq==s->last_command.seq){if(tag.state!=s->last_command.state)return -EPROTO;return 0;}
  s->command_seen=1;s->last_command=s->held=tag;return 0;
@@ -161,6 +158,7 @@ int gp_stage_tick(struct gp_stage *s,uint64_t now)
 }
 int gp_stage_poll(struct gp_stage *s,uint64_t now)
 {
+ unsigned commands=0;
  int e=gp_stage_tick(s,now);if(e || !s || !s->enabled)return e;
  for(unsigned reads=0;reads<8u;++reads){ssize_t n;
   if(s->input_bytes==sizeof(s->input))return -EOVERFLOW;
@@ -172,6 +170,9 @@ int gp_stage_poll(struct gp_stage *s,uint64_t now)
    if(!line){if(s->input_bytes>=GP_STAGE_LINE)return -EOVERFLOW;break;}
    used=(size_t)(line-s->input)+1u;
    if(used>GP_STAGE_LINE || memchr(s->input,0,used))return -EPROTO;
+   /* Sender owns pacing. Read-time tokens falsely reject a compliant backlog
+    * after decode/fence/upload stalls. Bound receiver work and bytes instead. */
+   if(++commands>GP_STAGE_COMMAND_BATCH)return -EOVERFLOW;
    e=gp_stage_command(s,s->input,used-1u,now);if(e)return e;
    memmove(s->input,s->input+used,s->input_bytes-used);s->input_bytes-=used;
    if(s->stopping)return -ECANCELED;
@@ -182,14 +183,14 @@ int gp_stage_poll(struct gp_stage *s,uint64_t now)
 static int emit(struct gp_stage *s,const char *raw,int n)
 {
  ssize_t written;
- if(n<=0 || n>=(int)GP_STAGE_LINE)return -EOVERFLOW;
+ if(n<=0 || n>(int)GP_STAGE_LINE)return -EOVERFLOW;
  written=write(STDOUT_FILENO,raw,(size_t)n);
  if(written!=n){s->output_error=1;return written<0?-errno:-EIO;}
  return 0;
 }
 int gp_stage_progress(struct gp_stage *s,struct gp_stage_tag tag,uint64_t pts,uint64_t presented,uint64_t now)
 {
- char raw[GP_STAGE_LINE];int changed,n;
+ char raw[GP_STAGE_LINE+1u];int changed,n;
  if(!s || !s->enabled)return 0;
  if(s->exited || !pts || pts>(uint64_t)INT64_MAX || pts>now || pts<=s->last_pts || now<s->last_output ||
     !presented || presented>GP_STAGE_MAX_SEQUENCE || presented<=s->last_presented || tag.seq>GP_STAGE_MAX_SEQUENCE || (unsigned)tag.state>=3u)return -EPROTO;
@@ -204,18 +205,19 @@ int gp_stage_progress(struct gp_stage *s,struct gp_stage_tag tag,uint64_t pts,ui
 }
 int gp_stage_exit(struct gp_stage *s,const char *reason,int error,uint64_t presented)
 {
- char raw[GP_STAGE_LINE];int n,known=0;static const char *const reasons[]={"eos","stop","deadline","protocol","presentation","decode","gpu","io"};
+ char raw[GP_STAGE_LINE+1u];int n,known=0;static const char *const reasons[]={"eos","stop","deadline","protocol","presentation","decode","gpu","io"};
  if(!s || !s->enabled || s->exited || error>0 || error<-4095 || presented>GP_STAGE_MAX_SEQUENCE)return -EINVAL;
  if(!reason)return -EINVAL;
  for(unsigned i=0;i<sizeof(reasons)/sizeof(reasons[0]);++i)if(!strcmp(reason,reasons[i]))known=1;
  if(!known)return -EINVAL;
+ if((!strcmp(reason,"eos") || !strcmp(reason,"stop") || !strcmp(reason,"deadline")) && error)return -EINVAL;
  s->exited=1;
  n=snprintf(raw,sizeof(raw),"{\"t\":\"exit\",\"run\":\"%s\",\"instance\":\"%s\",\"own_epoch\":\"%s\",\"reason\":\"%s\",\"error\":%d,\"presented\":%"PRIu64"}\n",s->run,s->instance,s->epoch,reason,error,presented);
  return emit(s,raw,n);
 }
 int gp_stage_retired(struct gp_stage *s)
 {
- char raw[GP_STAGE_LINE];int n;
+ char raw[GP_STAGE_LINE+1u];int n;
  if(!s || !s->enabled || !s->exited || s->retired || s->output_error)return -EINVAL;
  s->retired=1;
  n=snprintf(raw,sizeof(raw),"{\"t\":\"retired\",\"run\":\"%s\",\"instance\":\"%s\",\"own_epoch\":\"%s\",\"software_restored\":true}\n",s->run,s->instance,s->epoch);
