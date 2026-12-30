@@ -7,8 +7,16 @@ Group=root
 ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-helper.py
 StandardInput=socket
 StandardOutput=socket
-StateDirectory=lumenos-control-updates
+# Settings transactions hold the shared update mutation lock (/run/lumenos-update, as the
+# update jobs declare it), save update.conf/developer.json and their locks in /etc/lumenos, and
+# on a source change erase old offers in the UI and OS updater state. The live A/B trial check
+# goes through the fixed root-only status socket, so this unit keeps PrivateDevices.
+RuntimeDirectory=lumenos-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=lumenos-control-updates lumenos-update
 StateDirectoryMode=0700
+ReadWritePaths=/etc/lumenos -/lumenos/userdata/os-update
 UMask=0077
 RuntimeMaxSec=45
 NoNewPrivileges=yes

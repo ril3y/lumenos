@@ -47,6 +47,8 @@ AB_FILES = ((AB + 'lumenos-abctl', 'usr/local/sbin/lumenos-abctl', 0o755),
             (AB + 'lumenos-os-update.service', 'etc/systemd/system/lumenos-os-update.service', 0o644),
             (AB + 'lumenos-os-update.timer', 'etc/systemd/system/lumenos-os-update.timer', 0o644),
             (AB + 'lumenos-boot-ok.service', 'etc/systemd/system/lumenos-boot-ok.service', 0o644),
+            (AB + 'lumenos-abctl-status.socket', 'etc/systemd/system/lumenos-abctl-status.socket', 0o644),
+            (AB + 'lumenos-abctl-status@.service', 'etc/systemd/system/lumenos-abctl-status@.service', 0o644),
             (AB + 'lumenos-watchdog.conf', 'etc/systemd/system.conf.d/lumenos-watchdog.conf', 0o644),
             (AB + 'os-update.conf', 'usr/share/lumenos/update/os-update.conf', 0o644))
 FSTAB = 'tmpfs  /tmp  tmpfs  defaults,nosuid,nodev,mode=1777  0 0\n'
@@ -154,7 +156,8 @@ def adapt(root, kdist, kver):
         os.chown(target, 0, 0)
         target.chmod(mode)
     for wants, unit in (('timers.target', 'lumenos-os-update.timer'),
-                        ('multi-user.target', 'lumenos-boot-ok.service')):
+                        ('multi-user.target', 'lumenos-boot-ok.service'),
+                        ('sockets.target', 'lumenos-abctl-status.socket')):
         directory = root / 'etc/systemd/system' / (wants + '.wants')
         if not directory.is_dir():
             directory.mkdir(mode=0o755)

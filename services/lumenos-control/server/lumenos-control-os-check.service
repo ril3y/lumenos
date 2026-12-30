@@ -19,12 +19,15 @@ TimeoutStartSec=15min
 TimeoutStopSec=30
 KillMode=control-group
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+# Signature verification runs ssh-keygen as nobody (developer_transport.Verifier), which needs
+# SETUID/SETGID to drop root's credentials; nothing else is granted for it.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 # check writes only the OS updater's state and status under userdata (it never opens the control block).
-ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates
+# /etc/lumenos: an accepted developer channel raises its replay floor (developer-floors.json).
+ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates /etc/lumenos
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

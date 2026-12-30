@@ -1,0 +1,13 @@
+[Unit]
+Description=LumenOS read-only live A/B control status for the update settings helper
+[Socket]
+# Only root (the update settings helper) may ask. A connection carries no request: the
+# service runs one fixed read of the mounted userdata's own control block and replies.
+ListenStream=/run/lumenos-abctl-status.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+[Install]
+WantedBy=sockets.target

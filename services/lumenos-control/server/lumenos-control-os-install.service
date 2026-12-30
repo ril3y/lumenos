@@ -24,11 +24,14 @@ NoNewPrivileges=yes
 # directories owned by many users, some mode 0700 or in sticky directories. Root needs DAC
 # override, search and FOWNER for that, and nothing else; without them the removal stops
 # part-way and the install fails after its download (0.6.3 -> 0.7.0, 2026-12-29).
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+# Signature verification runs ssh-keygen as nobody (developer_transport.Verifier), which needs
+# SETUID/SETGID to drop root's credentials; nothing else is granted for it.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID
 PrivateTmp=yes
 # Not PrivateDevices: the updater writes the boot control block on the userdata partition.
 ProtectSystem=strict
-ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates
+# /etc/lumenos: an accepted developer channel raises its replay floor (developer-floors.json).
+ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates /etc/lumenos
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

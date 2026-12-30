@@ -50,6 +50,7 @@ SECTOR = 512
 SLOTS = (b'a', b'b')
 DEFAULT_TRIES = 3
 USERDATA = '/lumenos/userdata'
+BOOT_ID_FILE = os.environ.get('LUMENOS_BOOT_ID_FILE', '/proc/sys/kernel/random/boot_id')
 # seq never wraps: a write that would pass SEQ_MAX is refused, and boot.scr does not
 # advance a counter that is at SEQ_MAX (so it boots the active slot). With one write per
 # trial boot this limit is unreachable in practice; it exists so ordering is total.
@@ -290,6 +291,9 @@ def main(argv=None):
                     'backing the mounted %s, checked against lumenos.datauuid' % USERDATA)
     sub = ap.add_subparsers(dest='op', required=True)
     sub.add_parser('status')
+    # The fixed read-only boundary (lumenos-abctl-status@.service): status of the mounted
+    # userdata's own control block, bound to this boot. Never with --device.
+    sub.add_parser('live-status')
     i = sub.add_parser('init'); i.add_argument('--active', choices='ab', required=True)
     t = sub.add_parser('trial'); t.add_argument('slot', choices='ab'); t.add_argument('--tries', type=int, default=DEFAULT_TRIES)
     sub.add_parser('boot-ok')
@@ -299,10 +303,15 @@ def main(argv=None):
     try:
         if a.op == 'init' and not a.device:
             raise ControlError('init needs an explicit --device (the installer\'s target partition)')
-        if a.op == 'status':
+        if a.op == 'live-status' and a.device:
+            raise ControlError('live-status reads only the mounted userdata control block')
+        if a.op in ('status', 'live-status'):
             with open_control(False) as tx:
                 index, state = choose(tx.read())
             result = {'copy': index, 'state': describe(state)}
+            if a.op == 'live-status':
+                with open(BOOT_ID_FILE) as f:
+                    result['boot_id'] = f.read(64).strip()
         else:
             with open_control(True) as tx:
                 data = tx.read()
