@@ -1,5 +1,5 @@
 #!/bin/sh
-# Burn the LemonadeMirror image. Get U-Boot, back up your eMMC, run `ums 0 mmc 2`, then:
+# Burn the LumenOS image. Get U-Boot, back up your eMMC, run `ums 0 mmc 2`, then:
 #   sudo ./flash-mirror.sh /dev/sdX        (Linux)
 #   sudo ./flash-mirror.sh /dev/rdisk4     (macOS)
 # Find the disk with `lsblk` or `diskutil list`. The tool refuses anything but a Mirror V1.1.

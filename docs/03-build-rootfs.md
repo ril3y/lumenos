@@ -76,7 +76,7 @@ sudo chroot rootfs systemctl mask systemd-backlight@backlight:backlight.service
 # the reboot fix (see drivers/reboot.md) needs the kernel build's module in place:
 # rootfs/overlay/usr/local/lib/mirror-reboot/mirror_reset_now.ko is built for vermagic 6.18.60-dirty
 # the Bluetooth name
-sudo sed -i -E '0,/^#?Name *=.*/s//Name = Lemonade Mirror/' rootfs/etc/bluetooth/main.conf
+sudo sed -i -E '0,/^#?Name *=.*/s//Name = LumenOS Mirror/' rootfs/etc/bluetooth/main.conf
 ```
 Add the extracted vendor firmware blobs ([step 5](05-extract-vendor-blobs.md)) under
 `rootfs/lib/firmware/`. Optionally install OpenCV for gesture/ML work (a headless pip venv keeps it
