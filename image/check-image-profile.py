@@ -14,6 +14,8 @@ import sys
 
 _mesa_spec=importlib.util.spec_from_file_location('mesa_image_policy',Path(__file__).with_name('prepare-mesa.py'))
 MESA_POLICY=importlib.util.module_from_spec(_mesa_spec);_mesa_spec.loader.exec_module(MESA_POLICY)
+_atlas_spec=importlib.util.spec_from_file_location('profile_indicator_atlas',Path(__file__).with_name('prepare-indicator-atlas.py'))
+ATLAS_POLICY=importlib.util.module_from_spec(_atlas_spec);_atlas_spec.loader.exec_module(ATLAS_POLICY)
 
 GPU_FILES = (
     "usr/bin/weston",
@@ -215,8 +217,10 @@ MEDIA_MARKERS = ("etc/lumenos/gc520/enable-player-prototype", "etc/lumenos/media
 MEDIA_WIRING = {
     "usr/local/sbin/lumenos-gc520-session": 0o755,
     "usr/local/sbin/lumenos-media": 0o755,
+    "usr/local/lib/lumenos-media/stage_run.py": 0o644,
     "etc/systemd/system/lumenos-gc520-session.service": 0o644,
     "etc/systemd/system/lumenos-media.service": 0o644,
+    "etc/systemd/system/lumenos-media-localstop.socket": 0o644,
     "etc/lumenos/media/assets.json": 0o644,
 }
 MEDIA_WANTS = ("etc/systemd/system/lumenos-compositor.service.wants/lumenos-gc520-session.service",
@@ -306,6 +310,29 @@ def control_activation(root,owner=0,policy=None):
         if result.get('face_schemas')!=[1,2]or any(api not in receipt.get('serves_ui_api',[])for api in declared):
             raise ValueError('API4 control/web capabilities differ')
     return result
+
+
+def indicator_atlas(root, owner=0):
+    root = Path(root)
+    if not (root / 'usr/local/lib/lumenos-control/native_ownership.py').exists() and not any(
+            (root / p).exists() or (root / p).is_symlink() for p in (ATLAS_POLICY.RAW_PATH, ATLAS_POLICY.META_PATH)):
+        return {'state': 'not-declared', 'files': []}
+    for name in (ATLAS_POLICY.RAW_PATH, ATLAS_POLICY.META_PATH):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('missing/linked platform atlas: ' + name)
+        limit = ATLAS_POLICY.BYTES if name == ATLAS_POLICY.RAW_PATH else 4096
+        if path.stat().st_size > limit:
+            raise ValueError('oversized platform atlas: ' + name)
+        for parent in (path, *list(path.parents)[:len(Path(name).parts) - 1]):
+            info = parent.stat()
+            if info.st_uid != owner or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ValueError('untrusted platform atlas path: ' + name)
+    bad = ATLAS_POLICY.mismatches(lambda name: (root / name).read_bytes())
+    if bad:
+        raise ValueError('platform atlas differs from committed pin: ' + ', '.join(bad))
+    return {'state': 'golden-pinned', **ATLAS_POLICY.expected_pin(),
+            'files': [file_record(root, p) for p in (ATLAS_POLICY.RAW_PATH, ATLAS_POLICY.META_PATH)]}
 
 
 def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
@@ -568,7 +595,10 @@ def inspect_root(root, kernel_release, package_manifest, image, dtb, owner=0,
         wakeword_receipt = json.loads(Path(wakeword_component).read_text())
         wakeword = wakeword_activation(root, wakeword_receipt, owner)
         files.extend(wakeword_files(root, wakeword_receipt))
+    platform_indicator = indicator_atlas(root, owner)
+    files.extend(platform_indicator['files'])
     return {"schema_version": 1, "scope": "offline staged files; runtime GPU/audio untested",
+            "platform_indicator": platform_indicator,
             "image_flavor": flavor, "source": {"commit": source_commit, "tree_clean": source_tree_clean},
             "kernel_release": kernel_release, "packages": packages["packages"], "files": files, "ui": ui, "mesa":mesa, "dim":dim,
             "mesa_static_dependencies": dependencies,

@@ -250,9 +250,9 @@ python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-pro
 cp "$WORK/gc520-product/gc520-tests-0.1.0.tar.xz" "$OUT/gc520-tests-0.1.0.tar.xz"
 
 python3 "$REPO/image/prepare-dim.py" --root "$ROOT" --receipt "$OUT/dim-component.json"
+python3 -I "$REPO/image/prepare-button.py" --root "$ROOT" --receipt "$OUT/button-component.json"
 if [[ -n "$KERNEL_DIST" ]]; then
-    # Replace the legacy overlay binary and ABI-bound reboot module as a set.
-    install -m 755 "$KERNEL_DIST/mirror-buttond" "$ROOT/usr/local/sbin/mirror-buttond"
+    # The reboot module follows the kernel; the userland button helper was rebuilt above.
     install -m 644 "$KERNEL_DIST/modules/lib/modules/$KVER/extra/mirror_reset_now.ko" \
         "$ROOT/usr/local/lib/mirror-reboot/mirror_reset_now.ko"
 fi
@@ -288,6 +288,7 @@ in_root passwd -l mirror
 in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
 python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
+python3 "$REPO/image/prepare-indicator-atlas.py" --root "$ROOT"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # >>> wakeword stage -- installed but OFF: no /etc/lumenos/wakeword.json, no enable marker,
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it

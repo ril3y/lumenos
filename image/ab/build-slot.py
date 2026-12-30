@@ -9,12 +9,14 @@ Output, exactly what goes into /slots/<x>/ on the unit's userdata:
 
 No mounts, no root, no target code run:
  1. Verify the root image bytes (sha256 of the uncompressed ext4).
- 2. Extract it with debugfs rdump under fakeroot (owners kept) and read every
-    extended attribute with debugfs ea_list (rdump drops them).
+ 2. Extract it with debugfs rdump under fakeroot (owners kept), put back the setuid,
+    setgid and sticky bits from the image's inodes, and read every extended attribute
+    with debugfs ea_list (rdump drops both).
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
-    - kernel modules, mirror-buttond and the reboot module come from --kernel-dist
+    - kernel modules and the reboot module come from --kernel-dist; the userland button
+      helper is rebuilt from current source, even when reusing a kernel dist
       (an ab1-profile kernel: everything the initramfs needs is built in);
     - /etc/fstab no longer mounts / (the initramfs did; a remount would fail);
     - /lumenos/userdata exists (the initramfs moves userdata there).
@@ -57,6 +59,8 @@ _spec = importlib.util.spec_from_file_location('derive', REPO / 'image/derive-fr
 D = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(D)
 _spec = importlib.util.spec_from_file_location('initramfs', REPO / 'image/ab/build-initramfs.py')
 I = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(I)
+_spec = importlib.util.spec_from_file_location('slot_indicator_atlas', REPO / 'image/prepare-indicator-atlas.py')
+ATLAS = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ATLAS)
 sha, run, capture = D.sha, D.run, D.capture
 
 
@@ -69,13 +73,10 @@ def in_fakeroot(state, *args, save=False, **kw):
 
 def read_xattrs(image, paths):
     """{path: {name: hex}} for every path with extended attributes, via debugfs ea_list."""
-    commands = Path(str(image) + '.ea-commands')
     bad = [p for p in paths if '"' in p or '\n' in p]
     if bad:
         raise ValueError('path debugfs cannot quote: %r' % bad[:3])
-    commands.write_text(''.join('ea_list "/%s"\n' % p for p in paths))
-    out = run(DEBUGFS, '-f', commands, image, capture_output=True, text=True).stdout
-    commands.unlink()
+    out = D.debugfs_script(image, ''.join('ea_list "/%s"\n' % p for p in paths))
     found, current, seen = {}, None, 0
     for line in out.splitlines():
         if line.startswith('debugfs: ea_list "'):
@@ -115,6 +116,10 @@ def control_pin_mismatches(read):
         pin = pins.get(key) or {}
         if data is None or pin.get('bytes') != len(data) or pin.get('sha256') != hashlib.sha256(data).hexdigest():
             bad.append(rel)
+    # Native platform artwork is a source-pinned input, not a self-attested hash of
+    # whatever a builder happened to draw. Old control trees do not declare it.
+    if read('usr/local/lib/lumenos-control/native_ownership.py') is not None or read(ATLAS.RAW_PATH) is not None:
+        bad.extend(ATLAS.mismatches(read))
     return bad
 
 
@@ -130,13 +135,14 @@ def check_control_pins(root):
 def adapt(root, kdist, kver):
     """Runs under fakeroot."""
     root, kdist = Path(root), Path(kdist)
+    ATLAS.prepare(root)
     modules = root / ('usr/lib/modules' if (root / 'lib').is_symlink() else 'lib/modules')
     for old in modules.iterdir():
         shutil.rmtree(old)
     shutil.copytree(kdist / 'modules/lib/modules' / kver, modules / kver, symlinks=True)
-    for source, rel, mode in ((kdist / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    D.run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root)
+    for source, rel, mode in ((kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         (root / rel).chmod(mode)
     for directory, dirs, files in os.walk(modules / kver):
@@ -231,12 +237,21 @@ def main(argv=None):
     state, stage = work / 'fakeroot.state', work / 'stage'
     stage.mkdir()
     in_fakeroot(state, DEBUGFS, '-R', f'rdump / {stage}', image, save=True, log=work / 'extract.log')
+    in_fakeroot(state, sys.executable, '-I', D.__file__, '_restore_modes', stage, image, save=True,
+                log=work / 'restore-modes.log')
     before = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                     capture_output=True).stdout)
     xattrs = read_xattrs(image, sorted(before))
     in_fakeroot(state, sys.executable, '-I', __file__, '_adapt', stage, kdist, kver, save=True)
     tree = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                   capture_output=True).stdout)
+    button_receipt = stage / 'usr/share/lumenos/button-component.json'
+    button = json.loads(button_receipt.read_bytes())
+    if button.get('sha256') != sha(stage / 'usr/local/sbin/mirror-buttond'):
+        raise SystemExit('button helper does not match its build receipt')
+    button_component = {'receipt_sha256': sha(button_receipt), 'receipt_bytes': button_receipt.stat().st_size,
+                        'binary_sha256': button['sha256'], 'source_sha256': button['source_sha256'],
+                        'toolchain_lock_sha256': button['toolchain_lock_sha256']}
     xattrs = {p: v for p, v in xattrs.items() if p in tree}
     pseudo = work / 'xattrs.pseudo'
     pseudo_file(xattrs, pseudo)
@@ -260,6 +275,7 @@ def main(argv=None):
              for name in ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')}
     slot = {'schema': 1, 'layout': LAYOUT, 'tag': a.tag, 'kernel_release': kver,
             'source_rootfs_sha256': a.rootfs_sha256, 'files': files,
+            'button_component': button_component,
             'root_paths': len(tree), 'xattrs': xattrs, **({'version': a.version} if a.version else {}),
             'source_commit': run('git', '-C', REPO, 'rev-parse', 'HEAD', capture_output=True,
                                  text=True).stdout.strip()}

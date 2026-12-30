@@ -232,6 +232,25 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         paths = (await r.json())['paths']
         for path in ('/owner/voice', '/owner/voice/enable', '/owner/voice/disable'):
             self.assertIn(path, paths)
+
+    async def test_native_uncertainty_is_visible_and_never_reported_armed(self):
+        h = await self.login()
+        self.services.row = {'mode': 'automatic', 'active': 'active'}
+        ind = R.indicator_for(self.control)
+        ind.awake = lambda: True
+        ind.require_native_reconciliation()
+        for phase, reason in (('reconciling', 'native_owner_unconfirmed'),
+                              ('restoring', 'native_waiting_for_paint'),
+                              ('quarantined', 'native_restore_timeout')):
+            ind.native.phase, ind.native.reason = phase, reason
+            ind.native.restoring_at = ind.clock()
+            response = await self.client.get('/owner/voice', headers=h)
+            value = await response.json()
+            self.assertEqual(response.status, 200)
+            self.assertEqual((value['state'], value['pause_reason']),
+                             ('paused', 'native_display_unconfirmed'))
+            self.assertEqual(value['display_owner']['phase'], phase)
+            self.assertEqual(value['display_owner']['reason'], reason)
     async def test_logout_during_voice_preflight_prevents_late_configuration(self):
         import asyncio
         h=await self.login();entered=asyncio.Event();release=asyncio.Event();original=self.voice.request
