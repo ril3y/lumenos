@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import contextlib
 import shutil
 import subprocess
 import tarfile
@@ -183,6 +184,38 @@ class UpdaterTests(unittest.TestCase):
         self.assertNotIn('pending', self.m.load_state()['components']['ui'])
         self.assertFalse((self.tmp / 'opt/ui/1.1.0').exists())
 
+    def test_boot_recovery_restores_an_interrupted_activation_offline_through_the_cli(self):
+        """lumenos-update-recover.service at boot: `recover` restores the release the interrupted
+        switch replaced, without fetching anything, whatever the automatic-install setting."""
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def dies(component, version):
+            raise KeyboardInterrupt   # stands in for a kill/power loss mid-activation
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.current(), '1.1.0')
+        def no_network(*a, **k):
+            raise AssertionError('recovery must not fetch')
+        checked = []
+        with mock.patch.object(self.m, 'fetch', no_network), \
+             mock.patch.object(self.m, 'restart_and_check', lambda c, v, **k: (checked.append(v), (True, 'ok'))[1]):
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 0)
+            self.assertEqual(self.current(), '1.0.0')
+            self.assertEqual(checked, ['1.0.0'], 'the restored release is health-checked')
+            record = self.m.load_state()['components']['ui']
+            self.assertNotIn('pending', record)
+            self.assertIn('1.1.0', record['bad_versions'])
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 0, 'nothing pending: no change')
+            self.assertEqual(checked, ['1.0.0'])
+        self.publish('1.2.0')
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        with mock.patch.object(self.m, 'restart_and_check', lambda c, v, **k: (False, 'web down')):
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 3, 'a failed restore is a failed unit')
+
     def test_exception_during_activation_restores_previous_and_marks_bad(self):
         self.publish('1.0.0')
         self.apply()
@@ -299,6 +332,51 @@ class UpdaterTests(unittest.TestCase):
         finally:
             self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
         self.assertEqual(events, [('fsync', 'state.json.tmp'), ('replace', 'state.json'), ('fsync', 'state')])
+
+    def test_every_staged_directory_is_durable_before_the_release_is_published(self):
+        self.publish('1.0.0', files={'www/index.html': b'<p>1</p>', 'www/img/deep/a.png': b'x', 'lib/feed.py': b'#'})
+        events = []
+        real_fsync, real_replace = os.fsync, os.replace
+        def fsync(fd):
+            target = os.readlink('/proc/self/fd/%d' % fd)
+            if os.path.isdir(target):
+                events.append(('fsync-dir', os.path.basename(target)))
+            return real_fsync(fd)
+        def replace(a, b):
+            events.append(('replace', os.path.basename(a), os.path.basename(b)))
+            return real_replace(a, b)
+        self.m.os.fsync, self.m.os.replace = fsync, replace
+        try:
+            self.assertEqual(self.apply(), 'installed')
+        finally:
+            self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
+        publish = next(i for i, e in enumerate(events) if e[0] == 'replace' and e[2] == '1.0.0')
+        before = {e[1] for e in events[:publish] if e[0] == 'fsync-dir'}
+        self.assertLessEqual({'deep', 'img', 'www', 'lib'}, before)
+        self.assertTrue(any(e[1].startswith('.staging-') for e in events[:publish] if e[0] == 'fsync-dir'))
+        self.assertIn(('fsync-dir', 'ui'), events[publish:], 'the component directory after the rename')
+
+    def test_a_prune_that_cannot_free_an_old_release_is_reported(self):
+        if os.geteuid() == 0:
+            self.skipTest('root removes the directory regardless of its mode')
+        for v in ('1.0.0', '1.1.0', '1.2.0'):
+            self.publish(v)
+            self.apply()
+        base = self.m.component_dir('ui')
+        stuck = base / '0.9.0' / 'www'
+        stuck.mkdir(parents=True)
+        (stuck / 'index.html').write_text('x')
+        stuck.chmod(0o500)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                self.m.prune('ui', {'1.2.0', '1.1.0'})
+        finally:
+            stuck.chmod(0o700)
+        logged = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(e['event'], e['path']) for e in logged], [('prune-incomplete', '0.9.0')])
+        self.assertIn('Permission denied', logged[0]['error'])
+        self.assertTrue((base / '1.2.0').is_dir() and (base / '1.1.0').is_dir(), 'kept releases untouched')
 
     def test_durable_write_completes_short_writes(self):
         real_write = os.write

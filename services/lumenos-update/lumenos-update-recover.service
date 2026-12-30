@@ -1,0 +1,31 @@
+[Unit]
+Description=LumenOS: finish an interrupted display update (offline; restores the release it replaced)
+# Runs at every boot. Only acts when a UI activation never reached its health verdict (a crash
+# or power cut during the switch); then it restores the previous release and checks it. It
+# never fetches or installs anything new, so it does not depend on automatic installs.
+After=local-fs.target lumenos-web.service lumenos-kiosk.service
+ConditionPathExists=/var/lib/lumenos-update/state.json
+
+[Service]
+# The shared update mutation lock lives here (lumenos-update and lumenos-os-update both take it).
+RuntimeDirectory=lumenos-update
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Type=oneshot
+ExecStart=/usr/local/sbin/lumenos-update recover --component ui
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/lumenos/ui /var/lib/lumenos-update
+StateDirectory=lumenos-update
+StateDirectoryMode=0700
+UMask=0022
+# The health check talks to systemd (AF_UNIX) and the local web server only.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

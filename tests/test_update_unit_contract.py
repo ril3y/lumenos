@@ -109,6 +109,8 @@ CONTRACT = {
          set()),
     'services/lumenos-update/lumenos-update.service':
         ({LOCK_DIR, UI_STATE, UI_PAYLOAD, FLOORS}, VERIFY),
+    'services/lumenos-update/lumenos-update-recover.service':
+        ({LOCK_DIR, UI_STATE, UI_PAYLOAD}, set()),
     'services/lumenos-ab/lumenos-os-update.service':
         ({LOCK_DIR, OS_STATE, OS_SLOTS, FLOORS}, VERIFY | CLEAR_SLOT),
 }

@@ -664,18 +664,47 @@ def stage_release(component, channel, fetcher=fetch, status=None):
         if missing:
             raise UpdateError('release lacks required files: ' + ', '.join(missing))
         durable_write(staging / 'manifest.json', manifest_bytes, mode=0o644)
-        for folder in staging.rglob('*'):
-            if folder.is_dir():
-                os.chmod(folder, 0o755)
+        folders = sorted((p for p in staging.rglob('*') if p.is_dir() and not p.is_symlink()),
+                         key=lambda p: len(p.parts), reverse=True)
+        for folder in folders:
+            os.chmod(folder, 0o755)
+        # Every directory entry is durable before the release is published: deepest first,
+        # then the staging root, then (after the rename) the component directory.
+        for folder in folders + [staging]:
+            fsync_dir(folder)
         final = base / channel['version']
         if final.exists():
             shutil.rmtree(final)
         os.chmod(staging, 0o755)
         os.replace(staging, final)
+        fsync_dir(base)
         return final
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        leftover = remove_tree(staging)
+        if leftover:
+            log('cleanup-incomplete', component=component, path=staging.name, error=leftover)
         raise
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def remove_tree(path):
+    """Remove `path`; None when it is gone, else a bounded description of what stayed."""
+    first, count = [], [0]
+    def failed(_func, where, exc):
+        count[0] += 1
+        if not first:
+            first.append('%s: %s' % (Path(where).name, getattr(exc, 'strerror', None) or exc))
+    shutil.rmtree(path, onexc=failed)
+    if not os.path.lexists(path):
+        return None
+    return (first[0] if first else 'still present') + (' and %d more' % (count[0] - 1) if count[0] > 1 else '')
 
 
 def switch_current(component, version):
@@ -753,7 +782,10 @@ def prune(component, keep):
             except UpdateError:
                 if not child.name.startswith('.staging-'):
                     continue
-            shutil.rmtree(child, ignore_errors=True)
+            leftover = remove_tree(child)
+            if leftover:
+                # Storage debt, reported: never current or the retained rollback release.
+                log('prune-incomplete', component=component, path=child.name, error=leftover)
 
 
 def in_window(conf, now=None):
@@ -1251,7 +1283,7 @@ def _settings_command(command):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=('status', 'check', 'apply', 'scheduled', 'rollback') + SETTINGS_COMMANDS)
+    parser.add_argument('command', choices=('status', 'check', 'apply', 'scheduled', 'rollback', 'recover') + SETTINGS_COMMANDS)
     parser.add_argument('--component', default='ui', choices=sorted(COMPONENTS))
     parser.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
     parser.add_argument('--json', action='store_true',
@@ -1259,8 +1291,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command in SETTINGS_COMMANDS and (args.now or args.component != 'ui'):
         parser.error('settings commands do not accept install or component overrides')
-    if args.command == 'scheduled' and args.now:
-        parser.error('--now is not allowed for scheduled updates')
+    if args.command in ('scheduled', 'recover') and args.now:
+        parser.error('--now is not allowed for scheduled updates or recovery')
     if args.json and args.command not in ('status','settings'):
         parser.error('--json is only for status or settings')
     if args.command in SETTINGS_COMMANDS:
@@ -1293,6 +1325,14 @@ def main(argv=None):
             with exclusive():
                 result=check(args.component,conf,platform)
             print(json.dumps(result,sort_keys=True))
+        elif args.command == 'recover':
+            # Offline, at every boot (lumenos-update-recover.service): finish an activation a
+            # crash or power cut interrupted by restoring the release it replaced. Never
+            # fetches or installs anything new, so automatic-Off is respected.
+            with exclusive():
+                result = recover_pending(args.component, status=open_status(args.component))
+            log('recover', component=args.component, result=result or 'nothing-pending')
+            return {'rollback-failed': 3}.get(result, 0)
         elif args.command in ('apply', 'scheduled'):
             with exclusive():
                 ensure_scheduled_policy()

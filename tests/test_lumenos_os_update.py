@@ -248,6 +248,32 @@ class OsUpdate(unittest.TestCase):
         self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
         self.assertEqual(self.apply(), 'up-to-date', 'the committed slot carries its signed version')
 
+    def test_a_commit_whose_record_fails_to_save_asks_for_a_retry_that_reconciles_it(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.assertEqual(self.uboot(), 'b')
+        real, failed = self.m.save_state, []
+        def flaky(state):
+            if 'installed_at' in state and not failed:
+                failed.append(True)
+                raise OSError(28, 'No space left on device')
+            return real(state)
+        self.m.save_state = flaky
+        self.addCleanup(setattr, self.m, 'save_state', real)
+        with self.assertRaisesRegex(self.m.Reconcile, 'commit of slot b is not recorded yet'):
+            self.boot_ok()
+        self.assertEqual((self.control()['active'], self.control()['trial']), ('b', None),
+                         'the control block was committed first')
+        self.assertEqual(self.m.RETRY_EXIT, 4)
+        unit = (ROOT / 'services/lumenos-ab/lumenos-boot-ok.service').read_text()
+        self.assertIn('Restart=on-failure', unit)
+        self.assertNotIn('4', [w for line in unit.splitlines() if line.startswith('RestartPreventExitStatus=')
+                               for w in line.partition('=')[2].split()])
+        self.assertEqual(self.boot_ok(), 'unchanged', 'the retry reconciles the recorded commit')
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
+        self.assertEqual(self.status_doc()['phase'], 'committed')
+
     # -- power cuts --------------------------------------------------------
     # A power cut is modelled by a forked child that dies with os._exit (no except/finally
     # handlers run, as on a real cut) just before its k-th durable operation: an fsync, a
@@ -462,8 +488,8 @@ class OsUpdate(unittest.TestCase):
         def cut(state):
             raise OSError('power cut')
         self.m.save_state = cut
-        with self.assertRaises(OSError):
-            self.boot_ok()                        # block committed, state not saved
+        with self.assertRaises(self.m.Reconcile):
+            self.boot_ok()                        # block committed, state not saved: retry exit
         self.m.save_state = real
         self.assertEqual(self.control()['active'], 'b')
         self.assertEqual(self.boot_ok(), 'unchanged')
@@ -611,7 +637,7 @@ class OsUpdate(unittest.TestCase):
         opener = self.opener
         self.opener = lambda url: opened.append(url) or opener(url)
         with self.assertRaisesRegex(self.m.UpdateError,
-                                    r'could not clear the inactive slot b \(slots/b/var/upper/cache/lumenos-kiosk.*nothing was downloaded'):
+                                    r'could not clear the inactive slot b \(slots/b/var/upper/cache/lumenos-kiosk/state: Permission denied and \d+ more\); no slot file was downloaded'):
             self.apply(reboot=False)
         self.assertEqual(opened, [])
         self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())

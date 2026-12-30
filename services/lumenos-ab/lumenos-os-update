@@ -500,7 +500,12 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         os.rename(staging, slots_dir() / target)
         fsync_dir(slots_dir())
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        # The original failure is what the owner sees; a leftover is reported here and the next
+        # attempt's clear() refuses before downloading until it is gone.
+        try:
+            clear(staging, 'the failed download for slot ' + target)
+        except UpdateError as leftover:
+            log('cleanup-incomplete', error=str(leftover))
         raise
     channel.context.recheck()
     with control(writable=True) as tx:
@@ -538,22 +543,28 @@ def clear(path, what):
     a leftover makes the later rename into place fail after the whole download."""
     if not os.path.lexists(path):
         return
-    failures = []
+    first, count = [], [0]
+    def failed(where, exc):
+        count[0] += 1
+        if not first:
+            first.append((Path(where), exc))
     if path.is_symlink() or not path.is_dir():
         try:
             path.unlink()
         except OSError as exc:
-            failures.append((path, exc))
+            failed(path, exc)
     else:
-        shutil.rmtree(path, onexc=lambda _func, where, exc: failures.append((Path(where), exc)))
+        shutil.rmtree(path, onexc=lambda _func, where, exc: failed(where, exc))
     if os.path.lexists(path):
-        where, exc = failures[0] if failures else (path, None)
+        where, exc = first[0] if first else (path, None)
         try:
             shown = where.relative_to(USERDATA)
         except ValueError:
             shown = where.name
         reason = getattr(exc, 'strerror', None) or 'still present'
-        raise UpdateError('could not clear %s (%s: %s); nothing was downloaded' % (what, shown, reason))
+        more = ' and %d more' % (count[0] - 1) if count[0] > 1 else ''
+        raise UpdateError('could not clear %s (%s: %s%s); no slot file was downloaded'
+                          % (what, shown, reason, more))
 
 
 def write_layout_receipt(booted):
@@ -649,7 +660,13 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
                      installed_at=int(time.time()))
         state['installed_release'] = running
         state.pop('pending', None)
-        save_state(state)
+        try:
+            save_state(state)
+        except (OSError, UpdateError) as exc:
+            # The control block already says committed; a re-run reconciles it (outcome
+            # 'unchanged' with this slot pending). Ask the unit to retry instead of waiting a boot.
+            log('commit-not-recorded', slot=booted.decode(), error=U.public_error(exc))
+            raise Reconcile('the commit of slot %s is not recorded yet: %s' % (booted.decode(), U.public_error(exc))) from exc
         before = slot_release(other(booted))
         status.set(phase='committed', result='committed', current=running['version'],
                    installed_notes=running['notes'], notes=running['notes'], available=running['version'],
@@ -674,6 +691,13 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         status.set(current=running['version'],installed_notes=running['notes'])
     write_layout_receipt(booted)
     return outcome
+
+
+class Reconcile(UpdateError):
+    """The boot-control block changed but this updater's record of it did not: retry soon."""
+
+
+RETRY_EXIT = 4   # lumenos-boot-ok.service restarts on it (only 1 and 2 are final)
 
 
 def main(argv=None):
@@ -721,6 +745,9 @@ def main(argv=None):
     except U.UpdateBusy as exc:
         log('busy', error=str(exc))
         return U.BUSY_EXIT
+    except Reconcile as exc:
+        log('error', error=str(exc), retry=True)
+        return RETRY_EXIT
     except (UpdateError, A.ControlError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log('error', error=str(exc))
         return 1
