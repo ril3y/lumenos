@@ -22,3 +22,32 @@ sha256sum "$DELTA_WORK/restored.img" "$DELTA_NEW"
 Work directories/output names must be new. Construction transfer count includes its index, pack headers and record metadata. Do not compare these wire bytes with an index-free estimate of another format, and do not infer Mirror latency from a warm-cache workstation run.
 
 The design's real casync measurement used locally extracted Debian casync 2 with `--what=blob-index --digest=sha256 --compression=zstd --chunk-size=16384:65536:262144`, an exact old root as `--seed`, and a local store containing **only** the newly required chunks. Extraction used `--reflink=no --seed-output=no --punch-holes=no`; the output matched the target SHA256. That existing format/result is separate from this prototype.
+
+## Exact-base recipe (recommended device model)
+
+`exact-base-recipe.py` replaces runtime CDC with a measurement-only deterministic
+COPY/DATA recipe. Generation uses the same Gear scanner **on the build host only**
+and coalesces adjacent source/destination ranges. Application imports only stdlib
+modules and uses held regular fds, full seed/pack SHA256, complete preflight of
+all pins/operations before any write or truncate, bounded pread/pwrite, fsync and
+an exact final target SHA256. It is not installed or called by an updater.
+
+```sh
+python3 -I scripts/bench/exact-base-recipe.py generate \
+  --scanner "$DELTA_WORK/gear-cdc" --seed "$DELTA_OLD" --target "$DELTA_NEW" \
+  --average 4096 --directory "$DELTA_WORK/recipe-build1"
+/usr/bin/time -v python3 -I scripts/bench/exact-base-recipe.py apply \
+  --seed "$DELTA_OLD" --recipe "$DELTA_WORK/recipe-build1/recipe.json" \
+  --pack "$DELTA_WORK/recipe-build1/literal.pack" \
+  --pins "$DELTA_WORK/recipe-build1/pins.json" --out "$DELTA_WORK/recipe-output.img"
+```
+
+The benchmark's `pins.json` stands in for already admitted signed metadata; it
+is not itself a signature or product trust anchor. In production the target pin
+must come from verified slot.json. Compare recipe + raw literal-pack bytes as
+network download; report COPY bytes separately as local reuse. Timings include
+full seed hash, copy/output fsync and final hash; seed time is also reported
+separately. Re-run generation into another fresh directory and compare all
+three files byte for byte. `tests/test_os_delta_recipe.py` pins the pre-write
+refusals with observed pwrite/ftruncate call counts. No Mirror performance or
+stable rollout qualification follows from these workstation measurements.

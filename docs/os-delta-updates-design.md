@@ -4,7 +4,7 @@ Status: measurements and proposal only. No updater, release format, signature ru
 
 ## Recommendation and measurement
 
-Use an existing casync **blob** index and a small, base-specific pack of missing chunks to reconstruct `root.img`. Keep the existing signed channel, signed-slot binding, final file hashes, inactive-slot staging, counted trial and rollback. Do not use filesystem-tree extraction for a delta: the output is the exact SquashFS byte stream, including its modes and xattrs.
+Use a deterministic **exact-base COPY/DATA recipe and a raw literal pack**, generated on the release build host. The device performs no chunk matching, tar extraction, chunk-store traversal or native patch decoding. It validates the entire recipe, hashes the held seed in full, copies bounded ranges with stdlib `pread`/`pwrite`, fsyncs, then verifies the exact `slot.json` output hash. Keep the signed channel, signed-slot binding, inactive-slot staging, counted trial and rollback unchanged. Do not use filesystem-tree extraction: the output is the exact SquashFS byte stream, including modes and xattrs.
 
 The measured pair is the real 0.7.0 (`adb0bbb`) to 0.7.1 (`fa2fb6d`) slot root:
 
@@ -13,22 +13,24 @@ The measured pair is the real 0.7.0 (`adb0bbb`) to 0.7.1 (`fa2fb6d`) slot root:
 | 0.7.0 root.img | 546,320,384 | `7b30acd45c1af821ca1848b23829901418457a2a6be56560a2aa930ab9f7f62b` |
 | 0.7.1 root.img | 546,324,480 | `fb16df25235607066b8196a152ad5abe018870a82e9ca639b1a844ef382b45c4` |
 
-Host: Linux x86_64, AMD Threadripper PRO 3995WX. Times are warm-cache host measurements, not Mirror predictions. Reconstruct times below are the median of three sequential runs including `sync -f` of the output; peak RSS is the maximum of those runs. Every output was independently SHA256-checked. No reflink/sparse-output shortcut was used for casync. This measures reconstruction and output sync, not the whole durable updater transaction.
+Host: Linux x86_64, AMD Threadripper PRO 3995WX. These are warm-cache workstation measurements, **not Mirror predictions**. The recipe applier's median of three serial runs includes full seed SHA256, raw-pack SHA256, copying, output fsync and final target SHA256. Every result also passed an independent SHA256 check outside the measured process. No reflink or sparse-output shortcut is used.
 
-| Method | Transfer bytes, including its index/pack framing | Construct seconds / peak RSS | Reconstruct seconds / peak RSS |
-| --- | ---: | ---: | ---: |
-| casync, 16/64/256 KiB min/avg/max, SHA256, zstd chunks | **2,179,584** | 5.28 / 6,316 KiB | **7.16 / 5,288 KiB** |
-| Experimental Gear CDC, avg 64 KiB | 2,112,402 | 3.48 / 16,680 KiB | 3.02 / 17,620 KiB |
-| zstd `--patch-from`, level 3, one compression worker | 1,727,085 | 3.50 / 1,109,996 KiB | 1.40 / **1,066,036 KiB** |
-| Full root.img | 546,324,480 | Existing build | Existing streamed download |
+| Method | Download bytes, including its recipe/index and pack | Reconstruct seconds / peak RSS |
+| --- | ---: | ---: |
+| **Exact-base recipe, build-side Gear avg 4 KiB** | **1,131,459** | **1.61 / 19,728 KiB** |
+| Exact-base recipe, build-side Gear avg 64 KiB | 1,861,178 | Not selected for apply timing |
+| Historical casync, 16/64/256 KiB min/avg/max, zstd chunks | 2,179,584 | 7.16 / 5,288 KiB |
+| Historical Gear CDC with runtime matching, avg 64 KiB | 2,112,402 | 3.02 / 17,620 KiB |
+| Historical zstd `--patch-from`, level 3 | 1,727,085 | 1.40 / **1,066,036 KiB** |
+| Full root.img | 546,324,480 | Existing streamed download |
 
-The casync transfer is 336,384 bytes of `.caibx` plus 1,843,200 bytes of deterministic USTAR: 1,822,830 bytes in 23 compressed chunk files and 20,370 bytes of framing/padding. That is about **99.60% less root-image data** for this pair. It excludes ordinary channel/signature/HTTP headers and unchanged slot files. The Gear program is a measurement-only prototype, **not** casync/desync algorithm or wire compatibility; its average-parameter sweep was 32/64/128/256 KiB, requiring 1,915,049 / 2,112,402 / 2,440,970 / 2,658,055 bytes respectively.
+The selected exact-base artifact is **1,142 bytes of JSON (13 coalesced operations) plus 1,130,317 raw literal bytes**. It reuses 545,194,163 local bytes and reduces root-image download by about **99.79%** for this pair. The 64 KiB build-side match yields 1,028 recipe bytes plus 1,860,150 literal bytes (11 operations). Both granularities produced byte-identical recipe, pack and pin files in two independent builds. No clocks, host paths or timestamps are serialized. The Gear matcher is an experimental build-side algorithm, not casync/desync compatibility; the device does not need to reproduce its chunk boundaries.
 
-The existing owner OS-install unit has `MemoryMax=512M`. Zstd patch reconstruction's observed RSS is over twice that budget; a `-M512MB` decoder attempt refused this frame, while `-M1024MB` completed. Its smaller patch does not justify widening the unit or consuming roughly half of the Mirror's 2 GiB for the decoder alone. Casync fits the current budget by a large margin in this measurement. ARM64 packaging, actual cgroup memory and eMMC time under the normal display/camera load remain required tests; this pair does not establish savings for future images or builds with different reproducibility settings.
+Selected applier median components were 0.55 s for the **full seed hash**, 0.49 s for copy plus fsync, and 0.58 s for the final output hash; the median total is 1.61 s. Component medians are reported separately and need not sum exactly to the median total. The seed hash costs about 546 MB of reads even when download is only 1.13 MB. **Mirror seed-hash/eMMC time, cgroup peak memory and loaded-display latency remain unmeasured and are required device gates.**
 
-The tested CLI was locally extracted Debian `casync 2`, package `2+20201210-2+b2` (no host installation), with existing host libraries; zstd was 1.5.7. Package SHA256: `8d434a10e61a018d61c69d6f480baa601ec1e2d4225bba56593f812df43243e2`; binary SHA256: `185f20809fbcfc942b8583e5b0c9c11be42b7b1b0398ea32547aa9c60428ab49`. This is a versioned measurement, not a claim about upstream maintenance or ARM binary equivalence.
+The prototype retains the owner OS-install unit's existing `MemoryMax=512M`. It introduces no native runtime decoder or dependency. Its fixed data buffer is 1 MiB; the whole bounded recipe/operation list is validated before any output mutation. Historical zstd reconstruction exceeded 1 GiB RSS and refused with `-M512MB`; its smaller-than-full transfer does not justify widening the unit. The previous casync/native-CDC measurements remain comparison evidence, not deployment recommendations. Raw literals avoid a second decompressor over already zstd-compressed SquashFS blocks.
 
-Upstream documents [casync's chunk/index/seed model](https://github.com/systemd/casync#readme) and [zstd's patch/dictionary and decoder-memory options](https://github.com/meta/zstd/blob/dev/programs/zstd.1.md). The casync package successfully reconstructed using a held seed fd through `/proc/self/fd/N`; output-fd and sandbox integration still need implementation tests.
+Raw results and timed commands: `mirror-notes/code-lulu-reviews/delta-exact-070-071/`; historical comparisons: `mirror-notes/code-lulu-reviews/delta-070-071/`. The final recipe and pack must be regenerated from a frozen source and compared during artifact review. Future image pairs can have different savings.
 
 ## Signed optional offer, unchanged full path
 
@@ -40,35 +42,35 @@ Proposed shape (numbers/hashes shown as metavariables):
 {
   "delta": {
     "schema": 1,
-    "algorithm": "casync-blob-v1",
+    "algorithm": "exact-base-recipe-v1",
     "file": "root.img",
-    "index": {"file": "root.img.caibx", "bytes": 336384, "sha256": "TARGET_INDEX_SHA256"},
     "bases": [{
       "bytes": 546320384,
       "sha256": "BASE_ROOT_SHA256",
-      "pack": {"file": "root.img.from-BASE_ROOT_SHA256.chunks.tar", "bytes": 1843200, "sha256": "PACK_SHA256"}
+      "recipe": {"file": "root.img.from-BASE_ROOT_SHA256.recipe.json", "bytes": 1142, "sha256": "RECIPE_SHA256"},
+      "pack": {"file": "root.img.from-BASE_ROOT_SHA256.literal.pack", "bytes": 1130317, "sha256": "PACK_SHA256"}
     }]
   }
 }
 ```
 
-The target length/hash come only from the verified `slot.json` entry; the delta cannot override them. At most three exact base pins, one index and one pack per selected base. References are canonical release-relative filenames, no path traversal, scheme, authority, query or redirect. The updater constructs their URLs under the admitted channel's existing `base_url` and uses the **existing transport context**, including developer-origin private CA, no-proxy/redirect rules, role separation and replay floor. Casync must not fetch from the network itself.
+The target length/hash come only from verified `slot.json`; the recipe cannot choose another target. At most three exact base pins, one recipe and one pack per selected base. References are canonical release-relative filenames, no path traversal, scheme, authority, query or redirect. Construct URLs under the admitted channel's existing `base_url` and use the **existing transport context**, including developer-origin private CA, no-proxy/redirect rules, role separation and replay floor. Admission/signature/rollback authority is unchanged.
 
-The index fixes the tested SHA256 blob format and 16/64/256 KiB chunk parameters. The deterministic USTAR pack has regular files only, flat names `[0-9a-f]{64}.cacnk`, fixed uid/gid/mtime and no links, directories, PAX/GNU extensions or duplicate names. A confined unpacker places each validated name under its four-hex-prefix directory in a private local chunk store. An outer signed byte/hash pin authenticates both artifacts; the decoder also validates chunk contents and the parent checks the complete output hash. Invalid optional metadata means use the full-file path; it never weakens a required channel/slot/signature refusal.
+Recipe v1 has the exact keys `schema`, `algorithm`, `base`, `target`, `pack`, `ops`. Pins contain exactly integer `bytes` and lowercase SHA256. Base, pack and target header pins must equal the admitted offer and `slot.json`, not just a self-consistent recipe. Each operation is exactly `{op: COPY|DATA, dst, offset, bytes}` with true integers, positive length and nonnegative offsets. `COPY` reads the held base fd; `DATA` reads the raw pack fd. Validate **all operations before any output write or truncate**: destination offsets ascend contiguously from zero, without gaps or overlaps, and cover exactly the target; source ranges fit the appropriate pinned source size. Unknown fields, duplicates, floats, bools, unsupported schema/algorithm, overflow or malformed JSON refuse the optimization.
 
-Suggested initial optimization bounds: index <=8 MiB, pack <=64 MiB, <=4096 pack entries, each compressed chunk <=300 KiB, target <=the existing `MAX_FILE` bound. Check the index's row count and total target length before decode. Any unsupported parameter, limit breach or projected transfer not smaller than the full file skips the optimization. These are deliberate optimization limits, not new limits on full updates.
+Optimization ceilings: recipe <=8 MiB, raw pack <=64 MiB, <=65536 operations, target <=the existing production `MAX_FILE`. Compare projected recipe+pack transfer with full bytes; skip if it is not smaller. The measurement prototype also has an 8 GiB image ceiling, which is not a proposal to change the product's `MAX_FILE`. A bad optional offer means use the full path; it never weakens any required channel, slot or signature refusal. The raw pack has no tar entries, paths, links or per-chunk directory layout to extract.
 
 ## Apply and failure semantics
 
-1. Hold the existing mutation lock and use the existing active-slot/control-block admission. Open the **currently booted slot's stored root.img**, read-only, before touching the inactive slot. Never seed from its writable `/var` layer, per-unit firmware, userdata or owner files. Compare the actual seed bytes/hash with a signed base pin; absent/mismatching base means full download. Keep the fd, not a caller-supplied path.
-2. Clear interrupted staging and the inactive slot through today's loud `clear()` behavior. Reserve at least the existing full target-file space plus the bounded index/pack scratch space; low network usage does not reduce the space required for a complete new slot.
-3. Stream the index and selected pack through the existing hash/size-checked downloader. A missing patch, timeout, bad hash, malformed pack/index, missing chunk, decoder failure or reconstruction mismatch falls back automatically to the full root.img **from that same admitted release**. Do not redetect Latest midway through the transaction.
-4. Run the decoder in an unprivileged, no-network sandbox with private scratch and an explicit memory budget; target 128 MiB for the helper and retain the existing 512 MiB owner-job limit. The parent controls input/output fds, waits for worker retirement and then verifies the exact output size/SHA256 against `slot.json`. Do not run tar extraction as root or give a general decoder root filesystem authority. The current prototype is not that sandbox implementation.
+1. Hold the existing mutation lock and use the existing active-slot/control-block admission. Open the **currently booted slot's stored root.img**, read-only, before touching the inactive slot. Never seed from its writable `/var` layer, per-unit firmware, userdata or owner files. Hash the entire held seed before the first COPY and compare its size/SHA256 with a signed base pin; absent/mismatching base means full download. Keep the fd, not a caller-supplied path.
+2. Clear interrupted staging and the inactive slot through today's loud `clear()` behavior. Reserve at least the existing full target-file space plus the bounded recipe/pack scratch space; low network usage does not reduce the space required for a complete new slot.
+3. Stream the selected recipe and raw pack through the existing hash/size-checked downloader. A missing patch, timeout, bad hash, malformed recipe, source-range failure, copy failure or reconstruction mismatch falls back automatically to the full root.img **from that same admitted release**. Do not redetect Latest midway through the transaction.
+4. Execute the fully range-checked copy list in the updater using only its held seed, pack and new staging-output fds. Hash the seed and pack before the first write. Use a fixed buffer, preserve the existing 512 MiB owner-job limit, fsync output and compare its full size/SHA256 with `slot.json`. No new native helper, decoder sandbox, filesystem extractor or network-capable patch process is needed. The measurement prototype is not production updater code.
 5. On patch failure, remove the partial root and optimization scratch before starting the full-file stream. If cleanup cannot be proved, refuse loudly rather than renaming over leftovers. Owner cancellation, lost authorization, ENOSPC or an unremovable file is not a reason to blindly continue a fallback. Report the real failure; never arm a trial on a partial or unverified result.
 6. Files already identical to a target slot pin can be copied locally from held active-slot fds, verifying bytes/hash while copying. In this measured pair Image/dtb/initrd are unchanged; this avoids another ~42 MB of otherwise unnecessary download. A changed non-root slot file still uses today's full download in v1.
-7. Once all files, slot manifest, channel and signature are verified and fsynced, perform today's staging rename and control-block/trial flow unchanged. Decoder output is never used in place; the running slot is never modified. Interrupted construction is an ordinary interrupted staging directory, cleared on retry. Boot-ok, bad-version handling and counted rollback remain unchanged.
+7. Once all files, slot manifest, channel and signature are verified and fsynced, perform today's staging rename and control-block/trial flow unchanged. Recipe output is never used in place; the running slot is never modified. Interrupted construction is an ordinary interrupted staging directory, cleared on retry. Boot-ok, bad-version handling and counted rollback remain unchanged.
 
-Expose `preparing`, `reusing`, `patching`, `verifying`, `fallback` and ordinary `downloading` evidence without promising that network bytes equal final slot bytes. Log a bounded fallback reason, then show the full-transfer progress if fallback starts. No silent `ignore_errors`, no new automatic-install consent, no timer/apply-policy change. A failure of the required signed channel or slot remains fatal: fallback is only an optimization fallback after admission.
+Report **downloading bytes** (recipe + raw pack + any fallback) separately from **reusing bytes** (local COPY). For this pair an owner could see “downloaded 1.13 MB, reused 545 MB”. Expose preparing, reusing, verifying and fallback phases without counting local copies as network transfer. Log a bounded fallback reason, then show the full-transfer progress if fallback starts. No silent `ignore_errors`, no new automatic-install consent, no timer/apply-policy change. A failure of the required signed channel or slot remains fatal: fallback is only an optimization fallback after admission.
 
 ## Candidate-tar duplication: separate format migration
 
@@ -82,10 +84,10 @@ Use a distinct format/descriptor version and a clear minimum-installer requireme
 
 ## Delivery gates
 
-- Review this design and pin the chosen casync source/build/dependency closure for ARM64. Review every parser/sandbox/fd boundary before deployment; the measurement prototype is not a decoder to ship.
-- 0.7.3: ship optional-offer parsing, bounded worker, automatic full fallback and unchanged-file local copy while full flat assets remain authoritative and available.
-- 0.7.4: publish an index and base pack for the exact qualified 0.7.3 root, alongside full files. Missing or incompatible base uses full transfer.
-- Test real signed-channel happy path, no patch, unknown algorithm, wrong base, truncated/corrupt index/pack/chunk, hostile tar names/types/counts, missing chunks, output length/hash mismatch, cancellation, ENOSPC, unremovable staging, worker death/timeout/OOM and expired authorization. Failure injections must prove no trial armed before complete verification and a correct full fallback where permitted.
+- Review the exact-base recipe parser, all-ops-before-write validation, held-fd and transport boundaries before deployment. No casync/native runtime dependency is proposed. The generator runs only in the release build pipeline, never on the Mirror; regenerate twice and compare recipe/pack bytes during artifact review.
+- 0.7.3: ship optional-offer parsing, bounded stdlib copy application, automatic full fallback and unchanged-file local copy while full flat assets remain authoritative and available.
+- 0.7.4: publish a recipe and raw pack for the exact qualified 0.7.3 root, alongside full files. Missing or incompatible base uses full transfer.
+- Test real signed-channel happy path, no recipe, unknown algorithm, wrong base, truncated/corrupt recipe or pack, too many operations, invalid header pins, gaps, overlaps, unsorted destinations, ranges beyond base/pack/target and incomplete coverage. Every preflight failure must prove zero output writes/truncates, including a different target hash than `slot.json`. Also test output length/hash mismatch, cancellation, ENOSPC, unremovable staging, copy interruption/timeout/OOM and expired authorization. Failure injections must prove no trial armed before complete verification and a correct full fallback where permitted.
 - Run the real owner/timer units and current sandbox/cgroup limits in QEMU. Re-run on the Mirror with normal compositor/camera/presence load; record peak cgroup memory, wall time and eMMC/network bytes. Then qualify two owner-page forwards and forced-health rollback with the patched slot. Local x86 measurements do not clear those gates.
 
 Measurement tools are in [scripts/bench](../scripts/bench/README.md). Durable raw results and rerun scripts for this review live under `mirror-notes/code-lulu-reviews/delta-070-071/`; the aggregate is `measurements.json`. No production or device action was performed for these measurements.
