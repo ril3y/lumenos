@@ -1,0 +1,226 @@
+--- a/launcher/cog-launcher.c
++++ b/launcher/cog-launcher.c
+@@ -7,6 +7,11 @@
+  */
+ 
+ #include "cog-launcher.h"
++#ifdef LUMENOS_NATIVE_ACK
++#include "cog-ack-bridge.h"
++#include "ack-wire.h"
++#include <sys/prctl.h>
++#endif
+ #include <glib-unix.h>
+ #include <math.h>
+ #include <stdlib.h>
+@@ -57,6 +62,9 @@
+     gboolean enable_sandbox;
+ #endif
+     gboolean automation;
++#ifdef LUMENOS_NATIVE_ACK
++    gboolean native_renderer_ack;
++#endif
+ #if HAVE_WEBKIT_NETWORK_PROXY_API
+     char    *proxy;
+     gchar  **ignore_hosts;
+@@ -121,6 +129,9 @@
+     WebKitMemoryPressureSettings *net_mem_settings;
+ #endif /* COG_HAVE_MEM_PRESSURE */
+ 
++#ifdef LUMENOS_NATIVE_ACK
++    CogAckBridge *native_ack;
++#endif
+     guint sigint_source;
+     guint sigterm_source;
+ };
+@@ -136,24 +147,36 @@
+ static void
+ on_action_prev(G_GNUC_UNUSED GAction *action, G_GNUC_UNUSED GVariant *param, CogLauncher *launcher)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(launcher->native_ack);
++#endif
+     webkit_web_view_go_back(cog_shell_get_web_view(launcher->shell));
+ }
+ 
+ static void
+ on_action_next(G_GNUC_UNUSED GAction *action, G_GNUC_UNUSED GVariant *param, CogLauncher *launcher)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(launcher->native_ack);
++#endif
+     webkit_web_view_go_forward(cog_shell_get_web_view(launcher->shell));
+ }
+ 
+ static void
+ on_action_reload(G_GNUC_UNUSED GAction *action, G_GNUC_UNUSED GVariant *param, CogLauncher *launcher)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(launcher->native_ack);
++#endif
+     webkit_web_view_reload(cog_shell_get_web_view(launcher->shell));
+ }
+ 
+ static void
+ on_action_open(G_GNUC_UNUSED GAction *action, GVariant *param, CogLauncher *launcher)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(launcher->native_ack);
++#endif
+     g_return_if_fail(g_variant_is_of_type(param, G_VARIANT_TYPE_STRING));
+     webkit_web_view_load_uri(cog_shell_get_web_view(launcher->shell), g_variant_get_string(param, NULL));
+ }
+@@ -180,6 +203,10 @@
+ on_notify_web_view(CogShell *shell, GParamSpec *arg G_GNUC_UNUSED, CogLauncher *launcher)
+ {
+     WebKitWebView *web_view = cog_shell_get_web_view(shell);
++#ifdef LUMENOS_NATIVE_ACK
++    if (launcher->native_ack && !cog_ack_bridge_matches_view(launcher->native_ack, web_view))
++        cog_ack_bridge_invalidate(launcher->native_ack);
++#endif
+ 
+     g_signal_connect(web_view, "permission-request", G_CALLBACK(on_permission_request), launcher);
+ }
+@@ -202,6 +229,9 @@
+ static void
+ cog_launcher_open(GApplication *application, GFile **files, int n_files, const char *hint)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(COG_LAUNCHER(application)->native_ack);
++#endif
+     g_assert(n_files);
+ 
+     if (n_files > 1)
+@@ -312,7 +342,13 @@
+         g_clear_pointer(&s_options.filter, webkit_user_content_filter_unref);
+     }
+ 
+-    g_signal_connect(web_view, "create", G_CALLBACK(on_web_view_create), NULL);
++#ifdef LUMENOS_NATIVE_ACK
++    if (self->native_ack) {
++        if (!cog_ack_bridge_attach(self->native_ack, web_view))
++            g_error("Native renderer bridge attach refused");
++    } else
++#endif
++        g_signal_connect(web_view, "create", G_CALLBACK(on_web_view_create), NULL);
+ 
+     if (platform) {
+         cog_platform_init_web_view(platform, web_view);
+@@ -375,6 +411,13 @@
+     g_application_hold(application);
+ 
+     CogLauncher *self = COG_LAUNCHER(application);
++#ifdef LUMENOS_NATIVE_ACK
++    if (s_options.native_renderer_ack) {
++        self->native_ack = cog_ack_bridge_new();
++        if (!self->native_ack)
++            g_error("Native renderer bridge connection refused");
++    }
++#endif
+     self->shell = g_object_new(
+         COG_TYPE_SHELL, "name", g_get_prgname(), "automated", self->automated, "web-settings", self->web_settings,
+ #if !COG_USE_WPE2
+@@ -447,6 +490,9 @@
+ static void
+ cog_launcher_shutdown(GApplication *application)
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    cog_ack_bridge_invalidate(COG_LAUNCHER(application)->native_ack);
++#endif
+     cog_shell_shutdown(cog_launcher_get_shell(COG_LAUNCHER(application)));
+ 
+     G_APPLICATION_CLASS(cog_launcher_parent_class)->shutdown(application);
+@@ -457,6 +503,9 @@
+ {
+     CogLauncher *launcher = COG_LAUNCHER(object);
+ 
++#ifdef LUMENOS_NATIVE_ACK
++    g_clear_pointer(&launcher->native_ack, cog_ack_bridge_free);
++#endif
+     if (launcher->shell) {
+         g_signal_handlers_disconnect_by_func(launcher->shell, G_CALLBACK(on_notify_web_view), NULL);
+         g_signal_handlers_disconnect_by_func(launcher->shell, G_CALLBACK(cog_launcher_create_view), NULL);
+@@ -1179,6 +1228,10 @@
+ }
+ 
+ static GOptionEntry s_cli_options[] = {
++#ifdef LUMENOS_NATIVE_ACK
++    {"native-renderer-ack", 0, 0, G_OPTION_ARG_NONE, &s_options.native_renderer_ack,
++     "Disabled-by-default engineering receipt transport (not native ownership)", NULL},
++#endif
+     {"version", '\0', 0, G_OPTION_ARG_NONE, &s_options.version, "Print version and exit", NULL},
+     {"print-appid", '\0', 0, G_OPTION_ARG_NONE, &s_options.print_appid, "Print application ID and exit", NULL},
+     {"scale", '\0', 0, G_OPTION_ARG_DOUBLE, &s_options.scale_factor,
+@@ -1369,6 +1422,15 @@
+         g_printerr("%s: URI '%s' is invalid UTF-8: %s\n", g_get_prgname(), uri, error->message);
+         return EXIT_FAILURE;
+     }
++#ifdef LUMENOS_NATIVE_ACK
++    if (s_options.native_renderer_ack &&
++        (strcmp(utf8_uri, ACK_PRODUCTION_URI) || s_options.automation || launcher->automated ||
++         s_options.web_extensions_dir || s_options.dir_handlers || s_options.ignore_tls_errors ||
++         s_options.config_file || prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0)) {
++        g_printerr("Native renderer bridge launch refused\n");
++        return EXIT_FAILURE;
++    }
++#endif
+     g_clear_pointer(&s_options.arguments, g_strfreev);
+ 
+     /*
+--- a/launcher/cog.c
++++ b/launcher/cog.c
+@@ -8,6 +8,11 @@
+  */
+ 
+ #include "cog-launcher.h"
++#include <string.h>
++#include <stdlib.h>
++#ifdef LUMENOS_NATIVE_ACK
++#include "cog-ack-bridge.h"
++#endif
+ 
+ static void
+ print_module_info(GIOExtension *extension, void *userdata G_GNUC_UNUSED)
+@@ -21,6 +26,13 @@
+ int
+ main(int argc, char *argv[])
+ {
++#ifdef LUMENOS_NATIVE_ACK
++    /* Post-exec and before loading modules or constructing WebKit objects. */
++    for (int i = 1; i < argc; i++) {
++        if (!strcmp(argv[i], "--native-renderer-ack") && !cog_ack_prepare_early())
++            return EXIT_FAILURE;
++    }
++#endif
+     g_set_application_name("Cog");
+     cog_modules_add_directory(g_getenv("COG_MODULEDIR") ?: COG_MODULEDIR);
+ 
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -77,3 +77,6 @@
+     value: true,
+     description: 'Install man(1) pages for built programs'
+ )
++
++option('native_renderer_ack', type: 'boolean', value: false,
++       description: 'Engineering-only native renderer receipt transport; does not authorize native ownership')
+--- a/launcher/meson.build
++++ b/launcher/meson.build
+@@ -1,7 +1,17 @@
++native_ack_sources = []
++native_ack_args = []
++if get_option('native_renderer_ack')
++    if wpe_target_api != '2.0'
++        error('native_renderer_ack requires actual WPE WebKit 2.0 development libraries')
++    endif
++    native_ack_sources = ['ack-wire.c', 'ack-client.c', 'cog-ack-bridge.c']
++    native_ack_args = ['-DLUMENOS_NATIVE_ACK=1']
++endif
+ executable('cog',
+     'cog.c',
+     'cog-launcher.c',
+-    c_args: ['-DG_LOG_DOMAIN="Cog"'],
++    native_ack_sources,
++    c_args: ['-DG_LOG_DOMAIN="Cog"'] + native_ack_args,
+     dependencies: cogcore_dep,
+     install: true,
+ )

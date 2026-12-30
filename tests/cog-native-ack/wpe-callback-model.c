@@ -1,0 +1,54 @@
+/* Real WPE2 headers/JSC API, synthetic callback lifecycle only. This does not
+ * instantiate a WebView, exercise WebKit IPC/worlds or prove presentation. */
+#include <assert.h>
+#include <stdio.h>
+#include "../../services/cog-native-ack/cog-ack-bridge.c"
+static const char *current_uri=ACK_PRODUCTION_URI;
+static unsigned reads, evaluations, ignored, tests;
+#define CHECK(x) do { tests++; assert(x); } while(0)
+const gchar *__wrap_webkit_web_view_get_uri(WebKitWebView *view G_GNUC_UNUSED) {return current_uri;}
+gpointer __real_jsc_value_array_buffer_get_data(JSCValue *,gsize *);
+gpointer __wrap_jsc_value_array_buffer_get_data(JSCValue *value,gsize *n) {reads++;return __real_jsc_value_array_buffer_get_data(value,n);}
+void __wrap_webkit_web_view_evaluate_javascript(WebKitWebView *v G_GNUC_UNUSED,const char *script,gssize len G_GNUC_UNUSED,const char *world,const char *uri G_GNUC_UNUSED,GCancellable *cancel G_GNUC_UNUSED,GAsyncReadyCallback callback G_GNUC_UNUSED,gpointer user G_GNUC_UNUSED) {
+    CHECK(!strcmp(script,"globalThis.__lumenosReceiptReady?.()"));CHECK(!strcmp(world,ACK_WORLD));evaluations++;
+}
+void __wrap_webkit_policy_decision_ignore(WebKitPolicyDecision *p G_GNUC_UNUSED) {ignored++;}
+static CogAckBridge fresh(void) {
+    CogAckBridge b={0};b.client.fd=-1;strcpy(b.navigation,"0123456789abcdef0123456789abcdef");
+    b.client.phase=ACK_READY;b.client.began=0;strcpy(b.client.bridge,b.navigation);
+    strcpy(b.client.challenge.boot,"01234567-89ab-cdef-0123-456789abcdef");
+    strcpy(b.client.challenge.nonce,b.navigation);strcpy(b.client.challenge.control_generation,b.navigation);strcpy(b.client.challenge.launch_generation,b.navigation);
+    current_uri=ACK_PRODUCTION_URI;return b;
+}
+static JSCValue *buffer(JSCContext *context,const char *text) {
+    char *script=g_strdup_printf("new Uint8Array([...'%s'].map(c=>c.charCodeAt(0))).buffer",text);
+    JSCValue *value=jsc_context_evaluate(context,script,-1);g_free(script);CHECK(!jsc_context_get_exception(context));return value;
+}
+int main(void) {
+    CogAckBridge b=fresh();uri_changed(NULL,NULL,&b);CHECK(!b.invalid);
+    load_changed(NULL,WEBKIT_LOAD_STARTED,&b);CHECK(b.started&&!b.invalid);
+    load_changed(NULL,WEBKIT_LOAD_FINISHED,&b);CHECK(b.finished&&!b.invalid);
+    uri_changed(NULL,NULL,&b);CHECK(b.invalid);CHECK(!b.navigation[0]);CHECK(b.client.fd==-1);
+    b=fresh();uri_changed(NULL,NULL,&b);uri_changed(NULL,NULL,&b);CHECK(b.invalid);
+    b=fresh();load_changed(NULL,WEBKIT_LOAD_STARTED,&b);load_changed(NULL,WEBKIT_LOAD_STARTED,&b);CHECK(b.invalid);
+    b=fresh();load_changed(NULL,WEBKIT_LOAD_REDIRECTED,&b);CHECK(b.invalid);
+    b=fresh();current_uri=ACK_PRODUCTION_URI "#history";uri_changed(NULL,NULL,&b);CHECK(b.invalid);current_uri=ACK_PRODUCTION_URI;uri_changed(NULL,NULL,&b);CHECK(b.invalid);
+    b=fresh();CHECK(!load_failed(NULL,WEBKIT_LOAD_STARTED,NULL,NULL,&b));CHECK(b.invalid);
+    b=fresh();terminated(NULL,WEBKIT_WEB_PROCESS_CRASHED,&b);CHECK(b.invalid);
+    b=fresh();CHECK(policy(NULL,NULL,WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION,&b));CHECK(b.invalid&&ignored==1);
+    b=fresh();CHECK(popup(NULL,NULL,&b)==NULL);CHECK(b.invalid);
+    JSCContext *context=jsc_context_new();
+    const char *json="{\"indicator_seq\":1,\"voice_seq\":2,\"indicator\":\"shown\",\"voice\":\"hidden\"}";
+    b=fresh();b.finished=true;b.armed=true;char *text=g_strconcat(b.navigation,json,NULL);
+    JSCValue *value=buffer(context,text);g_free(text);
+    receipt(NULL,value,&b);CHECK(!b.invalid&&b.client.count==1&&reads==1);
+    g_object_unref(value);
+    b=fresh();b.finished=true;b.armed=true;value=jsc_context_evaluate(context,"new ArrayBuffer(1024*1024)",-1);
+    unsigned before=reads;receipt(NULL,value,&b);CHECK(b.invalid&&reads==before);g_object_unref(value);
+    b=fresh();b.finished=true;b.armed=true;value=jsc_value_new_string(context,"forged-string");receipt(NULL,value,&b);CHECK(b.invalid&&reads==before);g_object_unref(value);
+    b=fresh();b.finished=true;b.armed=true;text=g_strconcat("ffffffffffffffffffffffffffffffff",json,NULL);value=buffer(context,text);g_free(text);receipt(NULL,value,&b);CHECK(b.invalid&&b.client.count==0);g_object_unref(value);
+    b=fresh();value=buffer(context,json);before=reads;receipt(NULL,value,&b);CHECK(!b.invalid&&reads==before&&b.client.count==0);g_object_unref(value);
+    b=fresh();b.finished=true;b.armed=true;current_uri=ACK_PRODUCTION_URI "#hash";value=buffer(context,json);before=reads;receipt(NULL,value,&b);CHECK(reads==before&&b.client.count==0);g_object_unref(value);
+    g_object_unref(context);
+    printf("WPE/JSC callback model: %u assertions PASS; no WebView/IPC/presentation gate\n",tests);
+}
