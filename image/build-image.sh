@@ -288,6 +288,7 @@ in_root passwd -l mirror
 in_root passwd -l root
 python3 "$REPO/image/prepare-web-kiosk.py" --root "$ROOT" --receipt "$OUT/web-component.json"
 python3 "$REPO/image/prepare-control.py" --root "$ROOT" --helper-dist "$CONTROL_DIST" --receipt "$OUT/control-component.json"
+python3 "$REPO/image/prepare-indicator-atlas.py" --root "$ROOT"
 in_root systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 # >>> wakeword stage -- installed but OFF: no /etc/lumenos/wakeword.json, no enable marker,
 # unit not enabled, microphone gate (control's privacy drop-in) absent = deny. Enabling it

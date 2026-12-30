@@ -56,6 +56,8 @@ _spec = importlib.util.spec_from_file_location('derive', REPO / 'image/derive-fr
 D = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(D)
 _spec = importlib.util.spec_from_file_location('initramfs', REPO / 'image/ab/build-initramfs.py')
 I = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(I)
+_spec = importlib.util.spec_from_file_location('slot_indicator_atlas', REPO / 'image/prepare-indicator-atlas.py')
+ATLAS = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ATLAS)
 sha, run, capture = D.sha, D.run, D.capture
 
 
@@ -128,6 +130,7 @@ def check_control_pins(root):
 def adapt(root, kdist, kver):
     """Runs under fakeroot."""
     root, kdist = Path(root), Path(kdist)
+    ATLAS.prepare(root)
     modules = root / ('usr/lib/modules' if (root / 'lib').is_symlink() else 'lib/modules')
     for old in modules.iterdir():
         shutil.rmtree(old)

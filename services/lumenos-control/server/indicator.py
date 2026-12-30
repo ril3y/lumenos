@@ -58,6 +58,9 @@ AWAKE_MODES = ('full', 'quiet')
 _face_spec = importlib.util.spec_from_file_location('indicator_face_schema', Path(__file__).with_name('face_sleep.py'))
 _FACE = importlib.util.module_from_spec(_face_spec)
 _face_spec.loader.exec_module(_FACE)
+_native_spec = importlib.util.spec_from_file_location('indicator_native_ownership', Path(__file__).with_name('native_ownership.py'))
+_NATIVE = importlib.util.module_from_spec(_native_spec)
+_native_spec.loader.exec_module(_NATIVE)
 SHAPES = {
     'lease': ({'schema', 'op', 'kind', 'ttl_s'}, set()),
     'renew': ({'schema', 'op', 'lease_id', 'ttl_s'}, set()),
@@ -217,7 +220,8 @@ class Indicator:
     awake: callable, True only when the display is trusted, fresh and known awake (DisplayState
     in production). Default: never awake (fail closed). `asleep` is accepted as its negation."""
 
-    def __init__(self, *, clock=time.monotonic, utc=time.time, awake=None, asleep=None, toast=None):
+    def __init__(self, *, clock=time.monotonic, utc=time.time, awake=None, asleep=None, toast=None,
+                 generation=None, boot=None):
         self.clock = clock
         self.utc = utc
         if awake is None:
@@ -242,6 +246,13 @@ class Indicator:
         self.ack_wait_s = ACK_WAIT_S
         self.renew_wait_s = RENEW_WAIT_S
         self._event = None
+        if boot is None:
+            try:
+                boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            except OSError:
+                boot = None  # Legacy software indication works; native takeover stays unavailable.
+        self.native = _NATIVE.NativeOwnership(boot=boot, generation=generation or secrets.token_hex(16), clock=clock)
+        self.native.set_indicator(self.indicator_seq, 'none')
 
     # ---- state ----
     def _refresh_kind(self):
@@ -250,6 +261,7 @@ class Indicator:
         if kind != self.kind:
             self.kind = kind
             self.indicator_seq += 1
+            self.native.set_indicator(self.indicator_seq, kind or 'none')
 
     def _end(self, lease_id):
         self.leases.pop(lease_id, None)
@@ -277,9 +289,15 @@ class Indicator:
                 # Grant expiry plus the client's capture-stop grace: only now may the glyph go.
                 self._end(lease_id)
         live = [row for row in self.leases.values() if not row['revoked'] and row['expires'] > now]
+        if self.native.tick():
+            # Proof loss and the fenced stop effect are one state step. The custody actor
+            # dispatches effects outside this object; it cannot renew any revoked grant.
+            self._revoke(live, 'native_proof_lost')
+            live = []
         if live or self.voice is not None:
             awake = self.awake()
             if not awake:
+                self.native.stop('display_not_awake')
                 # Asleep or unknown: no protected glyph can be seen, so no microphone lease.
                 self._revoke(live, 'asleep')
                 live = []
@@ -288,11 +306,11 @@ class Indicator:
                         self.last_result = 'expired'
                     self._retire()
                     self._set_voice(None)
-            if live and self._fresh() and self.ack['indicator'] == 'hidden':
+            if live and self.native.phase == 'software' and self._fresh() and self.ack['indicator'] == 'hidden':
                 # The renderer says the glyph is not on glass: revoke every lease it saw.
                 self._revoke([row for row in live if row['created'] <= self.ack['at']], 'hidden')
             confirmed = [row for row in live if row['confirmed'] and not row['revoked']]
-            if confirmed and now - self.shown_at > ACK_FRESH_S:
+            if confirmed and self.native.phase == 'software' and now - self.shown_at > ACK_FRESH_S:
                 # No fresh ACK showing the glyph: the renderer stalled, died or lost the page.
                 self._revoke(confirmed, 'stale')
         self._refresh_kind()
@@ -308,6 +326,8 @@ class Indicator:
             self.level_at = now
 
     def _set_voice(self, value):
+        if value is not None and value['state'] != 'answered':
+            self.native.stop('protected_voice')
         self.voice = value
         self.level_pending = None
         self.voice_seq += 1
@@ -329,10 +349,11 @@ class Indicator:
         self.sweep()
         authorized=self.indicator_visible()and any(row['confirmed']and not row['revoked']and row['expires']>self.clock()for row in self.leases.values())
         return {'indicator': self.kind, 'capture_authorized':authorized, 'display_awake':bool(self.awake()), 'voice': self.voice['state'] if self.voice else 'idle',
-                'renderer_ack_fresh': self._fresh(), 'last_wake_utc': self.last_wake_utc, 'last_result': self.last_result}
+                'renderer_ack_fresh': self._fresh(), 'last_wake_utc': self.last_wake_utc, 'last_result': self.last_result,
+                'display_owner': self.native.snapshot()}
 
     # ---- renderer ACK ----
-    def acknowledge(self, indicator_seq, voice_seq, indicator, voice, card=None):
+    def acknowledge(self, indicator_seq, voice_seq, indicator, voice, card=None, epoch=None):
         """What the renderer has on glass now, per surface (contract 7.1). `card` is the
         foreground card the renderer painted: {publisher, id, revision, generation, state:
         shown|cleared}; generation is the display frame's (random per control process), so a
@@ -343,7 +364,12 @@ class Indicator:
                                  and all(isinstance(card[k], str) and CARD_ID.fullmatch(card[k]) for k in ('publisher', 'id'))
                                  and isinstance(card['generation'], str) and GENERATION.fullmatch(card['generation']) is not None
                                  and strict_int(card['revision'], 1, 2 ** 53) and card['state'] in ('shown', 'cleared')))
+        require(epoch is None or (isinstance(epoch, str) and GENERATION.fullmatch(epoch) is not None))
         now = self.clock()
+        applied = (indicator_seq == self.indicator_seq and voice_seq == self.voice_seq
+                   and indicator == ('shown' if self.kind is not None else 'cleared')
+                   and voice == ('cleared' if self.voice is None or self.voice['state'] == 'answered' else 'shown'))
+        self.native.observe_dom(epoch if applied else None)
         self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'indicator': indicator, 'voice': voice, 'at': now,
                     'card': dict(card) if card else None}
         if indicator == 'shown' and indicator_seq == self.indicator_seq and self.kind is not None:
@@ -355,6 +381,8 @@ class Indicator:
 
     def _indicator_applied(self):
         """The fresh ACK shows exactly the current indicator state (glyph, or no glyph)."""
+        if self.native.phase != 'software':
+            return self.native.visible()
         return (self._fresh() and self.ack['indicator_seq'] == self.indicator_seq
                 and self.ack['indicator'] == ('shown' if self.kind is not None else 'cleared'))
 
@@ -362,6 +390,8 @@ class Indicator:
         """A fresh ACK (at most ACK_FRESH_S old) shows exactly this card revision of this display
         generation on glass, and the display is known awake."""
         self.sweep()
+        if self.native.phase != 'software':
+            return False
         card = self.ack.get('card') if self._fresh() else None
         return bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
                                                'generation': generation, 'state': 'shown'}
@@ -378,10 +408,47 @@ class Indicator:
         modal (wake/listening/thinking/error) or the cleared state (idle/answered), and the
         current indicator state applied."""
         self.sweep()
-        if seq != self.voice_seq or not self.awake() or not self._indicator_applied():
+        if self.native.phase != 'software' or seq != self.voice_seq or not self.awake() or not self._indicator_applied():
             return False
         want = 'cleared' if self.voice is None or self.voice['state'] == 'answered' else 'shown'
         return self.ack['voice_seq'] == seq and self.ack['voice'] == want
+
+    def begin_native(self, run, instance, *, protected=False):
+        """Internal custody entry only. A serialized app request cannot invoke this method."""
+        self.sweep()
+        require(self.awake() and not protected and (self.voice is None or self.voice['state'] == 'answered'), 'native_surface_protected')
+        binding = {'boot': self.native.boot, 'control_generation': self.native.generation,
+                   'own_epoch': secrets.token_hex(16), 'run': run, 'instance': instance}
+        try:
+            held = self.native.begin(binding)
+        except _NATIVE.OwnershipError as exc:
+            raise IndicatorError(str(exc)) from None
+        self.ack = None
+        return {'binding': binding, **held}
+
+    def native_receipt(self, binding, receipt):
+        applied = self.native.receipt(binding, receipt)
+        if applied and self.kind is not None:
+            self.shown_at = receipt['pts_ns'] / 1_000_000_000
+        self.sweep()
+        self._notify()
+        return applied
+
+    def native_retired(self, binding, **proof):
+        try:
+            accepted = self.native.retired(binding, **proof)
+        except _NATIVE.OwnershipError as exc:
+            raise IndicatorError(str(exc)) from None
+        if accepted:
+            self.ack = None
+        self.sweep()
+        self._notify()
+        return accepted
+
+    def _notify(self):
+        if self._event is not None:
+            self._event.set()
+            self._event = None
 
     async def _wait(self, predicate, timeout=None):
         deadline = self.clock() + (self.ack_wait_s if timeout is None else timeout)
