@@ -158,7 +158,7 @@ class Backend:
    S.require(op_id is None or isinstance(op_id,str)and re.fullmatch('[0-9a-f]{32}',op_id),'update_job_invalid')
    S.require(input_raw is None or isinstance(input_raw,bytes)and len(input_raw)<=32768,'update_settings_invalid')
    io={'stdin':subprocess.DEVNULL}if input_raw is None else {'input':input_raw}
-   try:r=subprocess.run(['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null','/proc/self/fd/'+str(main),*argv],**io,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+   try:r=subprocess.run(['/usr/bin/python3','-I','-B','/proc/self/fd/'+str(main),*argv],**io,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
     env={'PATH':'/usr/bin:/usr/local/sbin','LANG':'C',**{k:'/proc/self/fd/'+str(v)for k,v in libs.items()},**({'LUMENOS_UPDATE_OP_ID':op_id}if op_id else {})},timeout=timeout,pass_fds=fds,close_fds=True)
    except (OSError,subprocess.TimeoutExpired):raise UpdateError('update_command_unavailable')from None
   finally:

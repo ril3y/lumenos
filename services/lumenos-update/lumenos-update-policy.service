@@ -4,7 +4,7 @@ Before=lumenos-update.service lumenos-os-update.service lumenos-boot-ok.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B -X pycache_prefix=/dev/null /usr/share/lumenos/update/update-dispatch --install
+ExecStart=/usr/bin/python3 -I -B /usr/share/lumenos/update/update-dispatch --install
 RemainAfterExit=yes
 TimeoutStartSec=30
 NoNewPrivileges=yes

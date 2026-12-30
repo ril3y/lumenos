@@ -175,7 +175,7 @@ def dispatch(files,component,run=subprocess.run):
         os.fchmod(fd,0o444)
         fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL)
         os.lseek(fd,0,os.SEEK_SET)
-        argv=['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null','/proc/self/fd/'+str(fd),command]
+        argv=['/usr/bin/python3','-I','-B','/proc/self/fd/'+str(fd),command]
         if component=='ui': argv+=['--component','ui']
         return run(argv,stdin=subprocess.DEVNULL,env={'PATH':'/usr/bin:/usr/local/sbin','LC_ALL':'C'},
                    pass_fds=(fd,),close_fds=True,timeout=7200 if component=='os' else 900).returncode

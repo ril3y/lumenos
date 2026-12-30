@@ -148,6 +148,19 @@ class UpdateUnitContract(unittest.TestCase):
                 self.assertNotIn('User', u, Path(rel).name + ' must not set User=')
                 self.assertNotIn('Group', u, Path(rel).name + ' must not set Group=')
 
+    def test_updaters_start_isolated_and_write_no_bytecode_but_may_read_the_images(self):
+        # -I: no user/site paths, so every import path is on the read-only, verified image (/usr);
+        # -B: nothing is written. The image's own stdlib bytecode may be read: ignoring it
+        # (pycache_prefix=/dev/null) recompiled every import, ~2.1 s per call on the Mirror's A53
+        # against the helper's 5 s status deadline (measured on 0.7.1, 2026-12-30).
+        launchers = ['services/lumenos-control/server/updates_policy.py', 'services/lumenos-update/update-dispatch',
+                     'services/lumenos-update/lumenos-update', 'services/lumenos-update/lumenos-update-policy.service']
+        for rel in launchers:
+            text = (ROOT / rel).read_text()
+            with self.subTest(launcher=rel):
+                self.assertNotIn('pycache_prefix', text)
+                self.assertTrue("'-I','-B'" in text or "'-I', '-B'" in text or 'python3 -I -B ' in text, rel)
+
     def test_the_shared_mutation_lock_directory_is_declared_alike_everywhere(self):
         # A unit that writes the lock must create /run/lumenos-update itself (any of them may run
         # first after boot) with the same mode, and keep it for the others.
