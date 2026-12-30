@@ -135,6 +135,19 @@ class UpdateUnitContract(unittest.TestCase):
                 if caps is not None:
                     self.assertLessEqual(need, caps, Path(rel).name)
 
+    def test_a_unit_that_drops_to_nobody_does_not_name_a_user(self):
+        # Found on the real image (QEMU, 0.7.1 test build): with User= set (even User=root),
+        # systemd's seccomp filter, installed by SystemCallFilter=, LockPersonality=, PrivateDevices=,
+        # ProtectKernel*= and similar, makes setreuid fail with EPERM. ssh-keygen then never runs
+        # and every check fails with "signature verifier is unavailable". Root is the default.
+        for rel, (_paths, need) in CONTRACT.items():
+            if not VERIFY <= need:
+                continue
+            u = unit(rel)
+            with self.subTest(unit=rel):
+                self.assertNotIn('User', u, Path(rel).name + ' must not set User=')
+                self.assertNotIn('Group', u, Path(rel).name + ' must not set Group=')
+
     def test_the_shared_mutation_lock_directory_is_declared_alike_everywhere(self):
         # A unit that writes the lock must create /run/lumenos-update itself (any of them may run
         # first after boot) with the same mode, and keep it for the others.
