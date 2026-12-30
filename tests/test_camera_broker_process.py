@@ -4,11 +4,15 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'services/lumenos-camera-broker'
@@ -115,6 +119,69 @@ time.sleep(60)
             self.assertTrue(workers[0].proc.stdout.closed)
             self.assertGreaterEqual(time.monotonic() - started, 2.4)
             self.assertLess(time.monotonic() - started, 4)
+
+    def test_production_spawn_closes_an_unrelated_inheritable_fd(self):
+        real_popen = subprocess.Popen
+        with tempfile.TemporaryFile() as unrelated:
+            fd = unrelated.fileno()
+            os.set_inheritable(fd, True)
+            source = ("import os\ntry: os.fstat(%d)\nexcept OSError: os.write(1,b'closed')\n"
+                      "else: os.write(1,b'leaked')\n") % fd
+            def harmless_spawn(argv, **kwargs):
+                self.assertEqual(argv[-1], 'preview')
+                self.assertTrue(str(argv[-2]).endswith('/worker.py'))
+                # Preserve the production constructor's descriptor/session/env
+                # flags; replace only the camera program with a harmless probe.
+                return real_popen([sys.executable, '-I', '-c', source], **kwargs)
+            with mock.patch.object(B.subprocess, 'Popen', side_effect=harmless_spawn):
+                worker = B.ProcessWorker('preview')
+            try:
+                worker.proc.wait(timeout=2)
+                self.assertEqual(os.read(worker.proc.stdout.fileno(), 64), b'closed')
+            finally:
+                worker.close()
+            self.assertTrue(os.get_inheritable(fd), 'the parent fd is unchanged')
+
+    def test_real_unprivileged_unix_peer_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory); folder.chmod(0o755)
+            path = folder / 'peer.sock'
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(listener.close)
+            listener.bind(str(path)); path.chmod(0o666); listener.listen(1); listener.settimeout(2)
+            drop = {'user': 65534, 'group': 65534, 'extra_groups': []} if os.geteuid() == 0 else {}
+            child = subprocess.Popen([sys.executable, '-I', '-c',
+                "import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(b'x');s.recv(1);s.close()",
+                str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **drop)
+            try:
+                conn, _ = listener.accept()
+                with conn:
+                    self.assertEqual(conn.recv(1), b'x')
+                    _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    self.assertNotEqual(uid, 0)
+                    self.assertFalse(W.root_peer(conn))
+                    conn.sendall(b'q')
+                self.assertEqual(child.wait(timeout=2), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill(); child.wait()
+                child.stderr.close()
+
+    def test_inherited_listener_is_made_noninheritable(self):
+        spec = importlib.util.spec_from_file_location('camera_entry_test', SOURCE / 'entry.py')
+        entry = importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'listener')
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(listener.close)
+            listener.bind(path); os.chmod(path, 0o600); listener.listen(1); listener.set_inheritable(True)
+            info = SimpleNamespace(st_mode=Path(path).stat().st_mode, st_uid=0)
+            with mock.patch.dict(entry.os.environ, {'LISTEN_PID': str(os.getpid()), 'LISTEN_FDS': '1'}), \
+                 mock.patch.object(entry, 'SOCKET', path), mock.patch.object(entry.os, 'stat', return_value=info), \
+                 mock.patch.object(entry.socket, 'socket', return_value=listener):
+                got = entry.listener()
+            self.assertIs(got, listener)
+            self.assertFalse(got.get_inheritable())
 
     def test_default_disabled_units_have_the_required_boundary(self):
         service = (SOURCE / 'lumenos-camera-broker.service').read_text()

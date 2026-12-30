@@ -1,4 +1,4 @@
-"""Image-owned, payload-bound camera qualification. Absence or mismatch is default denial."""
+"""Static image payload/unit pins, not effective systemd-policy attestation. Default denial on mismatch."""
 import hashlib
 import os
 from pathlib import Path
@@ -13,10 +13,12 @@ CAPS = {'device': '/dev/video10', 'source_format': 'UYVY', 'source_width': 1920,
 FILES = ('entry.py', 'broker.py', 'storage.py', 'wire.py', 'mp4.py', 'worker.py', 'qualification.py')
 UNITS = ('lumenos-camera-broker.service', 'lumenos-camera-broker.socket')
 CHECKS = ('source_format_isolation', 'lease_and_group_stop', 'retention_and_pins', 'owner_only_delivery', 'cpu_under_load')
+UNIT_ROOTS = ('/etc/systemd/system', '/run/systemd/system', '/usr/local/lib/systemd/system',
+              '/usr/lib/systemd/system', '/lib/systemd/system')
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 
 
-def qualified(receipt, source, units, *, owner=0, kernel=None, kernel_version=None, source_commit=None):
+def qualified(receipt, source, units, *, owner=0, kernel=None, kernel_version=None, source_commit=None, unit_roots=None):
     """Trusted image paths only; no environment or request chooses these in production."""
     fd = None
     try:
@@ -53,8 +55,17 @@ def qualified(receipt, source, units, *, owner=0, kernel=None, kernel_version=No
                 if not (stat.S_ISREG(item.st_mode) and item.st_uid == owner and not item.st_mode & 0o022
                         and item.st_size <= 256 * 1024 and hashlib.sha256(path.read_bytes()).hexdigest() == digest):
                     return False
-        # Unknown camera-specific overrides invalidate the measured unit boundary.
-        if any((Path(units) / (name + '.d')).exists() for name in UNITS):
+        # Reject known override locations, including type-wide and dash-prefix
+        # drop-ins. These static checks still do not read systemd's effective
+        # runtime properties; the qualification evidence must measure those.
+        roots = [Path(units), *(Path(p) for p in (UNIT_ROOTS if unit_roots is None else unit_roots))]
+        dropins = {'service.d', 'socket.d'}
+        for name in UNITS:
+            stem, suffix = name.rsplit('.', 1)
+            dropins.add(name + '.d')
+            parts = stem.split('-')
+            dropins.update('-'.join(parts[:n]) + '-.' + suffix + '.d' for n in range(1, len(parts)))
+        if any((root / directory).exists() for root in roots for directory in dropins):
             return False
         return True
     except (OSError, ValueError, KeyError, TypeError):

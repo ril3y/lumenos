@@ -363,6 +363,69 @@ class AuthorityTests(Case):
         self.broker.tick()
         self.assertIn(signal.SIGTERM, worker.signals)
 
+    def test_expired_authority_stops_with_fresh_frames_and_unexpired_camera_lease(self):
+        token, worker = self.start()
+        for seq in range(1, 9):
+            self.clock.advance(0.5)
+            worker.source(self.clock, seq); worker.frame(seq); self.broker.tick()
+        self.broker.renew(token, 5)
+        self.clock.advance(0.9)
+        worker.source(self.clock, 9); worker.frame(9); self.broker.tick()
+        self.clock.advance(0.2)
+        worker.source(self.clock, 10); worker.frame(10)
+        self.assertLess(self.clock() - self.broker.live['last_source'], B.SOURCE_STALL)
+        self.assertLess(self.clock(), self.broker.live['lease_end'])
+        self.broker.tick()
+        self.assertIn(signal.SIGTERM, worker.signals)
+        self.assertEqual(self.broker.live['reason'], 'lease_or_authority_expired')
+
+    def test_privacy_block_then_reallow_between_heartbeats_fences_the_old_session(self):
+        token, worker = self.start()
+        worker.source(self.clock); worker.frame(); self.broker.tick()
+        # Both durable privacy transitions happened between snapshot deliveries.
+        # Allowed is true again, but this is not the original acquisition grant.
+        value = snapshot(self.clock, 2)
+        value['privacy_gen'] += 2
+        self.broker.snapshot(value)
+        self.assertEqual(self.broker.live['state'], 'stopping')
+        self.broker.tick()
+        self.assertIn(signal.SIGTERM, worker.signals)
+
+    def test_authority_window_has_an_exact_five_second_upper_bound(self):
+        for extra in (5_000_000_000, 5_000_000_001, 60_000_000_000):
+            with self.subTest(extra=extra):
+                authority = B.Authority(BOOT, self.clock)
+                value = snapshot(self.clock)
+                value['expires_ns'] = int(self.clock() * 1e9) + extra
+                if extra == 5_000_000_000:
+                    self.assertTrue(authority.replace(value))
+                else:
+                    with self.assertRaisesRegex(B.CameraError, 'authority_expired'):
+                        authority.replace(value)
+                    self.assertIsNone(authority.value)
+
+    def test_open_and_renew_refuse_a_lease_above_five_seconds(self):
+        self.broker.prepare('e' * 32, 'preview', INSTALL, OWNER, 'epoch-one')
+        with self.assertRaisesRegex(B.CameraError, 'number_invalid'):
+            self.broker.open('e' * 32, 5.000000001)
+        self.assertIsNone(self.broker.live)
+        self.assertFalse(self.workers)
+        token = self.broker.open('e' * 32, 5)['session']
+        before = self.broker.live['lease_end']
+        with self.assertRaisesRegex(B.CameraError, 'number_invalid'):
+            self.broker.renew(token, 5.000000001)
+        self.assertEqual(self.broker.live['lease_end'], before)
+
+    def test_source_time_stall_stops_without_a_repeated_pts_or_expired_authority(self):
+        token, worker = self.start()
+        worker.source(self.clock); worker.frame(); self.broker.tick()
+        self.clock.advance(B.SOURCE_STALL + 0.001)
+        self.assertLess(self.clock(), self.broker.live['lease_end'])
+        self.assertLess(int(self.clock() * 1e9), self.broker.authority.value['expires_ns'])
+        self.broker.tick()
+        self.assertIn(signal.SIGTERM, worker.signals)
+        self.assertEqual(self.broker.live['reason'], 'camera_source_stalled')
+
     def test_source_stall_and_repeated_pts_stop_preview(self):
         token, worker = self.start()
         worker.source(self.clock)
@@ -500,6 +563,56 @@ c.publish(s,'f'*32,r.final_part,None,seconds=r.seconds,shorter=False,digest='c'*
         result, _ = self.request('list', **self.owner())
         self.assertEqual(len(result['captures']), 1)
 
+    def test_included_grant_update_physically_deletes_old_capture_and_poster(self):
+        row = self.fill()[0]
+        path = self.catalog.path(row)
+        poster = self.catalog.path(row, 'poster')
+        poster.write_bytes(JPEG)
+        self.catalog.rows[INSTALL + '.' + row['id']].update(poster_present=True, poster_bytes=len(JPEG))
+        self.catalog._save()
+        self.assertTrue(path.exists() and poster.exists())
+        value = snapshot(self.clock, 2)
+        value['grants'][INSTALL]['revision'] = 2
+        value['grants'][INSTALL]['digest'] = 'f' * 64
+        self.broker.snapshot(value)
+        self.assertIn(INSTALL, self.broker.denied_installations)
+        self.assertTrue(any(t['installation'] == INSTALL for t in self.broker.cleanup))
+        self.wait(lambda: not self.broker.cleanup)
+        self.assertFalse(path.exists() or poster.exists())
+        self.assertNotIn(INSTALL, self.broker.denied_installations)
+        self.assertFalse(self.catalog.list(INSTALL))
+
+    def test_busy_cleanup_refuses_whole_authority_replacement_then_retries_all_installs(self):
+        other = 'f' * 32
+        first = self.fill()[0]
+        second = self.fill(installation=other)[0]
+        initial = snapshot(self.clock, 2)
+        initial['grants'][other] = copy.deepcopy(initial['grants'][INSTALL])
+        self.broker.snapshot(initial)
+        # Fifteen distinct pending jobs leave room for only one of two deletions.
+        for index in range(15):
+            self.broker._cleanup_task('%032x' % (index + 1))
+        old = copy.deepcopy(self.broker.authority.value)
+        old_floor = dict(self.broker.authority.grant_floors)
+        self.clock.advance(0.1)
+        updated = copy.deepcopy(initial)
+        updated['revision'] += 1
+        updated['expires_ns'] = int((self.clock() + 5) * 1e9)
+        for grant in updated['grants'].values():
+            grant['revision'] += 1
+        with self.assertRaisesRegex(B.CameraError, 'cleanup_busy'):
+            self.broker.snapshot(updated)
+        self.assertEqual(self.broker.authority.value, old)
+        self.assertEqual(self.broker.authority.grant_floors, old_floor)
+        self.assertEqual(len(self.broker.cleanup), 15)
+        self.assertFalse(self.broker.denied_installations)
+        self.assertTrue(self.catalog.path(first).exists() and self.catalog.path(second).exists())
+        self.wait(lambda: not self.broker.cleanup)
+        self.broker.snapshot(updated)
+        self.assertEqual({t['installation'] for t in self.broker.cleanup}, {INSTALL, other})
+        self.wait(lambda: not self.broker.cleanup)
+        self.assertFalse(self.catalog.path(first).exists() or self.catalog.path(second).exists())
+
     def test_new_grant_cannot_read_a_capture_from_an_earlier_revision(self):
         row = self.fill()[0]
         value = snapshot(self.clock, 2); value['grants'] = {}
@@ -511,6 +624,10 @@ c.publish(s,'f'*32,r.final_part,None,seconds=r.seconds,shorter=False,digest='c'*
         with self.assertRaisesRegex(B.CameraError, 'grant_stale'):
             self.request('pin.open', **self.owner(), capture_id=row['id'], asset='clip')
         self.assertFalse(self.catalog.pins)
+        self.assertTrue(self.catalog.path(row).exists(), 'projection omission alone never authorizes deletion')
+        self.request('revoke', installation=INSTALL)
+        self.wait(lambda: not self.broker.cleanup)
+        self.assertFalse(self.catalog.path(row).exists(), 'update adapter must explicitly revoke even an omitted installation')
 
     def test_revoke_during_read_denies_result_before_reply(self):
         row = self.fill()[0]
@@ -683,6 +800,28 @@ class CatalogStartupTests(unittest.TestCase):
             self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
 
+    def test_unsafe_storage_root_mode_is_refused_before_catalog_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.chmod(0o755)
+            with self.assertRaisesRegex(S.StorageError, 'camera_storage_unsafe'):
+                S.Catalog(root)
+            self.assertFalse((root / '.lock').exists())
+            self.assertFalse((root / 'catalog.json').exists())
+
+    def test_catalog_key_must_match_the_row_installation_and_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); root.chmod(0o700)
+            store = S.Catalog(root); store.close()
+            row = {'installation': INSTALL, 'id': 'f' * 32, 'seq': 1, 'bytes': 1, 'poster_bytes': 0,
+                   'clip_present': True, 'poster_present': False, 'tombstone': False, 'seconds': 1,
+                   'shorter': False, 'digest': DIGEST, 'grant_revision': 1}
+            path = root / 'catalog.json'
+            path.write_text(json.dumps({'schema': 1, 'seq': 1, 'rows': {INSTALL + '.' + 'e' * 32: row}}))
+            path.chmod(0o600)
+            with self.assertRaisesRegex(S.StorageError, 'camera_catalog_invalid'):
+                S.Catalog(root)
+
 class WireTests(unittest.TestCase):
     def test_exact_roundtrip_with_real_socket(self):
         a, b = socket.socketpair()
@@ -830,6 +969,23 @@ class QualificationTests(unittest.TestCase):
             source, units, receipt, value = self.fixture(Path(temp))
             (units / (Q.UNITS[0] + '.d')).mkdir()
             self.assertFalse(Q.qualified(receipt, source, units, owner=os.geteuid(), kernel='test-kernel', kernel_version='#1 test', source_commit='a' * 40))
+
+
+    def test_runtime_vendor_and_type_wide_dropins_refuse_static_qualification(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, units, receipt, _ = self.fixture(root)
+            for location in ('run/systemd/system', 'usr/lib/systemd/system'):
+                folder = root / location; folder.mkdir(parents=True)
+                for name in (Q.UNITS[0] + '.d', 'service.d', 'socket.d', 'lumenos-.service.d', 'lumenos-camera-.socket.d'):
+                    override = folder / name
+                    override.mkdir()
+                    self.assertFalse(Q.qualified(receipt, source, units, owner=os.geteuid(), kernel='test-kernel',
+                                                kernel_version='#1 test', source_commit='a' * 40,
+                                                unit_roots=[folder]))
+                    override.rmdir()
+                self.assertTrue(Q.qualified(receipt, source, units, owner=os.geteuid(), kernel='test-kernel',
+                                           kernel_version='#1 test', source_commit='a' * 40, unit_roots=[folder]))
 
 
 if __name__ == '__main__':

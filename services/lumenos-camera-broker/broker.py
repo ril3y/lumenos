@@ -363,9 +363,22 @@ class Broker:
         with self.lock:
             need(not self.closed, 'camera_broker_stopped')
             previous = self.authority.value
-            changed = self.authority.replace(value)
+            # Validate without publishing a partial authority transaction. Capacity
+            # refusal must not admit the new snapshot/expiry then lose deletions.
+            proposed = copy.copy(self.authority)
+            proposed.grant_floors = dict(self.authority.grant_floors)
+            proposed.retired_generations = set(self.authority.retired_generations)
+            changed = proposed.replace(value)
             if not changed:
                 return
+            affected = [installation for installation, grant in (previous or {}).get('grants', {}).items()
+                        if installation in value['grants'] and
+                        (value['grants'][installation]['digest'], value['grants'][installation]['revision']) !=
+                        (grant['digest'], grant['revision'])]
+            missing = [installation for installation in affected
+                       if not any(t['installation'] == installation and t['capture'] is None for t in self.cleanup)]
+            need(len(self.cleanup) + len(missing) <= 16, 'camera_cleanup_busy')
+            self.authority = proposed
             for action, record in list(self.actions.items()):
                 try:
                     self.authority.recheck(record['binding'], record['kind'])

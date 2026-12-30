@@ -76,6 +76,7 @@ def listener():
     if os.environ.get('LISTEN_PID') != str(os.getpid()) or os.environ.get('LISTEN_FDS') != '1':
         raise broker.CameraError('camera_socket_unavailable')
     sock = socket.socket(fileno=3)
+    sock.set_inheritable(False)
     info = os.stat(SOCKET, follow_symlinks=False)
     if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600
             or sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
