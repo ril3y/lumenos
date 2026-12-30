@@ -669,7 +669,9 @@ class Driver:
             _,good=self.upgrade_policy('upgrade-previous-etc-still-installed',(seed.get('target')or{}).get('sha256'))
             if not good:return
             self.ev.step({'step':'upgrade-previous-privileged-tools','verdict':'info','detail':{'sudo':file_fact('/usr/bin/sudo'),'historical_baseline_only':True}})
-        else:self.privileged_tools_step()
+        else:
+            self.privileged_tools_step()
+            self.upgrade_policy('fresh-policy-produced-by-unit',fx['fresh_policy_sha256'])
         self.tcg_speed()
         st = self.status()
         self.ev.step({'step': 'owner-status', 'reply': st, 'verdict': 'pass' if st.get('ok') else 'FAIL',
@@ -770,6 +772,7 @@ class Driver:
             judged=self.upgrade_contract().judged(unit,cb,boot.get('slot'),'b')
             self.ev.step({'step':'upgrade-next-trial-actually-judged','verdict':'pass' if policy_ok and judged and st.get('ok') else 'FAIL',
                           'detail':{'policy':snapshot,'boot_ok':unit,'control':cb,'owner_status':st}})
+        if not fx.get('upgrade'):self.upgrade_policy('fresh-policy-after-trial',fx['fresh_policy_sha256'])
         if ok:
             self.replay_gate()
         else:

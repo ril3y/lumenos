@@ -150,7 +150,6 @@ class Host(unittest.TestCase):
         with patch.object(H,'read_control',return_value=(b'',{'state':{'active':'a','trial':'b'}})):
             with self.assertRaises(ValueError):H.arm_old_trial(None,None,100)
 
-if __name__=='__main__':unittest.main()
 
 class PhaseVerdicts(unittest.TestCase):
     unit,fact,snapshot=Policy.unit,Policy.fact,Policy.snapshot
@@ -158,7 +157,14 @@ class PhaseVerdicts(unittest.TestCase):
     def upgrade(self):return {'previous_dispatch_sha256':'b'*64,'previous_version':'0.7.1','next_version':'0.7.3'}
     def entry(self,phase):
         slot={'seed':'a','install':'a','trial':'b','rollback':'a','committed-foreign':'b'}[phase]
-        rows=[{'step':step,'verdict':'pass','mode':'owner' if step in ('os-check-developer','os-offer') else None} for step in C.REQUIRED[phase]]
+        # Evidence fixture is independent of the qualifier's required-row table.
+        steps={
+            'seed':('failed-units-checked','upgrade-previous-policy-produced-by-unit','upgrade-real-previous-boot','failed-units-final-check'),
+            'install':('failed-units-checked','upgrade-previous-etc-still-installed','settings-automatic-save','settings-developer-save','developer-settings-effective','os-check-developer','developer-floor-persisted','os-offer'),
+            'trial':('failed-units-checked','privileged-tools','trial-boot-committed','upgrade-next-policy-preserves-previous','upgrade-next-trial-actually-judged','replay-floor-carried-to-slot-b','replay-lower-refused','replay-equal-different-refused','failed-units-final-check'),
+            'rollback':('failed-units-checked','upgrade-old-root-policy-after-rollback','upgrade-old-root-trial-judged','failed-units-final-check'),
+            'committed-foreign':('failed-units-checked','privileged-tools','upgrade-committed-policy-refused-without-reboot','failed-units-final-check')}
+        rows=[{'step':step,'verdict':'pass','mode':'owner' if step in ('os-check-developer','os-offer') else None} for step in steps[phase]]
         policy_step={'seed':'upgrade-previous-policy-produced-by-unit','install':'upgrade-previous-etc-still-installed','trial':'upgrade-next-policy-preserves-previous','rollback':'upgrade-old-root-policy-after-rollback','committed-foreign':None}[phase]
         snapshot=self.snapshot();snapshot['source']['sha256']='b'*64
         if policy_step:next(row for row in rows if row['step']==policy_step)['detail']=snapshot
@@ -251,7 +257,7 @@ class ReviewRegressions(unittest.TestCase):
         snapshot={'unit':{'Result':'exit-code'},'target':{'exists':True,'mode':'0o100755','uid':0,'nlink':1,'size':100,'sha256':'d'*64}}
         unit={'Result':'exit-code','ExecMainStatus':'1','ExecMainStartTimestampMonotonic':'100','InvocationID':'a'*32}
         status={'phase':'failed','result':'unhealthy','last_error':'update policy safeguards failed'}
-        owner={'ok':True,'result':{'os':{'state':'failed','progress':{'last_error':'Update safeguards refused unknown policy'}}}}
+        owner={'ok':True,'result':{'os':{'state':'failed','reason':'update_policy_failed','progress':{'last_error':'Update safeguards refused unknown policy'}}}}
         poison={'fixture':'policy-foreign-committed','before':'b'*64,'after':'d'*64}
         block={'state':{'active':'b','trial':None,'tries_left':0,'seq':12}}
         observations=[{'control':copy.deepcopy(block),'jobs':{'rc':0,'out':''}} for _ in range(10)]
@@ -270,7 +276,7 @@ class ReviewRegressions(unittest.TestCase):
         for index,alter in ((8,lambda rows:rows[0]['jobs'].update(out='123 reboot.target start waiting')),
                             (7,lambda block:block['state'].update(seq=13)),
                             (9,lambda masks:masks['reboot.target'].update(LoadState='masked')),
-                            (3,lambda reply:reply['result']['os'].update(progress={})),
+                            (3,lambda reply:reply['result']['os'].update(reason=None)),
                             (4,lambda poison:poison.update(after='e'*64))):
             bad=copy.deepcopy(args);alter(bad[index]);self.assertFalse(C.committed_foreign_ok(*bad))
         bad=copy.deepcopy(args);bad[-1]=0;self.assertFalse(C.committed_foreign_ok(*bad))
@@ -291,3 +297,110 @@ class ReviewRegressions(unittest.TestCase):
             self.assertIn(field,source)
         driver=(ROOT/'tests/qemu-owner-units/guest/owner-driver.py').read_text()
         self.assertIn('rollback_owner_ok(reply',driver)
+
+class NonblockingFollowups(unittest.TestCase):
+    def fresh(self,phase,guard='b'*64):
+        entry=PhaseVerdicts().entry(phase);rows=[]
+        for row in entry['summary']:
+            if row['step']=='upgrade-next-trial-actually-judged':continue
+            row=copy.deepcopy(row)
+            if row['step']=='upgrade-previous-etc-still-installed':row['step']='fresh-policy-produced-by-unit'
+            if row['step']=='upgrade-next-policy-preserves-previous':row['step']='fresh-policy-after-trial'
+            if row.get('detail',{}).get('target'):
+                row['detail']['target']['sha256']=guard;row['detail']['source']['sha256']=guard
+            rows.append(row)
+        entry['summary']=rows;return entry
+    def test_replay_is_required_and_skip_is_not_pass(self):
+        for step in C.REPLAY:
+            entry=PhaseVerdicts().entry('trial');next(row for row in entry['summary'] if row['step']==step)['verdict']='SKIP'
+            self.assertFalse(C.qualify_phase(entry,PhaseVerdicts().upgrade())['pass'])
+    def test_exact_typed_reason_and_state_only(self):
+        good={'ok':True,'result':{'os':{'state':'failed','reason':'update_policy_failed'}}}
+        self.assertTrue(C.owner_policy_reason(good));good['result']['os']['state']='restart-needed';self.assertTrue(C.owner_policy_reason(good))
+        for state in ('unavailable','committed','recovery-required'):
+            bad=copy.deepcopy(good);bad['result']['os']['state']=state;self.assertFalse(C.owner_policy_reason(bad))
+        for reason in ('policy is broken','safeguards','boot_check_pending',None):
+            bad=copy.deepcopy(good);bad['result']['os']['reason']=reason;self.assertFalse(C.owner_policy_reason(bad))
+    def test_phase_errors_surface_in_aggregate(self):
+        entries=[PhaseVerdicts().entry(phase) for phase in ('seed','install','trial','rollback')]
+        entries[2]['driver_done']=False
+        value=C.qualify_upgrade(entries,PhaseVerdicts().upgrade())
+        self.assertFalse(value['pass']);self.assertTrue(any(error.startswith('trial: ') for error in value['errors']))
+    def test_fresh_install_requires_real_owner_and_complete_trial(self):
+        entries=[self.fresh(p) for p in ('install','trial')]
+        self.assertTrue(C.qualify_fresh(entries,'b'*64)['pass'])
+        for key,value in (('summary',None),('driver_done',False),('qemu',{'exit':0,'timed_out':True})):
+            bad=copy.deepcopy(entries);bad[1][key]=value;self.assertFalse(C.qualify_fresh(bad,'b'*64)['pass'])
+        entries[0]['install_marker']=None;self.assertFalse(C.qualify_fresh(entries,'b'*64)['pass'])
+    def test_failed_final_check_and_wrong_baseline_pin_cannot_qualify(self):
+        entries=[PhaseVerdicts().entry(p) for p in ('seed','install','trial','rollback')]
+        row=next(row for row in entries[2]['summary'] if row['step']=='failed-units-final-check');row['verdict']='FAIL'
+        self.assertFalse(C.qualify_upgrade(entries,PhaseVerdicts().upgrade())['pass'])
+        entries=[PhaseVerdicts().entry(p) for p in ('seed','install','trial','rollback')]
+        metadata=PhaseVerdicts().upgrade();metadata['previous_dispatch_sha256']='e'*64
+        self.assertFalse(C.qualify_upgrade(entries,metadata)['pass'])
+    def test_host_applies_final_aggregate_and_maps_failure_to_exit(self):
+        fixture={'upgrade':PhaseVerdicts().upgrade()};report={'boots':[PhaseVerdicts().entry(p) for p in ('seed','install','trial','rollback')]}
+        self.assertEqual(H.apply_qualification(report,C,fixture,upgrade=True,phase='full',case='none'),0)
+        report['boots'][2]['driver_done']=False
+        self.assertEqual(H.apply_qualification(report,C,fixture,upgrade=True,phase='full',case='none'),1)
+        self.assertFalse(report['qualification']['pass']);self.assertTrue(report['qualification']['errors'])
+    def run_host(self,bad_trial):
+        import types
+        from contextlib import ExitStack
+        guard=hashlib.sha256(b'fixture template').hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);work=base/'newwork';image=base/'input'
+            records=[self.fresh(p,guard) for p in ('install','trial')]
+            if bad_trial:records[1]['summary']=None;records[1]['driver_done']=False;records[1]['done']=None
+            def extract(_root,dest):
+                (dest/'etc/lumenos').mkdir(parents=True);(dest/'etc/lumenos/update.conf').write_text('# fixture\n')
+                path=dest/'usr/share/lumenos/update/update-dispatch';path.parent.mkdir(parents=True);path.write_bytes(b'fixture template');return {}
+            image_record={'slot':{'version':'0.7.3','tag':'lumenos-os-0.7.3','files':{}},'sha256':{'slot.json':'f'*64},'matches_reference':[]}
+            def dev(_work,_image,fixture,_port):return {},{'variants':{},'slot_json_sha256':'c'*64,'channel':{'version':fixture['developer_version'],'tag':'fixture'}}
+            def evidence(_work,_results,phase):
+                row=records[0 if phase=='install' else 1];out=work/'results'/phase;out.mkdir(parents=True)
+                if row['driver_done']:(out/'done.json').write_text(json.dumps(row['done']))
+                if row['install_in_flight']:(out/'install-in-flight.json').write_text(json.dumps(row['install_marker']))
+                return out,row['summary'],{key:row[key] for key in ('environment','done','install_marker','evidence_errors')}
+            commands=[('a',{'slot':'a','before':{'state':{'trial':None}}}),('b',{'slot':'b','before':{'state':{'trial':'b'}}})]
+            with ExitStack() as stack:
+                def patched(name,**kw):return stack.enter_context(patch.object(H,name,**kw))
+                stack.enter_context(patch.object(H.sys,'argv',['qemu-owner-units.py','--image',str(image),'--work',str(work),'--no-network']))
+                patched('log',return_value=None);patched('need_tools',return_value=None);patched('source_identity',return_value={});patched('copy_image',return_value=image_record)
+                patched('extract_image_files',side_effect=extract)
+                patched('load_module',side_effect=lambda name,path:C if name=='host_upgrade_contract' else types.SimpleNamespace())
+                patched('developer_fixtures',side_effect=dev);patched('serve',return_value=types.SimpleNamespace(shutdown=lambda:None))
+                def tree_fixture(*args,**kwargs):
+                    (work/'tree').mkdir();return work/'tree',[],'',{}
+                patched('build_tree',side_effect=tree_fixture);patched('build_disks',return_value=(work/'disk',work/'results.img',4<<20))
+                patched('emulate_boot_script',side_effect=commands)
+                patched('boot',return_value={'exit':0,'timed_out':False,'seconds':0})
+                patched('read_control',side_effect=[(b'',row['control_after_poweroff']) for row in records])
+                patched('read_results',side_effect=evidence)
+                if bad_trial:
+                    with self.assertRaises(SystemExit) as exit_code:H.main()
+                    self.assertEqual(exit_code.exception.code,1)
+                else:H.main()
+            result=json.loads((work/'report.json').read_text());self.assertEqual(result['qualification']['pass'],not bad_trial)
+    def test_actual_host_main_fresh_path_rejects_missing_driver(self):self.run_host(True)
+    def test_actual_host_main_fresh_path_records_valid_qualification(self):self.run_host(False)
+
+
+class DiagnosticVerdicts(unittest.TestCase):
+    def test_completed_diagnostic_requires_exact_evidence(self):
+        entry=PhaseVerdicts().entry('trial')
+        self.assertTrue(C.qualify_diagnostic([entry],'trial-selftest')['pass'])
+        for field,value in (('summary',None),('driver_done',False),('environment',[]),('qemu',False)):
+            bad=copy.deepcopy(entry);bad[field]=value
+            self.assertFalse(C.qualify_diagnostic([bad],'trial-selftest')['pass'])
+    def test_diagnostic_failed_unit_and_direct_fallback_refuse(self):
+        entry=PhaseVerdicts().entry('trial')
+        entry['summary'].append({'step':'fallback-unit-direct','verdict':'pass','mode':'unit-direct'})
+        self.assertFalse(C.qualify_diagnostic([entry],'trial-selftest')['pass'])
+        entry=PhaseVerdicts().entry('trial')
+        next(row for row in entry['summary'] if row['step']=='failed-units-final-check')['verdict']='FAIL'
+        self.assertFalse(C.qualify_diagnostic([entry],'trial-selftest')['pass'])
+
+
+if __name__=='__main__':unittest.main()

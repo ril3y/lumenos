@@ -59,6 +59,8 @@ REQUIRED={
     'trial':('privileged-tools','trial-boot-committed','upgrade-next-policy-preserves-previous','upgrade-next-trial-actually-judged'),
     'rollback':('upgrade-old-root-policy-after-rollback','upgrade-old-root-trial-judged'),
     'committed-foreign':('privileged-tools','upgrade-committed-policy-refused-without-reboot')}
+REPLAY=('replay-floor-carried-to-slot-b','replay-lower-refused','replay-equal-different-refused')
+REQUIRED['trial']=(*REQUIRED['trial'],*REPLAY)
 for _phase in REQUIRED:REQUIRED[_phase]=('failed-units-checked',*REQUIRED[_phase],*(() if _phase=='install' else ('failed-units-final-check',)))
 
 
@@ -93,7 +95,7 @@ def marker_ok(value,environment,after):
     except (KeyError,ValueError,TypeError,AttributeError,OverflowError):return False
 
 
-def qualify_phase(entry,upgrade,foreign=False):
+def qualify_phase(entry,upgrade,foreign=False,fresh=False):
     errors=[]
     def need(ok,reason):
         if not ok:errors.append(reason)
@@ -113,6 +115,8 @@ def qualify_phase(entry,upgrade,foreign=False):
         need(row.get('mode') in (None,'owner') and not (isinstance(step,str) and step.endswith('-unit-direct')),'non-owner/direct-unit fallback')
         if isinstance(step,str):rows.setdefault(step,[]).append(row)
     required=REQUIRED[phase]
+    if fresh and phase=='install':required=tuple('fresh-policy-produced-by-unit' if step=='upgrade-previous-etc-still-installed' else step for step in required)
+    if fresh and phase=='trial':required=tuple(step for step in required if step not in ('upgrade-next-policy-preserves-previous','upgrade-next-trial-actually-judged'))+('fresh-policy-after-trial',)
     if phase=='trial' and foreign:required=('failed-units-checked','privileged-tools','upgrade-foreign-policy-refused-and-trial-judged','failed-units-final-check')
     for step in required:need(len(rows.get(step,[]))==1 and rows[step][0].get('verdict')=='pass','missing/non-PASS critical row: '+step)
     for step in ('os-check-developer','os-offer') if phase=='install' else ():
@@ -150,6 +154,7 @@ def qualify_phase(entry,upgrade,foreign=False):
     need(isinstance(expected,str) and re.fullmatch('[0-9a-f]{64}',expected) is not None,'missing baseline guard pin')
     policy_step={'seed':'upgrade-previous-policy-produced-by-unit','install':'upgrade-previous-etc-still-installed',
                  'trial':'upgrade-next-policy-preserves-previous','rollback':'upgrade-old-root-policy-after-rollback','committed-foreign':None}[phase]
+    if fresh:policy_step={'install':'fresh-policy-produced-by-unit','trial':'fresh-policy-after-trial'}.get(phase)
     if not(phase=='trial' and foreign) and phase!='committed-foreign':
         detail=(rows.get(policy_step) or [{}])[0].get('detail',{})
         need(policy_ok(detail,expected),'critical policy facts do not qualify')
@@ -162,7 +167,7 @@ def qualify_upgrade(entries,upgrade,foreign=False):
     if not isinstance(entries,list) or [e.get('phase') if isinstance(e,dict) else None for e in entries]!=list(phases):
         return {'pass':False,'errors':['missing/duplicate/out-of-order phases'],'phases':[]}
     results=[qualify_phase(entry,upgrade,foreign is True) for entry in entries]
-    return {'pass':all(result['pass'] for result in results),'errors':[],'phases':results}
+    return aggregate_phases(entries,results)
 
 
 def failed_unit_classification(names,policy,case,phase):
@@ -183,9 +188,8 @@ def failed_unit_classification(names,policy,case,phase):
 def owner_policy_reason(reply):
     if not isinstance(reply,dict) or reply.get('ok') is not True:return False
     try:
-        view=reply['result']['os'];progress=view.get('progress') or {}
-        reasons=(view.get('last_error'),view.get('reason'),progress.get('last_error'))
-        return any(isinstance(value,str) and any(word in value.lower() for word in ('policy','safeguard')) for value in reasons)
+        view=reply['result']['os']
+        return view.get('reason')=='update_policy_failed' and view.get('state') in ('failed','restart-needed')
     except (KeyError,AttributeError,TypeError):return False
 
 
@@ -201,7 +205,7 @@ def foreign_trial_ok(snapshot,unit,document,block,booted,reply,poison,expected):
         view=reply['result']['os']
         return (unhealthy_judged(unit,snapshot['unit'],document,block,booted)
                 and owner_policy_reason(reply) and poison_matches(snapshot,poison,expected)
-                and view.get('state') in ('restart-needed','failed','unavailable','recovery-required'))
+                and view.get('state') in ('restart-needed','failed'))
     except (KeyError,TypeError,AttributeError):return False
 
 
@@ -211,7 +215,7 @@ def committed_foreign_ok(snapshot,unit,document,reply,poison,expected,before,aft
         if not (ran(unit) and unit.get('ExecMainStatus') in ('1','2') and snapshot['unit'].get('Result')!='success'
                 and document.get('phase')=='failed' and document.get('result')=='unhealthy'
                 and state.get('active')=='b' and state.get('trial') is None and before==after
-                and owner_policy_reason(reply) and view.get('state') in ('failed','unavailable','recovery-required')
+                and owner_policy_reason(reply) and view.get('state')=='failed'
                 and poison_matches(snapshot,poison,expected) and number(seconds) and seconds>=5
                 and isinstance(observations,list) and len(observations)>=10
                 and set(masks)=={'reboot.target','systemd-reboot.service'} and all(v.get('LoadState')=='loaded' for v in masks.values())):return False
@@ -223,3 +227,36 @@ def committed_foreign_ok(snapshot,unit,document,reply,poison,expected,before,aft
 def rollback_owner_ok(reply,version):
     try:return reply.get('ok') is True and reply['result']['os'].get('state')=='committed' and reply['result']['os'].get('installed')==version
     except (KeyError,TypeError,AttributeError):return False
+
+
+def aggregate_phases(entries,results):
+    errors=[str(entry.get('phase'))+': '+reason for entry,result in zip(entries,results) for reason in result['errors']]
+    return {'pass':all(result['pass'] for result in results),'errors':errors,'phases':results}
+
+
+def qualify_fresh(entries,guard):
+    if not isinstance(entries,list) or [e.get('phase') if isinstance(e,dict) else None for e in entries]!=['install','trial']:
+        return {'pass':False,'errors':['missing/duplicate/out-of-order fresh phases'],'phases':[]}
+    results=[qualify_phase(entry,{'previous_dispatch_sha256':guard},fresh=True) for entry in entries]
+    value=aggregate_phases(entries,results);value['scope']='fresh-root owner-unit install/trial; not physical/stable qualification'
+    return value
+
+
+def qualify_diagnostic(entries,phase):
+    if not isinstance(entries,list) or len(entries)!=1 or not isinstance(entries[0],dict):return {'pass':False,'errors':['missing diagnostic boot'],'phases':[]}
+    entry=entries[0];errors=[];summary=entry.get('summary');qemu=entry.get('qemu');env=entry.get('environment')
+    if not isinstance(qemu,dict) or not isinstance(env,dict):return {'pass':False,'errors':['malformed diagnostic evidence']}
+    boot=env.get('boot')
+    if not all(isinstance(value,dict) for value in (entry,qemu,env,boot)):return {'pass':False,'errors':['malformed diagnostic evidence']}
+    expected='probe' if phase=='probe' else 'trial'
+    if entry.get('phase')!=expected:errors.append('wrong diagnostic phase')
+    if type(qemu.get('exit')) is not int or qemu.get('exit')!=0 or qemu.get('timed_out') is not False:errors.append('QEMU failed/timed out')
+    if entry.get('driver_crash') is not False or entry.get('evidence_errors')!={}:errors.append('crashed/malformed evidence')
+    if entry.get('driver_done') is not True or not done_ok(entry.get('done'),expected,boot.get('boot_id')):errors.append('missing diagnostic done')
+    if not isinstance(summary,list) or not summary:errors.append('missing diagnostic summary')
+    else:
+        for row in summary:
+            if not isinstance(row,dict) or row.get('verdict') not in ('pass','info','SKIP','UNQUALIFIED') or row.get('mode') not in (None,'owner'):errors.append('failed/non-owner diagnostic row')
+        for step in ('failed-units-checked','failed-units-final-check'):
+            if sum(isinstance(row,dict) and row.get('step')==step and row.get('verdict')=='pass' for row in summary)!=1:errors.append('missing diagnostic '+step)
+    return {'pass':not errors,'errors':errors,'scope':'diagnostic/self-test completion only; not a full owner upgrade qualification'}

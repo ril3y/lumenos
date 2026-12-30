@@ -282,7 +282,7 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     guest_fixture = {'case': case, 'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
                      'automatic_os_install_hours': fixture['automatic_os_install_hours'], 'network': network,
                      'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True,
-                     'upgrade': fixture.get('upgrade'), 'fallback_image':fixture.get('fallback_image'), 'failed_unit_policy':fixture['failed_unit_policy'],
+                     'upgrade': fixture.get('upgrade'), 'fallback_image':fixture.get('fallback_image'), 'failed_unit_policy':fixture['failed_unit_policy'], 'fresh_policy_sha256':fixture.get('fresh_policy_sha256'),
                      'replay_variants': {k: {'revision': v['revision'], 'sha256': v['sha256']}
                                          for k, v in (variants or {}).items()}}
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
@@ -539,6 +539,15 @@ def read_results(work, results, phase):
     return out,bundle.pop('summary'),bundle
 
 
+def apply_qualification(report,contract,fixture,*,upgrade,phase,case):
+    if upgrade:
+        result=contract.qualify_upgrade(report['boots'],fixture['upgrade'],'committed' if case=='policy-foreign-committed' else case=='policy-foreign')
+    elif phase=='full':result=contract.qualify_fresh(report['boots'],fixture['fresh_policy_sha256'])
+    else:result=contract.qualify_diagnostic(report['boots'],phase)
+    report['qualification']=result
+    return 0 if result['pass'] else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--image', type=Path, required=True)
@@ -616,6 +625,7 @@ def main():
     report['image_files_used_on_host'] = extract_image_files(work / 'image/root.img', work / 'image-root')
     A = load_module('image_abctl', work / 'image-root/usr/local/sbin/lumenos-abctl')
     image_conf = (work / 'image-root/etc/lumenos/update.conf').read_text()
+    fixture['fresh_policy_sha256']=sha256(work/'image-root/usr/share/lumenos/update/update-dispatch')
     if args.upgrade_from:
         actual=sha256(work/'image-root/usr/share/lumenos/update/update-dispatch')
         expected=previous_baseline['dispatcher_sha256']
@@ -696,10 +706,9 @@ def main():
     report['seconds'] = round(time.time() - started)
     (work / 'report.json').write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + '\n')
     log('report: %s (%ss)' % (work / 'report.json', report['seconds']))
-    if args.upgrade_from:
-        report['qualification']=upgrade_contract.qualify_upgrade(report['boots'],fixture['upgrade'],'committed' if args.case=='policy-foreign-committed' else args.case=='policy-foreign')
-        (work/'report.json').write_text(json.dumps(report,indent=1,sort_keys=True,default=str)+'\n')
-        if not report['qualification']['pass']:sys.exit(1)
+    verdict=apply_qualification(report,upgrade_contract,fixture,upgrade=bool(args.upgrade_from),phase=args.phase,case=args.case)
+    (work/'report.json').write_text(json.dumps(report,indent=1,sort_keys=True,default=str)+'\n')
+    if verdict:sys.exit(verdict)
 
 
 if __name__ == '__main__':

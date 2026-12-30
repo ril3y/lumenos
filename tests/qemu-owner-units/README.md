@@ -318,3 +318,25 @@ fresh NEXT /etc. Run the original standalone `--image NEXT` mode separately and
 inspect its actual policy/unit evidence; a legacy standalone exit code alone does
 not clear this fresh-image gate. Stable owner-page hardware updates and physical
 forced-failure rollback remain separate requirements.
+
+
+### Offline verdict follow-ups
+
+Every host mode now writes `report.qualification` and maps a refused verdict to
+exit 1. Standalone full mode requires the install and trial evidence, fresh-root
+policy service facts pinned to the extracted image template, real owner install
+marker, completed trial, and PASS replay rows. A completed install requires its
+final failed-unit check too; an install interrupted by a genuine armed-trial
+reboot uses the same narrowly validated owner-job marker as upgrade mode.
+Missing evidence is not a successful run. Standalone negative cases do not clear
+this positive full-install gate; their refusal evidence remains in the report.
+Probe and trial-selftest modes have a separately labelled diagnostic completion
+verdict, not full upgrade qualification.
+
+Healthy upgrade trials must PASS all three replay checks. SKIP cannot qualify a
+required check. Trial foreign-policy status must have exact reason
+`update_policy_failed` and state `failed` or `restart-needed`; the committed
+foreign-policy case requires state `failed`. Text mentioning policy or safeguards
+is insufficient. Aggregate `qualification.errors` includes the phase prefix for
+every refused phase. Offline tests call the actual host main with synthetic IO
+to pin the final verdict/exit wiring; they do not execute QEMU or an image.
