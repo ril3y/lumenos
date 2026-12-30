@@ -463,10 +463,12 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
 
     target = other(booted).decode()
     staging = slots_dir() / ('.staging-' + target)
-    shutil.rmtree(staging, ignore_errors=True)
+    clear(staging, 'an interrupted download for slot ' + target)
     # The inactive slot is never booted while no trial points at it (checked above),
-    # so removing it can't affect the next boot. It also frees its space.
-    shutil.rmtree(slots_dir() / target, ignore_errors=True)
+    # so removing it can't affect the next boot. It also frees its space. A slot that was
+    # booted before keeps that boot's /var layer, owned by many users: clear() must remove
+    # all of it, or refuse here, before anything is downloaded.
+    clear(slots_dir() / target, 'the inactive slot ' + target)
     fsync_dir(slots_dir())
     need = sum(row['bytes'] for row in slot['files'].values()) + SPACE_MARGIN
     fs = os.statvfs(USERDATA)
@@ -514,6 +516,29 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         log('rebooting', into=target)
         systemctl('reboot')
     return 'staged'
+
+
+def clear(path, what):
+    """Remove `path` completely, or raise. Never leaves a partly removed tree behind silently:
+    a leftover makes the later rename into place fail after the whole download."""
+    if not os.path.lexists(path):
+        return
+    failures = []
+    if path.is_symlink() or not path.is_dir():
+        try:
+            path.unlink()
+        except OSError as exc:
+            failures.append((path, exc))
+    else:
+        shutil.rmtree(path, onexc=lambda _func, where, exc: failures.append((Path(where), exc)))
+    if os.path.lexists(path):
+        where, exc = failures[0] if failures else (path, None)
+        try:
+            shown = where.relative_to(USERDATA)
+        except ValueError:
+            shown = where.name
+        reason = getattr(exc, 'strerror', None) or 'still present'
+        raise UpdateError('could not clear %s (%s: %s); nothing was downloaded' % (what, shown, reason))
 
 
 def write_layout_receipt(booted):

@@ -75,6 +75,7 @@ class OsUpdate(unittest.TestCase):
         self.factory(None)     # as installed: a valid slot.json in slot a (unversioned unless a test says)
 
     def tearDown(self):
+        getattr(self, 'unlock', lambda: None)()
         shutil.rmtree(self.tmp)
 
     # -- fakes ---------------------------------------------------------------
@@ -559,6 +560,68 @@ class OsUpdate(unittest.TestCase):
         self.assertFalse((self.tmp / 'userdata/slots/b/old-file').exists())
         self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
         self.assertNotIn(('reboot',), self.calls)
+
+    def unremovable(self, folder):
+        """A /var layer the updater cannot fully remove, as a slot's earlier boot leaves one for a
+        root without DAC override (directories owned by other users, mode 0700). Here: a directory
+        this user may not write."""
+        if os.geteuid() == 0:
+            self.skipTest('root removes the directory regardless of its mode')
+        locked = folder / 'var/upper/cache/lumenos-kiosk'
+        locked.mkdir(parents=True)
+        (locked / 'state').write_text('x')
+        locked.chmod(0o500)
+        self.unlock = lambda: locked.chmod(0o700)   # tearDown removes the tree before cleanups run
+        return locked
+
+    def test_a_previously_booted_inactive_slot_that_cannot_be_cleared_refuses_before_download(self):
+        # 0.6.3 -> 0.7.0 on hardware: the old slot's /var layer survived a silent removal and the
+        # final rename failed with "Directory not empty" after the whole download.
+        self.unremovable(self.tmp / 'userdata/slots/b')
+        self.publish('1.1.0')
+        opened = []
+        opener = self.opener
+        self.opener = lambda url: opened.append(url) or opener(url)
+        with self.assertRaisesRegex(self.m.UpdateError,
+                                    r'could not clear the inactive slot b \(slots/b/var/upper/cache/lumenos-kiosk.*nothing was downloaded'):
+            self.apply(reboot=False)
+        self.assertEqual(opened, [])
+        self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
+        self.assertIsNone(self.control()['trial'])
+        self.assertNotIn(('reboot',), self.calls)
+        self.assertEqual(self.status_doc()['phase'], 'failed')
+
+    def test_an_interrupted_download_that_cannot_be_cleared_refuses_before_download(self):
+        self.unremovable(self.tmp / 'userdata/slots/.staging-b')
+        self.publish('1.1.0')
+        with self.assertRaisesRegex(self.m.UpdateError, 'could not clear an interrupted download for slot b'):
+            self.apply(reboot=False)
+        self.assertFalse((self.tmp / 'userdata/slots/b').exists())
+        self.assertIsNone(self.control()['trial'])
+
+    def test_every_unit_that_runs_an_os_install_may_clear_a_previously_booted_slot(self):
+        """Both ways an install runs (owner page, timer) must be able to delete files other users
+        own, in 0700 and sticky directories, or clearing the inactive slot fails on hardware."""
+        need = {'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER'}
+        for unit in ('services/lumenos-control/server/lumenos-control-os-install.service',
+                     'services/lumenos-ab/lumenos-os-update.service'):
+            lines = [l.strip() for l in (ROOT / unit).read_text().splitlines()]
+            caps = [l.partition('=')[2].split() for l in lines if l.startswith('CapabilityBoundingSet=')]
+            with self.subTest(unit=unit):
+                if caps:   # unrestricted when absent
+                    self.assertLessEqual(need, set(caps[-1]), unit)
+                self.assertFalse([l for l in lines if l.startswith(('User=', 'DynamicUser=yes')) and l != 'User=root'])
+
+    def test_a_previously_booted_inactive_slot_is_cleared_completely(self):
+        b = self.tmp / 'userdata/slots/b'
+        for rel in ('var/upper/cache/lumenos-kiosk/state', 'var/upper/tmp/x', 'var/work/work/.keep', 'root.img'):
+            (b / rel).parent.mkdir(parents=True, exist_ok=True)
+            (b / rel).write_text('old')
+        (b / 'var/upper/lib-link').symlink_to('/nonexistent')
+        self.publish('1.1.0')
+        self.assertEqual(self.apply(reboot=False), 'staged')
+        self.assertEqual(sorted(p.name for p in b.iterdir()),
+                         sorted(['channel.json', 'channel.json.sig', 'origin.json', 'slot.json', *self.m.SLOT_FILES]))
 
 
     # -- signed release notes, components and the public status document ---------------

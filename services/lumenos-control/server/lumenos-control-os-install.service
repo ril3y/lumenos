@@ -20,7 +20,11 @@ TimeoutStartSec=2h
 TimeoutStopSec=30
 KillMode=control-group
 NoNewPrivileges=yes
-CapabilityBoundingSet=
+# Clearing the inactive slot removes the /var layer its last boot left behind: files and
+# directories owned by many users, some mode 0700 or in sticky directories. Root needs DAC
+# override, search and FOWNER for that, and nothing else; without them the removal stops
+# part-way and the install fails after its download (0.6.3 -> 0.7.0, 2026-12-29).
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
 PrivateTmp=yes
 # Not PrivateDevices: the updater writes the boot control block on the userdata partition.
 ProtectSystem=strict
