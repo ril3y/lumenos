@@ -1,0 +1,288 @@
+--- a/libweston/backend-drm/drm-internal.h
++++ b/libweston/backend-drm/drm-internal.h
+@@ -206,6 +206,8 @@
+ 	bool will_repaint;
+ 
+ 	bool state_invalid;
++	/* Never cleared by a global reset; runtime connector migration needs restart. */
++	bool witness_topology_uncertain;
+ 
+ 	bool atomic_modeset;
+ 
+@@ -339,7 +341,10 @@
+  * i.e. when it is being constructed and has not yet been applied. When the
+  * output state has been applied, the owning pending_state is freed.
+  */
++#include "../lumenos-witness/witness-abi.h"
+ struct drm_output_state {
++	/* Immutable snapshot; reset on duplication, never inherited from an old FB. */
++	struct lww_scene witness;
+ 	struct drm_pending_state *pending_state;
+ 	struct drm_output *output;
+ 	struct wl_list link;
+--- a/libweston/backend-drm/state-helpers.c
++++ b/libweston/backend-drm/state-helpers.c
+@@ -33,6 +33,7 @@
+ #include <xf86drmMode.h>
+ 
+ #include "drm-internal.h"
++#include "lumenos-witness.h"
+ #include "shared/weston-drm-fourcc.h"
+ 
+ /**
+@@ -407,6 +408,7 @@
+ 	 * pending_state, as well as the list link into our pending
+ 	 * state. */
+ 	*dst = *src;
++	memset(&dst->witness, 0, sizeof dst->witness);
+ 
+ 	dst->pending_state = pending_state;
+ 	if (pending_state)
+@@ -442,6 +444,7 @@
+ 	if (!state)
+ 		return;
+ 
++	lww_drop_scene(state, "state-retired");
+ 	wl_list_for_each_safe(ps, next, &state->plane_list, link)
+ 		drm_plane_state_free(ps, false);
+ 
+--- a/libweston/backend-drm/drm.c
++++ b/libweston/backend-drm/drm.c
+@@ -52,6 +52,7 @@
+ #include <libweston/backend-drm.h>
+ #include <libweston/weston-log.h>
+ #include "drm-internal.h"
++#include "lumenos-witness.h"
+ #include "shared/hash.h"
+ #include "shared/helpers.h"
+ #include "shared/timespec-util.h"
+@@ -765,6 +766,12 @@
+ 	if (!scanout_state || !scanout_state->fb)
+ 		goto err;
+ 
++	/* After renderer/scanout selection and visibility, before any kernel submission.
++	 * Includes the renderer-skipped direct-scanout path above. No frame_signal. */
++	const struct lww_api *witness_api = lww_get(output_base->compositor);
++	memset(&state->witness, 0, sizeof state->witness);
++	if (witness_api)
++		witness_api->capture(output_base->compositor, output_base, &state->witness);
+ 	return 0;
+ 
+ err:
+@@ -1717,6 +1724,7 @@
+ 	 * This is actually impossible without major infrastructure
+ 	 * work. */
+ 
++	device->witness_topology_uncertain = true;
+ 	/* Need to go through modeset to add connectors. */
+ 	/* XXX: Ideally we'd do this per-output, not globally. */
+ 	/* XXX: Doing it globally, what guarantees another output's update
+@@ -1739,6 +1747,7 @@
+ 	if (!output_base->enabled)
+ 		return;
+ 
++	output->device->witness_topology_uncertain = true;
+ 	/* Drop connectors that should no longer be driven on next repaint. */
+ 	wl_list_remove(&head->disable_head_link);
+ 	wl_list_insert(&output->disable_head, &head->disable_head_link);
+@@ -3477,6 +3486,7 @@
+ 	udev_monitor_unref(b->udev_monitor);
+ 	udev_unref(b->udev);
+ 
++	lww_device_destroy(device);
+ 	weston_launcher_close(ec->launcher, device->drm.fd);
+ 	weston_launcher_destroy(ec->launcher);
+ 
+@@ -3588,8 +3598,10 @@
+ 
+ 	/* We can be called successfully on multiple devices; if we have,
+ 	 * clean up old entries. */
+-	if (device->drm.fd >= 0)
++	if (device->drm.fd >= 0) {
++		lww_device_destroy(device);
+ 		weston_launcher_close(compositor->launcher, device->drm.fd);
++	}
+ 	free(device->drm.filename);
+ 
+ 	device->drm.fd = fd;
+--- a/libweston/backend-drm/kms.c
++++ b/libweston/backend-drm/kms.c
+@@ -39,6 +39,7 @@
+ #include "shared/helpers.h"
+ #include "shared/weston-drm-fourcc.h"
+ #include "drm-internal.h"
++#include "lumenos-witness.h"
+ #include "pixel-formats.h"
+ #include "presentation-time-server-protocol.h"
+ 
+@@ -1398,6 +1399,54 @@
+  * Helper function used only by drm_pending_state_apply, with the same
+  * guarantees and constraints as that function.
+  */
++/* Only this restricted request shape has an exact expected event set here.
++ * Reset/startup disable additional unused CRTCs; those keep upstream userdata and
++ * produce no positive witness. Legacy, DPMS/modeset/writeback/plane migration and
++ * tearing likewise require a later supported steady-state frame. */
++static uint64_t
++lww_atomic_cookie(struct drm_pending_state *pending, uint32_t flags)
++{
++	__extension__ _Static_assert(__alignof__(struct drm_device) >= 2, "odd token tag cannot collide with device pointers");
++	struct drm_device *device = pending->device;
++	struct drm_output_state *state;
++	struct drm_plane_state *plane;
++	struct lww_commit_entry entries[LWW_CRTCS];
++	struct timespec now;
++	size_t count = 0;
++	uint64_t token, stamp;
++	if (device->state_invalid || device->witness_topology_uncertain || flags != (DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK))
++		return 0;
++	wl_list_for_each(state, &pending->output_list, link) {
++		struct drm_output *out = state->output;
++		if (count == LWW_CRTCS || out->is_virtual || !out->base.enabled ||
++		    state->dpms != WESTON_DPMS_ON || out->state_cur->dpms != WESTON_DPMS_ON ||
++		    state->tear || out->state_last || out->destroy_pending || out->disable_pending ||
++		    out->dpms_off_pending || out->mode_switch_pending ||
++		    drm_output_get_writeback_state(out) != DRM_OUTPUT_WB_SCREENSHOT_OFF ||
++		    !state->witness.valid)
++			return 0;
++		/* A plane formerly routed elsewhere could pull another CRTC into the
++		 * ioctl. Never assume output_list is complete for that request. */
++		wl_list_for_each(plane, &state->plane_list, link)
++			if (plane->plane->state_cur->output && plane->plane->state_cur->output != out)
++				return 0;
++		entries[count].crtc = out->crtc->crtc_id;
++		entries[count].output = (uintptr_t)out;
++		entries[count].state = (uintptr_t)state;
++		entries[count].scene = state->witness;
++		count++;
++	}
++	if (!count || clock_gettime(CLOCK_MONOTONIC, &now) != 0)
++		return 0;
++	stamp = (uint64_t)now.tv_sec * 1000000000u + now.tv_nsec;
++	token = lww_reserve(device, device->drm.fd, entries, count);
++	if (token && !lww_submitted(token, stamp)) {
++		lww_cancel(token);
++		return 0;
++	}
++	return token;
++}
++
+ static int
+ drm_pending_state_apply_atomic(struct drm_pending_state *pending_state,
+ 			       enum drm_state_apply_mode mode)
+@@ -1408,6 +1457,7 @@
+ 	struct drm_plane *plane;
+ 	drmModeAtomicReq *req = drmModeAtomicAlloc();
+ 	uint32_t flags, tear_flag = 0;
++	uint64_t witness_token = 0;
+ 	bool may_tear = true;
+ 	int ret = 0;
+ 
+@@ -1529,8 +1579,17 @@
+ 	if (may_tear)
+ 		tear_flag = DRM_MODE_PAGE_FLIP_ASYNC;
+ 
++	if (mode == DRM_STATE_APPLY_ASYNC && !tear_flag)
++		witness_token = lww_atomic_cookie(pending_state, flags);
++	if (!witness_token && mode != DRM_STATE_TEST_ONLY)
++		wl_list_for_each(output_state, &pending_state->output_list, link)
++			lww_drop_scene(output_state, "unsupported-commit");
+ 	ret = drmModeAtomicCommit(device->drm.fd, req, flags | tear_flag,
+-				  device);
++		witness_token ? (void *)(uintptr_t)witness_token : device);
++	if (ret != 0 && witness_token) {
++		lww_cancel(witness_token);
++		witness_token = 0;
++	}
+ 	drm_debug(b, "[atomic] drmModeAtomicCommit\n");
+ 	if (ret != 0 && may_tear && mode == DRM_STATE_TEST_ONLY) {
+ 		/* If we failed trying to set up a tearing commit, try again
+@@ -1765,9 +1824,11 @@
+ atomic_flip_handler(int fd, unsigned int frame, unsigned int sec,
+ 		    unsigned int usec, unsigned int crtc_id, void *data)
+ {
+-	struct drm_device *device = data;
+-	struct drm_backend *b = device->backend;
+-	struct weston_compositor *ec = b->compositor;
++	struct lww_taken witness;
++	bool tagged = ((uintptr_t)data & 1u) != 0;
++	struct drm_device *device;
++	struct drm_backend *b;
++	struct weston_compositor *ec;
+ 	struct drm_crtc *crtc;
+ 	struct drm_output *output;
+ 	struct timespec now;
+@@ -1775,10 +1836,23 @@
+ 			 WP_PRESENTATION_FEEDBACK_KIND_HW_COMPLETION |
+ 			 WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK;
+ 
++	if (tagged) {
++		if (!lww_take((uintptr_t)data, fd, crtc_id, &witness))
++			return; /* Stale/duplicate/unexpected token cannot select current state. */
++		device = witness.device;
++	} else {
++		device = data; /* Existing unsupported commits keep upstream behavior. */
++	}
++	b = device->backend;
++	ec = b->compositor;
+ 	crtc = drm_crtc_find(device, crtc_id);
+-	assert(crtc);
+-
++	if (!crtc)
++		return;
+ 	output = crtc->output;
++	if (tagged && (!output || (uintptr_t)output != witness.entry.output ||
++	    (uintptr_t)output->state_cur != witness.entry.state ||
++	    output->state_cur->witness.serial != witness.entry.scene.serial))
++		return; /* A destroyed/reassigned output is not this submission. */
+ 
+ 	/* During the initial modeset, we can disable CRTCs which we don't
+ 	 * actually handle during normal operation; this will give us events
+@@ -1799,6 +1873,22 @@
+ 		usec = now.tv_nsec / 1000;
+ 	}
+ 
++	if (tagged) {
++		const struct lww_api *api = lww_get(ec);
++		struct lww_event event = {
++			.presented_ns = (uint64_t)sec * 1000000000u + (uint64_t)usec * 1000u,
++			.msc = output->base.msc, .sequence = frame, .flags = flags,
++			.clock_id = ec->presentation_clock,
++		};
++		if (api && !device->witness_topology_uncertain && usec < 1000000u && !output->state_cur->tear &&
++		    !output->destroy_pending && !output->disable_pending &&
++		    !output->dpms_off_pending && !output->mode_switch_pending &&
++		    output->state_cur->dpms == WESTON_DPMS_ON)
++			api->presented(ec, &output->base, &witness.entry.scene, &event);
++		else
++			lww_drop_scene(output->state_cur, "completion-unavailable");
++		output->state_cur->witness.finished = 1;
++	}
+ 	drm_debug(b, "[atomic][CRTC:%u] flip processing started\n", crtc_id);
+ 	assert(device->atomic_modeset);
+ 	assert(output->atomic_complete_pending);
+--- a/libweston/backend-drm/meson.build
++++ b/libweston/backend-drm/meson.build
+@@ -38,6 +38,7 @@
+ 	'fb.c',
+ 	'modes.c',
+ 	'kms.c',
++	'../lumenos-witness/witness-core.c',
+ 	'kms-color.c',
+ 	'state-helpers.c',
+ 	'state-propose.c',
+--- a/frontend/meson.build
++++ b/frontend/meson.build
+@@ -119,3 +119,12 @@
+ 	output: 'weston.ini',
+ 	configuration: weston_ini_config
+ )
++
++# LumenOS source-only witness prototype. Deliberately install:false and no ini/default load.
++if get_option('backend-drm')
++    shared_module('lumenos-weston-witness',
++        ['lumenos-witness.c', '../libweston/lumenos-witness/witness-core.c'],
++        dependencies: [dep_libweston_public, dep_libweston_private_h],
++        include_directories: [common_inc, include_directories('../libweston/lumenos-witness')],
++        c_args: ['-DLWW_NO_COOKIE=1'], name_prefix: '', install: false)
++endif
