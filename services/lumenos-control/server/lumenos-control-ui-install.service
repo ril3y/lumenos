@@ -7,8 +7,8 @@ RuntimeDirectory=lumenos-update
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 Type=oneshot
-User=root
-Group=root
+# Root by default. No User=: with User= set, systemd's seccomp filter (any of SystemCallFilter,
+# LockPersonality, PrivateDevices, ...) refuses setreuid, so the verifier could not drop to nobody.
 ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-worker.py install
 StateDirectory=lumenos-control-updates lumenos-update
 StateDirectoryMode=0700
