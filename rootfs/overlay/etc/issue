@@ -1,4 +1,4 @@
-LumenOS (LemonadeMirror) \n \l
+LumenOS \n \l
 
 Console login: user "mirror".
 Network: DHCP — find this unit's IP on your router (no mDNS/.local), then SSH in.

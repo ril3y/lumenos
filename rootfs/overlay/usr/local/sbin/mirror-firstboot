@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""First-boot provisioning for a flashed LumenOS (LemonadeMirror) image.
+"""First-boot provisioning for a flashed LumenOS image.
 
 A host-composed product image carries a public fixed-path receipt. Before any
 legacy extraction it verifies all seven firmware files and the composed SSH

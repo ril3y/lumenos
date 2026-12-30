@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flash a LemonadeMirror image onto a Lululemon Mirror V1.1 exposed by `ums 0 mmc 2`.
+"""Flash a LumenOS image onto a Lululemon Mirror V1.1 exposed by `ums 0 mmc 2`.
 
 Writes ONLY the boot_b and userdata partitions. The bootloader, Android and the
 partition table stay untouched. Refuses any disk that doesn't look like this board.

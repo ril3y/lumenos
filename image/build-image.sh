@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a clean, flashable LemonadeMirror image from scratch on a Debian/Ubuntu PC.
+# Build a clean, flashable LumenOS image from scratch on a Debian/Ubuntu PC.
 # Output in OUT/: mirror-rootfs.img.xz, mirror-boot.img, SHA256SUMS.
 #
 # Contains no Wi-Fi details, passwords, SSH keys or vendor firmware. Those are added
@@ -234,7 +234,7 @@ fi
 rm -f "$ROOT/lib/modules/$KVER/build" "$ROOT/lib/modules/$KVER/source"
 in_root depmod -a "$KVER"
 
-echo "== 4/7 LemonadeMirror files and services"
+echo "== 4/7 LumenOS files and services"
 # System files must not inherit the checkout user's UID (mirror is normally
 # UID1000 in the image). In particular the compositor has privileged VT hooks.
 # Committed git blobs only; a release image omits the DEBUG-only files (the same set
@@ -280,7 +280,7 @@ tmpfs             /tmp  tmpfs  defaults,nosuid,nodev,mode=1777  0 0
 FSTAB
 echo mirror > "$ROOT/etc/hostname"
 printf '127.0.0.1\tlocalhost\n127.0.1.1\tmirror\n::1\t\tlocalhost ip6-localhost ip6-loopback\n' > "$ROOT/etc/hosts"
-sed -i -E '0,/^#?Name *=.*/s//Name = Lemonade Mirror/' "$ROOT/etc/bluetooth/main.conf"
+sed -i -E '0,/^#?Name *=.*/s//Name = LumenOS Mirror/' "$ROOT/etc/bluetooth/main.conf"
 mkdir -p "$ROOT/etc/ssh/sshd_config.d"
 echo 'PermitRootLogin no' > "$ROOT/etc/ssh/sshd_config.d/10-mirror.conf"
 in_root useradd -m -s /bin/bash -G sudo,input,video,audio,render mirror
