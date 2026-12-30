@@ -15,7 +15,8 @@ No mounts, no root, no target code run:
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
-    - kernel modules, mirror-buttond and the reboot module come from --kernel-dist
+    - kernel modules and the reboot module come from --kernel-dist; the userland button
+      helper is rebuilt from current source, even when reusing a kernel dist
       (an ab1-profile kernel: everything the initramfs needs is built in);
     - /etc/fstab no longer mounts / (the initramfs did; a remount would fail);
     - /lumenos/userdata exists (the initramfs moves userdata there).
@@ -130,9 +131,9 @@ def adapt(root, kdist, kver):
     for old in modules.iterdir():
         shutil.rmtree(old)
     shutil.copytree(kdist / 'modules/lib/modules' / kver, modules / kver, symlinks=True)
-    for source, rel, mode in ((kdist / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    D.run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root)
+    for source, rel, mode in ((kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         (root / rel).chmod(mode)
     for directory, dirs, files in os.walk(modules / kver):
@@ -235,6 +236,13 @@ def main(argv=None):
     in_fakeroot(state, sys.executable, '-I', __file__, '_adapt', stage, kdist, kver, save=True)
     tree = json.loads(in_fakeroot(state, sys.executable, '-I', D.__file__, '_capture', stage,
                                   capture_output=True).stdout)
+    button_receipt = stage / 'usr/share/lumenos/button-component.json'
+    button = json.loads(button_receipt.read_bytes())
+    if button.get('sha256') != sha(stage / 'usr/local/sbin/mirror-buttond'):
+        raise SystemExit('button helper does not match its build receipt')
+    button_component = {'receipt_sha256': sha(button_receipt), 'receipt_bytes': button_receipt.stat().st_size,
+                        'binary_sha256': button['sha256'], 'source_sha256': button['source_sha256'],
+                        'toolchain_lock_sha256': button['toolchain_lock_sha256']}
     xattrs = {p: v for p, v in xattrs.items() if p in tree}
     pseudo = work / 'xattrs.pseudo'
     pseudo_file(xattrs, pseudo)
@@ -258,6 +266,7 @@ def main(argv=None):
              for name in ('Image', 'imx8mm-mirror.dtb', 'initrd', 'root.img')}
     slot = {'schema': 1, 'layout': LAYOUT, 'tag': a.tag, 'kernel_release': kver,
             'source_rootfs_sha256': a.rootfs_sha256, 'files': files,
+            'button_component': button_component,
             'root_paths': len(tree), 'xattrs': xattrs, **({'version': a.version} if a.version else {}),
             'source_commit': run('git', '-C', REPO, 'rev-parse', 'HEAD', capture_output=True,
                                  text=True).stdout.strip()}

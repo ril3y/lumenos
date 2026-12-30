@@ -207,11 +207,11 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         run(sys.executable, '-I', REPO / 'image/prepare-gc520.py', '--root', root, '--dist', gc520_dist,
             '--receipt', out / 'gc520-component.json')
         shutil.copyfile(Path(gc520_dist) / 'gc520-tests-0.1.0.tar.xz', out / 'gc520-tests-0.1.0.tar.xz')
-    # As image/build-image.sh: the kernel set's own helper and reboot module
-    # replace the legacy overlay copies.
-    for source, rel, mode in ((Path(kdist) / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (Path(kdist) / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    # Userland follows current source even when the kernel dist is reused.
+    run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root,
+        '--receipt', out / 'button-component.json')
+    for source, rel, mode in ((Path(kdist) / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         os.chown(root / rel, 0, 0)
         (root / rel).chmod(mode)

@@ -93,7 +93,15 @@ class BuildSlot(unittest.TestCase):
         cat = lambda p: subprocess.run(['unsquashfs', '-cat', str(out / 'root.img'), p], capture_output=True,
                                        check=True).stdout
         self.assertNotIn(b'MIRRORROOT', cat('etc/fstab'))
-        self.assertEqual(cat('usr/local/sbin/mirror-buttond'), b'new-buttond')
+        button = cat('usr/local/sbin/mirror-buttond')
+        self.assertEqual(button[:6], b'\x7fELF\x02\x01', 'current ARM64 helper is rebuilt, not copied from old kernel dist')
+        self.assertIn(b'/run/lumenos-media-local-stop', button)
+        button_receipt = json.loads(cat('usr/share/lumenos/button-component.json'))
+        self.assertEqual(button_receipt['sha256'], hashlib.sha256(button).hexdigest())
+        self.assertEqual(button_receipt['source_sha256'], hashlib.sha256((ROOT / 'tools/mirror-buttond/mirror-buttond.c').read_bytes()).hexdigest())
+        self.assertEqual(slot['button_component']['receipt_sha256'], hashlib.sha256(cat('usr/share/lumenos/button-component.json')).hexdigest())
+        self.assertEqual(slot['button_component']['binary_sha256'], hashlib.sha256(button).hexdigest())
+        self.assertEqual(slot['button_component']['toolchain_lock_sha256'], hashlib.sha256((ROOT / 'build/locks/kernel-sources.json').read_bytes()).hexdigest())
         self.assertEqual(cat('usr/share/lumenos/layout'), b'ab-1\n')
         self.assertEqual(cat('usr/local/sbin/lumenos-os-update'),
                          (ROOT / 'services/lumenos-ab/lumenos-os-update').read_bytes())

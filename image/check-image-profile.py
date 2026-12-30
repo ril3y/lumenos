@@ -214,8 +214,10 @@ MEDIA_MARKERS = ("etc/lumenos/gc520/enable-player-prototype", "etc/lumenos/media
 MEDIA_WIRING = {
     "usr/local/sbin/lumenos-gc520-session": 0o755,
     "usr/local/sbin/lumenos-media": 0o755,
+    "usr/local/lib/lumenos-media/stage_run.py": 0o644,
     "etc/systemd/system/lumenos-gc520-session.service": 0o644,
     "etc/systemd/system/lumenos-media.service": 0o644,
+    "etc/systemd/system/lumenos-media-localstop.socket": 0o644,
     "etc/lumenos/media/assets.json": 0o644,
 }
 MEDIA_WANTS = ("etc/systemd/system/lumenos-compositor.service.wants/lumenos-gc520-session.service",
