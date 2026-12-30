@@ -295,11 +295,20 @@ class OsUpdate(unittest.TestCase):
             code = 0
             try:
                 calls = [0]
+                # Fault indices must not depend on host I/O load crossing the
+                # status writer's one-second presentation throttle. Freeze only
+                # that injected display clock; updater/policy/verifier clocks stay real.
+                status_init = self.m.U.StatusFile.__init__
+                def fixed_status(status, *args, **kwargs):
+                    kwargs['monotonic'] = lambda: 0
+                    status_init(status, *args, **kwargs)
+                self.m.U.StatusFile.__init__ = fixed_status
 
                 def point(real):
                     def wrapped(*args, **kw):
                         calls[0] += 1
                         if calls[0] == k:
+                            counter.write_text('cut:%d' % k)
                             os._exit(self.CUT)
                         return real(*args, **kw)
                     return wrapped
@@ -362,6 +371,7 @@ class OsUpdate(unittest.TestCase):
                 self.m = load(self.tmp)                      # a fresh process after power-up
                 self.A = self.m.A
                 self.assertEqual(self.cut_run(action, k), self.CUT)
+                self.assertEqual((self.tmp / 'cut-count').read_text(), 'cut:%d' % k)
                 self.recover_to(version)
         return points
 
@@ -399,6 +409,7 @@ class OsUpdate(unittest.TestCase):
                 self.restore(snap)
                 self.m = load(self.tmp); self.A = self.m.A
                 self.assertEqual(self.cut_run(self.boot_ok, k), self.CUT)
+                self.assertEqual((self.tmp / 'cut-count').read_text(), 'cut:%d' % k)
                 for _ in range(3):
                     self.uboot(); self.boot_ok()
                 state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
@@ -945,7 +956,7 @@ class OsUpdate(unittest.TestCase):
         self.apply(reboot=False)
         path = self.tmp / 'userdata/os-update/status.json'
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
-        self.assertEqual(set(self.status_doc()), set(self.m.U.STATUS_FIELDS))
+        self.assertEqual(set(self.status_doc()), set(self.m.U.STATUS_FIELDS + self.m.U.STATUS_EXTRA_FIELDS))
         out = io.StringIO()
         with mock.patch('sys.stdout', out):
             self.assertEqual(self.m.main(['status', '--json']), 0)

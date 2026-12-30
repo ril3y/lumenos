@@ -63,7 +63,7 @@ def source_map(repo=REPO):
     files['etc/lumenos/kiosk.conf'] = ('services/lumenos-kiosk/kiosk.conf', 0o644)
     # On-device updater (signed UI releases; see docs/lumenos-updates.md).
     files['usr/local/sbin/lumenos-update'] = ('services/lumenos-update/lumenos-update', 0o755)
-    for name in ('developer_policy', 'developer_store', 'developer_transport', 'developer_runtime', 'developer_settings'):
+    for name in ('developer_policy', 'developer_store', 'developer_transport', 'developer_runtime', 'developer_settings', 'os_delta'):
         files['usr/local/lib/lumenos-update/' + name + '.py'] = ('services/lumenos-update/' + name + '.py', 0o644)
     for name in ('lumenos-update.service', 'lumenos-update.timer', 'lumenos-update-recover.service'):
         files['etc/systemd/system/' + name] = ('services/lumenos-update/' + name, 0o644)

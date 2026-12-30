@@ -22,7 +22,7 @@ def pin(path):
 def backend_pins():
     # The UI updater at the top level (older receipts read only that); the A/B updater and control
     # block tool under os. Single-root images do not ship the os files, so root reports them missing.
-    return {'schema':1,**pin(BASE.parents[1]/'lumenos-update/lumenos-update'),'os':{'updater':pin(BASE.parents[1]/'lumenos-ab/lumenos-os-update'),'abctl':pin(BASE.parents[1]/'lumenos-ab/lumenos-abctl')}}
+    return {'schema':1,**pin(BASE.parents[1]/'lumenos-update/lumenos-update'),'os':{'updater':pin(BASE.parents[1]/'lumenos-ab/lumenos-os-update'),'abctl':pin(BASE.parents[1]/'lumenos-ab/lumenos-abctl'),'delta':pin(BASE.parents[1]/'lumenos-update/os_delta.py')}}
 def stage(output,helper):
     output=Path(output);helper=Path(helper);data=helper.read_bytes()
     if not(data[:6]==b'\x7fELF\x02\x01'and int.from_bytes(data[18:20],'little')==183):raise ValueError('ARM64 ELF helper required')

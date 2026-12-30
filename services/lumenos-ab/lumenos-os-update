@@ -37,6 +37,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -55,6 +56,16 @@ def _load(name, path):
 U = _load('lumenos_update', os.environ.get('LUMENOS_UPDATE_LIB', '/usr/local/sbin/lumenos-update'))
 A = _load('lumenos_abctl', os.environ.get('LUMENOS_ABCTL_LIB', '/usr/local/sbin/lumenos-abctl'))
 UpdateError = U.UpdateError
+# Installed image path is fixed; only an explicit source checkout uses its sibling.
+DELTA_LIBRARY = Path('/usr/local/lib/lumenos-update/os_delta.py')
+_source_delta = Path(__file__).resolve().parent.parent / 'lumenos-update/os_delta.py'
+D = _load('lumenos_os_delta', os.environ.get('LUMENOS_OS_DELTA_LIB',
+          str(_source_delta if Path(__file__).resolve().parent.name == 'lumenos-ab' else DELTA_LIBRARY)))
+
+
+class TransferMismatch(UpdateError):
+    """Optional bytes differ from their admitted pin; never an I/O error."""
+
 
 USERDATA = Path(os.environ.get('LUMENOS_USERDATA', '/lumenos/userdata'))
 LAYOUT_FILE = Path(os.environ.get('LUMENOS_LAYOUT_FILE', '/usr/share/lumenos/layout'))
@@ -252,6 +263,12 @@ def parse_channel(body, system_layout):
     # Optional signed release notes and component versions, validated before anyone shows them.
     channel['notes'] = U.release_notes(channel.get('notes'))
     channel['components'] = U.release_components(channel.get('components'))
+    if 'delta' in channel:
+        try:
+            channel['delta'] = D.offer(channel['delta'])
+        except D.RecipeError as exc:
+            channel['delta'] = None
+            channel['_delta_refusal'] = str(exc)
     return channel
 
 
@@ -310,7 +327,7 @@ def fetch_slot_manifest(channel, fetcher=U.fetch):
     return validate_slot_manifest(data, channel.get('tag'), channel.get('version')), data
 
 
-def stream(url, path, sha256, size, opener=None, progress=None, context=None):
+def stream(url, path, sha256, size, opener=None, progress=None, context=None, optional=False):
     """Download url to a new file, hashing as it goes; exact size and hash or nothing.
     `progress(n)` is called with each chunk's length."""
     if not url.startswith('https://'):
@@ -319,12 +336,15 @@ def stream(url, path, sha256, size, opener=None, progress=None, context=None):
         urllib.request.Request(u, headers={'User-Agent': 'lumenos-os-update/1'}), timeout=60))
     def stable_chunks(target):
         with opener(target) as response:
-            while True:
-                chunk = response.read(1 << 20)
+            received = 0
+            while received <= size:
+                chunk = response.read(min(1 << 20, size + 1 - received))
+                received += len(chunk)
                 if not chunk: break
                 yield chunk
     digest, got = hashlib.sha256(), 0
-    chunks = (context.chunks(url, size, stable_chunks) if context is not None else stable_chunks(url))
+    chunks = ((context.optional_chunks if optional else context.chunks)(url, size, stable_chunks)
+              if context is not None else stable_chunks(url))
     try:
         with open(path, 'xb') as out:
             os.fchmod(out.fileno(),0o644)
@@ -337,13 +357,18 @@ def stream(url, path, sha256, size, opener=None, progress=None, context=None):
                 if progress is not None: progress(len(chunk))
             out.flush()
             os.fsync(out.fileno())
+    except RuntimeError as exc:
+        if (context is not None and isinstance(exc, context.transport_module.OptionalPayloadInvalid)
+                and progress is not None):
+            progress(exc.unreported_bytes)
+        raise
     except ValueError as exc:
         raise UpdateError(str(exc)) from exc
     finally:
         chunks.close()
 
     if got != size or digest.hexdigest() != sha256:
-        raise UpdateError('%s does not match slot.json (size or sha256)' % path.name)
+        raise TransferMismatch('%s does not match slot.json (size or sha256)' % path.name)
 
 
 def in_window(conf):
@@ -462,51 +487,7 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
     slot, slot_bytes = fetch_slot_manifest(channel, channel.context.fetch)
 
     target = other(booted).decode()
-    staging = slots_dir() / ('.staging-' + target)
-    clear(staging, 'an interrupted download for slot ' + target)
-    # The inactive slot is never booted while no trial points at it (checked above),
-    # so removing it can't affect the next boot. It also frees its space. A slot that was
-    # booted before keeps that boot's /var layer, owned by many users: clear() must remove
-    # all of it, or refuse here, before anything is downloaded.
-    clear(slots_dir() / target, 'the inactive slot ' + target)
-    fsync_dir(slots_dir())
-    need = sum(row['bytes'] for row in slot['files'].values()) + SPACE_MARGIN
-    fs = os.statvfs(USERDATA)
-    if fs.f_bavail * fs.f_frsize < need:
-        raise UpdateError('not enough space on userdata: need %d bytes' % need)
-    total = sum(slot['files'][name]['bytes'] for name in SLOT_FILES)
-    done = [0]
-    status.set(phase='downloading', file=SLOT_FILES[0], bytes_done=0, bytes_total=total)
-
-    def advance(n):
-        done[0] += n
-        status.progress(done[0])
-    staging.mkdir(mode=0o755)
-    try:
-        for name in SLOT_FILES:
-            row = slot['files'][name]
-            status.doc['file'] = name
-            stream(channel['base_url'] + name, staging / name, row['sha256'], row['bytes'], opener, advance, channel.context)
-        status.set(phase='verifying', file=None, bytes_done=done[0], bytes_total=total)
-        for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature),
-                           ('origin.json', (json.dumps(channel.context.origin(), sort_keys=True)+'\n').encode())):
-            with open(staging / name, 'xb') as out:
-                os.fchmod(out.fileno(),0o644)
-                out.write(data)
-                out.flush()
-                os.fsync(out.fileno())
-        channel.context.recheck()
-        fsync_dir(staging)
-        os.rename(staging, slots_dir() / target)
-        fsync_dir(slots_dir())
-    except BaseException:
-        # The original failure is what the owner sees; a leftover is reported here and the next
-        # attempt's clear() refuses before downloading until it is gone.
-        try:
-            clear(staging, 'the failed download for slot ' + target)
-        except UpdateError as leftover:
-            log('cleanup-incomplete', error=str(leftover))
-        raise
+    stage_slot(channel, slot, slot_bytes, body, signature, booted, target, opener, status)
     channel.context.recheck()
     with control(writable=True) as tx:
         data = tx.read()
@@ -524,6 +505,156 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
             return 'reboot-refused'
     return 'staged'
 
+
+
+def delta_scratch():
+    # Not a published-slot member. The mutation lock serializes all uses/recovery.
+    return USERDATA / 'os-update' / '.delta-scratch'
+
+
+@contextlib.contextmanager
+def held_slot(booted):
+    """Hold only the committed, currently booted stored files, never its var layer."""
+    with contextlib.ExitStack() as stack:
+        folder = os.open(slots_dir() / booted.decode(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        stack.callback(os.close, folder)
+        pins = {}
+        try:
+            fd = os.open('slot.json', os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+            with os.fdopen(fd, 'rb') as source:
+                if stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    pins = validate_slot_manifest(source.read(MAX_SLOT_JSON + 1))['files']
+        except (FileNotFoundError, UpdateError):
+            pass  # Missing optional seed metadata means full download, not invented pins.
+        files = {}
+        for name in SLOT_FILES:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+            except FileNotFoundError:
+                continue
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_FILE:
+                files[name] = fd
+        yield files, pins
+
+
+def stage_slot(channel, slot, slot_bytes, body, signature, booted, target, opener, status):
+    staging = slots_dir() / ('.staging-' + target)
+    scratch = delta_scratch()
+    # Hold committed booted files before removing any inactive files.
+    with held_slot(booted) as (seeds, seed_pins):
+        clear(staging, 'an interrupted download for slot ' + target)
+        clear(scratch, 'interrupted delta scratch')
+        clear(slots_dir() / target, 'the inactive slot ' + target)
+        fsync_dir(slots_dir())
+        base = None
+        delta = channel.get('delta')
+        if delta is not None and 'root.img' in seeds:
+            for row in delta['bases']:
+                if ({k: row[k] for k in ('bytes', 'sha256')} == seed_pins.get('root.img')
+                        and row['recipe']['bytes'] + row['pack']['bytes'] < slot['files']['root.img']['bytes']):
+                    base = row
+                    break
+        extra = 0 if base is None else base['recipe']['bytes'] + base['pack']['bytes']
+        need = sum(row['bytes'] for row in slot['files'].values()) + SPACE_MARGIN + extra
+        fs = os.statvfs(USERDATA)
+        if fs.f_bavail * fs.f_frsize < need:
+            raise UpdateError('not enough space on userdata: need %d bytes' % need)
+        done, reused = [0], [0]
+        total = sum(row['bytes'] for row in slot['files'].values()) + extra
+        status.set(phase='downloading', file=SLOT_FILES[0], bytes_done=0, bytes_total=total,
+                   reused_bytes=0, downloaded_bytes=0, transfer_phase='preparing', fallback_reason=None)
+        skipped = channel.get('_delta_refusal') or ('no smaller delta for the committed base'
+                  if delta is not None and base is None else None)
+        if skipped:
+            reason = U.public_error(D.RecipeError(skipped))[:160]
+            status.set(transfer_phase='fallback', fallback_reason=reason)
+            log('delta-skipped', reason=reason)
+
+        def advance(n):
+            done[0] += n
+            status.doc['downloaded_bytes'] = done[0]
+            status.progress(done[0])
+
+        def reuse(n):
+            reused[0] += n
+            status.doc['reused_bytes'] = reused[0]
+            status.progress(done[0])
+
+        def discard(path, what):
+            clear(path, what)  # Failure is fatal; never rename over uncertain leftovers.
+            fsync_dir(path.parent)
+
+        staging.mkdir(mode=0o755)
+        try:
+            for name in SLOT_FILES:
+                row, destination = slot['files'][name], staging / name
+                status.doc.update(file=name, transfer_phase='preparing')
+                copied = False
+                reuse_before = reused[0]
+                if name in seeds and seed_pins.get(name) == row:
+                    try:
+                        with open(destination, 'xb+') as output:
+                            os.fchmod(output.fileno(), 0o644)
+                            status.doc['transfer_phase'] = 'reusing'
+                            D.copy_identical(seeds[name], output.fileno(), row, reuse, channel.context.recheck)
+                        copied = True
+                    except D.RecipeError:
+                        reused[0] = reuse_before
+                        status.doc['reused_bytes'] = reused[0]
+                        discard(destination, 'an invalid local copy')
+                if not copied and name == 'root.img' and base is not None:
+                    scratch.mkdir(mode=0o700)
+                    try:
+                        for kind in ('recipe', 'pack'):
+                            ref = base[kind]
+                            status.doc['transfer_phase'] = 'downloading'
+                            if ref['bytes'] == 0:
+                                (scratch / kind).touch(mode=0o600, exist_ok=False)
+                            else:
+                                stream(channel['base_url'] + ref['file'], scratch / kind, ref['sha256'],
+                                       ref['bytes'], opener, advance, channel.context, optional=True)
+                        expected = {'algorithm': D.ALGORITHM, 'base': {k: base[k] for k in ('bytes', 'sha256')},
+                                    'target': row, 'recipe': {k: base['recipe'][k] for k in ('bytes', 'sha256')},
+                                    'pack': {k: base['pack'][k] for k in ('bytes', 'sha256')}}
+                        with open(scratch / 'recipe', 'rb') as recipe, open(scratch / 'pack', 'rb') as pack, \
+                                open(destination, 'xb+') as output:
+                            os.fchmod(output.fileno(), 0o644)
+                            status.doc['transfer_phase'] = 'reusing'
+                            D.apply_recipe(recipe.read(D.MAX_RECIPE + 1), expected, seeds[name], pack.fileno(),
+                                           output.fileno(), reuse, channel.context.recheck)
+                        copied = True
+                    except (D.RecipeError, TransferMismatch, channel.context.transport_module.OptionalUnavailable) as exc:
+                        reused[0] = reuse_before
+                        status.doc['reused_bytes'] = reused[0]
+                        channel.context.recheck()  # Full fallback never outlives source/owner authority.
+                        discard(destination, 'a refused delta result')
+                        reason = U.public_error(exc)[:160]
+                        status.set(transfer_phase='fallback', fallback_reason=reason)
+                        log('delta-fallback', reason=reason)
+                    finally:
+                        discard(scratch, 'delta scratch')
+                if not copied:
+                    status.doc['transfer_phase'] = 'downloading'
+                    stream(channel['base_url'] + name, destination, row['sha256'], row['bytes'],
+                           opener, advance, channel.context)
+            status.set(phase='verifying', transfer_phase='verifying', file=None, bytes_done=done[0],
+                       bytes_total=done[0], reused_bytes=reused[0])
+            for name, data in (('slot.json', slot_bytes), ('channel.json', body), ('channel.json.sig', signature),
+                               ('origin.json', (json.dumps(channel.context.origin(), sort_keys=True)+'\n').encode())):
+                with open(staging / name, 'xb') as output:
+                    os.fchmod(output.fileno(), 0o644)
+                    output.write(data); output.flush(); os.fsync(output.fileno())
+            channel.context.recheck()
+            fsync_dir(staging)
+            os.rename(staging, slots_dir() / target)
+            fsync_dir(slots_dir())
+        except BaseException:
+            for path, label in ((staging, 'the failed download for slot ' + target), (scratch, 'delta scratch')):
+                try: clear(path, label)
+                except UpdateError as leftover: log('cleanup-incomplete', error=str(leftover))
+            raise
 
 def request_reboot(systemctl, status, phase, why):
     """Ask systemd to restart. A refusal is reported as it is, never as a restart underway: the
