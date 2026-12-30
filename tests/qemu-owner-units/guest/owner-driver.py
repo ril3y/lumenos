@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import stat
 import subprocess
 import sys
 import time
@@ -539,9 +540,29 @@ class Driver:
                           'helper_journal': run(['journalctl', '-b', '--no-pager', '-o', 'short-monotonic', '-n', '60',
                                                  '-u', 'lumenos-control-updates@*']).get('out', '')})
 
+    def privileged_tools_step(self):
+        """The running slot keeps Debian's setuid/setgid/sticky modes, and sudo really elevates the login
+        user far enough to ask for a password (without setuid it refuses before asking)."""
+        want = {'/usr/bin/sudo': 0o4755, '/usr/bin/su': 0o4755, '/usr/bin/passwd': 0o4755,
+                '/usr/sbin/unix_chkpwd': 0o2755, '/tmp': 0o1777, '/var/tmp': 0o1777}
+        got = {}
+        for path in want:
+            try:
+                got[path] = oct(stat.S_IMODE(os.lstat(path).st_mode))
+            except OSError as exc:
+                got[path] = repr(exc)
+        sudo = run(['runuser', '-u', 'mirror', '--', 'sudo', '-n', 'true'], timeout=30)
+        text = (sudo.get('err') or '') + (sudo.get('out') or '')
+        elevates = 'password is required' in text and 'setuid' not in text
+        ok = all(got[p] == oct(m) for p, m in want.items()) and elevates
+        self.ev.step({'step': 'privileged-tools', 'verdict': 'pass' if ok else 'FAIL',
+                      'detail': {'modes': got, 'sudo_rc': sudo.get('rc'), 'sudo_says': text.strip()[-200:],
+                                 'sudo_elevates': elevates}})
+
     def run_install(self):
         fx = self.fixture
         self.environment()
+        self.privileged_tools_step()
         self.tcg_speed()
         st = self.status()
         self.ev.step({'step': 'owner-status', 'reply': st, 'verdict': 'pass' if st.get('ok') else 'FAIL',
@@ -613,6 +634,7 @@ class Driver:
     def run_trial(self):
         fx = self.fixture
         env = self.environment()
+        self.privileged_tools_step()
         st = self.status()
         osv = ((st.get('result') or {}).get('os') or {})
         doc = read_json('/lumenos/userdata/os-update/status.json') or {}
