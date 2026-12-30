@@ -181,9 +181,16 @@ def check_inventory(seen, manifest, sums_raw):
 
 def check_descriptor(desc):
     """The exact schema make-candidate.py writes; any other key, type or value refuses."""
-    need(set(desc) == DESCRIPTOR_KEYS, 'candidate descriptor keys differ: extra %s, missing %s'
-         % (sorted(set(desc) - DESCRIPTOR_KEYS), sorted(DESCRIPTOR_KEYS - set(desc))))
-    need(type(desc['schema']) is int and desc['schema'] == 1, 'candidate descriptor schema is not 1')
+    schema = desc.get('schema')
+    need(type(schema) is int and schema in (1, 2), 'candidate descriptor schema is unsupported')
+    keys = DESCRIPTOR_KEYS | ({'ab_slot_source'} if schema == 2 else set())
+    need(set(desc) == keys, 'candidate descriptor keys differ: extra %s, missing %s'
+         % (sorted(set(desc) - keys), sorted(keys - set(desc))))
+    if schema == 2:
+        try:
+            _MC.FMT.check_source(desc['ab_slot_source'])
+        except ValueError as error:
+            raise Refused(str(error)) from error
     need(desc['kind'] == 'lumenos-generic-image-candidate', 'not a generic image candidate')
     need(desc['hardware_qualified'] is False, 'candidate descriptor hardware_qualified is not false')
     need(desc['parent_rootfs_sha256'] is None, 'candidate descriptor names a parent rootfs')
@@ -204,6 +211,8 @@ def check_descriptor(desc):
     need(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9._-]+', gh['repository']) is not None, 'bad repository')
     need(NAME.fullmatch(gh['tag']) is not None, 'bad tag')
     need(NAME.fullmatch(gh['asset']) is not None and gh['asset'].endswith('.tar'), 'bad asset name')
+    if schema == 2:
+        need(gh['asset'] == 'lumenos-mirror-'+gh['tag']+'.tar' and len(gh['asset']) <= 150, 'format-2 archive basename differs from tag')
     rootfs = desc['rootfs']
     need(isinstance(rootfs, dict) and set(rootfs) == {'bytes', 'sha256', 'xz_bytes', 'xz_sha256'}
          and is_int(rootfs['bytes']) and is_int(rootfs['xz_bytes'])
@@ -280,7 +289,9 @@ def build(candidate, version):
     archive = candidate / asset
     need(archive.is_file() and not archive.is_symlink(), 'archive %s missing' % asset)
     need(file_digest(archive) == desc['archive'], 'archive bytes differ from the candidate descriptor')
-    keep = {'release-manifest.json', 'SHA256SUMS', RECEIPT, SLOT_DIR + 'slot.json', CLOSURE}
+    external_format = desc['schema'] == 2
+    keep = {'release-manifest.json', 'SHA256SUMS', RECEIPT, CLOSURE,
+            _MC.FMT.EXTERNAL if external_format else SLOT_DIR + 'slot.json'}
     seen, kept = read_archive(archive, keep)
     manifest_raw = kept['release-manifest.json']
     need(hashlib.sha256(manifest_raw).hexdigest() == desc['release_manifest_sha256'],
@@ -288,14 +299,37 @@ def build(candidate, version):
     manifest = strict_json(manifest_raw, 'release-manifest.json')
     need(manifest.get('hardware_qualified') is False and manifest.get('per_unit_firmware_shipped') is False,
          'release manifest is not a generic unqualified release')
+    if external_format:
+        try:
+            _MC.FMT.check_manifest(manifest)
+        except ValueError as error:
+            raise Refused(str(error)) from error
     check_inventory(seen, manifest, kept['SHA256SUMS'])
     check_descriptor_members(desc, seen, manifest)
 
-    slot_raw = kept[SLOT_DIR + 'slot.json']
+    external = None
+    if external_format:
+        try:
+            external_raw = kept[_MC.FMT.EXTERNAL]
+            external = _MC.FMT.check_external(external_raw)
+            need(desc['ab_slot_source'] == {'kind': 'external-ab-slot', 'member': _MC.FMT.EXTERNAL, **digest(external_raw)}, 'external metadata differs from descriptor')
+            need(external['release'] == {'repository': desc['github']['repository'], 'tag': tag, 'version': version,
+                 'source_commit': desc['source_commit'], 'kernel_release': desc['kernel_release']+'-ab1'}, 'external metadata names another release')
+            need(external['slot_build'] == {'member': RECEIPT, **seen[RECEIPT]}, 'external receipt pin differs')
+            need(not (candidate/'ab-slot').is_symlink(), 'flat slot directory is a symlink')
+            for name in _MC.FMT.FILES:
+                need(_MC.FMT.file_pin(candidate/'ab-slot'/name, _MC.FMT.SLOT_MAX if name == 'slot.json' else _MC.FMT.PAYLOAD_MAX) == external['slot_files'][name], 'external flat file differs: '+name)
+            slot_raw = _MC.FMT.read_small(candidate/'ab-slot/slot.json', _MC.FMT.SLOT_MAX)
+        except ValueError as error:
+            raise Refused(str(error)) from error
+    else:
+        need(type(manifest.get('schema')) is int and manifest['schema'] == 1 and _MC.FMT.EXTERNAL not in seen, 'mixed installer format')
+        slot_raw = kept[SLOT_DIR + 'slot.json']
     slot = strict_json(slot_raw, 'slot.json')
     kver = check_slot(slot, tag, version, desc['source_commit'], desc['kernel_release'])
     for name in SLOT_FILES:
-        need(seen[SLOT_DIR + name] == slot['files'][name], 'archived %s differs from slot.json' % name)
+        source_pin = external['slot_files'][name] if external_format else seen[SLOT_DIR + name]
+        need(source_pin == slot['files'][name], 'authenticated %s differs from slot.json' % name)
         flat = candidate / 'ab-slot' / name
         need(flat.is_file() and not flat.is_symlink() and file_digest(flat) == slot['files'][name],
              'flat copy ab-slot/%s differs from slot.json' % name)
@@ -306,7 +340,7 @@ def build(candidate, version):
     strict_json(kept[CLOSURE], 'tools/ab-1/closure.json')
 
     return {
-        'schema': 1,
+        'schema': desc['schema'],
         'kind': KIND,
         'namespace': NAMESPACE,
         'repository': desc['github']['repository'],
