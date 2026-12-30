@@ -45,7 +45,7 @@ static void parsers(void) {
     long_id[64]='a';long_id[65]=0;snprintf(identifier_body,sizeof identifier_body,"{\"indicator_seq\":1,\"voice_seq\":0,\"indicator\":\"shown\",\"voice\":\"hidden\",\"card\":{\"publisher\":\"%s\",\"id\":\"x\",\"revision\":1,\"generation\":\"%s\",\"state\":\"shown\"}}",long_id,hex);
     CHECK(!ack_body_valid(identifier_body,strlen(identifier_body)));
     char *revision=strstr(json,"\"revision\":1");revision[11]='0';CHECK(!ack_body_valid(json,strlen(json)));revision[11]='1';
-    size_t n=strlen(body);memcpy(json,body,n);memset(json+n,' ',1024-n);CHECK(ack_body_valid(json,1024));CHECK(!ack_body_valid(json,1025));
+    size_t n=strlen(body);memcpy(json,body,n);memset(json+n,' ',1025-n);CHECK(ack_body_valid(json,1024));CHECK(!ack_body_valid(json,1025));
     memcpy(json,body,n);json[n-1]=0;CHECK(!ack_body_valid(json,n));
     struct ack_challenge c;make_challenge(json,sizeof json);CHECK(ack_challenge_parse(json,strlen(json),hex,&c));
     CHECK(!ack_challenge_parse(json,strlen(json),"ffffffffffffffffffffffffffffffff",&c));

@@ -17,7 +17,8 @@ class CogNativeAckTests(unittest.TestCase):
             output = Path(tmp) / 'wire-client'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
                             str(ROOT / 'tests/cog-native-ack/wire-client.c'), '-o', str(output)], check=True)
-            result = subprocess.run([str(output)], check=True, capture_output=True, text=True)
+            result = subprocess.run([str(output)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('assertions PASS (host only)', result.stdout)
 
     def test_isolated_script_logic_model(self):
@@ -44,7 +45,8 @@ class CogNativeAckTests(unittest.TestCase):
                             '-Wl,--wrap=webkit_web_view_evaluate_javascript',
                             '-Wl,--wrap=webkit_policy_decision_ignore', *flags, '-o', str(output)], check=True)
             env['LD_LIBRARY_PATH'] = str(sdk / 'usr/lib/x86_64-linux-gnu')
-            result = subprocess.run([str(output)], env=env, check=True, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(output)], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('no WebView/IPC/presentation gate', result.stdout)
 
     def test_script_header_is_exact_generated_source(self):

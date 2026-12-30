@@ -2,6 +2,7 @@
  * instantiate a WebView, exercise WebKit IPC/worlds or prove presentation. */
 #include <assert.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include "../../services/cog-native-ack/cog-ack-bridge.c"
 static const char *current_uri=ACK_PRODUCTION_URI;
 static unsigned reads, evaluations, ignored, tests;
@@ -37,6 +38,17 @@ int main(void) {
     b=fresh();terminated(NULL,WEBKIT_WEB_PROCESS_CRASHED,&b);CHECK(b.invalid);
     b=fresh();CHECK(policy(NULL,NULL,WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION,&b));CHECK(b.invalid&&ignored==1);
     b=fresh();CHECK(popup(NULL,NULL,&b)==NULL);CHECK(b.invalid);
+    int pair[2];CHECK(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,pair)==0);
+    b=fresh();b.client.fd=pair[0];b.client.began=now_ns();
+    struct initial_exchange exchange={&b,g_main_loop_new(NULL,FALSE)};
+    CHECK(initial_exchange_tick(&exchange)==G_SOURCE_REMOVE);CHECK(b.client.phase==ACK_READY);
+    ack_client_close(&b.client);close(pair[1]);g_main_loop_unref(exchange.loop);
+    CHECK(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,pair)==0);
+    b=fresh();b.client.fd=pair[0];b.client.phase=ACK_CHALLENGE;b.client.began=now_ns()-ACK_DEADLINE_NS;
+    exchange=(struct initial_exchange){&b,g_main_loop_new(NULL,FALSE)};
+    CHECK(initial_exchange_tick(&exchange)==G_SOURCE_REMOVE);CHECK(b.client.phase==ACK_CLOSED&&b.client.fd==-1);
+    close(pair[1]);g_main_loop_unref(exchange.loop);
+    b=fresh();b.invalid=true;b.timer=123;CHECK(tick(&b)==G_SOURCE_REMOVE);CHECK(b.timer==0);
     JSCContext *context=jsc_context_new();
     const char *json="{\"indicator_seq\":1,\"voice_seq\":2,\"indicator\":\"shown\",\"voice\":\"hidden\"}";
     b=fresh();b.finished=true;b.armed=true;char *text=g_strconcat(b.navigation,json,NULL);
