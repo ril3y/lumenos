@@ -155,6 +155,14 @@ class UpdateUnitContract(unittest.TestCase):
             with self.subTest(unit=rel):
                 self.assertNotEqual(last(unit(rel), 'PrivateDevices'), 'yes')
 
+    def test_boot_recovery_runs_before_the_trial_verdict_and_retries_a_busy_lock(self):
+        u = unit('services/lumenos-update/lumenos-update-recover.service')
+        self.assertIn('lumenos-boot-ok.service', ' '.join(u.get('Before', [])).split())
+        self.assertEqual(last(u, 'Restart'), 'on-failure')
+        final = set(last(u, 'RestartPreventExitStatus', '').split())
+        self.assertNotIn(str(U.BUSY_EXIT), final)
+        self.assertEqual(final, {'1', '3'})
+
     def test_settings_reads_the_live_trial_through_the_fixed_status_socket(self):
         helper = unit('services/lumenos-control/server/lumenos-control-updates@.service')
         self.assertEqual(last(helper, 'PrivateDevices'), 'yes', 'the settings parser keeps private devices')

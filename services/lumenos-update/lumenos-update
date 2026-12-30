@@ -725,12 +725,12 @@ def systemctl(*args):
     return subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=60)
 
 
-def restart_and_check(component, version, settle=20, probe=None):
+def restart_and_check(component, version, settle=20, probe=None, feeders=None):
     spec = COMPONENTS[component]
-    feeders = [u for u in spec['restart'] if u not in spec['must_be_active']]
-    # Feeders that were running before the switch must come back on the new release; those
-    # that were stopped, disabled or condition-gated stay as they were (never started here).
-    running = [u for u in feeders if systemctl('is-active', '--quiet', u).returncode == 0]
+    # Feeders that were running before the switch (`feeders`, fixed by the caller for the whole
+    # transaction) must come back; those that were stopped, disabled or condition-gated stay as
+    # they were (never started here).
+    running = list(feeders) if feeders is not None else running_feeders(component)
     # Actively (re)start the units that must run, even if a failed candidate left them
     # failed/inactive. reset-failed only clears old failure records: its result decides nothing.
     systemctl('reset-failed', *spec['restart'])
@@ -945,10 +945,13 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
     status.set(phase='staged')
     # Durable intent BEFORE the switch: if this process dies before the health
     # verdict, the next run restores `previous` (recover_pending).
-    record['pending'] = {'version': available, 'previous': current}
+    # The feeders running now must run again on whichever release ends up current: kept with
+    # the intent so activation, restoration and a later recovery all hold the same set.
+    feeders = running_feeders(component)
+    record['pending'] = {'version': available, 'previous': current, 'feeders': feeders}
     save_state(state)
     status.set(phase='trial')
-    ok, reason = activate(component, available, probe)
+    ok, reason = activate(component, available, probe, feeders)
     if ok:
         record.pop('pending', None)
         record.update({'version': available, 'previous': current, 'last_error': None,
@@ -961,25 +964,40 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
                    installed_notes=channel['notes'], known_bad=False)
         log('installed', component=component, version=available, previous=current)
         return 'installed'
-    return restore(component, state, record, available, current, reason, probe, status)
+    return restore(component, state, record, available, current, reason, probe, status, feeders)
 
 
-def activate(component, version, probe=None):
+def running_feeders(component):
+    spec = COMPONENTS[component]
+    return [u for u in spec['restart'] if u not in spec['must_be_active']
+            and systemctl('is-active', '--quiet', u).returncode == 0]
+
+
+def saved_feeders(component, value):
+    """The expected feeders recorded with a pending activation, or None if absent/invalid."""
+    spec = COMPONENTS[component]
+    allowed = [u for u in spec['restart'] if u not in spec['must_be_active']]
+    if type(value) is list and all(type(u) is str and u in allowed for u in value) and len(set(value)) == len(value):
+        return value
+    return None
+
+
+def activate(component, version, probe=None, feeders=None):
     """Switch to `version` and check it. Any failure is a verdict, never an escape."""
     try:
         switch_current(component, version)
-        return restart_and_check(component, version, probe=probe)
+        return restart_and_check(component, version, probe=probe, feeders=feeders)
     except Exception as exc:   # noqa: BLE001 - every failure must lead to restoration
         return False, '%s: %s' % (type(exc).__name__, exc)
 
 
-def restore(component, state, record, failed, previous, reason, probe=None, status=None):
+def restore(component, state, record, failed, previous, reason, probe=None, status=None, feeders=None):
     """Mark `failed` bad and put `previous` back; report whether that worked."""
     if failed not in record.setdefault('bad_versions', []):
         record['bad_versions'].append(failed)
     record['last_error'] = 'activation of %s failed: %s' % (failed, reason)
     if previous and (component_dir(component) / previous).is_dir():
-        ok, why = activate(component, previous, probe)
+        ok, why = activate(component, previous, probe, feeders)
     else:
         ok, why = False, 'no previous version to restore'
         link = component_dir(component) / 'current'
@@ -1011,8 +1029,11 @@ def recover_pending(component, probe=None, status=None):
     pending = record.get('pending')
     if not pending:
         return None
+    feeders = saved_feeders(component, pending.get('feeders'))
+    if feeders is None:
+        log('pending-feeders-unknown', component=component)   # an older intent: use what runs now
     return restore(component, state, record, pending['version'], pending.get('previous'),
-                   'interrupted before its health check', probe, status)
+                   'interrupted before its health check', probe, status, feeders)
 
 
 def rollback(component, probe=None):
@@ -1022,10 +1043,11 @@ def rollback(component, probe=None):
     if not previous or not (component_dir(component) / previous).is_dir():
         raise UpdateError('no previous version is installed')
     current = installed_version(component)
-    ok, why = activate(component, previous, probe)
+    feeders = running_feeders(component)
+    ok, why = activate(component, previous, probe, feeders)
     if not ok:
         # Put back what was running; the operator asked for a change, not an outage.
-        back, _ = activate(component, current, probe) if current else (False, '')
+        back, _ = activate(component, current, probe, feeders) if current else (False, '')
         raise UpdateError('rollback to %s failed: %s%s' % (previous, why, '' if back else
                           '; and %s could not be restored' % current))
     record.update({'version': previous, 'previous': current})

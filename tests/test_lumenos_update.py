@@ -280,17 +280,20 @@ class UpdaterTests(unittest.TestCase):
     def feeders(self, running, refuse=(), dead_after=(), times=1):
         """systemd as the health check sees it: which feeders ran before, which restarts fail and
         which units are down once the new release started."""
-        state = {'restarted': False}
+        state = {'restarted': 0}
+        up = set(running) | set(self.m.COMPONENTS['ui']['must_be_active'])
         def systemctl(*a):
             self.calls.append(a)
             if a[0] == 'restart':
-                state['restarted'] = state.get('restarted', 0) + 1
+                state['restarted'] += 1
                 fail = set(a[1:]) & set(refuse) and state['restarted'] <= times
+                if not fail:
+                    up.update(a[1:])                 # a unit restarted successfully runs
                 return subprocess.CompletedProcess(a, 1 if fail else 0, '', 'unit failed')
             if a[0] == 'is-active':
                 # Down only while the candidate runs (its first restarts), not after restoration.
                 down = dead_after if 0 < state['restarted'] <= 2 else ()
-                ok = (a[-1] in running or a[-1] in self.m.COMPONENTS['ui']['must_be_active']) and a[-1] not in down
+                ok = a[-1] in up and a[-1] not in down
                 return subprocess.CompletedProcess(a, 0 if ok else 3, '', '')
             return subprocess.CompletedProcess(a, 0, '', '')
         self.m.systemctl = systemctl
@@ -306,6 +309,40 @@ class UpdaterTests(unittest.TestCase):
         self.feeders(running={'lumenos-brief.service'}, dead_after={'lumenos-brief.service'})
         self.assertEqual(self.apply(), 'rolled-back')
         self.assertIn('lumenos-brief.service did not come back', self.m.load_state()['components']['ui']['last_error'])
+
+    def test_restoration_brings_back_the_feeders_that_ran_before_even_if_the_candidate_killed_them(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        # brief ran before; under the candidate it dies after its restart (and is still down when
+        # restoration starts). Recomputing "running" then would leave it out.
+        self.feeders(running={'lumenos-brief.service'}, dead_after={'lumenos-brief.service'})
+        self.calls.clear()
+        self.assertEqual(self.apply(), 'rolled-back')
+        restarts = [a[1:] for a in self.calls if a[0] == 'restart']
+        self.assertEqual(restarts.count(('lumenos-brief.service',)), 2, 'restarted for the candidate and again on restore')
+        self.assertEqual(self.m.load_state()['components']['ui'].get('pending'), None)
+
+    def test_the_expected_feeders_are_kept_with_the_pending_intent_for_recovery(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.feeders(running={'lumenos-brief.service', 'lumenos-conditions.service'})
+        def dies(component, version):
+            raise KeyboardInterrupt
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        pending = self.m.load_state()['components']['ui']['pending']
+        self.assertEqual(sorted(pending['feeders']), ['lumenos-brief.service', 'lumenos-conditions.service'])
+        self.feeders(running=set())                     # after the crash nothing feeds yet
+        self.calls.clear()
+        self.probe = lambda c, v: (True, 'ok')
+        self.assertEqual(self.m.recover_pending('ui', probe=self.probe), 'rolled-back')
+        restarted = {u for a in self.calls if a[0] == 'restart' for u in a[1:]}
+        self.assertLessEqual({'lumenos-brief.service', 'lumenos-conditions.service'}, restarted)
+        self.assertIsNone(self.m.saved_feeders('ui', ['lumenos-kiosk.service']), 'only feeders, never must-run units')
+        self.assertIsNone(self.m.saved_feeders('ui', 'lumenos-brief.service'))
 
     def test_a_feeder_that_was_stopped_is_neither_started_nor_required(self):
         self.publish('1.0.0')
