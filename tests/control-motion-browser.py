@@ -11,6 +11,7 @@ import tempfile
 import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
+import owner_fit
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server'
 sys.path.insert(0,str(BASE));import runtime as R
 
@@ -58,6 +59,7 @@ def main():
                     expect(page.locator('.fe-motion-status .fe-dot')).to_have_attribute('data-state','fresh')
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     page.screenshot(path=str(args.out/f'motion-fresh-{width}.png'),full_page=True)
+                    if width==1120:owner_fit.fits(page,'motion');owner_fit.shoot(page,args.out,'motion')
                     backend.active=False;refresh.click();expect(status).to_have_text('Off — turn it on in Services.')
                     backend.active=True;evidence.update(status='stale',reading_age_s=12.,motion_age_s=None)
                     refresh.click();expect(status).to_have_text('Running, but no readings for 12 s.')

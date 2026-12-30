@@ -1,6 +1,7 @@
 """Owner-site face editor walkthrough (spec 7, 11; pages, schedules and motion per face-pages spec 4 and 8). Serves the real site files and mocks the section 4.5 owner API with page.route.
 Never calls PAM, a device or the network. Screenshots go to a temporary directory; set LUMENOS_EVIDENCE=1 to refresh
 services/lumenos-control/evidence/face-editor-*.png deliberately (a plain test run never rewrites tracked artefacts)."""
+import argparse
 import json
 import os
 import re
@@ -9,10 +10,13 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright,expect
+import owner_fit
 import owner_nav
 ROOT=Path(__file__).resolve().parents[1];SITE=ROOT/'services/lumenos-control/server/site';FIX=ROOT/'tests/fixtures/face'
 OUT=ROOT/'services/lumenos-control/evidence' if os.environ.get('LUMENOS_EVIDENCE')=='1' else Path(tempfile.mkdtemp(prefix='face-editor-'));OUT.mkdir(exist_ok=True)
 ORIGIN='https://mirror.test';CSRF='csrf-synthetic'
+_cli=argparse.ArgumentParser();_cli.add_argument('--out',type=Path,default=None);SHOTS=_cli.parse_args().out # optional: one-screen screenshots at 1440/1120/390
+if SHOTS:SHOTS.mkdir(parents=True,exist_ok=True)
 DEFAULT=json.loads((FIX/'valid/default.json').read_text());CATALOG=json.loads((FIX/'catalog.json').read_text())
 HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -93,6 +97,7 @@ with sync_playwright() as p:
     assert page.locator('.fe-board').evaluate("b=>getComputedStyle(b).transform")!='none'
     assert abs(scale(page)-min(page.locator('.fe-stagewrap').evaluate('e=>e.clientWidth')/1080,(860-120)/1920))<0.01
     page.screenshot(path=str(OUT/'face-editor-default-1120x860.png'),full_page=True)
+    owner_fit.fits(page,'face editor');owner_fit.shoot(page,SHOTS,'face-editor')
 
     # Drag snaps to a column edge (col 4 starts at 306).
     drag(page,box(page,'wordmark'),44,0);r=rect(page,'wordmark');assert r['x']==306,r
@@ -308,6 +313,7 @@ with sync_playwright() as p:
     expect(page.locator('#fe-schedules').get_by_role('button',name='Save',exact=True)).to_be_disabled();page.locator('#fe-w-end-0').fill('11:00')
     expect(ptab('morning')).to_be_hidden() # the page bar lives in the Face view only
     page.screenshot(path=str(OUT/'face-editor-schedules-1120x860.png'),full_page=True)
+    owner_fit.fits(page,'schedules');owner_fit.shoot(page,SHOTS,'schedules-page-times')
     # Motion: one page, stay-for, fades; the sensor status links to Services and nothing turns it on.
     rail('Motion');page.locator('#fe-motion-page').select_option('morning');page.locator('#fe-motion-hold').fill('90');page.locator('#fe-motion-hold').press('Enter')
     expect(page.locator('.fe-sensor')).to_contain_text('Running · motion signal 3 s ago');expect(page.locator('.fe-motion-status').get_by_role('link',name='Services',exact=True)).to_have_attribute('href','#system')
@@ -315,6 +321,7 @@ with sync_playwright() as p:
     assert page.locator('#fe-motion-page option').evaluate_all('o=>o.map(x=>x.value)')==['','home','mornings','morning']
     expect(page.locator('#fe-motion')).to_contain_text('Choosing Home brings Home back over a scheduled page while someone is in front of the Mirror.')
     page.screenshot(path=str(OUT/'face-editor-motion-1120x860.png'),full_page=True)
+    owner_fit.fits(page,'motion')
     # Save from Motion: one document carries pages and rules.
     page.locator('#fe-motion').get_by_role('button',name='Save',exact=True).click();expect(page.locator('#fe-motion .fe-state')).to_contain_text('Saved · revision 1')
     f=mock.face;assert [p['id'] for p in f['pages']]==['home','mornings','morning'] and f['pages'][1]['name']=='Mornings copy',f['pages']

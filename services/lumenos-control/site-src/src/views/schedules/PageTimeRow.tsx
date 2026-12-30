@@ -1,4 +1,5 @@
 // One page time: which page, from, to, days; reorder and remove.
+import { Icon } from '../../components/Icon';
 import { DayPicker } from '../face/editor/fields/DayPicker';
 import { SelectField } from '../face/editor/fields/SelectField';
 import { TimeField } from '../face/editor/fields/TimeField';
@@ -35,21 +36,21 @@ export function PageTimeRow({ index }: { index: number }) {
         <span className="fe-app-tools">
           <button
             type="button"
-            className="ghost"
+            className="ghost fe-step fe-step-up"
             aria-label={'Move page time ' + number + ' up'}
             disabled={index === 0}
             onClick={() => swapWith(index - 1, 'Page time moved up')}
           >
-            ↑
+            <Icon name="back" />
           </button>
           <button
             type="button"
-            className="ghost"
+            className="ghost fe-step fe-step-down"
             aria-label={'Move page time ' + number + ' down'}
             disabled={index === windows.length - 1}
             onClick={() => swapWith(index + 1, 'Page time moved down')}
           >
-            ↓
+            <Icon name="back" />
           </button>
           <button
             type="button"

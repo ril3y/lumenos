@@ -1,0 +1,409 @@
+/* The Schedule section (views/schedules, views/motion): the face's sleep time, page times and the
+   week, and the motion rule with its sensor, as tiles under the shared save bar. On laptops each
+   view is one screen (the `fit` layout): the tiles share the height and a long tile scrolls
+   inside itself. Phones stack the tiles. */
+.sched-lede {
+  margin: -8px 0 14px;
+  max-width: 96ch;
+  color: var(--muted);
+  font-size: 15px;
+}
+.sched .fe {
+  gap: 10px;
+}
+.sched .fe-bar {
+  padding-bottom: 10px;
+}
+.sched-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.sched-grid-motion {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  max-width: 1080px;
+}
+.sched-tile {
+  min-width: 0;
+  min-height: 0;
+}
+.sched-tile > .tile-title {
+  flex: none;
+}
+
+/* A tile's body: the fieldset (or block) under the title. Its group name is the tile's title, so
+   the fieldset itself draws nothing. */
+.sched-set {
+  padding: 0;
+  border: 0;
+  gap: 14px;
+}
+.sched-body {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.sched-tile .fe-help {
+  color: var(--tile-sub);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.sched-tile .fe-tick {
+  gap: 12px;
+  font-size: 16px;
+  font-weight: 400;
+}
+.sched-tile .fe-tick input {
+  margin: 0;
+}
+.sched-tile .fe-field {
+  color: var(--tile-sub);
+  font-weight: 400;
+  font-size: 14px;
+}
+.sched-tile .fe-field :is(input, select) {
+  border-color: transparent;
+}
+.sched-tile .fe-row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* Days: seven flat toggles in one row; chosen days take the accent. */
+.fe-days {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+}
+.fe-days legend {
+  float: left;
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--tile-sub);
+}
+.fe-day {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.fe-day input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.fe-day span {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  background: var(--inset);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--tile-sub);
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.fe-day:hover span {
+  color: var(--text);
+}
+.fe-day input:checked + span {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.fe-day input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Backlight evidence under sleep time (views/mirror/BacklightStatus). */
+.sched .display-power {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 12px 14px;
+  background: var(--inset);
+  font-size: 14px;
+}
+.sched .display-power .hint {
+  margin: 0;
+  color: var(--tile-sub);
+}
+.sched .display-power button {
+  min-height: 40px;
+}
+.sched .power-warning {
+  color: var(--warn);
+}
+.sched .power-result {
+  color: var(--tile-sub);
+}
+
+/* Page times: the list scrolls inside the tile; Add stays at its foot. */
+.sched-times {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fe-windows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.fe-window {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  background: var(--inset);
+}
+.fe-window-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fe-window-head b {
+  font-weight: 500;
+}
+.fe-window-head .fe-app-tools button {
+  min-height: 34px;
+  padding: 0 9px;
+  font-size: 13px;
+}
+.fe-window-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.fe-window-grid > :first-child {
+  grid-column: 1 / -1;
+}
+.fe-window .fe-field :is(input, select) {
+  background: var(--tile);
+}
+.fe-window .fe-day span {
+  background: var(--tile);
+}
+.fe-window .fe-day input:checked + span {
+  background: var(--accent);
+}
+.fe-window .fe-help {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.sched-add {
+  flex: none;
+}
+.sched-add button {
+  min-height: 40px;
+}
+
+/* The week: one 24 h strip per day, segments placed by --from/--to minutes. */
+.fe-week {
+  margin: 0;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+.fe-hours {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 48px;
+  font-size: 12px;
+  color: var(--tile-sub);
+  font-variant-numeric: tabular-nums;
+}
+.fe-strip-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.fe-strip-day {
+  font-size: 14px;
+  color: var(--tile-sub);
+}
+.fe-strip {
+  position: relative;
+  height: 28px;
+  overflow: hidden;
+  background: var(--inset);
+}
+.fe-strip i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--from) / 1440 * 100%);
+  width: calc((var(--to) - var(--from)) / 1440 * 100%);
+  background: var(--swatch);
+}
+:is(.fe-strip i, .fe-legend span)[data-kind='home'] {
+  --swatch: #2f5b55;
+}
+:is(.fe-strip i, .fe-legend span)[data-kind='sleep'] {
+  --swatch: #000;
+}
+:is(.fe-strip i, .fe-legend span)[data-kind='window'] {
+  --swatch: #c1f3e2;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='1'] {
+  --swatch: #c1f3e2;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='2'] {
+  --swatch: #f0c56b;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='3'] {
+  --swatch: #a9c7ff;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='4'] {
+  --swatch: #f4b0a5;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='5'] {
+  --swatch: #d7b8f5;
+}
+:is(.fe-strip i, .fe-legend span)[data-tone='0'] {
+  --swatch: #e8e4dc;
+}
+.fe-strip i[data-kind='sleep'] {
+  background: repeating-linear-gradient(135deg, #000 0 4px, #0a1a18 4px 8px);
+}
+.fe-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--tile-sub);
+}
+.fe-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.fe-legend span::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px #3f716a;
+}
+
+/* Motion sensor status line (views/motion/MotionSensorStatus). */
+.fe-motion-status {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+.fe-motion-status button {
+  min-height: 40px;
+}
+.fe-sensor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--inset);
+  color: var(--warn);
+  font-size: 16px;
+}
+.fe-sensor .fe-dot {
+  background: var(--warn);
+  box-shadow: none;
+}
+.fe-sensor:has(.fe-dot[data-state='fresh']) {
+  color: var(--text);
+}
+.fe-sensor .fe-dot[data-state='fresh'] {
+  background: var(--accent);
+}
+
+/* Laptops: the tiles take the height left under the save bar. */
+@media (min-width: 761px) {
+  .sched .fe {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .sched .fe > * {
+    flex: none;
+  }
+  .sched .fe > .sched-grid {
+    flex: 1;
+    min-height: 0;
+  }
+  .sched-tile {
+    overflow: hidden;
+  }
+  .sched-tile > .tile-scroll {
+    flex: 1 1 auto;
+  }
+  /* Motion's two tiles are short: they keep their own height and never stretch. */
+  .sched .fe > .sched-grid-motion {
+    flex: 0 1 auto;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+/* Narrower laptops: smaller tile titles, the lede on one line where it can be. */
+@media (min-width: 761px) and (max-width: 1279px) {
+  .sched-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.9fr);
+  }
+  .sched-tile > .tile-title {
+    font-size: 26px;
+  }
+  .sched-tile .fe-field input {
+    padding-left: 8px;
+    padding-right: 6px;
+  }
+  .fe-window {
+    padding: 10px 10px 12px;
+  }
+  .fe-strip {
+    height: 22px;
+  }
+  /* Every other hour mark, so the labels never run together. */
+  .fe-hours span:nth-child(even) {
+    visibility: hidden;
+  }
+  .sched-lede {
+    font-size: 14px;
+  }
+  .sched .tile {
+    padding: 16px 16px 18px;
+  }
+}
+@media (max-width: 760px) {
+  .sched-grid,
+  .sched-grid-motion {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sched-lede {
+    margin-top: -12px;
+  }
+  .sched-tile > .tile-title {
+    font-size: 26px;
+  }
+}
