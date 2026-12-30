@@ -1,4 +1,7 @@
-"""Local synthetic HTTPS owner-site walkthrough. Never calls PAM or a device."""
+"""Local synthetic HTTPS owner-site walkthrough. Never calls PAM or a device.
+
+--out DIR (optional) also saves laptop and phone screenshots of the restyled views there."""
+import argparse
 import asyncio
 import re
 from pathlib import Path
@@ -11,9 +14,12 @@ import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
 from owner_nav import SECTIONS,section,tab
+from owner_fit import fits,shoot
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'services/lumenos-control/server'))
 import runtime as R
+parser=argparse.ArgumentParser();parser.add_argument('--out',type=Path,default=None);ARGS=parser.parse_args()
+if ARGS.out:ARGS.out.mkdir(parents=True,exist_ok=True)
 class FakeAuth:
     async def check(self,password=None):return 'synthetic' if password in (None,'synthetic-password') else None
 
@@ -265,6 +271,7 @@ with tempfile.TemporaryDirectory()as folder:
                     go();page.wait_for_timeout(450)
                     assert page.locator('html').evaluate('(el)=>el.scrollWidth<=innerWidth'),view
                     page.screenshot(path=str(out/f'owner-{view}-{width}x{height}-dpr{scale}.png'),full_page=True)
+                if width==1120:tab(page,'System','Connect');fits(page,'connect');expect(page.locator('#status')).to_have_text('',timeout=9000);shoot(page,ARGS.out,'connect')  # one screen on laptops
                 section(page,'Agents')
                 page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(dialog).to_be_visible();dialog.get_by_role('button',name='Cancel',exact=True).click();expect(page.locator('#keys li')).to_have_count(1)
                 page.locator('#keys li').last.get_by_role('button',name='Revoke').click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Revoke key',exact=True).click();expect(page.locator('#keys li')).to_have_count(0)

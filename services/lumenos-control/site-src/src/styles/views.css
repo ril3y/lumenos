@@ -311,42 +311,6 @@ a.home-tile:active {
   font-size: 15px;
 }
 
-/* Connect */
-.docs {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--line);
-}
-.docs li {
-  display: grid;
-  gap: 4px;
-  padding: 16px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.docs a {
-  font-weight: 500;
-  font-size: 18px;
-  justify-self: start;
-}
-.docs span {
-  color: var(--muted);
-  max-width: 62ch;
-}
-.code {
-  margin: 0;
-  padding: 18px 20px;
-  background: var(--tile);
-  color: #e3eeec;
-  font:
-    13px/1.7 ui-monospace,
-    'SFMono-Regular',
-    Menlo,
-    monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 760px) {
   .secret-body,
   .keys li {

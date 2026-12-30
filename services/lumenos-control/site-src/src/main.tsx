@@ -8,11 +8,13 @@ import './styles/shell.css';
 import './styles/views.css';
 import './styles/face.css';
 import './styles/mirror.css';
+import './styles/system.css';
 import './styles/services.css';
 import './styles/updates.css';
 import './styles/privacy.css';
 import './styles/ssh.css';
 import './styles/voice.css';
+import './styles/connect.css';
 import './styles/apps.css';
 
 const root = document.getElementById('root');

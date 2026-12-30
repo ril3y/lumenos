@@ -2,7 +2,8 @@
 import type { HostKey } from './types';
 
 export function HostKeys({ keys }: { keys: readonly HostKey[] }) {
-  if (keys.length === 0) return <p className="empty">The Mirror’s host keys could not be read.</p>;
+  if (keys.length === 0)
+    return <p className="ssh-empty">The Mirror’s host keys could not be read.</p>;
   return (
     <dl className="host-keys">
       {keys.map((key) => (

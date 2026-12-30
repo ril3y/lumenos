@@ -27,7 +27,7 @@ export function AddKeyForm({ busy, full, onAdd }: Props) {
   };
 
   return (
-    <form className="stack" onSubmit={onSubmit}>
+    <form className="ssh-add-form" onSubmit={onSubmit}>
       <label className="field">
         Public key
         <textarea
@@ -44,7 +44,7 @@ export function AddKeyForm({ busy, full, onAdd }: Props) {
           yet? Run <code>ssh-keygen -t ed25519</code> on your computer. Never paste the private key.
         </small>
       </label>
-      <div className="actions">
+      <div className="ssh-add-actions">
         <button className="primary" disabled={busy || full || !text.trim()}>
           Add key
         </button>

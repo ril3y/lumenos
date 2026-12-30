@@ -13,17 +13,17 @@ export function SshKeyList({ keys, otherLines, busy, onRemove }: Props) {
   const last = keys.length === 1;
   return (
     <>
-      <ul className="keys" aria-label="Keys that can log in">
+      <ul className="ssh-key-list" aria-label="Keys that can log in">
         {keys.map((key) => (
           <li key={key.fingerprint}>
             <div>
-              <p className="key-name">{keyName(key)}</p>
-              <p className="key-meta">
+              <p className="ssh-key-name">{keyName(key)}</p>
+              <p className="ssh-key-meta">
                 {key.label} · {key.bits} bits
               </p>
               <p className="fingerprint">{key.fingerprint}</p>
             </div>
-            <div className="revoke">
+            <div className="ssh-key-actions">
               <button
                 type="button"
                 className="danger"
@@ -38,7 +38,7 @@ export function SshKeyList({ keys, otherLines, busy, onRemove }: Props) {
         ))}
       </ul>
       {keys.length === 0 && (
-        <p className="empty">
+        <p className="ssh-empty">
           {otherLines > 0
             ? 'No key was added here. Add one below to use SSH.'
             : 'No key can log in. Add one below to use SSH; password login is off on this Mirror.'}

@@ -1,0 +1,49 @@
+/* The System sub-tabs (Services, SSH access, Voice, Connect): the shared introduction row and the
+   quiet buttons in it. Each view's tiles live in its own stylesheet. */
+.view-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+  margin-bottom: 18px;
+}
+.view-intro-text {
+  flex: 1 1 32rem;
+  max-width: 68ch;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.view-intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.view-intro-actions button {
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 15px;
+}
+/* A view's result line: quiet, coloured only when it reports a problem. */
+.view-result {
+  margin: -6px 0 14px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.view-result:empty {
+  display: none;
+}
+.view-result[data-tone='error'] {
+  color: var(--danger);
+}
+@media (max-width: 760px) {
+  .view-intro {
+    margin-bottom: 14px;
+  }
+  .view-intro-text {
+    flex-basis: 100%;
+    font-size: 14px;
+  }
+}
