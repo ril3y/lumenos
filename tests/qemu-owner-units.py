@@ -183,7 +183,7 @@ def selftest_slot_b(work, b, dev_meta):
     shutil.copyfile(work / 'served/os/channel.json.sig', b / 'channel.json.sig')
 
 
-def build_tree(work, fixture, image_conf, endpoint, network, selftest=None):
+def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none'):
     tree = work / 'userdata-tree'
     for name in SLOT_FILES + ('slot.json',):
         (tree / 'slots/a').mkdir(parents=True, exist_ok=True)
@@ -222,7 +222,7 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None):
     drv = etc / 'lumenos-qemu-test'
     drv.mkdir()
     shutil.copyfile(HERE / 'guest/owner-driver.py', drv / 'owner-driver.py')
-    guest_fixture = {'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
+    guest_fixture = {'case': case, 'developer_endpoint': endpoint, 'developer_version': fixture['developer_version'],
                      'automatic_os_install_hours': fixture['automatic_os_install_hours'], 'network': network,
                      'image_default_health_units': fixture['image_default_health_units'], 'poweroff': True}
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
@@ -250,10 +250,25 @@ def fakeroot_mkfs(tree, image, size, uuid, label, ownership):
     subprocess.run(['fakeroot', 'sh', '-c', '\n'.join(script)], cwd=tree, check=True)
 
 
-def build_disks(work, fixture, A, tree, ownership, trial=False):
+IMMUTABLE_LEFTOVER = 'slots/b/var/upper/lib/mirror-cache/session.db'
+
+
+def build_disks(work, fixture, A, tree, ownership, trial=False, case='none'):
     size = fixture['userdata_bytes']
     part = work / 'userdata.ext4'
     fakeroot_mkfs(tree, part, size - (1 << 20), fixture['userdata_uuid'], 'LUMENOS', ownership)
+    if case == 'immutable-leftover':
+        # NEGATIVE-CASE FIXTURE: EXT2_IMMUTABLE_FL (0x10) on one previously-booted slot b entry,
+        # set unprivileged with debugfs on the image; even full root cannot unlink it in the guest.
+        def flags():
+            out = subprocess.run([DEBUGFS, '-R', 'stat /%s' % IMMUTABLE_LEFTOVER, str(part)],
+                                 capture_output=True, text=True).stdout
+            return int(out.split('Flags: ', 1)[1].split()[0], 16)
+        want = flags() | 0x10
+        subprocess.run([DEBUGFS, '-w', '-R', 'set_inode_field /%s flags 0x%x' % (IMMUTABLE_LEFTOVER, want), str(part)],
+                       check=True, capture_output=True)
+        if flags() != want:
+            sys.exit('could not set the immutable flag on the leftover')
     with open(part, 'r+b') as f:
         f.truncate(size)
         lo, hi = fixture['initial_control']['seq']
@@ -431,6 +446,8 @@ def main():
     ap.add_argument('--port', type=int, default=8443)
     ap.add_argument('--boot-timeout', type=int, default=1800)
     ap.add_argument('--install-timeout', type=int, default=5400)
+    ap.add_argument('--case', choices=('none', 'refused-reboot', 'immutable-leftover'), default='none',
+                    help='negative case for the install phase (see README)')
     ap.add_argument('--remote', metavar='USER@HOST:DIR',
                     help='prepare disks here, boot under HVF on an arm64 macOS host (DIR under ~/lumenos-qemu-harness)')
     args = ap.parse_args()
@@ -456,10 +473,10 @@ def main():
     server = None if args.remote else serve(work, args.port)
     log('building guest disks (fakeroot + mkfs.ext4 -d)')
     selftest = report['developer_channel'] if args.phase == 'trial-selftest' else None
-    tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest)
+    tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest, args.case)
     report['guest_fixtures'] = {'update.conf': conf, 'driver_fixture': guest_fixture,
                                 'slot_b_entries': ownership, **fixture['guest_fixtures']}
-    disk, results, size = build_disks(work, fixture, A, tree, ownership, trial=bool(selftest))
+    disk, results, size = build_disks(work, fixture, A, tree, ownership, trial=bool(selftest), case=args.case)
     shutil.rmtree(tree)
     if args.remote:
         remote = Remote(args.remote, work)
@@ -484,6 +501,7 @@ def main():
     report['boots'] = []
     phases = {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
     report['phase'] = args.phase
+    report['case'] = args.case
     for phase in phases:
         slot, bootscr = emulate_boot_script(A, ddisk, size)
         if phase == 'trial' and bootscr['before']['state']['trial'] is None:

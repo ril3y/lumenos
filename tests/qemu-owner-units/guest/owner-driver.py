@@ -556,8 +556,29 @@ class Driver:
         self.ev.step({'step': 'os-offer', 'detail': offer, 'mode': 'owner' if st.get('ok') else 'status-file',
                       'verdict': 'pass' if available == fx['developer_version'] and (osv.get('can_install') or not st.get('ok'))
                       else 'FAIL'})
-        self.job_step('os-install-developer', 'os-install', 7200, expect_outcome=('staged',))
+        case = fx.get('case', 'none')
+        if case == 'refused-reboot':
+            # NEGATIVE-CASE FIXTURE: a runtime-only mask makes the updater's `systemctl reboot` fail.
+            masked = run(['systemctl', 'mask', '--runtime', 'reboot.target', 'systemd-reboot.service'])
+            self.ev.step({'step': 'case-refused-reboot-mask', 'verdict': 'info', 'detail': masked})
+        rec = self.job_step('os-install-developer', 'os-install', 7200,
+                            expect_outcome=('failed',) if case == 'immutable-leftover' else ('staged',))
         # Reaching here means the install unit did not reboot the guest.
+        cb = (control_block() or {}).get('state') or {}
+        doc = read_json('/lumenos/userdata/os-update/status.json') or {}
+        tree = run(['find', '/lumenos/userdata/slots', '-maxdepth', '2', '-printf', '%M %u:%g %s %p\n']).get('out')
+        facts = {'control_block': cb, 'status_doc': {k: doc.get(k) for k in ('phase', 'result', 'last_error')},
+                 'job_outcome': rec.get('outcome'), 'slots': tree,
+                 'immutable_listing': run(['lsattr', '-R', '/lumenos/userdata/slots/b']).get('out', '')[-3000:]}
+        if case == 'refused-reboot':
+            # Truthful reporting: the trial is armed, and the page must not claim a reboot is underway.
+            ok = cb.get('trial') == 'b' and doc.get('phase') != 'rebooting'
+            self.ev.step({'step': 'case-refused-reboot-truthful', 'verdict': 'pass' if ok else 'FAIL', 'detail': facts})
+        elif case == 'immutable-leftover':
+            # Clean refusal: no trial armed, slot a untouched, a truthful error naming the leftover.
+            ok = (cb.get('trial') is None and cb.get('active') == 'a' and rec.get('outcome') == 'failed'
+                  and bool(doc.get('last_error')))
+            self.ev.step({'step': 'case-immutable-leftover-refused', 'verdict': 'pass' if ok else 'FAIL', 'detail': facts})
 
     def run_trial(self):
         fx = self.fixture

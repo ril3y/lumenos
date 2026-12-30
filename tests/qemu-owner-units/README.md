@@ -22,6 +22,27 @@ python3 -I tests/qemu-owner-units.py --image IMAGE_DIR --work WORK_DIR [--no-net
   so the trial boot runs the same code under a newer developer version label.
 - `--no-network` skips the steps that check the real stable channel (reported as SKIP).
   The developer server on the host stays reachable at 10.0.2.2.
+- `--remote USER@HOST:lumenos-qemu-harness` boots under HVF on an arm64 macOS host
+  (`qemu-system-aarch64 -accel hvf -cpu host`, Homebrew QEMU; tested on a Mac mini M4).
+  Disks, fixtures and the throwaway PKI are still prepared on this host. `disk.img`,
+  `results.img`, the kernel/initrd, the served developer channel and the throwaway server
+  certificate are rsynced to `~/lumenos-qemu-harness/<work name>/` on the remote host.
+  `remote/remote-run.py` serves the channel on the remote's 127.0.0.1, which the guest
+  reaches as 10.0.2.2, and runs the boot. boot.scr emulation and the control-block reads
+  stay here, done with `dd` over ssh. The results disk and serial logs are copied back
+  after each boot. `report.json` records the remote host facts, accel, QEMU version and
+  ship/boot times. Remove everything with `rm -rf ~/lumenos-qemu-harness`. Under HVF the
+  held-updater status call takes 0.2–0.7 s, so owner-mode job requests reach the units and
+  the `unit-direct` fallback never triggers. An M4 is much faster than the Mirror's A53,
+  so HVF timing proves nothing about the Mirror's deadlines.
+- `--case refused-reboot` runtime-masks `reboot.target` and `systemd-reboot.service`
+  before the owner os-install. It passes when the trial is armed and the OS status does
+  not claim `rebooting`.
+- `--case immutable-leftover` sets EXT2_IMMUTABLE_FL (debugfs, no root needed) on
+  `slots/b/var/upper/lib/mirror-cache/session.db`. It passes when the owner os-install
+  fails with a truthful error, no trial is armed and active stays a.
+- Both cases need an image whose developer install gets as far as slot cleanup or
+  staging. On 0.7.0 they stop at signature verification.
 - `--phase probe` runs one boot that only records the environment and the TCG timing
   diagnostic.
 - `--phase trial-selftest` is a self-test of the harness's trial half. It is never an
