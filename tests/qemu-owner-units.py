@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -285,12 +286,72 @@ def build_disks(work, fixture, A, tree, ownership, trial=False):
     return disk, results, size
 
 
+class LocalDisk:
+    def __init__(self, path):
+        self.path = path
+
+    def read(self, offset, length):
+        with open(self.path, 'rb') as f:
+            f.seek(offset)
+            return f.read(length)
+
+    def write(self, offset, data):
+        with open(self.path, 'r+b') as f:
+            f.seek(offset)
+            f.write(data)
+
+
+class Remote:
+    """A remote QEMU host over ssh (BatchMode). Everything lives under one run directory there."""
+    ROOT = 'lumenos-qemu-harness'
+
+    def __init__(self, spec, work):
+        self.host, _, rel = spec.partition(':')
+        rel = rel.strip('/') or self.ROOT
+        if rel != self.ROOT and not rel.startswith(self.ROOT + '/'):
+            sys.exit('--remote directory must be ~/%s or below it' % self.ROOT)
+        self.dir = '%s/%s' % (rel, work.name)            # relative to the remote home
+
+    def ssh(self, command, check=True, **kw):
+        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', self.host, command], capture_output=True, **kw)
+        if check and r.returncode != 0:
+            sys.exit('remote command failed (%s): %s' % (command[:120], r.stderr[-2000:]))
+        return r
+
+    def push(self, sources, dest=''):
+        subprocess.run(['rsync', '-a', '-H', '--sparse', *[str(p) for p in sources],
+                        '%s:%s/%s' % (self.host, self.dir, dest)], check=True)
+
+    def pull(self, name, dest):
+        subprocess.run(['rsync', '-a', '--sparse', '%s:%s/%s' % (self.host, self.dir, name), str(dest)], check=True)
+
+    def facts(self):
+        out = self.ssh('uname -a; sw_vers 2>/dev/null; sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string 2>/dev/null;'
+                       ' /opt/homebrew/bin/qemu-system-aarch64 --version | head -1', text=True).stdout
+        return {'host': self.host, 'dir': '~/' + self.dir, 'facts': out}
+
+
+class RemoteDisk:
+    """Sector I/O on the remote disk image via dd over ssh (only the control-block sectors move)."""
+    def __init__(self, remote, name):
+        self.remote, self.name = remote, name
+
+    def read(self, offset, length):
+        assert offset % 512 == 0 and length % 512 == 0
+        r = self.remote.ssh('dd if=%s/%s bs=512 skip=%d count=%d 2>/dev/null'
+                            % (self.remote.dir, self.name, offset // 512, length // 512))
+        return r.stdout
+
+    def write(self, offset, data):
+        assert offset % 512 == 0 and len(data) % 512 == 0
+        self.remote.ssh('dd of=%s/%s bs=512 seek=%d conv=notrunc 2>/dev/null'
+                        % (self.remote.dir, self.name, offset // 512), input=data)
+        if self.read(offset, len(data)) != data:
+            sys.exit('remote control-block write did not read back')
+
+
 def read_control(A, disk, size):
-    with open(disk, 'rb') as f:
-        copies = b''
-        for off in A.copy_offsets(size):
-            f.seek(U.DATA_LBA * 512 + off)
-            copies += f.read(512)
+    copies = b''.join(disk.read(U.DATA_LBA * 512 + off, 512) for off in A.copy_offsets(size))
     index, state = A.choose(copies)
     return copies, {'copy': index, 'state': A.describe(state)}
 
@@ -299,33 +360,54 @@ def emulate_boot_script(A, disk, size):
     """What boot.scr does before loading a slot (abctl plan_boot is its model)."""
     copies, before = read_control(A, disk, size)
     slot, writes, fallback = A.plan_boot(copies)
-    with open(disk, 'r+b') as f:
-        for index, sector in writes:
-            f.seek(U.DATA_LBA * 512 + A.copy_offsets(size)[index])
-            f.write(sector)
+    for index, sector in writes:
+        disk.write(U.DATA_LBA * 512 + A.copy_offsets(size)[index], sector)
     _, after = read_control(A, disk, size)
     return slot.decode(), {'before': before, 'after_boot_script': after, 'slot': slot.decode(),
                            'fallback': fallback.decode() if fallback else None, 'writes': len(writes)}
 
 
-def boot(work, image_dir, disk, results, fixture, slot, phase, timeout, network):
-    log_path = work / ('serial-%s.log' % phase)
+def qemu_argv(binary, accel, cpu, kernel, initrd, disk, results, fixture, slot, phase):
     append = ('console=ttyAMA0 panic=-1 lumenos.slot=%s lumenos.datauuid=%s lumenos.qemutest=%s '
               'lumenos.qemuresults=%s' % (slot, fixture['userdata_uuid'], phase, fixture['results_uuid']))
     # User networking: 10.0.2.2 is the host (developer HTTPS server). --no-network only SKIPs the
     # stable-channel steps in the guest; the private developer server stays reachable.
     net = ['-netdev', 'user,id=n0', '-device', 'virtio-net-device,netdev=n0']
-    argv = ['qemu-system-aarch64', '-M', 'virt', '-cpu', os.environ.get('QEMU_OWNER_UNITS_CPU', 'cortex-a53'), '-smp', '4', '-m', '2048',
-            '-accel', 'tcg,thread=multi,tb-size=1024',
-            '-nographic', '-no-reboot', '-kernel', str(image_dir / 'Image'), '-initrd', str(image_dir / 'initrd'),
+    return [binary, '-M', 'virt', '-cpu', cpu, '-smp', '4', '-m', '2048', '-accel', accel,
+            '-nographic', '-no-reboot', '-kernel', kernel, '-initrd', initrd,
             '-drive', 'file=%s,if=virtio,format=raw' % disk, '-drive', 'file=%s,if=virtio,format=raw' % results,
             *net, '-append', append]
+
+
+def boot(work, image_dir, disk, results, fixture, slot, phase, timeout, network):
+    log_path = work / ('serial-%s.log' % phase)
+    argv = qemu_argv('qemu-system-aarch64', 'tcg,thread=multi,tb-size=1024',
+                     os.environ.get('QEMU_OWNER_UNITS_CPU', 'cortex-a53'), str(image_dir / 'Image'),
+                     str(image_dir / 'initrd'), disk, results, fixture, slot, phase)
     t0 = time.time()
     with open(log_path, 'w') as out:
         r = subprocess.run(['timeout', str(timeout), *argv], stdout=out, stderr=subprocess.STDOUT,
                            stdin=subprocess.DEVNULL)
+    version = subprocess.run(['qemu-system-aarch64', '--version'], capture_output=True, text=True).stdout.splitlines()[0]
     return {'argv': argv, 'exit': r.returncode, 'timed_out': r.returncode == 124, 'seconds': round(time.time() - t0),
-            'serial_log': str(log_path)}
+            'serial_log': str(log_path), 'host': os.uname().nodename, 'accel': 'tcg', 'qemu_version': version}
+
+
+def boot_remote(remote, work, image_name, fixture, slot, phase, timeout, port):
+    """One boot on the remote host: HVF, dev channel served there; serial + results copied back."""
+    argv = qemu_argv('/opt/homebrew/bin/qemu-system-aarch64', 'hvf', 'host', '%s/Image' % image_name,
+                     '%s/initrd' % image_name, 'disk.img', 'results.img', fixture, slot, phase)
+    command = ('cd %s && /opt/homebrew/bin/python3 -I remote-run.py --root served --cert pki/server.pem --key pki/server.key '
+               '--port %d --timeout %d --serial serial-%s.log --request-log https-server.log -- %s'
+               % (remote.dir, port, timeout, phase, ' '.join(shlex.quote(a) for a in argv)))
+    r = remote.ssh(command, text=True)
+    result = json.loads(r.stdout.strip().splitlines()[-1])
+    remote.pull('serial-%s.log' % phase, work / ('serial-%s.log' % phase))
+    remote.pull('results.img', work / 'results.img')
+    remote.pull('https-server.log', work / 'https-server-remote.log') if remote.ssh(
+        'test -f %s/https-server.log' % remote.dir, check=False).returncode == 0 else None
+    result.update(argv=argv, accel='hvf', serial_log=str(work / ('serial-%s.log' % phase)))
+    return result
 
 
 def read_results(work, results, phase):
@@ -349,6 +431,8 @@ def main():
     ap.add_argument('--port', type=int, default=8443)
     ap.add_argument('--boot-timeout', type=int, default=1800)
     ap.add_argument('--install-timeout', type=int, default=5400)
+    ap.add_argument('--remote', metavar='USER@HOST:DIR',
+                    help='prepare disks here, boot under HVF on an arm64 macOS host (DIR under ~/lumenos-qemu-harness)')
     args = ap.parse_args()
     need_tools()
     fixture = json.loads((HERE / 'fixture.json').read_text())
@@ -369,7 +453,7 @@ def main():
     image_conf = (work / 'image-root/etc/lumenos/update.conf').read_text()
     log('developer fixtures (throwaway key + private CA)')
     endpoint, report['developer_channel'] = developer_fixtures(work, report['image'], fixture, args.port)
-    server = serve(work, args.port)
+    server = None if args.remote else serve(work, args.port)
     log('building guest disks (fakeroot + mkfs.ext4 -d)')
     selftest = report['developer_channel'] if args.phase == 'trial-selftest' else None
     tree, ownership, conf, guest_fixture = build_tree(work, fixture, image_conf, endpoint, not args.no_network, selftest)
@@ -377,20 +461,45 @@ def main():
                                 'slot_b_entries': ownership, **fixture['guest_fixtures']}
     disk, results, size = build_disks(work, fixture, A, tree, ownership, trial=bool(selftest))
     shutil.rmtree(tree)
+    if args.remote:
+        remote = Remote(args.remote, work)
+        report['remote'] = remote.facts()
+        report['remote']['design'] = ('disks/fixtures prepared on this host; disk.img, results.img, kernel/initrd, '
+                                      'served dev channel and throwaway server cert rsynced to the remote run dir; '
+                                      'QEMU -accel hvf -cpu host and the dev HTTPS server run there; boot.scr '
+                                      'emulation and control-block reads stay here via dd over ssh; results.img '
+                                      'and serial logs copied back after each boot')
+        log('shipping work dir to %s:~/%s' % (remote.host, remote.dir))
+        t0 = time.time()
+        remote.ssh('mkdir -p %s/pki %s/image %s/dev-image' % ((remote.dir,) * 3))
+        remote.push([disk, results, HERE / 'remote/remote-run.py'])
+        remote.push([work / 'served'])
+        remote.push([work / 'pki/server.pem', work / 'pki/server.key'], 'pki/')
+        for name in ('image', 'dev-image'):
+            remote.push([work / name / 'Image', work / name / 'initrd'], name + '/')
+        report['remote']['ship_seconds'] = round(time.time() - t0)
+        ddisk = RemoteDisk(remote, 'disk.img')
+    else:
+        ddisk = LocalDisk(disk)
     report['boots'] = []
     phases = {'probe': ['probe'], 'trial-selftest': ['trial'], 'full': ['install', 'trial']}[args.phase]
     report['phase'] = args.phase
     for phase in phases:
-        slot, bootscr = emulate_boot_script(A, disk, size)
+        slot, bootscr = emulate_boot_script(A, ddisk, size)
         if phase == 'trial' and bootscr['before']['state']['trial'] is None:
             report['boots'].append({'phase': phase, 'skipped': 'no trial armed after the install phase',
                                     'control': bootscr})
             log('trial boot skipped: no trial was armed')
             break
         log('boot %s: slot %s' % (phase, slot))
-        run = boot(work, work / ('dev-image' if phase == 'trial' else 'image'), disk, results, fixture, slot, phase,
-                   args.install_timeout if phase == 'install' else args.boot_timeout, not args.no_network)
-        _, after = read_control(A, disk, size)
+        timeout = args.install_timeout if phase == 'install' else args.boot_timeout
+        if args.remote:
+            run = boot_remote(remote, work, 'dev-image' if phase == 'trial' else 'image', fixture, slot, phase,
+                              timeout, args.port)
+        else:
+            run = boot(work, work / ('dev-image' if phase == 'trial' else 'image'), disk, results, fixture, slot,
+                       phase, timeout, not args.no_network)
+        _, after = read_control(A, ddisk, size)
         out, summary = read_results(work, results, phase)
         entry = {'phase': phase, 'boot_script': bootscr, 'qemu': run, 'control_after_poweroff': after,
                  'results_dir': str(out), 'summary': summary,
@@ -402,7 +511,8 @@ def main():
             log('  %-30s %-5s %s' % (row.get('step'), row.get('verdict'),
                                     json.dumps({k: row[k] for k in ('outcome', 'error', 'unit_result',
                                                                     'exec_main_status') if row.get(k)})))
-    server.shutdown()
+    if server:
+        server.shutdown()
     report['seconds'] = round(time.time() - started)
     (work / 'report.json').write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + '\n')
     log('report: %s (%ss)' % (work / 'report.json', report['seconds']))
