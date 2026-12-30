@@ -12,7 +12,7 @@ Type=oneshot
 # Root by default. No User=: with User= set, systemd's seccomp filter (any of SystemCallFilter,
 # LockPersonality, PrivateDevices, ...) refuses setreuid, so the verifier could not drop to nobody.
 ExecStart=/usr/bin/python3 -I /usr/local/lib/lumenos-control/update-worker.py os-check
-StateDirectory=lumenos-control-updates
+StateDirectory=lumenos-control-updates lumenos-update
 StateDirectoryMode=0700
 UMask=0077
 TimeoutStartSec=15min
@@ -26,8 +26,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 # check writes only the OS updater's state and status under userdata (it never opens the control block).
-# /etc/lumenos: an accepted developer channel raises its replay floor (developer-floors.json).
-ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates /etc/lumenos
+# /var/lib/lumenos-update: an accepted developer channel raises its replay floor (developer-floors.json).
+ReadWritePaths=/lumenos/userdata /var/lib/lumenos-control-updates /var/lib/lumenos-update
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
