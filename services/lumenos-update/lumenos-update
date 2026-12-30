@@ -1029,8 +1029,14 @@ def recover_pending(component, probe=None, status=None):
     pending = record.get('pending')
     if not pending:
         return None
-    feeders = saved_feeders(component, pending.get('feeders'))
-    if feeders is None:
+    if 'feeders' in pending:
+        feeders = saved_feeders(component, pending['feeders'])
+        if feeders is None:
+            # A recorded intent that cannot be read is never replaced by a guess: keep it.
+            raise UpdateError('the pending activation of %s has an invalid feeder record'
+                              % pending.get('version'))
+    else:
+        feeders = None
         log('pending-feeders-unknown', component=component)   # an older intent: use what runs now
     return restore(component, state, record, pending['version'], pending.get('previous'),
                    'interrupted before its health check', probe, status, feeders)

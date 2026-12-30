@@ -4,7 +4,7 @@ import { Fact } from '../../components/Fact';
 import { checkedAt, OS_REASONS, OS_RUNNING_STATES, OS_STATE_LABELS } from './messages';
 import type { OsUpdateStatus, UpdateOp } from './types';
 import { UpdateDetails } from './UpdateDetails';
-import { offeredVersion } from './presentation';
+import { offeredVersion, unadmittedHeadline } from './presentation';
 
 interface Props {
   os: OsUpdateStatus;
@@ -25,21 +25,26 @@ export function OsPanel({ os, locked, onRequest }: Props) {
   const installed = os.installed ?? os.version;
   const ahead = Boolean(installed && os.available && installed !== os.available && !os.has_update);
   if (!os.admitted) {
+    const headline = unadmittedHeadline(state, os.reason);
     return (
       <article className="upd-panel" data-component="os" aria-label="Operating system">
         <h2>Operating system</h2>
-        <p className="upd-state" data-tone="quiet">
-          {os.reason === 'boot_check_pending'
-            ? 'Confirming this system boot…'
-            : OS_STATE_LABELS.unavailable}
+        <p className="upd-state" data-tone={headline === 'restart-needed' ? 'warn' : 'quiet'}>
+          {headline === 'restart-needed'
+            ? OS_STATE_LABELS['restart-needed']
+            : headline === 'confirming'
+              ? 'Confirming this system boot…'
+              : OS_STATE_LABELS.unavailable}
         </p>
         <dl className="facts">
           <Fact label="Installed" value={os.version} />
           <Fact label="Install layout" value={layoutText(os)} />
         </dl>
-        <p className="hint">
-          {OS_REASONS[os.reason ?? ''] ?? 'System updates are not offered on this boot.'}
-        </p>
+        {headline === 'restart-needed' ? null : (
+          <p className="hint">
+            {OS_REASONS[os.reason ?? ''] ?? 'System updates are not offered on this boot.'}
+          </p>
+        )}
         {os.progress ? (
           <UpdateDetails progress={os.progress} offered={false} fallback={null} system />
         ) : null}

@@ -352,14 +352,18 @@ class Controller:
   # Versions are facts about the slots, whichever run wrote them; the run's phase and result are not.
   installed=doc['current']if doc else None;available=doc['available']if doc else None;has=newer(available,installed)
   phase=progress['phase']if progress else None;this_boot=bool(progress and progress['this_boot'])
-  if not facts['admitted']:state='unavailable'
+  refused=bool(doc and progress and doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'))
+  # A trial boot is not admitted until boot-ok decides, yet a refused restart there needs the
+  # owner now: say so before the admission answer, and never offer an install with it.
+  if refused and not os_running and not busy:state='restart-needed'
+  elif not facts['admitted']:state='unavailable'
   elif doc is None:state='status-unavailable'
   elif os_running:state='checking'if mine['op']=='os-check'else 'installing'
   elif busy:state='busy'
   # The last job left no document of its own: say what the job knows, never the older run's result.
   elif withheld:state='busy-refused'if mine['outcome']=='busy-refused'else 'failed'if mine['phase']=='failed'else 'result-unconfirmed'if mine['phase']=='done'else 'interrupted'
   elif progress['stale']:state='stale'
-  elif doc['result']=='reboot-refused'and this_boot and phase in ('staged','trial'):state='restart-needed'
+  elif refused:state='restart-needed'
   elif phase in ('staged','rebooting'):state='rebooting'
   elif phase=='committed'and this_boot:state='committed'
   elif phase=='rolled_back'and this_boot:state='rolled-back'

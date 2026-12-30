@@ -346,6 +346,32 @@ class UpdaterTests(unittest.TestCase):
         self.assertIsNone(self.m.saved_feeders('ui', ['lumenos-kiosk.service']), 'only feeders, never must-run units')
         self.assertIsNone(self.m.saved_feeders('ui', 'lumenos-brief.service'))
 
+    def test_a_present_but_invalid_feeder_record_refuses_recovery_and_keeps_the_intent(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def dies(component, version):
+            raise KeyboardInterrupt
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.probe = lambda c, v: (True, 'ok')
+        for bad in (None, 'lumenos-brief.service', ['lumenos-kiosk.service'], ['nope.service'],
+                    ['lumenos-brief.service', 'lumenos-brief.service'], [1]):
+            with self.subTest(bad=bad):
+                state = self.m.load_state()
+                state['components']['ui']['pending']['feeders'] = bad
+                self.m.save_state(state)
+                with self.assertRaisesRegex(self.m.UpdateError, 'invalid feeder record'):
+                    self.m.recover_pending('ui', probe=self.probe)
+                self.assertEqual(self.m.load_state()['components']['ui']['pending']['feeders'], bad)
+                self.assertEqual(self.current(), '1.1.0', 'nothing was switched')
+        state = self.m.load_state()
+        del state['components']['ui']['pending']['feeders']          # an older intent: absent
+        self.m.save_state(state)
+        self.assertEqual(self.m.recover_pending('ui', probe=self.probe), 'rolled-back')
+        self.assertEqual(self.current(), '1.0.0')
+
     def test_a_feeder_that_was_stopped_is_neither_started_nor_required(self):
         self.publish('1.0.0')
         self.apply()

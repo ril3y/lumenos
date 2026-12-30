@@ -35,3 +35,22 @@ test('a missed final progress report still reconnects, but stale old progress do
   assert.match(M.reconnectMessage('downloading'), /may be restarting/);
   assert.match(M.reconnectMessage('rebooting'), /is restarting/);
 });
+
+test('a refused or unconfirmed restart asks the owner to restart, even on an unconfirmed trial boot', () => {
+  const refused = { phase: 'trial', result: 'reboot-refused', this_boot: true };
+  assert.equal(M.restartNeeded(refused), true);
+  assert.equal(M.restartNeeded({ ...refused, phase: 'staged' }), true);
+  assert.equal(
+    M.restartNeeded({ ...refused, this_boot: false }),
+    false,
+    'an earlier boot is not this boot',
+  );
+  assert.equal(M.restartNeeded({ ...refused, result: 'unhealthy' }), false);
+  assert.equal(M.restartNeeded(null), false);
+  // A real trial boot is not admitted (boot_check_pending): the refusal still wins the headline.
+  assert.equal(M.unadmittedHeadline('restart-needed', 'boot_check_pending'), 'restart-needed');
+  assert.equal(M.unadmittedHeadline('unavailable', 'boot_check_pending'), 'confirming');
+  assert.equal(M.unadmittedHeadline('unavailable', 'single_root'), 'unavailable');
+  assert.equal(M.mayRestart('restart-needed', 'staged'), false, 'nothing is restarting');
+  assert.equal(M.mayRestart('restart-needed', 'trial'), false);
+});

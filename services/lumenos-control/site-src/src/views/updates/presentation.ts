@@ -27,8 +27,35 @@ export function mayRestart(
   phase: string | undefined,
   stale = false,
 ): boolean {
+  if (state === 'restart-needed') return false; // root reported the restart was refused
   if (state === 'installing' || state === 'rebooting') return true;
   return (
     !stale && ['downloading', 'verifying', 'staged', 'rebooting', 'trial'].includes(phase ?? '')
   );
+}
+
+interface BootBound {
+  phase?: string;
+  result?: string | null;
+  this_boot?: boolean;
+}
+
+/** Root reported, this boot, that the restart into or out of a trial was refused or unconfirmed:
+ * the owner must restart. Shown even while the boot is still being confirmed (not admitted). */
+export function restartNeeded(progress: BootBound | null | undefined): boolean {
+  return Boolean(
+    progress &&
+    progress.this_boot &&
+    progress.result === 'reboot-refused' &&
+    ['staged', 'trial'].includes(progress.phase ?? ''),
+  );
+}
+
+/** Which headline the OS panel shows when this boot does not admit OS updates. */
+export function unadmittedHeadline(
+  state: string | undefined,
+  reason: string | null | undefined,
+): 'restart-needed' | 'confirming' | 'unavailable' {
+  if (state === 'restart-needed') return 'restart-needed';
+  return reason === 'boot_check_pending' ? 'confirming' : 'unavailable';
 }
