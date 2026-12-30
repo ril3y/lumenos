@@ -74,7 +74,9 @@ def source_map(repo=REPO):
         files['usr/share/lumenos/update/' + name] = ('services/lumenos-update/' + name, 0o644)
     # Media manager: GC520 first, Hantro fallback; plays registered assets only.
     files['usr/local/sbin/lumenos-media'] = ('services/lumenos-media/lumenos-media', 0o755)
+    files['usr/local/lib/lumenos-media/stage_run.py'] = ('services/lumenos-media/stage_run.py', 0o644)
     files['etc/systemd/system/lumenos-media.service'] = ('services/lumenos-media/lumenos-media.service', 0o644)
+    files['etc/systemd/system/lumenos-media-localstop.socket'] = ('services/lumenos-media/lumenos-media-localstop.socket', 0o644)
     files['etc/lumenos/media/assets.json'] = ('services/lumenos-media/assets.json', 0o644)
     # Demo media named by assets.json (scripts/media/make-demo-assets.py): LumenOS's CC0 video
     # and the CC-BY-3.0 freedesktop "complete" chime, shipped with its attribution and license.

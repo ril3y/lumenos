@@ -14,7 +14,8 @@ No mounts, no root, no target code run:
  3. Adapt the tree for a read-only slot root:
     - the A/B runtime: lumenos-abctl, lumenos-os-update with its timer, lumenos-boot-ok
       and the systemd watchdog setting (services/lumenos-ab);
-    - kernel modules, mirror-buttond and the reboot module come from --kernel-dist
+    - kernel modules and the reboot module come from --kernel-dist; the userland button
+      helper is rebuilt from current source, even when reusing a kernel dist
       (an ab1-profile kernel: everything the initramfs needs is built in);
     - /etc/fstab no longer mounts / (the initramfs did; a remount would fail);
     - /lumenos/userdata exists (the initramfs moves userdata there).
@@ -132,9 +133,9 @@ def adapt(root, kdist, kver):
     for old in modules.iterdir():
         shutil.rmtree(old)
     shutil.copytree(kdist / 'modules/lib/modules' / kver, modules / kver, symlinks=True)
-    for source, rel, mode in ((kdist / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    D.run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root)
+    for source, rel, mode in ((kdist / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         (root / rel).chmod(mode)
     for directory, dirs, files in os.walk(modules / kver):

@@ -250,9 +250,9 @@ python3 -I "$REPO/image/prepare-gc520.py" --root "$ROOT" --dist "$WORK/gc520-pro
 cp "$WORK/gc520-product/gc520-tests-0.1.0.tar.xz" "$OUT/gc520-tests-0.1.0.tar.xz"
 
 python3 "$REPO/image/prepare-dim.py" --root "$ROOT" --receipt "$OUT/dim-component.json"
+python3 -I "$REPO/image/prepare-button.py" --root "$ROOT" --receipt "$OUT/button-component.json"
 if [[ -n "$KERNEL_DIST" ]]; then
-    # Replace the legacy overlay binary and ABI-bound reboot module as a set.
-    install -m 755 "$KERNEL_DIST/mirror-buttond" "$ROOT/usr/local/sbin/mirror-buttond"
+    # The reboot module follows the kernel; the userland button helper was rebuilt above.
     install -m 644 "$KERNEL_DIST/modules/lib/modules/$KVER/extra/mirror_reset_now.ko" \
         "$ROOT/usr/local/lib/mirror-reboot/mirror_reset_now.ko"
 fi
@@ -333,7 +333,7 @@ in_root systemctl enable lumenos-update.timer lumenos-update-recover.service
 # overlay; set their modes explicitly because the overlay copy keeps checkout modes.
 chmod 755 "$ROOT/etc/lumenos/gc520" "$ROOT/etc/lumenos/media"
 chmod 644 "$ROOT/etc/lumenos/gc520/enable-player-prototype" "$ROOT/etc/lumenos/media/enable-player-prototype"
-in_root systemctl enable lumenos-gc520-session.service lumenos-media.service
+in_root systemctl enable lumenos-gc520-session.service lumenos-media.service lumenos-media-localstop.socket
 echo "UI $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$OUT/ui-component.json") installed; updater timer enabled"
 
 echo "== 5/7 OpenCV environment"

@@ -2,6 +2,8 @@
 Description=LumenOS media manager (GC520 video first, Hantro fallback)
 # Playback needs the kiosk compositor; it ends with it.
 After=lumenos-compositor.service lumenos-gc520-session.service
+Requires=lumenos-media-localstop.socket
+After=lumenos-media-localstop.socket
 BindsTo=lumenos-compositor.service
 Wants=lumenos-gc520-session.service
 

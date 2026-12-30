@@ -12,7 +12,7 @@
  *
  * Sleeps in poll() between events. Slow clients miss events; they never block
  * the daemon. Usage: mirror-buttond [-s socket] [-H hold_ms] [-d double_ms]
- *                                   [-i input_device]
+ *                                   [-i input_device] [-S local_stop_socket]
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -45,6 +45,24 @@ enum state {
 
 static int clients[MAX_CLIENTS];
 static int nclients;
+static const char *stop_path = "/run/lumenos-media-local-stop";
+
+/* Best effort, bounded and independent of networking/control. The manager only
+ * accepts the primary input-group peer and the one-byte SEQPACKET stop verb. */
+static void local_stop(void)
+{
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+	int fd;
+	if (strlen(stop_path) >= sizeof(addr.sun_path))
+		return;
+	fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return;
+	strcpy(addr.sun_path, stop_path);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+		(void)send(fd, "S", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+	close(fd);
+}
 
 static long long now_ms(void)
 {
@@ -127,12 +145,13 @@ int main(int argc, char **argv)
 	long long deadline = -1;
 	int button, listener, opt;
 
-	while ((opt = getopt(argc, argv, "s:H:d:i:")) != -1) {
+	while ((opt = getopt(argc, argv, "s:H:d:i:S:")) != -1) {
 		switch (opt) {
 		case 's': sock_path = optarg; break;
 		case 'H': hold_ms = atoi(optarg); break;
 		case 'd': double_ms = atoi(optarg); break;
 		case 'i': input_path = optarg; break;
+		case 'S': stop_path = optarg; break;
 		default:
 			fprintf(stderr, "usage: %s [-s socket] [-H hold_ms] [-d double_ms] [-i input]\n",
 				argv[0]);
@@ -194,6 +213,7 @@ int main(int argc, char **argv)
 				return 1;
 			}
 			if (ev.type == EV_KEY && ev.code == BUTTON_KEY && ev.value == 1) {
+				local_stop();
 				emit("press");
 				if (state == IDLE)
 					state = FIRST_DOWN;

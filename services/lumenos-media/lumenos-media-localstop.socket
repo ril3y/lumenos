@@ -1,0 +1,14 @@
+[Unit]
+Description=Local bottom-button stop for app playback
+
+[Socket]
+ListenSequentialPacket=/run/lumenos-media-local-stop
+SocketUser=root
+SocketGroup=input
+SocketMode=0660
+Service=lumenos-media.service
+FileDescriptorName=local-stop
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
