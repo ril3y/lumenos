@@ -409,6 +409,7 @@ STATUS_PHASES = ('idle', 'checking', 'available', 'up_to_date', 'downloading', '
 STATUS_FIELDS = ('schema', 'component', 'phase', 'result', 'current', 'available', 'known_bad', 'notes',
                  'installed_notes', 'components', 'file', 'bytes_done', 'bytes_total', 'last_error',
                  'last_check', 'phase_started_at', 'updated_at', 'op_id', 'boot_id', 'monotonic_ms')
+STATUS_EXTRA_FIELDS = ('reused_bytes', 'downloaded_bytes', 'transfer_phase', 'fallback_reason')
 TRANSFER_PHASES = ('downloading', 'verifying')
 
 
@@ -451,12 +452,12 @@ class StatusFile:
         try:
             old = strict_json(self.path.read_bytes(), 'status')
             if isinstance(old, dict) and old.get('schema') == 1 and old.get('component') == component:
-                self.doc.update({k: old[k] for k in STATUS_FIELDS if k in old})
+                self.doc.update({k: old[k] for k in STATUS_FIELDS + STATUS_EXTRA_FIELDS if k in old})
         except (OSError, UpdateError):
             pass
 
     def set(self, **fields):
-        unknown = set(fields) - set(STATUS_FIELDS)
+        unknown = set(fields) - set(STATUS_FIELDS + STATUS_EXTRA_FIELDS)
         if unknown:
             raise ValueError('unknown status fields: %s' % sorted(unknown))
         phase = fields.get('phase', self.doc['phase'])

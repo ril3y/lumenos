@@ -3,7 +3,16 @@ import { formatBytes, PHASE_LABELS } from './messages';
 import type { UpdateProgress } from './types';
 
 export function ProgressLine({ progress }: { progress: UpdateProgress }) {
-  const label = PHASE_LABELS[progress.phase] ?? progress.phase;
+  const steps = {
+    preparing: 'Preparing',
+    downloading: 'Downloading',
+    reusing: 'Reusing local data',
+    verifying: 'Verifying',
+    fallback: 'Downloading full image',
+  };
+  const label = progress.transfer_phase
+    ? steps[progress.transfer_phase]
+    : (PHASE_LABELS[progress.phase] ?? progress.phase);
   const { bytes_done: done, bytes_total: total } = progress;
   const measured = typeof done === 'number' && typeof total === 'number' && total > 0;
   return (
@@ -21,6 +30,17 @@ export function ProgressLine({ progress }: { progress: UpdateProgress }) {
       ) : (
         <progress aria-label={label} />
       )}
+      {typeof progress.reused_bytes === 'number' && progress.reused_bytes > 0 ? (
+        <p className="hint">
+          {formatBytes(progress.downloaded_bytes ?? done ?? 0) +
+            ' downloaded, ' +
+            formatBytes(progress.reused_bytes) +
+            ' reused locally'}
+        </p>
+      ) : null}
+      {progress.fallback_reason ? (
+        <p className="hint">Full download: {progress.fallback_reason}</p>
+      ) : null}
       {progress.file ? <p className="hint">{progress.file}</p> : null}
     </div>
   );

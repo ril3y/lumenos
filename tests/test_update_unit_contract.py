@@ -88,6 +88,7 @@ CONFIG_DIR = U.CONF.parent                            # update.conf, developer.j
 FLOORS = Path('/', *R.FLOOR_PARTS) / R.FLOOR_NAME      # developer replay floors (developer_runtime)
 UI_STATE = U.STATE_DIR
 UI_PAYLOAD = U.OPT / 'ui'
+DELTA_SCRATCH = O.delta_scratch()
 OS_STATE = O.USERDATA / 'os-update'
 OS_SLOTS = O.slots_dir()
 JOB_STATE = Path('/var/lib/lumenos-control-updates')
@@ -103,7 +104,7 @@ CONTRACT = {
     'services/lumenos-control/server/lumenos-control-os-check.service':
         ({LOCK_DIR, OS_STATE, FLOORS, JOB_STATE}, VERIFY),
     'services/lumenos-control/server/lumenos-control-os-install.service':
-        ({LOCK_DIR, OS_STATE, OS_SLOTS, FLOORS, JOB_STATE}, VERIFY | CLEAR_SLOT),
+        ({LOCK_DIR, OS_STATE, OS_SLOTS, DELTA_SCRATCH, FLOORS, JOB_STATE}, VERIFY | CLEAR_SLOT),
     'services/lumenos-control/server/lumenos-control-updates@.service':
         ({LOCK_DIR, CONFIG_DIR / 'update.conf', CONFIG_DIR / 'developer.json', UI_STATE, OS_STATE, JOB_STATE},
          set()),
@@ -112,7 +113,7 @@ CONTRACT = {
     'services/lumenos-update/lumenos-update-recover.service':
         ({LOCK_DIR, UI_STATE, UI_PAYLOAD}, set()),
     'services/lumenos-ab/lumenos-os-update.service':
-        ({LOCK_DIR, OS_STATE, OS_SLOTS, FLOORS}, VERIFY | CLEAR_SLOT),
+        ({LOCK_DIR, OS_STATE, OS_SLOTS, DELTA_SCRATCH, FLOORS}, VERIFY | CLEAR_SLOT),
 }
 
 
@@ -172,6 +173,15 @@ class UpdateUnitContract(unittest.TestCase):
                 self.assertIn(LOCK_DIR.name, ' '.join(u.get('RuntimeDirectory', [])).split())
                 self.assertEqual(last(u, 'RuntimeDirectoryMode'), '0700')
                 self.assertEqual(last(u, 'RuntimeDirectoryPreserve'), 'yes')
+
+    def test_delta_uses_existing_owner_memory_and_tasks_budget(self):
+        owner = unit('services/lumenos-control/server/lumenos-control-os-install.service')
+        self.assertEqual(last(owner, 'MemoryMax'), '512M')
+        self.assertEqual(last(owner, 'TasksMax'), '32')
+        self.assertEqual(O.D.MAX_IMAGE, O.MAX_FILE)
+        self.assertEqual(O.D.BUFFER, 1 << 20)
+        self.assertEqual(DELTA_SCRATCH.parent, OS_STATE)
+        self.assertFalse(covered(DELTA_SCRATCH, {OS_SLOTS}))
 
     def test_units_that_open_the_control_block_see_real_devices(self):
         for rel in ('services/lumenos-control/server/lumenos-control-os-install.service',
