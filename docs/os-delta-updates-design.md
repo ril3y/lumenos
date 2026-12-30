@@ -17,7 +17,7 @@ Host: Linux x86_64, AMD Threadripper PRO 3995WX. These are warm-cache workstatio
 
 | Method | Download bytes, including its recipe/index and pack | Reconstruct seconds / peak RSS |
 | --- | ---: | ---: |
-| **Exact-base recipe, build-side Gear avg 4 KiB** | **1,131,459** | **1.61 / 19,728 KiB** |
+| **Exact-base recipe, build-side Gear avg 4 KiB** | **1,131,459** | **1.59 / 19,736 KiB** |
 | Exact-base recipe, build-side Gear avg 64 KiB | 1,861,178 | Not selected for apply timing |
 | Historical casync, 16/64/256 KiB min/avg/max, zstd chunks | 2,179,584 | 7.16 / 5,288 KiB |
 | Historical Gear CDC with runtime matching, avg 64 KiB | 2,112,402 | 3.02 / 17,620 KiB |
@@ -26,11 +26,11 @@ Host: Linux x86_64, AMD Threadripper PRO 3995WX. These are warm-cache workstatio
 
 The selected exact-base artifact is **1,142 bytes of JSON (13 coalesced operations) plus 1,130,317 raw literal bytes**. It reuses 545,194,163 local bytes and reduces root-image download by about **99.79%** for this pair. The 64 KiB build-side match yields 1,028 recipe bytes plus 1,860,150 literal bytes (11 operations). Both granularities produced byte-identical recipe, pack and pin files in two independent builds. No clocks, host paths or timestamps are serialized. The Gear matcher is an experimental build-side algorithm, not casync/desync compatibility; the device does not need to reproduce its chunk boundaries.
 
-Selected applier median components were 0.55 s for the **full seed hash**, 0.49 s for copy plus fsync, and 0.58 s for the final output hash; the median total is 1.61 s. Component medians are reported separately and need not sum exactly to the median total. The seed hash costs about 546 MB of reads even when download is only 1.13 MB. **Mirror seed-hash/eMMC time, cgroup peak memory and loaded-display latency remain unmeasured and are required device gates.**
+Selected applier median components were 0.55 s for the **full seed hash**, 0.48 s for copy plus fsync, and 0.56 s for the final output hash; the median total is 1.59 s. Component medians are reported separately and need not sum exactly to the median total. The seed hash costs about 546 MB of reads even when download is only 1.13 MB. **Mirror seed-hash/eMMC time, cgroup peak memory and loaded-display latency remain unmeasured and are required device gates.**
 
 The prototype retains the owner OS-install unit's existing `MemoryMax=512M`. It introduces no native runtime decoder or dependency. Its fixed data buffer is 1 MiB; the whole bounded recipe/operation list is validated before any output mutation. Historical zstd reconstruction exceeded 1 GiB RSS and refused with `-M512MB`; its smaller-than-full transfer does not justify widening the unit. The previous casync/native-CDC measurements remain comparison evidence, not deployment recommendations. Raw literals avoid a second decompressor over already zstd-compressed SquashFS blocks.
 
-Raw results and timed commands: `mirror-notes/code-lulu-reviews/delta-exact-070-071/`; historical comparisons: `mirror-notes/code-lulu-reviews/delta-070-071/`. The final recipe and pack must be regenerated from a frozen source and compared during artifact review. Future image pairs can have different savings.
+Raw results and timed commands: `mirror-notes/code-lulu-reviews/delta-exact-070-071/final/`; historical comparisons: `mirror-notes/code-lulu-reviews/delta-070-071/`. The final recipe and pack must be regenerated from a frozen source and compared during artifact review. Future image pairs can have different savings.
 
 ## Signed optional offer, unchanged full path
 
