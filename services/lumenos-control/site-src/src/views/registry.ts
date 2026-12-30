@@ -9,6 +9,7 @@ import { MotionView } from './motion/MotionView';
 import { UpdatesView } from './updates/UpdatesView';
 import { ServicesView } from './services/ServicesView';
 import { PrivacyView } from './privacy/PrivacyView';
+import { SshView } from './ssh/SshView';
 import { VoiceView } from './voice/VoiceView';
 import { AppsView } from './apps/AppsView';
 import { ConnectView } from './connect/ConnectView';
@@ -24,6 +25,7 @@ export const VIEWS: readonly ViewDefinition[] = [
   { id: 'updates', label: 'Updates', icon: 'updates', Component: UpdatesView },
   { id: 'services', label: 'Services', icon: 'services', Component: ServicesView },
   { id: 'privacy', label: 'Camera & microphone', icon: 'camera', Component: PrivacyView },
+  { id: 'ssh', label: 'SSH access', icon: 'key', Component: SshView },
   { id: 'voice', label: 'Voice', icon: 'mic', Component: VoiceView },
   { id: 'apps', label: 'Apps', icon: 'apps', Component: AppsView },
   { id: 'connect', label: 'Connect', icon: 'link', Component: ConnectView },
