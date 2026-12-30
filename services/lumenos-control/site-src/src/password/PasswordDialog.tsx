@@ -1,6 +1,8 @@
 // The shared <dialog class="pw-confirm">. Each new `request` (a new object per ask) opens it
-// modally with an empty, focused field; closing reports the typed password or null.
+// modally with an empty, focused field; closing reports the typed password or null. When the
+// session ends it closes as a cancel, and what was typed is dropped.
 import { useLayoutEffect, useRef } from 'react';
+import { useSessionEnd } from '../hooks/useSessionEnd';
 import type { PasswordRequest } from './PasswordContext';
 
 interface Props {
@@ -22,6 +24,10 @@ export function PasswordDialog({ request, onDone }: Props) {
     if (!box.open) box.showModal();
     field.focus();
   }, [request]);
+
+  useSessionEnd(() => {
+    if (dialog.current?.open) dialog.current.close('cancel');
+  });
 
   const onClose = () => {
     const field = input.current;

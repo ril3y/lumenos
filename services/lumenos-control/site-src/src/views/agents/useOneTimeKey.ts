@@ -1,11 +1,12 @@
 // The one-time key display (ported from owner.js hide()/create): the key, its QR and the agent
-// setup block. The key hides itself after 60 s, on "I saved it", on Sign out and on pagehide.
+// setup block. The key hides itself after 60 s, on "I saved it", when the session ends (Sign out or a
+// 401) and on pagehide.
 // The setup block follows each full /owner/state and is cleared by hide() until the next one.
 import { useEffect, useRef, useState } from 'react';
 import type { OwnerState } from '../../api/types';
 import { useLatest } from '../../hooks/useLatest';
 import { useOwnerState } from '../../hooks/useOwnerState';
-import { useSignOut } from '../../hooks/useSignOut';
+import { useSessionEnd } from '../../hooks/useSessionEnd';
 import { agentSetupText } from '../connect/agentSetup';
 
 const AUTO_HIDE_MS = 60_000;
@@ -30,7 +31,7 @@ export function useOneTimeKey() {
     timer.current = window.setTimeout(() => latestHide.current(), AUTO_HIDE_MS);
   }
 
-  useSignOut(hide);
+  useSessionEnd(hide);
 
   useEffect(() => {
     const onPageHide = () => latestHide.current();

@@ -14,7 +14,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<OwnerState | null>(null);
   const [focusSignIn, setFocusSignIn] = useState(0);
   const [onSignedIn, emitSignedIn] = useListeners();
-  const [onSignOut, emitSignOut] = useListeners();
+  const [onSessionEnd, emitSessionEnd] = useListeners();
 
   const refresh = useCallback(async () => {
     const next = await api<OwnerState>('/owner/state');
@@ -25,12 +25,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const signin = useCallback(
     (message: string) => {
+      // With the mode change, in one render: secrets leave the page as the owner area hides.
+      emitSessionEnd();
       setCsrf('');
       setMode('signin');
       status(message, 'error');
       setFocusSignIn((n) => n + 1);
     },
-    [status],
+    [status, emitSessionEnd],
   );
 
   const login = useCallback(
@@ -74,14 +76,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const token = getCsrf();
-    emitSignOut();
+    emitSessionEnd();
     try {
       await confirmLogout(token);
     } finally {
       setCsrf('');
       setMode('signin');
     }
-  }, [confirmLogout, emitSignOut]);
+  }, [confirmLogout, emitSessionEnd]);
 
   // Restore an existing session once on load.
   const restored = useRef(false);
@@ -113,9 +115,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logout,
       signin,
       onSignedIn,
-      onSignOut,
+      onSessionEnd,
     }),
-    [mode, state, focusSignIn, refresh, login, logout, signin, onSignedIn, onSignOut],
+    [mode, state, focusSignIn, refresh, login, logout, signin, onSignedIn, onSessionEnd],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

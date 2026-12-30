@@ -1,7 +1,8 @@
 // Voice: the "Hey Lumen" wake word. On/off (password to turn on), the agent it talks to, and
 // timing. The microphone master in Camera & microphone must allow it first. Two tiles: its state
 // and its settings (a two-column form on laptops, scrolling inside its tile if it must).
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
+import { useSessionEnd } from '../../hooks/useSessionEnd';
 import { Chip } from '../../components/Chip';
 import { Tile } from '../../components/Tile';
 import { ViewIntro } from '../../components/ViewIntro';
@@ -62,6 +63,11 @@ interface FormProps {
 
 function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps) {
   const [threshold, setThreshold] = useState(value.settings.threshold);
+  // A half-typed agent token is a credential: it does not outlive the session.
+  const tokenField = useRef<HTMLInputElement>(null);
+  useSessionEnd(() => {
+    if (tokenField.current) tokenField.current.value = '';
+  });
   const blocked = !value.microphone_allowed;
   const configurationFailed = value.runtime_check?.reason === 'configuration-invalid';
   const runtimeFailed = value.runtime_check?.state === 'failed' && !configurationFailed;
@@ -220,6 +226,7 @@ function VoiceForm({ value, locked, unchecked, onEnable, onDisable }: FormProps)
             <label className="field">
               Agent token
               <input
+                ref={tokenField}
                 name="token"
                 type="password"
                 autoComplete="off"

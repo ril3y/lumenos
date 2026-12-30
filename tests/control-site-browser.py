@@ -62,6 +62,21 @@ with tempfile.TemporaryDirectory()as folder:
         # Laptops: the rail's Sign out. Phones: it is in the bottom bar's More sheet.
         if not page.get_by_role('button',name='Sign out',exact=True).count():page.get_by_role('button',name='More',exact=True).click()
         page.get_by_role('button',name='Sign out',exact=True).click()
+    def session_lost(page,forbidden):
+        """With a modal open, the next owner request answers 401: the sign-in form must be usable (no open or modal
+        dialog left over it) and `forbidden` must be gone from the page. Then sign in by typing and clicking only."""
+        page.route('**/owner/privacy',lambda r:r.fulfill(status=401,json={'error':'owner_login_required'}))
+        page.evaluate("location.hash='#privacy'");expect(page.locator('#login')).to_be_visible();expect(page.locator('#owner')).to_be_hidden()
+        page.unroute('**/owner/privacy')
+        open_dialogs="()=>[...document.querySelectorAll('dialog')].filter(d=>d.open||d.matches(':modal')).length"
+        assert page.evaluate(open_dialogs)==0,'a dialog survived the session'
+        assert page.evaluate("()=>[...document.querySelectorAll('dialog input[type=password]')].every(i=>i.value==='')"),'typed password kept'
+        if forbidden:assert forbidden not in page.content() and forbidden not in page.evaluate("document.documentElement.innerText+document.documentElement.textContent")
+        expect(page.locator('#login input[type=password]')).to_be_focused()
+        page.locator('#login input[type=password]').press_sequentially('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click(timeout=3000)
+        expect(page.locator('#owner')).to_be_visible();expect(page.locator('#login')).to_be_hidden();expect(page.locator('#view-privacy')).to_be_visible()
+        expect(page.locator('#view-privacy')).to_contain_text('Camera');assert page.evaluate(open_dialogs)==0,'a stale dialog reopened'
+        if forbidden:assert forbidden not in page.content()
     def choose(page,group,name):
         # A segmented control: a labelled group of aria-pressed buttons (Text size, Temperature units, Preview a situation).
         page.get_by_role('group',name=group,exact=True).get_by_role('button',name=name,exact=True).click()
@@ -243,6 +258,24 @@ with tempfile.TemporaryDirectory()as folder:
                 page.reload();page.wait_for_selector('#owner:not([hidden])')
                 expect(page.locator('#login')).to_be_hidden()
                 assert page.locator('#key').inner_text()==''
+                # Session lost while the one-time key sheet is open: the sheet closes, the key is scrubbed, sign-in works.
+                on_server(lambda c:(c.peer_buckets.clear(),c.buckets.clear()))
+                page.get_by_label('Key name').fill('Session probe');page.get_by_role('button',name='Create key',exact=True).click();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Create key',exact=True).click()
+                sheet=page.locator('dialog.agents-secret-sheet');expect(sheet).to_be_visible();assert sheet.evaluate("d=>d.matches(':modal')")
+                lost=page.locator('#key').inner_text();assert len(lost)==43 and lost!=secret
+                session_lost(page,lost)
+                section(page,'Agents');expect(page.locator('#view-agents')).to_be_visible();expect(sheet).to_be_hidden()
+                assert page.locator('#key').inner_text()=='' and page.locator('#qr svg').count()==0 and lost not in page.content()
+                expect(page.locator('#keys li')).to_have_count(2)
+                # Session lost while the password sheet is open with a half-typed password: closed as a cancel, nothing sent.
+                page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(dialog).to_be_visible();dialog.get_by_label('Mirror password',exact=True).fill('synthetic-pass')
+                assert dialog.evaluate("d=>d.matches(':modal')")
+                session_lost(page,None)
+                section(page,'Agents');expect(dialog).to_be_hidden();expect(page.locator('#keys li')).to_have_count(2)
+                page.locator('#keys li').last.get_by_role('button',name='Revoke').click();expect(dialog).to_be_visible()
+                assert dialog.get_by_label('Mirror password',exact=True).input_value()==''
+                dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Revoke key',exact=True).click();expect(page.locator('#keys li')).to_have_count(1)
+                on_server(lambda c:(c.peer_buckets.clear(),c.buckets.clear()))
                 mirror_live(page,width>=1120)
                 section(page,'Mirror');more_settings(page)
                 expect(page.locator('.display-power')).to_contain_text('Backlight control is running.');expect(page.locator('#view-mirror')).not_to_contain_text('Saved now')
@@ -299,6 +332,6 @@ with tempfile.TemporaryDirectory()as folder:
                 assert not errors,errors
                 page.close()
             browser.close()
-        print('Owner browser walkthrough PASS: login, create/QR/hide, settings, revoke, Home visible polling/hidden cancellation and manual refresh, failed+retried logout with reload, public skill, secret-free setup copy and reload/resume at 2 viewports')
+        print('Owner browser walkthrough PASS: login, create/QR/hide, session loss under the key sheet and the password sheet, settings, revoke, Home visible polling/hidden cancellation and manual refresh, failed+retried logout with reload, public skill, secret-free setup copy and reload/resume at 2 viewports')
     finally:stop.set();worker.join(5)
     assert not failures,failures

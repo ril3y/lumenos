@@ -1,7 +1,8 @@
 // The phone bar's More sheet: the sections that are not on the bar, plus Sign out. A modal
 // <dialog> keeps focus inside while open, and Esc, the close button or a tap outside closes it.
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { Icon } from '../components/Icon';
+import { useOwnerDialog } from '../hooks/useOwnerDialog';
 import { useSession } from '../hooks/useSession';
 import type { SectionId } from './routes';
 import { SectionLink } from './SectionLink';
@@ -20,12 +21,7 @@ export function MoreSheet({ open, current, onClose, onNavigate }: Props) {
   const { logout } = useSession();
   const dialog = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    if (open && !node.open) node.showModal();
-    if (!open && node.open) node.close();
-  }, [open]);
+  useOwnerDialog(dialog, open);
 
   const navigate = (hash: string) => {
     onClose();

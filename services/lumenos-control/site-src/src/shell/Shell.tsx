@@ -1,6 +1,7 @@
 // The signed-in app: nav (rail on laptops, bottom bar on phones), the shown section's title and
 // tabs, and every view (only the routed one visible). Mounted once the first /owner/state arrives
-// and then kept mounted, hidden while signed out, so view state survives.
+// and then kept mounted, hidden while signed out, so view state survives. Its dialogs do not:
+// they close when the session ends (useOwnerDialog), or the sign-in form would be inert.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useListeners } from '../hooks/useListeners';

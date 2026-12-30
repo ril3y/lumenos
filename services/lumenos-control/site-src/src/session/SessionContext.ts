@@ -20,17 +20,18 @@ export interface Session {
    * `accepted` runs as soon as the server accepts the password (the form resets there).
    */
   login: (password: string, accepted?: () => void) => Promise<void>;
-  /** Sign out. Fires onSignOut first so views can scrub secrets. */
+  /** Sign out. Fires onSessionEnd first so views can scrub secrets. */
   logout: () => Promise<void>;
   /**
-   * Back to the sign-in screen with an error (use for any 401). The owner area stays mounted
-   * but hidden, so drafts survive and can be retried from onSignedIn.
+   * Back to the sign-in screen with an error (use for any 401). Fires onSessionEnd first. The
+   * owner area stays mounted but hidden, so drafts survive and can be retried from onSignedIn;
+   * its dialogs close (useOwnerDialog) and its secrets are scrubbed (useSessionEnd).
    */
   signin: (message: string) => void;
   /** Subscribe to successful sign-ins (not session restores). Returns an unsubscribe. */
   onSignedIn: (listener: Listener) => () => void;
-  /** Subscribe to the start of an explicit sign-out. Returns an unsubscribe. */
-  onSignOut: (listener: Listener) => () => void;
+  /** Subscribe to the session ending: Sign out pressed, or a 401. Returns an unsubscribe. */
+  onSessionEnd: (listener: Listener) => () => void;
 }
 
 export const SessionContext = createContext<Session | null>(null);
