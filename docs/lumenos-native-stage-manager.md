@@ -53,6 +53,14 @@ terminal ordering and incomplete output. A queued old-tag buffer is not relabell
 current kind, but the new tag may arrive inside the existing lease and deadline. Final output is drained
 to EOF with ceilings of 1024 records and 512 KiB; exceeding either refuses retirement. Progress rate
 checks use validated presentation timestamps, so buffered valid records do not become a false burst.
+Every first timestamp must be at or after run creation, and later timestamps strictly increase.
+A quiet player can still deliver backdated output in one read burst: the parser permits at most
+16 initial records plus 16 records per second of proved run time (never more than elapsed uptime).
+This bounded historical output is not fresh custody: the reported presentation timestamp is retained,
+not replaced with read time, and a timestamp at least one second old cannot renew or start audio.
+Final drain requires both its record/byte budgets and actual EOF, even when valid exit/retired records
+have already arrived. If a child exits between the initial poll/drain and reaping, the reap path still
+performs the larger final drain before closing streams.
 
 `status.last_presented` has exact fields `{run,instance,own_epoch,pseq,pts_ns,ind_seq,state}`; total
 presentations are separate statistics under `status.stage.presented`. `status.stage.binding` exposes

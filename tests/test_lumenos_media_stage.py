@@ -199,6 +199,34 @@ class PairTests(unittest.TestCase):
         self.assertIn(signal.SIGTERM, pair.video.signals)
         self.assertIn(signal.SIGTERM, pair.audio.signals)
 
+    def test_first_progress_cannot_predate_the_run_even_by_one_nanosecond(self):
+        pair = self.pair()
+        self.show(pair, pts_ns=self.now - 1)
+        self.assertEqual(pair.error, 'stage_protocol_failed')
+        self.assertEqual(pair.phase, 'retiring')
+        self.assertIsNone(pair.last_presented)
+        self.assertIsNone(pair.audio)
+        self.assertIn(signal.SIGTERM, pair.video.signals)
+
+    def test_quiet_players_buffered_backdated_records_never_refresh_custody(self):
+        pair = self.pair()
+        self.now += 4_000_000_000
+        # These old, strictly increasing timestamps account for 16/s, even when
+        # read in one burst. They describe past presentation, not fresh proof.
+        for seq in range(1, 34):
+            record = self.progress(pair, pseq=seq, presented=seq,
+                                   pts_ns=1_000_000_000 + seq * 62_500_000)
+            pair.feed((json.dumps(record, separators=(',', ':')) + '\n').encode())
+        self.assertEqual(pair.records, 33)
+        self.assertIsNone(pair.error)
+        self.assertFalse(pair.timely(self.now))
+        self.assertFalse(pair.fresh(self.now))
+        self.assertEqual(pair.phase, 'starting')
+        self.assertIsNone(pair.audio)
+        pair.poll()
+        self.assertEqual(pair.phase, 'retiring')
+        self.assertIsNone(pair.audio)
+
     def test_overlay_flood_stops_instead_of_merely_refusing_the_command(self):
         pair = self.pair()
         for seq in range(13, 21):
@@ -304,6 +332,70 @@ class PairTests(unittest.TestCase):
         pair.video.finish(0)
         self.now = 4_000_000_000
         pair.poll()
+        self.assertEqual(pair.phase, 'restoring', pair.status())
+        self.assertTrue(pair.native_retired())
+
+    def test_final_record_budget_boundary_refuses_otherwise_valid_retirement(self):
+        # Lower only the ceiling to exercise both sides with a fully valid short
+        # stream; the production ceiling remains 1024 records.
+        for limit in (3, 4):
+            with self.subTest(limit=limit):
+                pair = self.pair(audio=False)
+                records = [self.progress(pair), self.progress(pair, pseq=2, presented=2, pts_ns=self.now + 1),
+                           {'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 2},
+                           {'t': 'retired', **pair.binding(), 'software_restored': True}]
+                raw = b''.join((json.dumps(r, separators=(',', ':')) + '\n').encode() for r in records)
+                pair.video.stdout.close()
+                pair.video.stdout = os.fdopen(S.sealed(raw, 'budget-test-output'), 'rb', buffering=0)
+                pair.video.finish(0)
+                self.now += 1
+                with mock.patch.object(S, 'FINAL_RECORDS_MAX', limit):
+                    pair.poll()
+                self.assertEqual(pair.phase, 'quarantined' if limit == 3 else 'restoring')
+                self.assertEqual(pair.native_retired(), limit == 4)
+                self.assertEqual(pair.error, 'stage_protocol_failed' if limit == 3 else None)
+
+    def test_reaped_child_with_an_open_output_writer_cannot_retire_without_eof(self):
+        pair = self.pair(audio=False)
+        pair.video.emit(self.progress(pair))
+        pair.video.emit({'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 1})
+        pair.video.emit({'t': 'retired', **pair.binding(), 'software_restored': True})
+        # Model a writer fd leaked to another process: poll says the child is
+        # reaped, but its complete-looking records are followed by EAGAIN, not EOF.
+        pair.video.returncode = 0
+        pair.poll()
+        self.assertFalse(pair.stdout_eof)
+        self.assertEqual(pair.error, 'stage_protocol_failed')
+        self.assertEqual(pair.phase, 'quarantined')
+        self.assertFalse(pair.native_retired())
+
+    def test_child_exit_between_initial_drain_and_reap_gets_a_full_final_drain(self):
+        pair = self.pair(audio=False, lease=5)
+        self.show(pair)
+        records = [self.progress(pair, pseq=count, presented=count,
+                                 pts_ns=1_000_000_000 + (count - 1) * 62_500_000)
+                   for count in range(2, 51)]
+        records += [{'t': 'exit', **pair.binding(), 'reason': 'eos', 'error': 0, 'presented': 50},
+                    {'t': 'retired', **pair.binding(), 'software_restored': True}]
+        raw = b''.join((json.dumps(r, separators=(',', ':')) + '\n').encode() for r in records)
+        self.assertGreater(len(raw), 2 * S.BUFFER_MAX)
+        pair.video.stdout.close()
+        pair.video.stdout = os.fdopen(S.sealed(raw, 'late-exit-test-output'), 'rb', buffering=0)
+        self.now = 4_100_000_000
+        original_poll, calls = pair.video.poll, []
+
+        def exit_after_initial_drain():
+            calls.append(True)
+            if len(calls) == 2:
+                pair.video.finish(0)
+            return original_poll()
+
+        with mock.patch.object(pair.video, 'poll', side_effect=exit_after_initial_drain):
+            pair.poll()
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual(pair.video_code, 0)
+        self.assertTrue(pair.stdout_eof)
+        self.assertIsNone(pair.error)
         self.assertEqual(pair.phase, 'restoring', pair.status())
         self.assertTrue(pair.native_retired())
 
@@ -766,6 +858,24 @@ class ManagerStageTests(unittest.TestCase):
             self.manager.handle(self.request, 0)
         self.assertFalse(self.children)
         self.assertFalse(self.manager.local_stop_available())
+    def test_rebound_local_stop_same_mode_and_group_has_a_different_identity(self):
+        self.enable_fixture_provider()
+        old = self.stop_path.lstat()
+        self.stop_path.unlink()
+        replacement = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(replacement.close)
+        replacement.bind(str(self.stop_path))
+        self.stop_path.chmod(0o660)
+        replacement.listen(8)
+        new = self.stop_path.lstat()
+        self.assertEqual((old.st_mode, old.st_uid, old.st_gid), (new.st_mode, new.st_uid, new.st_gid))
+        self.assertEqual(old.st_dev, new.st_dev)
+        self.assertNotEqual(old.st_ino, new.st_ino)
+        self.assertFalse(self.manager.local_stop_available())
+        with self.assertRaisesRegex(M.Refused, 'local stop'):
+            self.manager.handle(self.request, 0)
+        self.assertFalse(self.children)
+
 class ExistingAppAudio(unittest.TestCase):
     def test_only_app_audio_gets_the_parent_death_setup(self):
         manager = M.Manager(state=None, active=None, indeterminate=None)
