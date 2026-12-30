@@ -7,7 +7,9 @@ import { SshKeyList } from './SshKeyList';
 import { useSsh } from './useSsh';
 
 export function SshView() {
-  const { value, busy, read, add, remove } = useSsh();
+  const { value, busy, stale, read, add, remove } = useSsh();
+  // Changes need a list the Mirror has just confirmed; Refresh only needs nothing else running.
+  const locked = busy || stale;
   return (
     <ViewSection aria-labelledby="h-ssh" aria-busy={busy}>
       <header className="view-head">
@@ -25,14 +27,19 @@ export function SshView() {
           <p className="hint">
             Log in with <code>ssh {value.account}@</code> and this Mirror’s address.
           </p>
+          {stale && (
+            <p className="hint" role="status">
+              This list is not confirmed. Select Refresh before changing keys.
+            </p>
+          )}
           <SshKeyList
             keys={value.keys}
             otherLines={value.other_lines}
-            busy={busy}
+            busy={locked}
             onRemove={(key, last) => void remove(key, last, value.other_lines)}
           />
           <h2>Add a key</h2>
-          <AddKeyForm busy={busy} full={value.keys.length >= value.limit} onAdd={add} />
+          <AddKeyForm busy={locked} full={value.keys.length >= value.limit} onAdd={add} />
           <h2>This Mirror’s fingerprint</h2>
           <p className="hint">
             The first time you connect, ssh asks you to confirm the Mirror’s fingerprint. It should

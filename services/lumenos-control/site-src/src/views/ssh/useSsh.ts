@@ -15,7 +15,9 @@ export function useSsh() {
   const { withPassword } = usePassword();
   const [value, setValue] = useState<SshState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState(false);
   const running = useRef(false);
+  const generation = useRef(0);
 
   const fail = useCallback(
     (error: unknown) => {
@@ -26,42 +28,59 @@ export function useSsh() {
     [signin, status],
   );
 
-  /** Runs one request at a time; shows the state it returns. */
+  /**
+   * Runs one request at a time, including the re-read after a failed change, so nothing can be
+   * changed on a list the Mirror has not just confirmed. A reply is applied only by the request
+   * that is current (fence); until a list is confirmed it is `stale` and changes are disabled.
+   */
   const exclusive = useCallback(
     async (work: () => Promise<unknown>, done?: string): Promise<boolean> => {
       if (running.current) return false;
       running.current = true;
+      const mine = ++generation.current;
+      const apply = (next: SshState) => {
+        if (generation.current !== mine) return;
+        setValue(next);
+        setStale(false);
+      };
       setBusy(true);
-      let failed = false;
       try {
-        const reply = await work();
+        let reply: unknown;
+        try {
+          reply = await work();
+          if (reply !== null && !isSshState(reply))
+            throw new Error('The SSH key reply was incomplete. Refresh.');
+        } catch (error) {
+          fail(error);
+          setStale(true);
+          if (done) {
+            // A refused or unconfirmed change may still have reached the Mirror: confirm what is
+            // there now before allowing another change. If this read fails too, the list stays
+            // stale and only Refresh is offered.
+            try {
+              const next = await api('/owner/ssh');
+              if (isSshState(next)) apply(next);
+            } catch {
+              // The refusal is already on screen.
+            }
+          }
+          return false;
+        }
         if (reply === null) {
           status('Cancelled. Nothing was changed.');
           return false;
         }
-        if (!isSshState(reply)) throw new Error('The SSH key reply was incomplete. Refresh.');
-        setValue(reply);
+        const next = reply as SshState;
+        apply(next);
         if (done)
           status(
-            done + (reply.audit_recorded === false ? UNRECORDED : ''),
-            reply.audit_recorded === false ? 'error' : undefined,
+            done + (next.audit_recorded === false ? UNRECORDED : ''),
+            next.audit_recorded === false ? 'error' : undefined,
           );
         return true;
-      } catch (error) {
-        fail(error);
-        failed = true;
-        return false;
       } finally {
         running.current = false;
         setBusy(false);
-        // A refused or unconfirmed change may still have reached the Mirror: show what is there now.
-        if (failed && done)
-          void api('/owner/ssh').then(
-            (next) => {
-              if (isSshState(next)) setValue(next);
-            },
-            () => undefined, // the refusal is already on screen; Refresh retries
-          );
       }
     },
     [fail, status],
@@ -93,5 +112,5 @@ export function useSsh() {
       return outcome.ok ? outcome.value : null;
     }, 'Key removed.');
 
-  return { value, busy, read, add, remove };
+  return { value, busy, stale, read, add, remove };
 }
