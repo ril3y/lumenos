@@ -233,9 +233,14 @@ class OsUpdates(Jobs):
   value=self.c.status()['os']
   self.assertEqual((value['state'],value['reason'],value['admitted']),('rolled-back','update_policy_failed',False))
   self.assertEqual(value['progress']['last_error'],'trial failed; still on 1.0.0')
-  self.assertNotIn('boot_id',value['progress']['policy_fault'])
-  self.backend.os_doc['policy_fault']=dict(fault,boot_id=OLD_BOOT)
-  self.assertTrue(self.c.status()['os']['admitted'])
+  self.assertEqual(value['progress']['policy_fault'],{'reason':'update_policy_failed','detail':'verification refused'},
+                   'a current-boot fault is shown with its exact reason and detail, without writer identity')
+  prior_detail='safeguard fault recorded only during the earlier boot'
+  self.backend.os_doc['policy_fault']=dict(fault,boot_id=OLD_BOOT,detail=prior_detail)
+  previous=self.c.status()['os']
+  self.assertTrue(previous['admitted'])
+  self.assertIsNone(previous['progress']['policy_fault'],'earlier-boot detail is withheld even when the operation document itself is current')
+  self.assertNotIn(prior_detail,json.dumps(previous),'the prior-boot detail must not leak elsewhere in the owner response')
 
 class JobBinding(Jobs):
  """A status document is the latest job's own, provably later, or withheld: never an earlier result."""
