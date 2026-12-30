@@ -1,0 +1,280 @@
+/* App shell: the rail (laptops), the bottom bar and its More sheet (phones), and the shown
+   section's head with its sub-tabs. */
+.app {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.rail {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 30px 16px 24px;
+}
+.brand {
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  padding: 0 12px 2px;
+}
+.rail nav {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  align-content: start;
+}
+.rail nav a,
+.sheet nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 16px;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.rail nav a:hover,
+.sheet nav a:hover {
+  color: var(--text);
+  background: #111;
+}
+.rail nav a[aria-current='page'],
+.sheet nav a[aria-current='page'] {
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-weight: 500;
+}
+.rail .icon,
+.sheet .icon {
+  width: 18px;
+  height: 18px;
+}
+.rail > .ghost {
+  justify-content: flex-start;
+  padding: 0 12px;
+  font-weight: 400;
+}
+
+/* The content column clips the giant titles at its edges. */
+.content {
+  position: relative;
+  overflow-x: hidden;
+  --pad: clamp(24px, 4vw, 40px);
+  padding: 30px var(--pad) 64px;
+}
+.section-head {
+  margin-bottom: 28px;
+}
+.subtabs {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  margin-top: 22px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.subtabs a {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0 18px;
+  background: #121716;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 400;
+}
+.subtabs a:hover {
+  background: #1a2321;
+}
+.subtabs a[aria-current='page'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.section-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  min-height: 44px;
+  text-decoration: none;
+  font-weight: 500;
+}
+.section-back:hover {
+  text-decoration: underline;
+}
+.section-head.compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+  margin-bottom: 12px;
+}
+.section-head.compact .view-title {
+  font-size: 64px;
+}
+.section-head.compact .section-back {
+  margin-top: 0;
+}
+
+/* Phones: brand on top, a fixed bottom bar and a More sheet. */
+.phonebar,
+.phone-brand {
+  display: none;
+}
+@media (max-width: 760px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rail {
+    display: none;
+  }
+  .content {
+    --pad: 20px;
+    /* The bar's height and a little air, so the last tile ends above the bar. */
+    padding: 20px var(--pad) calc(84px + env(safe-area-inset-bottom));
+  }
+  .subtabs a {
+    padding: 0 12px;
+  }
+  .phone-brand {
+    display: block;
+    font-size: 22px;
+    font-weight: 300;
+    margin-bottom: 18px;
+  }
+  .phonebar {
+    position: fixed;
+    z-index: 10;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: #0b0b0b;
+  }
+  .phonebar a,
+  .phonebar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 66px;
+    padding: 8px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .phonebar a[aria-current='page'],
+  .phonebar button[data-active] {
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 500;
+  }
+  .phonebar .icon {
+    width: 24px;
+    height: 24px;
+  }
+  /* The feedback row sits above the bar. */
+  #status {
+    margin-bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+}
+.sheet {
+  margin: auto 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: 85dvh;
+  padding: 18px 16px calc(24px + env(safe-area-inset-bottom));
+  border: 0;
+  background: #0b0b0b;
+  color: var(--text);
+}
+.sheet::backdrop {
+  background: rgba(0, 0, 0, 0.7);
+}
+.sheet[open] {
+  animation: sheet-in 0.22s var(--ease);
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0 12px 12px;
+}
+.sheet-head h2 {
+  margin: 0;
+  font-size: 32px;
+}
+.sheet-head .ghost .icon {
+  transform: rotate(-90deg);
+}
+.sheet nav {
+  display: grid;
+  gap: 2px;
+}
+.sheet nav a {
+  min-height: 52px;
+  font-size: 18px;
+}
+.sheet .sheet-out {
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 14px;
+  min-height: 52px;
+  font-size: 18px;
+  font-weight: 400;
+}
+/* A content sheet (components/Sheet): a bottom sheet on phones, a right-hand panel on laptops. */
+.sheet-body {
+  display: grid;
+  gap: 18px;
+  padding: 0 12px;
+}
+@media (min-width: 761px) {
+  .side-sheet {
+    margin: 0 0 0 auto;
+    width: min(500px, 100vw);
+    height: 100dvh;
+    max-height: none;
+    padding: 28px 24px 32px;
+  }
+  .side-sheet[open] {
+    animation-name: side-sheet-in;
+  }
+  /* The panel leaves to the right, so its close arrow points there. */
+  .side-sheet .sheet-head .ghost .icon {
+    transform: rotate(180deg);
+  }
+}
+@keyframes side-sheet-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet[open] {
+    animation: none;
+  }
+}

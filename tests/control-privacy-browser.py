@@ -12,6 +12,8 @@ import tempfile
 import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
+from owner_nav import section
+from owner_fit import fits,shoot
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
 import runtime as R
 class Auth:
@@ -60,6 +62,7 @@ def main():
                     expect(camera.get_by_role('button',name='Block camera',exact=True)).to_have_attribute('aria-pressed','true')
                     expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_have_attribute('aria-pressed','false')
                     page.screenshot(path=str(args.out/('privacy-camera-users-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    if width==1120:fits(page,'privacy camera users');shoot(page,args.out,'privacy-camera-users')
                     camera.get_by_role('button',name='Stop camera users',exact=True).click()
                     expect(camera.locator('.privacy-usage')).to_contain_text('No camera service is running');expect(page.get_by_role('button',name='Refresh privacy status',exact=True)).to_be_enabled()
                     expect(camera.locator('.privacy-state')).to_contain_text('is off for Mirror services')
@@ -72,8 +75,8 @@ def main():
                         backend.allowed['camera']=False
                         expect(camera.get_by_role('button',name='Block camera',exact=True)).to_have_attribute('aria-pressed','true',timeout=7000)
                         reads=[];page.on('request',lambda r:reads.append(r.headers)if r.url.endswith('/owner/privacy')else None)
-                        page.get_by_role('link',name='Agents',exact=True).click();page.wait_for_timeout(200);n=len(reads);page.wait_for_timeout(5500);assert len(reads)==n,'hidden privacy view polled'
-                        page.get_by_role('link',name='Camera & microphone',exact=True).click()
+                        section(page,'Agents');page.wait_for_timeout(200);n=len(reads);page.wait_for_timeout(5500);assert len(reads)==n,'hidden privacy view polled'
+                        section(page,'Privacy')
                         expect(camera.get_by_role('button',name='Allow camera',exact=True)).to_be_enabled()
                         page.wait_for_timeout(5500);assert any(r.get('x-lumenos-passive')=='1'for r in reads),'automatic status read extended owner idle'
                     dialog=page.locator('dialog.pw-confirm');assert page.locator('#view-privacy input[type=password]').count()==0
@@ -112,16 +115,20 @@ def main():
                     assert any(v=={'op':'gain','percent':42}for v in backend.calls)
                     page.reload();expect(page.locator('#owner')).to_be_visible();expect(mic).to_be_visible()
                     expect(page.locator('.planned')).to_have_count(0)  # no Planned list since Apps shipped
-                    assert page.locator('[data-view=services] use').get_attribute('href')=='#i-services'
-                    assert page.locator('[data-view=updates] use').get_attribute('href')=='#i-updates'
+                    assert page.locator('.rail [data-view=system] use').get_attribute('href')=='#i-system'
+                    assert page.locator('.rail [data-view=updates] use').get_attribute('href')=='#i-updates'
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
-                    tab=page.locator('[data-view=privacy]');# Browser scroll offsets round to device pixels; allow the subpixel border.
+                    # The shown section is marked: the rail link on laptops, the bottom bar's More (Privacy is in its sheet) on phones.
+                    tab=page.get_by_role('button',name='More',exact=True) if width<760 else page.locator('.rail [data-view=privacy]')
+                    expect(tab).to_have_attribute('data-active','true') if width<760 else expect(tab).to_have_attribute('aria-current','page')
+                    # Browser scroll offsets round to device pixels; allow the subpixel border.
                     expect(tab).to_be_in_viewport(ratio=.99)
                     page.screenshot(path=str(args.out/('privacy-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    if width==1120:fits(page,'privacy');shoot(page,args.out,'privacy')
                     mic.get_by_role('button',name='Block microphone',exact=True).click();expect(mic.locator('.privacy-state')).to_contain_text('is off for Mirror services')
                     assert not js,js;page.close()
                 browser.close()
         finally:stop.set();worker.join(10)
         assert not errors,errors
-    print('Privacy HTTPS walkthrough PASS (1120/540/390px, DPR 1/2)')
+    print('Privacy HTTPS walkthrough PASS (1120/540/390px, DPR 1/2; one screen at 1440x900 and 1120x860)')
 if __name__=='__main__':main()

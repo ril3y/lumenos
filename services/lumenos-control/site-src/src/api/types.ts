@@ -32,6 +32,13 @@ export interface FaceSummary {
   showing?: ShowingMessage[];
 }
 
+/** Root presence evidence: freshness of the sensor and seconds since the last motion. */
+export interface PresenceReading {
+  status: 'fresh' | 'stale' | 'unavailable';
+  reading_age_s: number | null;
+  motion_age_s: number | null;
+}
+
 /** GET /owner/state. */
 export interface OwnerState {
   csrf: string;
@@ -42,6 +49,9 @@ export interface OwnerState {
   certificate_sha256?: string | null;
   capabilities?: Record<string, unknown>;
   face?: FaceSummary | null;
+  presence?: PresenceReading;
+  /** The indicator's consent authority: false for asleep or unknown. */
+  display_awake?: boolean;
 }
 
 /** POST /owner/login. */

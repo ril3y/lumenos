@@ -181,14 +181,14 @@ test('messages come from the returned document; 409s never claim a save', () => 
     }),
   );
   assert.match(M.automaticSaved(s), /revision 5/);
-  assert.match(M.automaticSaved(s), /display software \(02:00 to 05:00\)/);
+  assert.match(M.automaticSaved(s), /mirror software \(02:00 to 05:00\)/);
   assert.match(M.automaticSaved(M.parseSettings(doc())), /off/);
   const dev = M.parseSettings(
     doc({
       developer: { schema: 1, revision: 9, enabled: true, components: { ui: endpoint, os: null } },
     }),
   );
-  assert.match(M.developerSaved(dev), /revision 9.*display software/);
+  assert.match(M.developerSaved(dev), /revision 9.*mirror software/);
   for (const code of [
     'update_settings_conflict',
     'update_busy',

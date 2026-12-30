@@ -1,6 +1,8 @@
 // A modal viewer: the clip plays here (same-origin owner route, the owner cookie goes with it),
-// plus "Play on the Mirror". Closing it stops playback on this device.
-import { useEffect, useRef } from 'react';
+// plus "Play on the Mirror". Closing it stops playback on this device; it closes itself when
+// the session ends.
+import { useRef } from 'react';
+import { useOwnerDialog } from '../../../hooks/useOwnerDialog';
 import { durationText, KIND_TEXT } from '../messages';
 import { mediaUrl } from '../route';
 import type { AppMedia, InstalledApp } from '../types';
@@ -19,10 +21,7 @@ export function GalleryViewer({ app, media, busy, act, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const player = useRef<HTMLMediaElement | null>(null);
 
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
+  useOwnerDialog(dialog, true);
 
   const clip = mediaUrl(app.install, media.id, 'clip');
   const surface = surfaceFor(app, media);

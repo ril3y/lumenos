@@ -1,66 +1,48 @@
-/* Services: grouped, one compact row per service. Tokens come from owner.css. */
-#view-services {
-  max-width: 60rem;
-}
-#view-services[aria-busy='true'] {
+/* Services (views/services): one tile per purpose group, one compact row per service on the
+   tile's inset. On laptops the tiles share a grid that scrolls inside its own area; a group with
+   several rows takes two grid rows so the shorter groups sit beside it. */
+.svc-view[aria-busy='true'] {
   cursor: progress;
 }
-.svc-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: -12px 0 28px;
-}
-.svc-result {
-  margin: 0;
-  font-size: 14px;
-  color: var(--quiet);
-}
-.svc-result[data-tone='error'] {
-  color: var(--danger);
-}
-#view-services[aria-busy='true'] .svc-result {
+.svc-view[aria-busy='true'] .svc-result {
   color: var(--muted);
-}
-.svc-refresh {
-  min-height: 36px;
-  padding: 0 14px;
-  font-size: 14px;
 }
 .svc-list {
   display: grid;
-  gap: 36px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  grid-auto-flow: row dense;
+  align-items: start;
+  align-content: start;
+  gap: 8px;
 }
-.svc-group h3 {
-  margin: 0 0 4px;
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
+.svc-list > .hint {
+  margin: 0;
+}
+.svc-group {
+  min-width: 0;
+  gap: 10px;
+  padding: 16px 18px 18px;
+}
+.svc-group-tall {
+  grid-row: span 2;
+}
+.svc-group .tile-title {
+  font-size: 28px;
 }
 .svc-group-note {
-  margin: 0 0 12px;
-}
-.svc-group h3 + .svc-box {
-  margin-top: 12px;
+  margin: -4px 0 0;
+  color: var(--tile-sub);
 }
 .svc-box {
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--raise);
+  display: grid;
+  gap: 2px;
 }
 .svc-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 24px;
-  align-items: center;
-  padding: 18px 20px;
+  gap: 10px;
+  padding: 12px 14px 14px;
   min-width: 0;
-}
-.svc-row + .svc-row {
-  border-top: 1px solid var(--line);
+  background: var(--inset);
 }
 .svc-main {
   min-width: 0;
@@ -68,32 +50,31 @@
 .svc-row header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   flex-wrap: wrap;
 }
-.svc-row h2 {
+.svc-row h4 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: 0;
-  text-transform: none;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.25;
 }
 .svc-desc {
   margin: 4px 0 0;
-  color: var(--muted);
+  color: var(--tile-sub);
   font-size: 14px;
-  max-width: 60ch;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .svc-state {
   font-size: 12px;
   padding: 1px 9px;
-  color: var(--quiet);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--tile-sub);
+  background: rgba(255, 255, 255, 0.06);
 }
 .svc-state[data-state='running'] {
-  color: var(--accent);
-  background: var(--accent-dim);
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .svc-state[data-state='failed'] {
   color: var(--danger);
@@ -103,9 +84,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--quiet);
+  font-size: 13px;
+  color: var(--tile-sub);
 }
 .svc-sensor .icon {
   width: 15px;
@@ -115,18 +95,18 @@
 .svc-note {
   margin: 8px 0 0;
   font-size: 14px;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .svc-warning {
   color: var(--warn);
 }
 .svc-note {
-  color: var(--quiet);
+  color: var(--tile-sub);
 }
 .svc-warning a,
 .svc-note a {
   color: inherit;
-  text-underline-offset: 3px;
   white-space: nowrap;
 }
 button.svc-link {
@@ -136,70 +116,68 @@ button.svc-link {
   border: 0;
   background: none;
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;
   white-space: nowrap;
 }
-button.svc-link:hover {
+button.svc-link:hover:not(:disabled) {
+  background: none;
   color: var(--accent);
 }
 .svc-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
 .svc-modes {
-  display: inline-flex;
-  padding: 3px;
+  flex: 1 1 auto;
+  display: flex;
   gap: 2px;
-  border: 1px solid var(--line-2);
-  border-radius: 999px;
-  background: var(--bg);
 }
 button.svc-mode {
-  min-height: 32px;
-  padding: 0 14px;
-  font-size: 14px;
-  font-weight: 550;
+  flex: 1;
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 400;
   border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-}
-button.svc-mode:hover:not(:disabled) {
+  background: #0c3530;
   color: var(--text);
 }
+button.svc-mode:hover:not(:disabled) {
+  background: var(--tile-hover);
+}
 button.svc-mode[aria-pressed='true'] {
-  background: var(--accent-dim);
-  color: var(--accent);
-  font-weight: 650;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 500;
 }
 button.svc-mode:disabled {
-  opacity: 0.35;
+  opacity: 0.4;
   cursor: not-allowed;
 }
-#view-services[aria-busy='true'] button:disabled {
+.svc-view[aria-busy='true'] button:disabled {
   cursor: progress;
 }
 .svc-power {
-  min-height: 38px;
+  min-height: 40px;
   min-width: 76px;
   padding: 0 14px;
-  font-size: 14px;
+  font-size: 15px;
 }
 .svc-more {
-  grid-column: 1/-1;
-  margin-top: 10px;
   font-size: 14px;
 }
 .svc-more summary {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-height: 28px;
   cursor: pointer;
-  color: var(--quiet);
-  font-weight: 550;
+  color: var(--tile-sub);
+  font-weight: 500;
   list-style: none;
 }
 .svc-more summary::-webkit-details-marker {
@@ -212,7 +190,7 @@ button.svc-mode:disabled {
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.15s var(--ease);
 }
 .svc-more[open] summary::before {
   transform: rotate(45deg);
@@ -223,46 +201,42 @@ button.svc-mode:disabled {
 .svc-more dl {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 6px 20px;
-  margin: 12px 0 0;
+  gap: 4px 20px;
+  margin: 10px 0 0;
 }
 .svc-more dt {
-  color: var(--quiet);
+  color: var(--tile-sub);
 }
 .svc-more dd {
   margin: 0;
-  color: var(--text);
   overflow-wrap: anywhere;
 }
 .svc-more .hint {
   margin-top: 10px;
+  color: var(--tile-sub);
 }
 .svc-more > button {
-  margin-top: 12px;
+  margin-top: 10px;
   min-height: 36px;
   padding: 0 14px;
   font-size: 14px;
 }
 .svc-feedback {
-  grid-column: 1/-1;
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 14px;
-  color: var(--muted);
+  color: var(--tile-sub);
 }
 .svc-feedback:empty {
   display: none;
 }
-@media (max-width: 640px) {
+@media (max-width: 760px) {
+  .svc-group .tile-title {
+    font-size: 26px;
+  }
+  .svc-group {
+    padding: 14px 14px 16px;
+  }
   .svc-row {
-    grid-template-columns: 1fr;
-    row-gap: 14px;
-    padding: 16px;
-  }
-  .svc-controls {
-    justify-content: space-between;
-    flex-wrap: wrap;
-  }
-  .svc-bar {
-    margin-top: -20px;
+    padding: 12px 12px 14px;
   }
 }

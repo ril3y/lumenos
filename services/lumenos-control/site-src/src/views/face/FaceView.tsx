@@ -1,4 +1,6 @@
-// Face: arrange what the Mirror shows between your agents' cards, page by page.
+// Face: arrange what the Mirror shows between your agents' cards, page by page. On laptops the
+// glass takes the full height on the left and the pages, simulator and side panel share the
+// column beside it, so the editor is one screen; phones stack them with the glass after the pages.
 import { ViewSection } from '../../shell/ViewSection';
 import { Board } from './Board';
 import { CheckPanel } from './CheckPanel';
@@ -10,24 +12,28 @@ import { SimControls } from './SimControls';
 
 export function FaceView() {
   return (
-    <ViewSection aria-labelledby="h-face">
-      <header className="view-head">
-        <h1 id="h-face">Face</h1>
-        <p className="lede">
-          Arrange what the Mirror shows between your agents' cards, page by page. Drag boxes on the
-          glass; nothing changes on the Mirror until you save.
-        </p>
-      </header>
+    <ViewSection aria-labelledby="h-face" className="fit">
+      <h2 id="h-face" className="view-name">
+        Face
+      </h2>
       <FaceEditorRoot view="face" hint="Loading the face editor…">
-        <PagesBar />
-        <SimControls />
         <div className="fe-main">
           <div className="fe-left">
             <Board />
-            <Notes />
-            <CheckPanel />
           </div>
-          <SidePanel />
+          <div className="fe-work">
+            <div className="fe-controls">
+              <p className="fe-lede">
+                Arrange what the Mirror shows between your agents' cards, page by page. Drag boxes
+                on the glass; nothing changes on the Mirror until you save.
+              </p>
+              <PagesBar />
+              <SimControls />
+              <Notes />
+              <CheckPanel />
+            </div>
+            <SidePanel />
+          </div>
         </div>
       </FaceEditorRoot>
     </ViewSection>

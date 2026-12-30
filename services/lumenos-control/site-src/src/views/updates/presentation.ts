@@ -61,9 +61,7 @@ export function unadmittedHeadline(
   return reason === 'boot_check_pending' ? 'confirming' : 'unavailable';
 }
 
-export type UpdatesTab = 'ui' | 'os' | 'settings';
-
-// 'busy' only means another update holds the shared lock: that tab is waiting, not working.
+// 'busy' only means another update holds the shared lock: that part is waiting, not working.
 const WORKING = ['checking', 'installing', 'rebooting'];
 const ATTENTION = [
   'restart-needed',
@@ -77,26 +75,74 @@ const ATTENTION = [
   'stale',
 ];
 
-/** The marker after a tab's label, so nothing that needs the owner hides behind another tab. */
-export function updatesTabNote(
+export type AttentionNote = 'working' | 'needs attention' | 'update';
+
+/** What one part needs from the owner, so Home can say it without opening Updates. */
+export function attentionNote(
   state: string | undefined,
   hasUpdate: boolean | undefined,
-): string | undefined {
+): AttentionNote | undefined {
   if (WORKING.includes(state ?? '')) return 'working';
   if (ATTENTION.includes(state ?? '')) return 'needs attention';
   if (hasUpdate || state === 'available') return 'update';
   return undefined;
 }
 
-/** The tab shown first: whichever needs the owner most (system before display), else the display. */
-export function defaultUpdatesTab(
-  ui: { state?: string; has_update?: boolean } | null | undefined,
-  os: { state?: string; has_update?: boolean } | null | undefined,
-): UpdatesTab {
-  const rank = (s?: { state?: string; has_update?: boolean } | null) => {
-    const note = s ? updatesTabNote(s.state, s.has_update) : undefined;
-    return note === 'working' ? 3 : note === 'needs attention' ? 2 : note === 'update' ? 1 : 0;
-  };
-  const system = rank(os);
-  return system > 0 && system >= rank(ui) ? 'os' : 'ui'; // a tie goes to the system
+const MOVING: readonly string[] = [
+  'checking',
+  'downloading',
+  'verifying',
+  'staged',
+  'rebooting',
+  'trial',
+];
+
+/** The updater document shows a step still in progress (not a stale one nobody is running). */
+export function isMoving(progress: { phase: string; stale: boolean } | null | undefined): boolean {
+  return Boolean(progress && !progress.stale && MOVING.includes(progress.phase));
+}
+
+export function layoutText(layout: string | undefined, slot: string | null): string {
+  if (layout === 'ab-1') return 'A/B' + (slot ? ' · running slot ' + slot.toUpperCase() : '');
+  if (layout === 'single-root') return 'Single system';
+  return 'Unknown';
+}
+
+interface PartSummary {
+  state?: string;
+  has_update?: boolean;
+  available?: string | null;
+  last_check?: number | null;
+  progress?: { known_bad: boolean } | null;
+}
+
+const NOTE_RANK: Readonly<Record<AttentionNote, number>> = {
+  working: 3,
+  'needs attention': 2,
+  update: 1,
+};
+
+/** Home's one line about updates: "Up to date", "0.7.2 available", "Updating…" and so on. */
+export function updatesSummary(
+  ui: PartSummary,
+  os: PartSummary,
+): { text: string; note: AttentionNote | undefined } {
+  const offered = (part: PartSummary) => Boolean(part.has_update && !part.progress?.known_bad);
+  const notes = [ui, os]
+    .map((part) => attentionNote(part.state, offered(part)))
+    .filter((note): note is AttentionNote => note !== undefined)
+    .sort((a, b) => NOTE_RANK[b] - NOTE_RANK[a]);
+  const note = notes[0];
+  if (note === 'working') return { text: 'Updating…', note };
+  if (note === 'needs attention') return { text: 'Needs attention', note };
+  const offers = [ui, os]
+    .filter((part) => offered(part) && part.available)
+    .map((part) => part.available as string);
+  if (offers.length === 1) return { text: offers[0] + ' available', note: 'update' };
+  if (offers.length > 1) return { text: offers.length + ' updates available', note: 'update' };
+  if (note === 'update') return { text: 'Update available', note };
+  if ([ui, os].some((part) => part.progress?.known_bad))
+    return { text: 'Waiting for a newer release', note: undefined };
+  const unchecked = [ui, os].some((part) => part.state === 'not-checked' && !part.last_check);
+  return { text: unchecked ? 'Not checked yet' : 'Up to date', note: undefined };
 }

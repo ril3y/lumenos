@@ -62,7 +62,7 @@ def editor(origin,base,sock,web_port):
         puts=[];replies=[];page.on('request',lambda r:puts.append(r)if r.method=='PUT'and r.url.endswith('/owner/face')else None)
         page.on('response',lambda r:replies.append((r.status,r.json()))if r.request.method=='PUT'and r.url.endswith('/owner/face')else None)
         page.goto(origin);page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
-        page.wait_for_selector('#owner:not([hidden])');page.get_by_role('link',name='Face',exact=True).click()
+        page.wait_for_selector('#owner:not([hidden])');page.get_by_role('link',name='Mirror',exact=True).click();page.get_by_role('link',name='edit layout Opens the layout editor').click() # the editor is the Mirror page's edit tile
         expect(page.locator('.fe-board .fe-box')).to_have_count(7);page.evaluate('document.fonts.ready.then(()=>true)')
         expect(page.locator('.fe-note[data-tone="warn"]')).to_have_count(0)
         # Move the clock box (now) down two columns' worth of rhythm with Shift+Arrow (82 px each).

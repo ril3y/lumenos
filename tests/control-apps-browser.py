@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'services/lumenos-control/server'
 sys.path.insert(0, str(BASE))
 import runtime as R  # noqa: E402
+from owner_fit import fits, shoot  # noqa: E402
 
 CAPS = ['display:card', 'display:stage', 'media:play', 'panel']
 MEDIA = [
@@ -185,12 +186,14 @@ def main():
                     page.on('pageerror', lambda error: js.append(str(error)))
                     page.route('**/owner/apps**', fake.handle)
                     shot = lambda label: (page.wait_for_timeout(350), page.screenshot(path=str(args.out / ('apps-%s-%s.png' % (label, name)))))
+                    # Laptops: one screen (no page or column scroll) at 1440x900 and 1120x860, with screenshots at those sizes and 390x844.
+                    one_screen = lambda label: (fits(page, 'apps ' + label), shoot(page, args.out, 'apps-' + label)) if name == 'desktop' else None
                     no_overflow = lambda: page.evaluate('document.documentElement.scrollWidth<=innerWidth && document.querySelector(".content").scrollWidth<=document.querySelector(".content").clientWidth')
                     page.goto(origin + '/#apps/store')
                     page.get_by_label('Mirror password', exact=True).fill('synthetic-password')
                     page.get_by_role('button', name='Sign in', exact=True).click()
                     view = page.locator('#view-apps')
-                    expect(page.locator('[data-view=apps]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.rail [data-view=apps]')).to_have_attribute('aria-current', 'page')
                     expect(page.locator('.planned')).to_have_count(0)
                     # Store
                     expect(view.get_by_role('tab', name='Store')).to_have_attribute('aria-selected', 'true')
@@ -200,6 +203,7 @@ def main():
                     expect(view.locator('.apps-checked')).to_contain_text('Dec 29, 2026')
                     assert no_overflow(), name
                     shot('store')
+                    one_screen('store')
                     # Install -> consent. Two other pending installs ride along: Zap (same items, current wording) and
                     # Olde (a wording version this page does not render).
                     other = lambda install, title, wording: {
@@ -223,6 +227,7 @@ def main():
                     expect(view.get_by_role('tab', name='Boo needs OK')).to_have_attribute('aria-selected', 'true')
                     assert no_overflow(), name
                     shot('consent')
+                    one_screen('consent')
                     consent.get_by_role('checkbox', name='Take over the whole Mirror screen for up to 15 seconds').check()
                     consent.get_by_role('checkbox', name='Fill the screen without a sign saying Boo is playing').check()
                     shot('consent-ticked')
@@ -265,6 +270,7 @@ def main():
                     expect(frame.locator('.app-stopbar')).to_have_count(0)
                     assert no_overflow(), name
                     shot('scares-idle')
+                    one_screen('scares-idle')
                     # Audio plays at once as a sound.
                     frame.get_by_role('button', name='Creak').click()
                     expect(frame.locator('.app-stopbar')).to_contain_text('Creak')
@@ -279,6 +285,7 @@ def main():
                     expect(view.locator('.apps-result')).to_contain_text('Something else is already playing')
                     assert no_overflow(), name
                     shot('scares-playing')
+                    one_screen('scares-playing')
                     # Polling while playing picks up a stop made elsewhere.
                     fake.app['playing'] = None
                     expect(frame.locator('.app-stopbar')).to_have_count(0, timeout=8000)
@@ -292,6 +299,7 @@ def main():
                     expect(frame.locator('.app-poster img')).to_have_count(1)
                     page.wait_for_function('document.querySelector(".app-poster img").naturalWidth > 0')
                     shot('gallery')
+                    one_screen('gallery')
                     frame.get_by_role('button', name='Watch Face').click()
                     viewer = page.locator('dialog.app-viewer')
                     expect(viewer).to_be_visible()
@@ -308,6 +316,7 @@ def main():
                     row = view.locator('.apps-row', has_text='Boo')
                     expect(row).to_contain_text('On')
                     shot('installed')
+                    one_screen('installed')
                     row.get_by_role('button', name='Turn off Boo').click()
                     assert fake.app['status'] == 'granted'
                     row.get_by_role('button', name='Confirm turn off').click()
@@ -315,9 +324,9 @@ def main():
                     row.get_by_role('button', name='Remove Boo').click()
                     row.get_by_role('button', name='Confirm remove').click()
                     expect(view.locator('.apps-empty')).to_contain_text('No apps installed yet.')
-                    # Unknown sub-routes of other views still go Home; unknown installs fall back to Installed.
+                    # Unknown sub-routes of other sections (and of old one-view aliases) still go Home; unknown installs fall back to Installed.
                     page.evaluate("location.hash='#voice/x'")
-                    expect(page.locator('[data-view=home]')).to_have_attribute('aria-current', 'page')
+                    expect(page.locator('.rail [data-view=home]')).to_have_attribute('aria-current', 'page')
                     page.evaluate("location.hash='#apps/ghost'")
                     expect(view.get_by_role('tab', name='Installed')).to_have_attribute('aria-selected', 'true')
                     assert not js, js

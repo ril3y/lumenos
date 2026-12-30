@@ -14,6 +14,7 @@ import threading
 
 from aiohttp import web
 from playwright.sync_api import expect, sync_playwright
+from owner_fit import fits, shoot
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'services/lumenos-control/server'
@@ -167,6 +168,9 @@ def main():
                     expect(view.get_by_label('Public key')).to_have_value('')
                     assert keys_file.read_text() == laptop + '\n' + desktop + '\n'
                     page.screenshot(path=str(args.out / ('ssh-%s-dpr%s.png' % (width, scale))), full_page=True)
+                    if width == 1120:  # one screen on laptops; tiles at 1440, 1120 and 390
+                        fits(page, 'ssh')
+                        shoot(page, args.out, 'ssh')
 
                     # A failed add whose recovery read is held: nothing can be changed until the Mirror
                     # confirms the list. When the read then fails, the list stays stale and only

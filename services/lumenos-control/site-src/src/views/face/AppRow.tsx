@@ -1,5 +1,6 @@
 // One app in the selected box: reorder (buttons, Alt+Up/Down, drag), remove, options, and
 // "Move to" another box. The row also drags onto the face to move the app there.
+import { Icon } from '../../components/Icon';
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
 import { AppOptions } from './AppOptions';
 import { moveApp } from './editor/commands/apps';
@@ -126,21 +127,21 @@ export function AppRow({ index, position }: Props) {
         <span className="fe-app-tools">
           <button
             type="button"
-            className="ghost"
+            className="ghost fe-step fe-step-up"
             aria-label={'Move ' + M.TITLES[app.app] + ' up'}
             disabled={position === 0}
             onClick={() => reorder(-1)}
           >
-            ↑
+            <Icon name="back" />
           </button>
           <button
             type="button"
-            className="ghost"
+            className="ghost fe-step fe-step-down"
             aria-label={'Move ' + M.TITLES[app.app] + ' down'}
             disabled={position === box.apps.length - 1}
             onClick={() => reorder(1)}
           >
-            ↓
+            <Icon name="back" />
           </button>
           <button
             type="button"

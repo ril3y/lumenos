@@ -1,4 +1,5 @@
-// The public agent documents (no keys in any of them).
+// The public agent documents (no keys in any of them), each a row that is its link.
+import { Icon } from '../../components/Icon';
 
 const DOCS: readonly { href: string; title: string; about: string }[] = [
   {
@@ -25,8 +26,13 @@ export function AgentDocs() {
     <ul className="docs">
       {DOCS.map((doc) => (
         <li key={doc.href}>
-          <a href={doc.href}>{doc.title}</a>
-          <span>{doc.about}</span>
+          <a href={doc.href}>
+            <span className="docs-text">
+              <b>{doc.title}</b>
+              <span>{doc.about}</span>
+            </span>
+            <Icon name="next" />
+          </a>
         </li>
       ))}
     </ul>

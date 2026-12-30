@@ -25,6 +25,8 @@ export interface ServerDeps {
 
 export interface ServerActions {
   mount: (view: EditorView) => void;
+  /** Re-read the face without showing the editor (the Mirror page's live view); false on failure. */
+  reload: () => Promise<boolean>;
   save: () => void;
   loadTheirs: () => void;
   overwrite: () => void;
@@ -181,6 +183,15 @@ export function useServerActions({
           } else status(errorText(error) || 'Could not load the face editor.', 'error');
         });
       },
+
+      reload: () =>
+        refresh(isDirty()).then(
+          () => true,
+          (error: unknown) => {
+            if (hasStatus(error, 401)) signin('Your session ended. Sign in again.');
+            return false;
+          },
+        ),
 
       save: () => void save(),
 

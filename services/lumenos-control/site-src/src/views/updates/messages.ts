@@ -43,13 +43,13 @@ export const OS_STATE_LABELS: Readonly<Record<string, string>> = {
 /** Why OS updates are not offered on this boot (os.reason). */
 export const OS_REASONS: Readonly<Record<string, string>> = {
   single_root:
-    'This Mirror was installed with the single-system layout. System updates over Wi-Fi need the A/B layout; reinstall with lemonshatter to get it. Display updates above still work.',
+    'This Mirror was installed with the single-system layout. System updates over Wi-Fi need the A/B layout; reinstall with lemonshatter to get it. Mirror software updates still work.',
   layout_unknown: 'This system reports an install layout this page does not know.',
   layout_unverified: 'The Mirror could not confirm its A/B system layout on this boot.',
   updater_missing: 'The system updater is not installed on this Mirror.',
   updater_mismatch: 'The system updater does not match this control software.',
   update_policy_failed:
-    'The update safeguard files could not be verified against a known version. Updates are paused. Ask the device administrator to repair the safeguard files, then restart the boot check.',
+    'Updates are paused. A file that keeps updates safe on this Mirror doesn’t match a known version. Restarting the Mirror may clear it; if it doesn’t, it needs a repair over SSH.',
   boot_check_pending:
     'The Mirror is still confirming this boot is healthy. System updates are offered once that check finishes.',
 };
@@ -134,3 +134,31 @@ export function formatBytes(value: number): string {
   const mb = value / 1e6;
   return mb >= 1000 ? (mb / 1000).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB';
 }
+
+/** "Checked 14:05" today, "Checked Dec 28" before, for a tile; checkedAt has the full time. */
+export function checkedShort(value: number | null | undefined): string {
+  if (typeof value !== 'number') return 'Not checked yet';
+  const when = new Date(value * 1000);
+  const today = when.toDateString() === new Date().toDateString();
+  return (
+    'Checked ' +
+    (today
+      ? when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : when.toLocaleDateString([], { month: 'short', day: 'numeric' }))
+  );
+}
+
+/** Beside an offered system install: what the restart does and how it undoes itself. */
+export function restartNote(current: string | null | undefined): string {
+  return (
+    "Restarts once. If the new version doesn't start, the Mirror goes back to " +
+    (current ?? 'the current system') +
+    ' by itself.'
+  );
+}
+
+/** Admission is not hardware qualification: short beside the tiles, in full in the details. */
+export const QUALIFICATION_SHORT =
+  'Hardware qualification is not recorded. Install only if you can recover the Mirror with lemonshatter.';
+export const QUALIFICATION_FULL =
+  'Hardware qualification is not recorded: this software has no reviewed confirmation of trial-boot writes and automatic rollback on hardware. Install only if you can recover the Mirror with lemonshatter.';

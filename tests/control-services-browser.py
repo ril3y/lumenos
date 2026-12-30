@@ -12,6 +12,7 @@ import tempfile
 import threading
 from aiohttp import web
 from playwright.sync_api import sync_playwright,expect
+from owner_fit import fits,shoot
 ROOT=Path(__file__).resolve().parents[1];BASE=ROOT/'services/lumenos-control/server';sys.path.insert(0,str(BASE))
 import runtime as R
 class Auth:
@@ -85,6 +86,7 @@ def main():
                     dialog.get_by_label('Mirror password',exact=True).fill('synthetic-password');dialog.get_by_role('button',name='Turn on',exact=True).click();expect(dialog).to_be_hidden()
                     expect(motion.locator('.svc-state')).to_have_text('Running');expect(modes.get_by_role('button',name='Automatic',exact=True)).to_have_attribute('aria-pressed','true');expect(motion.get_by_role('button',name='Stop',exact=True)).to_be_enabled()
                     page.screenshot(path=str(args.out/('services-running-%s-dpr%s.png'%(width,scale))),full_page=True)
+                    if width==1120:fits(page,'services');shoot(page,args.out,'services')  # one screen on laptops; tiles at 1440, 1120 and 390
                     motion.get_by_role('button',name='Stop',exact=True).click();expect(motion.locator('.svc-state')).to_have_text('Stopped');expect(dialog).to_be_hidden()
                     motion.get_by_role('button',name='Start',exact=True).click();expect(dialog).to_be_visible();expect(dialog.get_by_role('button',name='Start',exact=True)).to_be_visible();page.keyboard.press('Escape');expect(dialog).to_be_hidden();expect(motion.locator('.svc-state')).to_have_text('Stopped')
                     modes.get_by_role('button',name='Off',exact=True).click();expect(dialog).to_be_hidden();expect(motion.locator('.svc-state')).to_have_text('Stopped');expect(motion.get_by_role('button',name='Start',exact=True)).to_be_hidden()

@@ -25,9 +25,10 @@ export function MicrophoneControls({ row, locked, onChange }: Props) {
   const gain = row.gain ?? {};
   return (
     <>
+      <h4 className="privacy-sub">test and input gain</h4>
       <button
         type="button"
-        className="secondary"
+        className="secondary privacy-test"
         disabled={locked || !row.allowed || !meterAvailable}
         onClick={() => onChange('/owner/privacy/microphone/test', {})}
       >

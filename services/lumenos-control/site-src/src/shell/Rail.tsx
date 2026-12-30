@@ -1,48 +1,32 @@
-// The left rail (a top bar with scrolling tabs on phones; see owner.css).
-import type { MouseEvent } from 'react';
+// The left rail on laptops: brand, the eight sections and Sign out. Hidden on phones, where the
+// bottom bar and its More sheet take over (PhoneBar).
 import { Icon } from '../components/Icon';
 import { useSession } from '../hooks/useSession';
-import { VIEWS } from '../views/registry';
-import type { ViewId } from './routes';
+import type { SectionId } from './routes';
+import { SectionLink } from './SectionLink';
+import { SECTIONS } from './sections';
 
 interface Props {
-  current: ViewId;
-  onNavigate: (view: ViewId) => void;
-  /** Ref callback for each section link (the shell scrolls the shown one into view). */
-  registerLink: (view: ViewId, link: HTMLAnchorElement | null) => void;
+  current: SectionId;
+  onNavigate: (hash: string) => void;
 }
 
-export function Rail({ current, onNavigate, registerLink }: Props) {
+export function Rail({ current, onNavigate }: Props) {
   const { logout } = useSession();
-
-  const onClick = (event: MouseEvent<HTMLAnchorElement>, view: ViewId) => {
-    event.preventDefault();
-    history.replaceState(null, '', '#' + view);
-    onNavigate(view);
-  };
-
   return (
     <aside className="rail">
-      <div className="brand">
-        <Icon name="mirror" />
-        <span>LumenOS</span>
-      </div>
+      <div className="brand">lumenos</div>
       <nav aria-label="Sections">
-        {VIEWS.map((view) => (
-          <a
-            key={view.id}
-            ref={(link) => registerLink(view.id, link)}
-            href={'#' + view.id}
-            data-view={view.id}
-            aria-current={view.id === current ? 'page' : undefined}
-            onClick={(event) => onClick(event, view.id)}
-          >
-            <Icon name={view.icon} />
-            {view.label}
-          </a>
+        {SECTIONS.map((section) => (
+          <SectionLink
+            key={section.id}
+            section={section}
+            current={current}
+            onNavigate={onNavigate}
+          />
         ))}
       </nav>
-      <button id="logout" className="ghost" onClick={() => void logout()}>
+      <button id="logout" type="button" className="ghost" onClick={() => void logout()}>
         <Icon name="out" />
         Sign out
       </button>

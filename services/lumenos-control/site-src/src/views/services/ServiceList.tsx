@@ -35,16 +35,16 @@ function groupRows(rows: readonly ServiceRow[]): Group[] {
 }
 
 export function ServiceList({ rows, ...rowProps }: Props) {
-  if (!rows) return <div className="svc-list" />;
+  if (!rows) return <div className="svc-list tile-scroll" />;
   if (!rows.length) {
     return (
-      <div className="svc-list">
+      <div className="svc-list tile-scroll">
         <p className="hint">No background services are registered on this build.</p>
       </div>
     );
   }
   return (
-    <div className="svc-list">
+    <div className="svc-list tile-scroll">
       {groupRows(rows).map((group) => (
         <ServiceGroup
           key={group.title}

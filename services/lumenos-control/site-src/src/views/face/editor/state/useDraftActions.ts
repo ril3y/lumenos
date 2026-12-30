@@ -2,6 +2,7 @@
 // (flushSync) so the element to focus exists, as React's docs recommend for focus and scroll.
 import { useEffect, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { hashForView } from '../../../../shell/routes';
 import { checkRows } from '../checks';
 import { boxPath, type EditTarget, type Outcome } from '../commands/outcome';
 import { pageTabAt } from '../commands/pages';
@@ -95,7 +96,7 @@ export function useDraftActions({ dispatch, get, catalog, focus, status }: Draft
       if (get().view !== view) {
         dispatch({ type: 'reveal', at: where });
         focusOnShow.current = where;
-        location.hash = '#' + view;
+        location.hash = hashForView(view);
         return;
       }
       dispatchAndFocus({ type: 'reveal', at: where }, where);

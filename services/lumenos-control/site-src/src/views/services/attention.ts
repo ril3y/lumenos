@@ -63,7 +63,7 @@ export function attention(row: ServiceRow, rows: readonly ServiceRow[]): Attenti
     if (row.presence_status !== 'fresh')
       return {
         text: 'No fresh presence readings. The screen stays lit as a safety fallback.',
-        link: { label: 'Check motion readings', href: '#motion' },
+        link: { label: 'Check motion readings', href: '#schedule/motion' },
       };
   }
   if (row.configured === false) return { text: 'Needs local setup before it can turn on.' };

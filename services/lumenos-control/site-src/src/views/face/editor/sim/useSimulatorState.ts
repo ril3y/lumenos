@@ -15,13 +15,16 @@ import {
   type SimulatorState,
 } from './simulator';
 
+/** Where the simulator reads the page it fades (the editor's draft, or the Mirror's saved face). */
+export type SimulatorTarget = Pick<EditorActions, 'target'>;
+
 export interface SimulatorValue extends SimulatorState {
   /** Start at the owner's text size the first time the editor is shown. */
   boot: (textScale: number) => void;
   setScale: (scale: number) => void;
   setScenario: (scenario: Scenario) => void;
-  setAwake: (awake: boolean) => void;
-  setPresence: (presence: Presence) => void;
+  /** Awake and presence together, as one change (fades as sleep when awake changes). */
+  setSituation: (awake: boolean, presence: Presence) => void;
   setOverlay: (overlay: Overlay) => void;
   togglePlay: () => void;
   /** The fade of box `id` on `page` as drawn now. */
@@ -49,7 +52,7 @@ function simulatorReducer(state: SimulatorState, action: SimulatorAction): Simul
   }
 }
 
-export function useSimulatorState(actions: EditorActions): SimulatorValue {
+export function useSimulatorState(actions: SimulatorTarget): SimulatorValue {
   const [state, dispatch, get] = useStore(simulatorReducer, initialSimulator);
 
   const setters = useMemo(() => {
@@ -81,8 +84,11 @@ export function useSimulatorState(actions: EditorActions): SimulatorValue {
         dispatch({ type: 'redraw', settings: { scenario }, restartCycles: true }),
       togglePlay: () =>
         dispatch({ type: 'redraw', settings: { play: !get().play }, restartCycles: true }),
-      setAwake: (awake: boolean) => fade({ awake }, 'sleep'),
-      setPresence: (presence: Presence) => fade({ presence }, 'presence'),
+      setSituation: (awake: boolean, presence: Presence) => {
+        const before = get();
+        if (before.awake === awake && before.presence === presence) return;
+        fade({ awake, presence }, before.awake !== awake ? 'sleep' : 'presence');
+      },
       setOverlay: (overlay: Overlay) => fade({ overlay }, 'yield'),
     };
   }, [actions, dispatch, get]);

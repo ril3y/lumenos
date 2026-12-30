@@ -1,8 +1,14 @@
-// The simulator row above the artboard: text size, sample data, awake/asleep, presence, agent
-// overlays and cycle playback. None of it is saved.
+// The simulator row above the artboard: text size, sample data, the situation in plain words
+// (someone in front, nobody there, asleep), agent overlays and cycle playback. None of it is saved.
 import { SIZES } from './editor/messages';
 import type { Scenario } from './editor/model';
-import type { Overlay, Presence } from './editor/types';
+import {
+  SITUATION_LABELS,
+  situationOf,
+  situationSettings,
+  type Situation,
+} from './editor/sim/situations';
+import type { Overlay } from './editor/types';
 import { useEditorActions, useSimulator } from './editor/useFaceEditor';
 import { SimControl } from './SimControl';
 
@@ -11,15 +17,9 @@ const SCENARIOS = [
   ['longest', 'Longest strings'],
   ['none', 'No data'],
 ] as const;
-const AWAKE = [
-  ['awake', 'Awake'],
-  ['asleep', 'Asleep'],
-] as const;
-const PRESENCE = [
-  ['present', 'Present'],
-  ['absent', 'Absent'],
-  ['unknown', 'Unknown'],
-] as const;
+const SITUATIONS = (['present', 'absent', 'unknown', 'asleep'] as const).map(
+  (value) => [value, SITUATION_LABELS[value]] as const,
+);
 const OVERLAYS = [
   ['none', 'None'],
   ['toasts', '3 notifications'],
@@ -50,18 +50,14 @@ export function SimControls() {
         onPick={(value) => simulator.setScenario(value as Scenario)}
       />
       <SimControl
-        id="fe-awake"
-        label="Mirror"
-        value={simulator.awake ? 'awake' : 'asleep'}
-        options={AWAKE}
-        onPick={(value) => simulator.setAwake(value === 'awake')}
-      />
-      <SimControl
-        id="fe-presence"
-        label="Presence"
-        value={simulator.presence}
-        options={PRESENCE}
-        onPick={(value) => simulator.setPresence(value as Presence)}
+        id="fe-situation"
+        label="Situation"
+        value={situationOf(simulator.awake, simulator.presence)}
+        options={SITUATIONS}
+        onPick={(value) => {
+          const next = situationSettings(value as Situation, simulator.presence);
+          simulator.setSituation(next.awake, next.presence);
+        }}
       />
       <SimControl
         id="fe-overlay"
