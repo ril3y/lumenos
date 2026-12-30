@@ -83,6 +83,7 @@ export interface UpdateProgress {
   reused_bytes?: number | null;
   transfer_phase?: 'preparing' | 'downloading' | 'reusing' | 'verifying' | 'fallback' | null;
   fallback_reason?: string | null;
+  policy_fault?: { reason: 'update_policy_failed'; detail: string } | null;
   last_error: string | null;
   last_check: number | null;
   updated_at: number | null;

@@ -85,3 +85,9 @@ test('update tabs mark what needs the owner and open on it first', () => {
     'both working',
   );
 });
+
+test('an unadmitted boot failure overrides the confirming headline', () => {
+  assert.equal(M.unadmittedHeadline('failed', 'boot_check_pending'), 'failed');
+  assert.equal(M.unadmittedHeadline('unavailable', 'boot_check_pending'), 'confirming');
+  assert.equal(M.updatesTabNote('failed', false), 'needs attention');
+});

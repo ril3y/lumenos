@@ -84,6 +84,7 @@ TRIES = 3
 # The screen path is part of health: a trial with a dead compositor or kiosk is not kept.
 HEALTH_UNITS = ('lumenos-compositor.service', 'lumenos-kiosk.service', 'lumenos-web.service',
                 'NetworkManager.service', 'ssh.service')
+POLICY_UNIT = 'lumenos-update-policy.service'
 HEALTH_WAIT = 300
 # boot-ok waits this long for the shared mutation lock (a UI apply may hold it, at most 14 min)
 # rather than leaving a trial unjudged; check and apply refuse at once instead.
@@ -669,7 +670,7 @@ def request_reboot(systemctl, status, phase, why):
             return True
         detail = ((getattr(result, 'stderr', '') or '').strip().splitlines() or ['exit %d' % result.returncode])[-1][:160]
     status.set(phase=phase, result='reboot-refused',
-               last_error='%s, but the restart was refused (%s). Restart the Mirror to continue.' % (why, detail))
+               last_error=U.public_error('%s, but the restart was refused (%s). Restart the Mirror to continue.' % (why, detail)))
     log('reboot-refused', phase=phase, error=detail)
     return False
 
@@ -724,27 +725,73 @@ def write_layout_receipt(booted):
         return None
 
 
-def healthy(units, wait, systemctl, clock=time.monotonic, sleep=time.sleep):
+def policy_health(systemctl, verify):
+    """Require durable policy-service success AND a fresh exact-files check.
+    Neither a configurable health list nor stale RemainAfterExit state substitutes for both.
+    """
+    try:
+        if systemctl('is-active', '--quiet', POLICY_UNIT).returncode != 0:
+            return False, 'scheduled update safeguards did not start'
+        if verify() is not True:
+            return False, 'scheduled update safeguards failed verification'
+    except Exception as exc:
+        log('policy-health-unavailable', error=U.public_error(exc))
+        return False, 'scheduled update safeguards could not be verified'
+    return True, None
+
+
+def healthy(units, wait, systemctl, clock=time.monotonic, sleep=time.sleep, policy_verify=None):
     deadline = clock() + wait
+    verify = policy_verify or U.verify_scheduled_policy
     while True:
-        bad = [u for u in units if systemctl('is-active', '--quiet', u).returncode != 0]
+        bad = []
+        for unit in units:
+            if unit == POLICY_UNIT: continue       # mandatory check below, never configurable
+            try:
+                active = systemctl('is-active', '--quiet', unit).returncode == 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                log('health-check-unavailable', unit=unit, error=U.public_error(exc))
+                active = False
+            if not active: bad.append(unit)
+        policy_ok, policy_error = policy_health(systemctl, verify)
+        if not policy_ok: bad.append(POLICY_UNIT)
         if not bad:
-            return True, []
+            return True, [], None
         if clock() >= deadline:
-            return False, bad
+            return False, bad, policy_error
         sleep(5)
 
 
-def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sleep):
+def withdraw_layout_receipt():
+    try:
+        LAYOUT_RECEIPT.unlink(missing_ok=True)
+    except OSError as exc:
+        # A pending trial is never admitted by the control-block comparison; failure
+        # here must not prevent its ordinary unhealthy verdict and reboot attempt.
+        log('layout-receipt-withdrawal-failed', error=U.public_error(exc))
+
+
+class PolicyUnhealthy(UpdateError):
+    """A committed/fallback boot stays up but must not admit more updates."""
+
+
+def boot_ok(conf, systemctl=None, wait=None, clock=time.monotonic, sleep=time.sleep, policy_verify=None):
     status = open_status()
     try:
-        return _boot_ok(conf, systemctl, wait, clock, sleep, status)
+        return _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify)
     except BaseException as exc:
-        status.set(phase='failed', result='error', last_error=U.public_error(exc))
+        if isinstance(exc, PolicyUnhealthy):
+            fields = {'policy_fault': {'boot_id': status.boot_id, 'reason': 'update_policy_failed',
+                      'detail': U.public_error(exc)}}
+            if not (status.doc['phase'] == 'rolled_back' and status.doc['result'] == 'trial-failed'):
+                fields.update(phase='failed', result='unhealthy', last_error=U.public_error(exc))
+            status.set(**fields)
+        else:
+            status.set(phase='failed', result='error', last_error=U.public_error(exc))
         raise
 
 
-def _boot_ok(conf, systemctl, wait, clock, sleep, status):
+def _boot_ok(conf, systemctl, wait, clock, sleep, status, policy_verify):
     systemctl = systemctl or U.systemctl
     booted = A.booted_slot(CMDLINE)
     state = load_state()
@@ -753,19 +800,29 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
     if block is None:
         raise UpdateError('no valid boot control block')
     running = slot_release(booted)
-    if block['trial'] == booted:
+    is_trial = block['trial'] == booted
+    if is_trial:
         status.set(phase='trial', result=None, current=running['version'], installed_notes=running['notes'])
         units = tuple(conf.get('OS_HEALTH_UNITS', ' '.join(HEALTH_UNITS)).split())
         if wait is None:
             wait = int(conf.get('OS_HEALTH_WAIT', HEALTH_WAIT))
-        ok, bad = healthy(units, wait, systemctl, clock, sleep)
+        ok, bad, policy_error = healthy(units, wait, systemctl, clock, sleep, policy_verify)
         if not ok:
+            withdraw_layout_receipt()
+            ordinary = [unit for unit in bad if unit != POLICY_UNIT]
+            # Keep the policy failure visible even when other unit names exhaust
+            # the public status field's 200-character bound.
+            details = [policy_error] if policy_error else []
+            if policy_error:
+                status.set(policy_fault={'boot_id': status.boot_id, 'reason': 'update_policy_failed', 'detail': policy_error})
+            if ordinary: details.append(', '.join(ordinary) + ' not active')
+            detail = '; '.join(details)
             status.set(phase='rebooting', result='unhealthy',
-                       last_error='trial of %s is unhealthy: %s not active (%d tries left)'
-                       % (running['version'], ', '.join(bad), block['tries_left']))
+                       last_error=U.public_error('trial of %s is unhealthy: %s (%d tries left)'
+                       % (running['version'], detail, block['tries_left'])))
             log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
             if not request_reboot(systemctl, status, phase='trial',
-                                  why='the trial of %s is unhealthy (%s not active)' % (running['version'], ', '.join(bad))):
+                                  why='the trial of %s is unhealthy (%s)' % (running['version'], detail)):
                 return 'unhealthy-reboot-refused'
             return 'unhealthy'
     # Order matters for power loss. Record a failure in our state BEFORE clearing it from the
@@ -825,6 +882,18 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
             log('component-inventory-not-recorded',error=U.public_error(exc))
     if outcome=='unchanged' and status.doc['phase']=='idle':
         status.set(current=running['version'],installed_notes=running['notes'])
+    if not is_trial:
+        policy_ok, policy_error = policy_health(systemctl, policy_verify or U.verify_scheduled_policy)
+        if not policy_ok:
+            # A committed/fallback boot must still record a failed trial, but must
+            # never reboot-loop just because scheduled policy is broken.
+            withdraw_layout_receipt()
+            raise PolicyUnhealthy(policy_error)
+        if status.doc['phase'] == 'failed' and status.doc['result'] == 'unhealthy':
+            # A repaired policy and a fresh verification withdraw this boot-health
+            # refusal. Do not erase ordinary failed downloads/checks.
+            status.set(phase='idle', result=None, last_error=None, current=running['version'])
+    status.set(policy_fault=None)
     write_layout_receipt(booted)
     return outcome
 

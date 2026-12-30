@@ -150,7 +150,8 @@ class OsUpdate(unittest.TestCase):
                             signers=self.tmp / 'allowed_signers', systemctl=self.systemctl, **kw)
 
     def boot_ok(self):
-        return self.m.boot_ok(self.conf(), systemctl=self.systemctl, wait=0, sleep=lambda s: None)
+        return self.m.boot_ok(self.conf(), systemctl=self.systemctl, wait=0, sleep=lambda s: None,
+                              policy_verify=lambda: getattr(self, 'policy_valid', True))
 
     def uboot(self):
         """What boot.scr does on power-up (same model the U-Boot sandbox tests check)."""
@@ -1004,6 +1005,132 @@ class OsUpdate(unittest.TestCase):
     def test_a_receipt_write_failure_never_fails_boot_ok(self):
         (self.tmp / 'run').write_text('not a directory')
         self.assertEqual(self.boot_ok(), 'unchanged')
+
+    def test_policy_service_is_mandatory_even_with_empty_health_override(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        before = self.copies(); self.calls.clear(); self.down.add(self.m.POLICY_UNIT)
+        outcome = self.m.boot_ok({**self.conf(), 'OS_HEALTH_UNITS': ''}, systemctl=self.systemctl,
+                                 wait=0, sleep=lambda _: None, policy_verify=lambda: True)
+        self.assertEqual(outcome, 'unhealthy')
+        self.assertEqual(self.copies(), before, 'failed policy never commits a trial')
+        self.assertIn(('reboot',), self.calls)
+        self.assertIn('scheduled update safeguards did not start', self.status_doc()['last_error'])
+        self.assertIsNone(self.receipt())
+
+    def test_policy_fresh_verification_is_required_after_active_service(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        before = self.copies(); self.calls.clear(); self.policy_valid = False
+        self.assertEqual(self.boot_ok(), 'unhealthy')
+        self.assertEqual(self.copies(), before)
+        self.assertIn(('is-active', '--quiet', self.m.POLICY_UNIT), self.calls)
+        self.assertIn('scheduled update safeguards failed verification', self.status_doc()['last_error'])
+        self.assertIn(('reboot',), self.calls)
+        self.assertIsNone(self.receipt())
+
+    def test_policy_verification_exception_is_an_unhealthy_verdict_not_a_skipped_trial(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        before = self.copies()
+        for error in (OSError('injected'), subprocess.TimeoutExpired(['policy'], 30), RuntimeError('unexpected')):
+            def verify(): raise error
+            self.calls.clear()
+            self.assertEqual(self.m.boot_ok(self.conf(), systemctl=self.systemctl, wait=0,
+                                           sleep=lambda _: None, policy_verify=verify), 'unhealthy')
+            self.assertEqual(self.copies(), before)
+            self.assertIn(('reboot',), self.calls)
+            self.assertIn('could not be verified', self.status_doc()['last_error'])
+
+    def test_failed_policy_reboot_refusal_stays_truthful_and_armed(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        before = self.copies(); self.policy_valid = False; self.refuse_reboot = True
+        self.assertEqual(self.boot_ok(), 'unhealthy-reboot-refused')
+        self.assertEqual(self.copies(), before)
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('trial', 'reboot-refused'))
+        self.assertIn('scheduled update safeguards failed verification', doc['last_error'])
+        self.assertIsNone(self.receipt())
+
+    def test_committed_boot_policy_failure_reports_without_reboot_or_admission(self):
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertIsNotNone(self.receipt())
+        before = self.copies(); self.calls.clear(); self.policy_valid = False
+        with self.assertRaisesRegex(self.m.UpdateError, 'scheduled update safeguards'):
+            self.boot_ok()
+        self.assertEqual(self.copies(), before)
+        self.assertNotIn(('reboot',), self.calls)
+        self.assertIsNone(self.receipt())
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result']), ('failed', 'unhealthy'))
+
+    def test_repaired_committed_boot_policy_clears_only_its_health_refusal(self):
+        self.policy_valid = False
+        with self.assertRaises(self.m.PolicyUnhealthy): self.boot_ok()
+        self.policy_valid = True; self.calls.clear()
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertNotIn(('reboot',), self.calls)
+        self.assertIsNotNone(self.receipt())
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result'], self.status_doc()['last_error']),
+                         ('idle', None, None))
+
+    def test_fallback_records_the_failed_trial_even_when_policy_is_broken_and_never_reboots(self):
+        self.publish('1.1.0'); self.apply()
+        self.set_control(self.A.pack(b'a', b'b', 0, 8)); self.boot_into('a')
+        self.calls.clear(); self.policy_valid = False
+        with self.assertRaisesRegex(self.m.UpdateError, 'scheduled update safeguards'):
+            self.boot_ok()
+        self.assertEqual((self.control()['active'], self.control()['trial']), ('a', None))
+        self.assertIn('1.1.0', self.m.load_state()['bad_versions'])
+        self.assertNotIn(('reboot',), self.calls)
+        self.assertIsNone(self.receipt())
+        fault=self.status_doc()['policy_fault']
+        self.assertEqual((self.status_doc()['phase'],self.status_doc()['result']),('rolled_back','trial-failed'))
+        self.assertIn('trial of 1.1.0 failed',self.status_doc()['last_error'])
+        self.assertEqual((fault['boot_id'],fault['reason']),(self.m.U.boot_id(),'update_policy_failed'))
+        self.policy_valid=True
+        self.assertEqual(self.boot_ok(),'unchanged')
+        self.assertIsNone(self.status_doc()['policy_fault'])
+        self.assertEqual(self.status_doc()['phase'],'rolled_back')
+
+    def test_policy_failure_stays_visible_and_bounded_with_many_health_failures(self):
+        self.publish('1.1.0'); self.apply(); self.uboot()
+        self.down.update(self.m.HEALTH_UNITS); self.policy_valid = False
+        self.assertEqual(self.boot_ok(), 'unhealthy')
+        self.assertLessEqual(len(self.status_doc()['last_error']), 200)
+        self.assertIn('scheduled update safeguards failed verification', self.status_doc()['last_error'])
+        self.refuse_reboot = True
+        self.assertEqual(self.boot_ok(), 'unhealthy-reboot-refused')
+        self.assertLessEqual(len(self.status_doc()['last_error']), 200)
+        self.assertIn('scheduled update safeguards failed verification', self.status_doc()['last_error'])
+
+    def test_healthy_policy_does_not_erase_an_ordinary_failed_update(self):
+        self.m.open_status().set(phase='failed', result='error', last_error='download failed')
+        self.assertEqual(self.boot_ok(), 'unchanged')
+        self.assertEqual((self.status_doc()['phase'], self.status_doc()['result'], self.status_doc()['last_error']),
+                         ('failed', 'error', 'download failed'))
+        self.assertIsNotNone(self.receipt())
+
+    def test_owner_policy_ensure_calls_new_helper_for_verify_and_install(self):
+        from unittest.mock import patch
+        replies = [subprocess.CompletedProcess([], 1, stderr=b'scheduled policy is not installed'),
+                   subprocess.CompletedProcess([], 0, stderr=b'')]
+        with patch.object(self.m.U.subprocess, 'run', side_effect=replies) as run:
+            self.m.U.ensure_scheduled_policy()
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-policy', mode]
+                          for mode in ('--verify', '--install')])
+
+    def test_default_policy_verifier_uses_only_fixed_image_helper_and_verify(self):
+        from unittest.mock import patch
+        with patch.object(self.m.U.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(self.m.policy_health(self.systemctl, self.m.U.verify_scheduled_policy), (True, None))
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, ['/usr/bin/python3', '-I', '-B', '/usr/share/lumenos/update/update-policy', '--verify'])
+        self.assertTrue(run.call_args.kwargs['close_fds'])
+        self.assertEqual(run.call_args.kwargs['env'], {'PATH': '/usr/bin:/usr/local/sbin', 'LC_ALL': 'C'})
+
+    def test_policy_health_does_not_swallow_process_cancellation(self):
+        for error in (KeyboardInterrupt(),SystemExit(4)):
+            with self.assertRaises(type(error)):
+                self.m.policy_health(self.systemctl,lambda: (_ for _ in ()).throw(error))
+
 
 def SLOT_MANIFEST_REFUSALS(good, m):
     """(case, slot.json bytes) that both the device and scripts/make-os-channel.py refuse."""

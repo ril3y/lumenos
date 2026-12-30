@@ -182,6 +182,21 @@ class OsUpdates(Jobs):
   self.assertEqual(os_['progress']['result'],'reboot-refused')
   self.backend.ab(phase='trial',result='unhealthy',updated_at=BOOTED_AT+60);self.backend.layout.update(admitted=False,reason='boot_check_pending')
   self.assertEqual(self.c.status()['os']['state'],'unavailable','only a refusal overrides the unadmitted answer')
+ def test_boot_policy_failure_is_visible_while_unadmitted_without_offering_updates(self):
+  for phase,result in (('rebooting','unhealthy'),('failed','error'),('failed','unhealthy')):
+   self.backend.ab(admitted=False,phase=phase,result=result,last_error='scheduled update safeguards failed verification',updated_at=BOOTED_AT+60)
+   os_=self.c.status()['os']
+   self.assertEqual((os_['state'],os_['admitted'],os_['can_check'],os_['can_install']),('failed',False,False,False))
+   self.assertIn('scheduled update safeguards',os_['progress']['last_error'])
+  self.backend.ab(admitted=True,phase='failed',result='unhealthy',last_error='scheduled update safeguards failed verification',policy_fault={'boot_id':BOOT,'reason':'update_policy_failed','detail':'verification refused'},updated_at=BOOTED_AT+60)
+  os_=self.c.status()['os']
+  self.assertEqual((os_['admitted'],os_['state'],os_['can_check'],os_['can_install']),
+                   (False,'failed',False,False),'health refusal withdraws even an older receipt from this boot')
+  self.assertEqual(os_['reason'],'update_policy_failed')
+  self.backend.layout.update(admitted=False,reason='boot_check_pending')
+  self.backend.os_doc['policy_fault']['boot_id']=OLD_BOOT
+  self.backend.os_doc['boot_id']=OLD_BOOT
+  self.assertEqual(self.c.status()['os']['state'],'unavailable','a prior boot failure is not this boot judgment')
  def test_stale_phases_are_reported_not_assumed(self):
   self.backend.ab(phase='downloading',file='root.img',bytes_done=5,bytes_total=10,updated_at=BOOTED_AT+60);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['progress']['stale']),('stale',True),'no updater holds the lock: it will not finish')
@@ -208,6 +223,19 @@ class OsUpdates(Jobs):
                  {'notes':{'title':'x','items':['y']*21}},{'notes':{'title':'x'}},{'last_error':'line\nbreak'},{'components':[{'name':'bootloader','from':None,'to':'1'}]},{'components':[{'name':'ui','from':None,'to':'1 2'}]},{'updated_at':True},{'extra':1}):
    with self.assertRaises(P.UpdateError,msg=change):P.document({**good,**change},'os')
   with self.assertRaises(P.UpdateError):P.document({k:v for k,v in good.items()if k!='file'},'os')
+
+ def test_policy_fault_is_strict_optional_boot_bound_and_preserves_rollback(self):
+  legacy=doc('os');self.assertNotIn('policy_fault',P.document(legacy,'os'))
+  fault={'boot_id':BOOT,'reason':'update_policy_failed','detail':'verification refused'}
+  for invalid in ([],{},dict(fault,extra=1),dict(fault,boot_id='x'),dict(fault,reason='other'),dict(fault,detail='x'*201)):
+   with self.assertRaises(P.UpdateError):P.document(doc('os',policy_fault=invalid),'os')
+  self.backend.ab(phase='rolled_back',result='trial-failed',last_error='trial failed; still on 1.0.0',policy_fault=fault)
+  value=self.c.status()['os']
+  self.assertEqual((value['state'],value['reason'],value['admitted']),('rolled-back','update_policy_failed',False))
+  self.assertEqual(value['progress']['last_error'],'trial failed; still on 1.0.0')
+  self.assertNotIn('boot_id',value['progress']['policy_fault'])
+  self.backend.os_doc['policy_fault']=dict(fault,boot_id=OLD_BOOT)
+  self.assertTrue(self.c.status()['os']['admitted'])
 
 class JobBinding(Jobs):
  """A status document is the latest job's own, provably later, or withheld: never an earlier result."""
