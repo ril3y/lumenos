@@ -195,10 +195,27 @@ class Ownership(unittest.TestCase):
         self.assertFalse(n.observe_dom(n.paint_epoch))
         self.assertFalse(n.can_begin())
         for key, value in [('manager_idle', False), ('latch_clear', False), ('cog_active', False),
-                           ('observed_ns', int(99e9)), ('boot', '11234567-89ab-cdef-0123-456789abcdef')]:
+                           ('observed_ns', int(99e9)), ('boot', '11234567-89ab-cdef-0123-456789abcdef'),
+                           ('control_generation', 'f' * 32)]:
             with self.subTest(key=key), self.assertRaisesRegex(N.OwnershipError, 'native_reconciliation_unproven'):
                 n.reconcile_software({**self.idle_proof(), key: value})
             self.assertEqual(n.phase, 'reconciling')
+
+    def test_live_native_cannot_bypass_retirement_by_reconciling(self):
+        self.begin()
+        self.n.receipt(self.binding, self.receipt())
+        with self.assertRaisesRegex(N.OwnershipError, 'native_not_reconciling'):
+            self.n.reconcile_software(self.idle_proof())
+        self.assertEqual(self.n.phase, 'native')
+        self.assertEqual(self.n.binding, self.binding)
+
+    def test_reconciliation_request_stops_live_native_and_reports_enabled(self):
+        self.begin()
+        self.n.receipt(self.binding, self.receipt())
+        self.n.require_reconciliation()
+        self.assertEqual(self.n.phase, 'retiring')
+        self.assertEqual(self.n.take_effects()[0]['op'], 'stop')
+        self.assertIs(self.n.snapshot()['native_enabled'], True)
 
     def test_run_a_late_reply_does_not_change_run_b(self):
         self.begin()

@@ -62,6 +62,25 @@ class Atlas(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'golden'):
                     A.prepare(Path(name))
 
+    def test_raw_and_metadata_pins_are_independently_required(self):
+        good = {A.RAW_PATH: self.raw, A.META_PATH: json.dumps(A.expected_pin()).encode()}
+        self.assertEqual(A.mismatches(good.get), [])
+        bad_raw = {**good, A.RAW_PATH: bytes([self.raw[0] ^ 1]) + self.raw[1:]}
+        self.assertEqual(A.mismatches(bad_raw.get), [A.RAW_PATH])
+        bad_meta = {**good, A.META_PATH: json.dumps({**A.expected_pin(), 'sha256': '0' * 64}).encode()}
+        self.assertEqual(A.mismatches(bad_meta.get), [A.META_PATH])
+
+    def test_slot_control_inventory_checks_the_atlas_pin(self):
+        spec = importlib.util.spec_from_file_location('atlas_slot_test', ROOT / 'image/ab/build-slot.py')
+        slot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(slot)
+        files = {'usr/local/lib/lumenos-control/native_ownership.py': b'declared',
+                 slot.CONTROL_BACKEND: b'{"os":{}}',
+                 A.RAW_PATH: self.raw, A.META_PATH: json.dumps(A.expected_pin()).encode()}
+        self.assertNotIn(A.RAW_PATH, slot.control_pin_mismatches(files.get))
+        files[A.RAW_PATH] = bytes([self.raw[0] ^ 1]) + self.raw[1:]
+        self.assertIn(A.RAW_PATH, slot.control_pin_mismatches(files.get))
+
     def test_image_profile_refuses_self_consistent_but_wrong_artwork(self):
         spec = importlib.util.spec_from_file_location('atlas_profile_test', ROOT / 'image/check-image-profile.py')
         profile = importlib.util.module_from_spec(spec)
