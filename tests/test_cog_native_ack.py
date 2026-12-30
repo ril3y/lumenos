@@ -16,7 +16,9 @@ class CogNativeAckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='lumenos-cog-ack-') as tmp:
             output = Path(tmp) / 'wire-client'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            str(ROOT / 'tests/cog-native-ack/wire-client.c'), '-o', str(output)], check=True)
+                            str(ROOT / 'tests/cog-native-ack/wire-client.c'),
+                            '-Wl,--wrap=lstat', '-Wl,--wrap=getgrnam', '-Wl,--wrap=connect',
+                            '-Wl,--wrap=getsockopt', '-Wl,--wrap=recvmsg', '-o', str(output)], check=True)
             result = subprocess.run([str(output)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('assertions PASS (host only)', result.stdout)
@@ -43,7 +45,11 @@ class CogNativeAckTests(unittest.TestCase):
                             '-Wl,--wrap=webkit_web_view_get_uri',
                             '-Wl,--wrap=jsc_value_array_buffer_get_data',
                             '-Wl,--wrap=webkit_web_view_evaluate_javascript',
-                            '-Wl,--wrap=webkit_policy_decision_ignore', *flags, '-o', str(output)], check=True)
+                            '-Wl,--wrap=webkit_policy_decision_ignore',
+                            '-Wl,--wrap=webkit_navigation_policy_decision_get_navigation_action',
+                            '-Wl,--wrap=webkit_navigation_action_get_request',
+                            '-Wl,--wrap=webkit_uri_request_get_uri',
+                            '-Wl,--wrap=prctl', '-Wl,--wrap=ack_client_start', *flags, '-o', str(output)], check=True)
             env['LD_LIBRARY_PATH'] = str(sdk / 'usr/lib/x86_64-linux-gnu')
             result = subprocess.run([str(output)], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -59,6 +65,13 @@ class CogNativeAckTests(unittest.TestCase):
         # Only the standalone disabled patch may introduce the launch flag.
         launcher = (ROOT / 'services/lumenos-kiosk/lumenos-kiosk-launch').read_text()
         self.assertNotIn('native-renderer-ack', launcher)
+        self.assertNotIn('native-renderer-ack', (ROOT / 'scripts/ui/mirror-ui.sh').read_text())
+        for path in [ROOT / 'image/packages.txt', *sorted((ROOT / 'image').glob('required-*-packages.txt'))]:
+            self.assertNotIn('cog-native-ack', path.read_text(), str(path))
+            self.assertNotIn('native-renderer-ack', path.read_text(), str(path))
+        for path in [ROOT / 'image/build-image.sh', ROOT / 'image/derive-from-parent.py']:
+            self.assertNotIn('prepare-cog-native-ack', path.read_text(), str(path))
+        self.assertIn('cog', (ROOT / 'image/required-web-packages.txt').read_text().splitlines())
         patch = (BASE / 'cog-0.18.4-native-ack.patch').read_text()
         self.assertIn("value: false", patch)
         self.assertIn("wpe_target_api != '2.0'", patch)

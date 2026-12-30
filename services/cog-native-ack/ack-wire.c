@@ -3,6 +3,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+bool ack_native_flag_requested(int argc, char *const argv[]) {
+    for (int i=1;i<argc;i++) {
+        if (!strcmp(argv[i],"--")) break;
+        if (!strcmp(argv[i],"--native-renderer-ack")) return true;
+    }
+    return false;
+}
 struct parser { const char *p, *end; };
 static void ws(struct parser *p) { while (p->p < p->end && (*p->p==' ' || *p->p=='\r' || *p->p=='\n' || *p->p=='\t')) p->p++; }
 static bool take(struct parser *p, char c) { ws(p); return p->p<p->end && *p->p==c ? (p->p++,true) : false; }

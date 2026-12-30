@@ -61,7 +61,8 @@ bool ack_client_start(struct ack_client *c,int64_t now) {
     c->began=now;
     struct sockaddr_un a={.sun_family=AF_UNIX}; strcpy(a.sun_path,ACK_SOCKET_PATH);
     if(connect(c->fd,(struct sockaddr*)&a,sizeof a)==0) { if(!hello(c,now)) goto fail; }
-    else if(errno==EINPROGRESS || errno==EAGAIN) c->phase=ACK_CONNECTING;
+    else if(errno==EINPROGRESS) c->phase=ACK_CONNECTING;
+    /* AF_UNIX EAGAIN means a full listen backlog: refuse, never READY. */
     else goto fail;
     return true;
 fail: ack_client_close(c); return false;

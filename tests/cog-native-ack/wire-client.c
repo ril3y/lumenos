@@ -10,6 +10,68 @@ static const char *body="{\"indicator_seq\":1,\"voice_seq\":2,\"indicator\":\"sh
 static const char *hex="0123456789abcdef0123456789abcdef";
 static unsigned tests;
 #define CHECK(x) do { tests++; assert(x); } while(0)
+/* Controlled metadata/syscall wrappers never connect to /run or a service. */
+static bool fake_start, missing_mirror, stat_failure, received_rights_cloexec=true;
+static mode_t run_mode=S_IFDIR|0755, endpoint_mode=S_IFSOCK|0660;
+static uid_t run_uid=0, endpoint_uid=0;
+static gid_t endpoint_gid=2000;
+static int connect_error, connect_calls;
+int __real_lstat(const char *,struct stat *);
+int __wrap_lstat(const char *path,struct stat *st) {
+    if(!fake_start) return __real_lstat(path,st);
+    if(stat_failure) {errno=EACCES;return -1;}
+    memset(st,0,sizeof *st);
+    if(!strcmp(path,"/run")) {st->st_mode=run_mode;st->st_uid=run_uid;}
+    else {CHECK(!strcmp(path,ACK_SOCKET_PATH));st->st_mode=endpoint_mode;st->st_uid=endpoint_uid;st->st_gid=endpoint_gid;}
+    return 0;
+}
+struct group *__real_getgrnam(const char *);
+struct group *__wrap_getgrnam(const char *name) {
+    if(!fake_start) return __real_getgrnam(name);
+    CHECK(!strcmp(name,"mirror"));static struct group mirror={.gr_gid=2000};
+    return missing_mirror?NULL:&mirror;
+}
+int __wrap_connect(int fd,const struct sockaddr *address,socklen_t size) {
+    (void)fd;(void)address;(void)size;CHECK(fake_start);connect_calls++;
+    if(connect_error) {errno=connect_error;return -1;}return 0;
+}
+int __real_getsockopt(int,int,int,void *,socklen_t *);
+int __wrap_getsockopt(int fd,int level,int opt,void *value,socklen_t *size) {
+    if(!fake_start) return __real_getsockopt(fd,level,opt,value,size);
+    CHECK(level==SOL_SOCKET);
+    if(opt==SO_PEERCRED) {CHECK(*size>=sizeof(struct ucred));*(struct ucred*)value=(struct ucred){.pid=1,.uid=0,.gid=0};*size=sizeof(struct ucred);return 0;}
+    CHECK(opt==SO_ERROR);*(int*)value=0;*size=sizeof(int);return 0;
+}
+ssize_t __real_recvmsg(int,struct msghdr *,int);
+ssize_t __wrap_recvmsg(int fd,struct msghdr *msg,int flags) {
+    ssize_t n=__real_recvmsg(fd,msg,flags);
+    for(struct cmsghdr *h=CMSG_FIRSTHDR(msg);n>=0&&h;h=CMSG_NXTHDR(msg,h)) {
+        if(h->cmsg_level!=SOL_SOCKET||h->cmsg_type!=SCM_RIGHTS) continue;
+        size_t count=(h->cmsg_len-CMSG_LEN(0))/sizeof(int);int *fds=(int*)CMSG_DATA(h);
+        for(size_t i=0;i<count;i++) if(!(fcntl(fds[i],F_GETFD)&FD_CLOEXEC)) received_rights_cloexec=false;
+    }
+    return n;
+}
+static void start_metadata(void) {
+    struct ack_client c;fake_start=true;
+    CHECK(ack_client_start(&c,10));CHECK(connect_calls==1&&c.phase==ACK_CHALLENGE);ack_client_close(&c);
+    connect_calls=0;run_mode=S_IFDIR|0777;CHECK(!ack_client_start(&c,10));CHECK(connect_calls==0);run_mode=S_IFDIR|0755;
+    run_uid=1;CHECK(!ack_client_start(&c,10));CHECK(connect_calls==0);run_uid=0;
+    run_mode=S_IFLNK|0755;CHECK(!ack_client_start(&c,10));run_mode=S_IFDIR|0755;
+    endpoint_uid=1;CHECK(!ack_client_start(&c,10));CHECK(connect_calls==0);endpoint_uid=0;
+    endpoint_gid=2001;CHECK(!ack_client_start(&c,10));CHECK(connect_calls==0);endpoint_gid=2000;
+    endpoint_mode=S_IFSOCK|0666;CHECK(!ack_client_start(&c,10));endpoint_mode=S_IFSOCK|0660;
+    endpoint_mode=S_IFREG|0660;CHECK(!ack_client_start(&c,10));endpoint_mode=S_IFSOCK|0660;
+    missing_mirror=true;CHECK(!ack_client_start(&c,10));missing_mirror=false;
+    stat_failure=true;CHECK(!ack_client_start(&c,10));stat_failure=false;
+    connect_error=EAGAIN;CHECK(!ack_client_start(&c,10));CHECK(c.fd==-1);
+    connect_error=EINPROGRESS;CHECK(ack_client_start(&c,10));CHECK(c.phase==ACK_CONNECTING);ack_client_close(&c);
+    connect_error=0;fake_start=false;
+    char *normal[]={"cog","--native-renderer-ack",NULL};CHECK(ack_native_flag_requested(2,normal));
+    char *separator[]={"cog","--","--native-renderer-ack",NULL};CHECK(!ack_native_flag_requested(3,separator));
+    char *before[]={"cog","--native-renderer-ack","--",NULL};CHECK(ack_native_flag_requested(3,before));
+    char *off[]={"cog","http://example.invalid/",NULL};CHECK(!ack_native_flag_requested(2,off));
+}
 static void make_challenge(char *s,size_t size) {
     snprintf(s,size,"{\"type\":\"renderer-challenge\",\"schema\":1,\"boot\":\"01234567-89ab-cdef-0123-456789abcdef\",\"control_generation\":\"%s\",\"launch_generation\":\"%s\",\"bridge_instance\":\"%s\",\"nonce\":\"%s\"}",hex,hex,hex,hex);
 }
@@ -92,8 +154,8 @@ static void transport(void) {
     int passed=open("/dev/null",O_RDONLY|O_CLOEXEC);CHECK(passed>=0);
     char control[CMSG_SPACE(sizeof(int))]={0},data='x';struct iovec io={&data,1};struct msghdr msg={.msg_iov=&io,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof control};
     struct cmsghdr *h=CMSG_FIRSTHDR(&msg);h->cmsg_level=SOL_SOCKET;h->cmsg_type=SCM_RIGHTS;h->cmsg_len=CMSG_LEN(sizeof(int));memcpy(CMSG_DATA(h),&passed,sizeof passed);
-    unsigned before_fds=fd_count();CHECK(sendmsg(other,&msg,0)==1);CHECK(!ack_client_pump(&c,20));CHECK(c.fd==-1);CHECK(fd_count()==before_fds-1);close(passed);close(other);
+    unsigned before_fds=fd_count();CHECK(sendmsg(other,&msg,0)==1);CHECK(!ack_client_pump(&c,20));CHECK(c.fd==-1);CHECK(fd_count()==before_fds-1);CHECK(received_rights_cloexec);close(passed);close(other);
     attach(&c,&other);char command[128];snprintf(command,sizeof command,"test ! -e /proc/self/fd/%d",c.fd);
     pid_t child=fork();CHECK(child>=0);if(!child) {execl("/bin/sh","sh","-c",command,NULL);_exit(127);}int status;CHECK(waitpid(child,&status,0)==child);CHECK(WIFEXITED(status)&&WEXITSTATUS(status)==0);ack_client_close(&c);close(other);
 }
-int main(void) {parsers();transport();printf("wire/client: %u assertions PASS (host only)\n",tests);}
+int main(void) {start_metadata();parsers();transport();printf("wire/client: %u assertions PASS (host only)\n",tests);}

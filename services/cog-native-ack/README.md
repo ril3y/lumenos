@@ -131,6 +131,25 @@ to the future registrar tests; no stub registrar is supplied here.
 
 Remaining gates: actual image and ARM ABI, world/frame/navigation/structured-clone
 behavior, old UI compatibility, root registrar and listener/service credentials,
-Yama/exec window and WebProcess isolation, actual Cog buffer-to-JS epoch correlation,
+Yama/exec window and WebProcess isolation, registered compositor Wayland peer
+PID/starttime/executable/launch binding, actual Cog buffer-to-JS epoch correlation,
 Weston scene/presentation join, restore and hardware qualification. No successful
 transport alone can produce `SoftwareOwnership`.
+
+
+## Required Wayland and browser activation gates (A4)
+
+Every Cog and native-player Wayland connection must bind the registered
+compositor's kernel peer PID/starttime, launch generation and the root registrar's
+post-exec executable dev/inode check. A socket pathname or UID does not identify
+the compositor. An occupied unregistered endpoint, connection loss, compositor
+restart or stale registration invalidates proof. Only isolated synthetic endpoints
+may be used for host negatives; a live display must not be impersonated. This
+Wayland binding is **not supplied by this control-transport prototype**.
+
+The exact user-script allow-list includes a port and query. Actual WebKit URL-pattern
+matching, isolated-world DOM events, frame rejection and ArrayBuffer IPC must all
+be tested in a real browser; the host models do not settle them. The terminal
+navigation/reload choice also needs a reviewed restoring-timeout/restart policy
+before activation. This prototype never recovers a positive receipt by silently
+reusing an old document or falling back to HTTP.

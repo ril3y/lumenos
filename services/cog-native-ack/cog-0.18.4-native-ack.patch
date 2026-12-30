@@ -168,7 +168,7 @@
      /*
 --- a/launcher/cog.c
 +++ b/launcher/cog.c
-@@ -8,6 +8,11 @@
+@@ -8,6 +8,12 @@
   */
  
  #include "cog-launcher.h"
@@ -176,20 +176,19 @@
 +#include <stdlib.h>
 +#ifdef LUMENOS_NATIVE_ACK
 +#include "cog-ack-bridge.h"
++#include "ack-wire.h"
 +#endif
  
  static void
  print_module_info(GIOExtension *extension, void *userdata G_GNUC_UNUSED)
-@@ -21,6 +26,13 @@
+@@ -21,6 +27,11 @@
  int
  main(int argc, char *argv[])
  {
 +#ifdef LUMENOS_NATIVE_ACK
 +    /* Post-exec and before loading modules or constructing WebKit objects. */
-+    for (int i = 1; i < argc; i++) {
-+        if (!strcmp(argv[i], "--native-renderer-ack") && !cog_ack_prepare_early())
-+            return EXIT_FAILURE;
-+    }
++    if (ack_native_flag_requested(argc, argv) && !cog_ack_prepare_early())
++        return EXIT_FAILURE;
 +#endif
      g_set_application_name("Cog");
      cog_modules_add_directory(g_getenv("COG_MODULEDIR") ?: COG_MODULEDIR);

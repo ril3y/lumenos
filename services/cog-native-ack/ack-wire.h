@@ -13,6 +13,7 @@
 #define ACK_HANDLER "rendererReceipt"
 /* This layer validates transport data, not page integrity or presentation. */
 struct ack_challenge { char boot[37], control_generation[33], launch_generation[33], nonce[33]; };
+bool ack_native_flag_requested(int argc, char *const argv[]);
 bool ack_body_valid(const char *, size_t);
 bool ack_challenge_parse(const char *, size_t, const char bridge[33], struct ack_challenge *);
 bool ack_hex32(const char *);
