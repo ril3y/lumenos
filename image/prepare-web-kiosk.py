@@ -15,6 +15,7 @@ RECEIPT = 'usr/share/lumenos/web-component.json'
 # UI platform APIs this lumenos-web serves: 1 kiosk/static, 2 /api/display + dismiss
 # proxies, 3 the /api/face proxy, 4 negotiated face schemas 1/2 on poll + document.
 SERVES_UI_API = [1, 2, 3, 4]
+ACTIVATION_UNITS = ('lumenos-web.socket', 'lumenos-page-accounts.service')
 UNITS = ('lumenos-web', 'lumenos-kiosk', 'lumenos-ui-state',
          'lumenos-conditions', 'lumenos-brief')
 WEB_ELFS = (
@@ -56,6 +57,9 @@ def source_map(repo=REPO):
     for unit in UNITS:
         files['etc/systemd/system/' + unit + '.service'] = (
             'services/lumenos-kiosk/' + unit + '.service', 0o644)
+    for unit in ACTIVATION_UNITS:
+        files['etc/systemd/system/' + unit] = ('services/lumenos-kiosk/' + unit, 0o644)
+    files['usr/lib/sysusers.d/lumenos-web.conf'] = ('services/lumenos-kiosk/lumenos-web.conf', 0o644)
     files['etc/lumenos/kiosk.conf'] = ('services/lumenos-kiosk/kiosk.conf', 0o644)
     # On-device updater (signed UI releases; see docs/lumenos-updates.md).
     files['usr/local/sbin/lumenos-update'] = ('services/lumenos-update/lumenos-update', 0o755)
@@ -160,7 +164,7 @@ def install(root, repo=REPO):
     receipt = {'schema': 1, 'id': 'lumenos-web-kiosk', 'state': 'installed',
                'source_tree_sha256': hashlib.sha256(json.dumps(records, sort_keys=True,
                    separators=(',', ':')).encode()).hexdigest(),
-               'files': records, 'units': list(UNITS), 'serves_ui_api': SERVES_UI_API, 'face_schemas':face_capabilities,
+               'files': records, 'units': list(UNITS), 'activation_units': list(ACTIVATION_UNITS), 'serves_ui_api': SERVES_UI_API, 'face_schemas':face_capabilities,
                'url': 'http://127.0.0.1:8080/ui/lumenos-ui/?kiosk=1&input=native',
                'default_timezone': 'America/New_York',
                'symlinks': {'etc/localtime': '/usr/share/zoneinfo/America/New_York',
@@ -177,7 +181,8 @@ def validate_receipt(receipt):
     names = set(source_map())
     if (receipt.get('schema'), receipt.get('id'), receipt.get('state')) != (1, 'lumenos-web-kiosk', 'installed'):
         raise ValueError('invalid web component identity/state')
-    if set(receipt.get('files', {})) != names or receipt.get('units') != list(UNITS):
+    if (set(receipt.get('files', {})) != names or receipt.get('units') != list(UNITS)
+            or receipt.get('activation_units') != list(ACTIVATION_UNITS)):
         raise ValueError('web component missing required source files/units')
     if receipt.get('hardware_qualified') is not False:
         raise ValueError('source packaging cannot claim target qualification')

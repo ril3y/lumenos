@@ -1,0 +1,13 @@
+[Unit]
+Description=Root-retained LumenOS page listener
+Requires=lumenos-page-accounts.service
+After=lumenos-page-accounts.service
+
+[Socket]
+ListenStream=127.0.0.1:8080
+Accept=no
+Service=lumenos-web.service
+FileDescriptorName=lumenos-web
+
+[Install]
+WantedBy=sockets.target

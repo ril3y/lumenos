@@ -49,6 +49,7 @@ import importlib.util
 import grp
 import re
 import os
+import pwd
 import secrets
 from pathlib import Path
 import selectors
@@ -73,6 +74,17 @@ GC520 = '/opt/lumenos/gc520/0.1.0/bin/lumenos-gc520-play'
 APLAY = '/usr/bin/aplay'
 FALLBACK = '/usr/local/sbin/lumenos-media-play'
 ALLOWED_UIDS = (0, 1000)
+DEMO_ASSETS = ('demo-video', 'chime')
+
+def web_uid():
+    try:
+        uid = pwd.getpwnam('lumenos-web').pw_uid
+    except KeyError:
+        return None  # No implicit alternate role on old images.
+    if uid in ALLOWED_UIDS:
+        raise Refused('web account aliases a privileged media role')
+    return uid
+
 MAX_REQUEST = 4096
 MAX_REPORT = 64 * 1024
 STOP_GRACE = 10
@@ -512,6 +524,18 @@ class Manager:
 
     def handle(self, request, uid):
         op = request.get('op')
+        if uid not in ALLOWED_UIDS:
+            if uid != web_uid():
+                raise Refused('peer uid not allowed')
+            shapes = {'status': {'op'}, 'stop': {'op'}, 'start': {'op', 'request_id', 'asset_id'}}
+            if not isinstance(op, str) or op not in shapes or set(request) != shapes[op]:
+                raise Refused('web media operation refused')
+            if op == 'start' and request['asset_id'] not in DEMO_ASSETS:
+                raise Refused('web media asset refused')
+            # This check and stop dispatch share the manager's single request turn.
+            # Never authorize by querying status in the web process first.
+            if op == 'stop' and (self.stage is not None or self.asset not in (None, *DEMO_ASSETS)):
+                raise Refused('web media run is not a demo')
         if op == 'status':
             return self.status()
         if op == 'start':
@@ -837,7 +861,7 @@ def serve(manager, control=CONTROL):
                     read_until = time.monotonic() + REQUEST_BUDGET_S
                     try:
                         uid = peer_uid(conn)
-                        if uid not in ALLOWED_UIDS:
+                        if uid not in ALLOWED_UIDS and uid != web_uid():
                             raise Refused('peer uid not allowed')
                         data = b''
                         while b'\n' not in data and len(data) <= MAX_REQUEST:

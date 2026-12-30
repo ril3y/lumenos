@@ -191,7 +191,7 @@ def bootstrap(config,state,*,hostname,address,ready,synchronized,owner=0,service
             # not prevent provisioning; omit it in favour of a fixed safe DNS SAN.
             hostname=tls_tool().hostname_for_tls(hostname)
             tls=state/'tls'
-            cfg={'bind':ip,'port':8443,'origin':'https://'+ip+':8443','networks':[net],'state':'/var/lib/lumenos-control','cert':str(tls/'cert.pem'),'key':str(tls/'key.pem'),'auth_socket':'/run/lumenos-control-auth.sock','kiosk_socket':'/run/lumenos-control/kiosk.sock'}
+            cfg={'bind':ip,'port':8443,'origin':'https://'+ip+':8443','networks':[net],'state':'/var/lib/lumenos-control','cert':str(tls/'cert.pem'),'key':str(tls/'key.pem'),'auth_socket':'/run/lumenos-control-auth.sock','kiosk_socket':C.LEGACY_KIOSK_SOCKET}
             C.validate(cfg)
             if os.path.lexists(tls):
                 require(tls.is_dir()and not tls.is_symlink()and tls.stat().st_uid==service_uid and tls.stat().st_mode&0o777==0o700,'TLS directory untrusted')

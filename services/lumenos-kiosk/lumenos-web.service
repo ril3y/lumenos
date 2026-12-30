@@ -1,11 +1,13 @@
 [Unit]
 Description=LumenOS read-only loopback web UI
-After=systemd-tmpfiles-setup.service
+Requires=lumenos-web.socket lumenos-page-accounts.service systemd-tmpfiles-setup.service
+After=lumenos-web.socket lumenos-page-accounts.service systemd-tmpfiles-setup.service
 
 [Service]
 Type=exec
-User=mirror
-Group=mirror
+User=lumenos-web
+Group=lumenos-web
+SupplementaryGroups=lumenos-media-proxy
 ExecStart=/usr/local/sbin/lumenos-web
 Restart=no
 TimeoutStopSec=5

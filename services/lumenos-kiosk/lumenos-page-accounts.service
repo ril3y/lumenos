@@ -1,0 +1,28 @@
+[Unit]
+Description=LumenOS page and private control accounts
+DefaultDependencies=no
+RequiresMountsFor=/etc
+After=systemd-remount-fs.service systemd-sysusers.service
+Before=systemd-tmpfiles-setup.service mirror-firstboot.service
+Before=lumenos-web.socket lumenos-web.service lumenos-control.service lumenos-media.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Unconditional: shared /etc can make ConditionNeedsUpdate skip global sysusers.
+ExecStart=/usr/bin/systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf /usr/lib/sysusers.d/lumenos-web.conf
+TimeoutStartSec=30
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/etc
+PrivateTmp=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=sysinit.target

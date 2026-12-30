@@ -105,7 +105,7 @@ class Packaging(unittest.TestCase):
     def test_native_input_is_selected_and_services_cannot_activate_camera_dim(self):
         for unit in PREP.UNITS:
             text = (REPO / 'services/lumenos-kiosk' / (unit + '.service')).read_text()
-            self.assertIn('User=mirror', text); self.assertIn('Restart=no', text)
+            self.assertIn('User=' + ('lumenos-web' if unit == 'lumenos-web' else 'mirror'), text); self.assertIn('Restart=no', text)
             self.assertNotIn('Before=NetworkManager', text)
             self.assertNotIn('Requires=lumenos-dim', text)
             self.assertNotIn('WEBKIT_DISABLE_SANDBOX', text.replace('# RestrictNamespaces, a second PAM/VT session, or WEBKIT_DISABLE_SANDBOX.', ''))
@@ -299,8 +299,8 @@ class Http(unittest.TestCase):
                 with opener.open(request) as response:
                     return json.load(response)
             try:
-                self.assertEqual(post('/api/media/start', {'request_id': 'r1', 'asset_id': 'loop'})['echo'], 'start')
-                self.assertEqual(sent[-1], {'op': 'start', 'request_id': 'r1', 'asset_id': 'loop'})
+                self.assertEqual(post('/api/media/start', {'request_id': 'r1', 'asset_id': 'demo-video'})['echo'], 'start')
+                self.assertEqual(sent[-1], {'op': 'start', 'request_id': 'r1', 'asset_id': 'demo-video'})
                 self.assertEqual(post('/api/media/stop', {})['echo'], 'stop')
                 with opener.open(base + '/api/media/status') as response:
                     self.assertEqual(json.load(response)['echo'], 'status')
@@ -313,7 +313,8 @@ class Http(unittest.TestCase):
                         post('/api/media/start', {'request_id': 'r2', 'asset_id': 'loop'}, headers)
                     self.assertEqual(error.exception.code, code)
                 for body in ({'request_id': 'r3', 'asset_id': '/etc/passwd'}, {'request_id': 'r3'},
-                             {'request_id': 'x' * 65, 'asset_id': 'loop'}, ['loop']):
+                             {'request_id': 'x' * 65, 'asset_id': 'loop'}, {'request_id':'r','asset_id':'app_boo_sound'},
+                             {'request_id':'r','asset_id':'chime','lease_s':3}, ['loop']):
                     with self.subTest(body=body), self.assertRaises(urllib.error.HTTPError) as error:
                         post('/api/media/start', body)
                     self.assertEqual(error.exception.code, 400)
