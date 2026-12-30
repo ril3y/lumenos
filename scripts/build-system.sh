@@ -49,7 +49,7 @@ if [[ "$MODE" == checks ]]; then
         python3 -I -m unittest discover -s tests -p "$suite"
     done
     # Paired face-power/voice consent and hostile feed reads, including the dim application seam.
-    for suite in test_dim_face_sleep.py test_face_sleep_consent.py; do
+    for suite in test_dim_face_sleep.py test_face_sleep_consent.py test_indicator_atlas.py; do
         python3 -I -m unittest discover -s tests -p "$suite"
     done
     # Owner site: pinned toolchain, typecheck/lint/format, committed output == fresh build. Required here.
