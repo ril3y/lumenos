@@ -8,7 +8,8 @@ parent unchanged. For anything else, run the full `make image`.
 
 What it does, with no mounts, no root and no target code run:
  1. Verify the parent rootfs bytes and boot image against given sha256s.
- 2. Extract the parent (debugfs rdump under fakeroot, so owners are kept).
+ 2. Extract the parent (debugfs rdump under fakeroot, so owners are kept), then put back the
+    setuid, setgid and sticky bits rdump drops, from the parent's own inode modes.
  3. Re-apply this repo's runtime layer onto the extraction: the whole overlay,
     image/prepare-web-kiosk.py, image/prepare-ui-release.py, the update timer.
  4. Diff the trees; refuse changes outside the runtime layer.
@@ -27,10 +28,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 EPOCH = 1793365601
@@ -59,6 +62,84 @@ def run(*args, log=None, **kw):
         return subprocess.run(list(map(str, args)), check=True, **kw)
     with open(log, 'w') as out:
         return subprocess.run(list(map(str, args)), check=True, stdout=out, stderr=subprocess.STDOUT, **kw)
+
+
+def debugfs_script(image, commands):
+    """stdout of `debugfs -f` running commands on image. The command file lives in a private
+    temporary directory: the image's own directory is never written (it may be read-only, shared
+    or hold other files)."""
+    with tempfile.TemporaryDirectory(prefix='lumenos-debugfs-') as tmp:
+        script = Path(tmp) / 'commands'
+        with open(script, 'x') as stream:
+            stream.write(commands)
+        return run(DEBUGFS, '-f', script, image, capture_output=True, text=True).stdout
+
+
+LS_ROW = re.compile(r'/(\d+)/([0-7]+)/(\d+)/(\d+)/([^/]*)/(\d*)/')
+
+
+def ext4_modes(image):
+    """{path: st_mode} for every entry under / of an ext4 image, read with debugfs ls -p."""
+    modes, level = {}, ['']
+    while level:
+        bad = [d for d in level if '"' in d or '\n' in d]
+        if bad:
+            raise ValueError('path debugfs cannot quote: %r' % bad[:3])
+        out = debugfs_script(image, ''.join('ls -p "/%s"\n' % d for d in level))
+        below, current, seen = [], None, 0
+        for line in out.splitlines():
+            if line.startswith('debugfs: ls -p "/'):
+                current, seen = line[len('debugfs: ls -p "/'):-1], seen + 1
+                continue
+            row = LS_ROW.fullmatch(line)
+            if row is None:
+                if line.strip():
+                    raise ValueError('unparsed debugfs ls line under /%s: %r' % (current, line))
+                continue
+            name = row.group(5)
+            if current is None or name in ('.', '..') or (name == '' and row.group(1) == '0'):
+                continue   # unused directory slots (lost+found keeps empty ones)
+            if name == '':
+                raise ValueError('unnamed live entry under /%s: %r' % (current, line))
+            path = name if not current else current + '/' + name
+            modes[path] = int(row.group(2), 8)
+            if stat.S_ISDIR(modes[path]):
+                below.append(path)
+        if seen != len(level):
+            raise ValueError('debugfs answered %d of %d directory listings' % (seen, len(level)))
+        level = below
+    return modes
+
+
+def restore_special_modes(root, image):
+    """Runs under fakeroot right after `debugfs rdump`: rdump writes only the rwx bits, so
+    setuid, setgid and sticky (sudo, su, passwd, /var/tmp) come back here from the image's own
+    inodes. Any other difference from the image is refused. Returns the paths restored."""
+    root, want = Path(root), ext4_modes(image)
+    have = {}
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            path = Path(directory) / name
+            have[path.relative_to(root).as_posix()] = path.lstat().st_mode
+    if have.keys() != want.keys():
+        diff = sorted(have.keys() ^ want.keys())
+        raise ValueError('extracted tree and image listing differ at %d paths, e.g. %s' % (len(diff), diff[:5]))
+    restored = []
+    for path in sorted(have):   # check everything first: a refusal changes nothing
+        got, mode = have[path], want[path]
+        if stat.S_IFMT(got) != stat.S_IFMT(mode):
+            raise ValueError('file type differs from the image at ' + path)
+        if stat.S_ISLNK(got) or stat.S_IMODE(got) == stat.S_IMODE(mode):
+            continue
+        if stat.S_IMODE(got) != stat.S_IMODE(mode) & 0o777:
+            raise ValueError('mode %o differs from the image (%o) at %s' % (got, mode, path))
+        restored.append(path)
+    for path in restored:
+        mode = want[path]
+        os.chmod(root / path, stat.S_IMODE(mode))
+        if stat.S_IMODE((root / path).lstat().st_mode) != stat.S_IMODE(mode):
+            raise ValueError('could not restore mode %o at %s' % (stat.S_IMODE(mode), path))
+    return restored
 
 
 def capture(root):
@@ -126,11 +207,11 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
         run(sys.executable, '-I', REPO / 'image/prepare-gc520.py', '--root', root, '--dist', gc520_dist,
             '--receipt', out / 'gc520-component.json')
         shutil.copyfile(Path(gc520_dist) / 'gc520-tests-0.1.0.tar.xz', out / 'gc520-tests-0.1.0.tar.xz')
-    # As image/build-image.sh: the kernel set's own helper and reboot module
-    # replace the legacy overlay copies.
-    for source, rel, mode in ((Path(kdist) / 'mirror-buttond', 'usr/local/sbin/mirror-buttond', 0o755),
-                              (Path(kdist) / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
-                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644)):
+    # Userland follows current source even when the kernel dist is reused.
+    run(sys.executable, '-I', REPO / 'image/prepare-button.py', '--root', root,
+        '--receipt', out / 'button-component.json')
+    for source, rel, mode in ((Path(kdist) / f'modules/lib/modules/{kver}/extra/mirror_reset_now.ko',
+                               'usr/local/lib/mirror-reboot/mirror_reset_now.ko', 0o644),):
         shutil.copyfile(source, root / rel)
         os.chown(root / rel, 0, 0)
         (root / rel).chmod(mode)
@@ -139,6 +220,7 @@ def stage(root, out, ui_cache, kdist, kver, gc520_dist=None):
     if (root / 'opt/lumenos/ui').is_dir() and not (root / 'opt/lumenos/ui').is_symlink():
         shutil.rmtree(root / 'opt/lumenos/ui')
     for script, extra in (('image/prepare-web-kiosk.py', ['--receipt', out / 'web-component.json']),
+                          ('image/prepare-indicator-atlas.py', []),
                           ('image/prepare-ui-release.py', ['--lock', REPO / 'build/locks/lumenos-ui.json',
                                                            '--receipt', out / 'ui-component.json']
                            + (['--cache', ui_cache] if ui_cache else []))):
@@ -278,6 +360,8 @@ def derive(args):
     stage_root = work / 'stage'
     stage_root.mkdir()
     run('fakeroot', '-s', state, '--', DEBUGFS, '-R', f'rdump / {stage_root}', parent, log=work / 'extract.log')
+    run('fakeroot', '-i', state, '-s', state, '--', sys.executable, '-I', __file__, '_restore_modes', stage_root,
+        parent, log=work / 'restore-modes.log')
     old = json.loads(run('fakeroot', '-i', state, '--', sys.executable, '-I', __file__, '_capture', stage_root,
                          capture_output=True, text=True).stdout)
     (work / 'parent-tree.json').write_text(json.dumps(old, sort_keys=True) + '\n')
@@ -303,6 +387,8 @@ def derive(args):
     readback = work / 'readback'
     readback.mkdir()
     run('fakeroot', '-s', rstate, '--', DEBUGFS, '-R', f'rdump / {readback}', image, log=work / 'readback.log')
+    run('fakeroot', '-i', rstate, '-s', rstate, '--', sys.executable, '-I', __file__, '_restore_modes', readback,
+        image, log=work / 'readback-modes.log')
     got = json.loads(run('fakeroot', '-i', rstate, '--', sys.executable, '-I', __file__, '_capture', readback,
                          capture_output=True, text=True).stdout)
     if got != new:
@@ -382,6 +468,9 @@ def derive(args):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == '_capture':
         print(json.dumps(capture(sys.argv[2]), sort_keys=True))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == '_restore_modes':
+        print(json.dumps(restore_special_modes(sys.argv[2], sys.argv[3])))
         return 0
     if len(sys.argv) > 1 and sys.argv[1] == '_stage':
         stage(sys.argv[2], Path(sys.argv[3]), sys.argv[4] or None, sys.argv[5], sys.argv[6], sys.argv[7] or None)

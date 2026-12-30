@@ -15,7 +15,7 @@
     "kernel/patches/0009-tas5805m-checked-programming-status.patch": "8d12e480baa01331a6f202f2486bc48a347ce6a4271ce3d795a998ad38d3d630",
     "kernel/patches/series": "fd1cea10305c01c18560953b410b223fa549c3a12b3b3ab705e9da0f374501d9",
     "kernel/v4l2loopback-0.13.2-mirror.patch": "49b27d23f1a8bb383ab7514ddab1452c0dd161b8f60cc94a10fdad85b17fae4b",
-    "tools/mirror-buttond/mirror-buttond.c": "99dbbf460a524ceb685ba915c11bdfb48ac02b66e320e48e0b0ed8fb7ceb94b8",
+    "tools/mirror-buttond/mirror-buttond.c": "82f0e0f66e0f9e013523ca93eeedf767a202d0de1651be0f5580ce9de9ff2859",
     "tools/mirror-reboot/Makefile": "7381a46323a1e52f1835021aa072b9e566eeb08e5e80b72f8362ab95ec7a58de",
     "tools/mirror-reboot/mirror_reset_now.c": "e054a54feb4844aaa87bd83e26f05c0db345cd46616b08c5a15ca7c8fccd6763"
   },

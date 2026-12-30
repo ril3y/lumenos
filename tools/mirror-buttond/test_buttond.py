@@ -69,9 +69,13 @@ CASES = [
 def main(binary):
     tmp = tempfile.mkdtemp()
     fifo_path, sock_path = os.path.join(tmp, "in"), os.path.join(tmp, "s")
+    stop_path = os.path.join(tmp, 'stop')
+    stop = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    stop.bind(stop_path)
+    stop.listen(16)
     os.mkfifo(fifo_path)
     # hold 300 ms, double window 150 ms: same logic as the defaults, faster test
-    daemon = subprocess.Popen([binary, "-i", fifo_path, "-s", sock_path, "-H", "300", "-d", "150"])
+    daemon = subprocess.Popen([binary, "-i", fifo_path, "-s", sock_path, "-H", "300", "-d", "150", '-S', stop_path])
     fifo = os.open(fifo_path, os.O_WRONLY)
     for _ in range(50):
         if os.path.exists(sock_path):
@@ -88,6 +92,16 @@ def main(binary):
         fn(fifo)
         got = [collect(clients[0], 0.5), collect(clients[1], 0.05)]
         ok = got[0] == want and got[1] == want
+        packets = []
+        stop.settimeout(0.05)
+        while True:
+            try:
+                conn, _ = stop.accept()
+            except socket.timeout:
+                break
+            with conn:
+                packets.append(conn.recv(2))
+        ok = ok and packets == [b'S'] * want.count('press')
         failed += not ok
         print(("PASS" if ok else "FAIL"), name, got[0], "" if ok else "want %s second=%s" % (want, got[1]))
 
@@ -101,6 +115,11 @@ def main(binary):
 
     daemon.terminate()
     daemon.wait()
+    stop.close()
+    clients[0].close()
+    os.close(fifo)
+    import shutil
+    shutil.rmtree(tmp)
     print("FAILED %d" % failed if failed else "ALL PASS")
     return 1 if failed else 0
 

@@ -162,6 +162,7 @@ int gp_prefetch(struct gp_context *c,uint32_t slot,uint64_t index)
  e=request(g,DRM_IOCTL_PRIME_FD_TO_HANDLE,&imported);
  if(e)return failure(c,e);
  if(!imported.handle || imported.handle==g->bo[0].handle)return failure(c,-EPROTO);
+ if(imported.handle==c->layers.app.handle || imported.handle==c->layers.atlas.handle)return failure(c,-EPROTO);
  g->bo[1].handle=imported.handle;
  ++c->source_imports;
  e=ld_build(&c->source,imported.handle,g->bo[0].handle,&c->packet);
@@ -196,28 +197,22 @@ static int source_retire(struct gp_context *c)
  g->state=LT_ALLOCATED;
  return error;
 }
-int gp_draw(struct gp_context *c,uint32_t slot)
+static int submit_packet(struct gp_context *c,struct gp_slot *s,const struct lt_packet *packet)
 {
- struct gp_slot *s;
- struct lp_context *g;
+ struct lp_context *g=&s->owner.gpu;
  struct drm_etnaviv_gem_submit submit={0};
  struct sync_file_info fence={0};
  uint64_t stamp,limit;
  int e;
- if(!c || c->failed || c->quarantined || !c->pending || slot!=c->pending_slot || slot>=GP_SLOTS)return -EINVAL;
- s=&c->slots[slot];
- g=&s->owner.gpu;
- /* Metadata prefetch never grants access to a still-consumed destination. */
- if(s->phase!=GP_FREE)return -EBUSY;
- if(g->state!=LT_PREPARED || !g->bo[0].handle || !g->bo[1].handle)return failure(c,-EPROTO);
+ if(g->fence_fd>=0)return failure(c,-EPROTO);
  submit.pipe=s->result.identity.core;
  submit.exec_state=ETNA_PIPE_2D;
- submit.nr_bos=c->packet.nr_bos;
- submit.nr_relocs=c->packet.nr_relocs;
- submit.stream_size=c->packet.record.word_count*4u;
- submit.bos=(uint64_t)(uintptr_t)c->packet.bos;
- submit.relocs=(uint64_t)(uintptr_t)c->packet.relocs;
- submit.stream=(uint64_t)(uintptr_t)c->packet.record.words;
+ submit.nr_bos=packet->nr_bos;
+ submit.nr_relocs=packet->nr_relocs;
+ submit.stream_size=packet->record.word_count*4u;
+ submit.bos=(uint64_t)(uintptr_t)packet->bos;
+ submit.relocs=(uint64_t)(uintptr_t)packet->relocs;
+ submit.stream=(uint64_t)(uintptr_t)packet->record.words;
  submit.flags=ETNA_SUBMIT_FENCE_FD_OUT;
  submit.fence_fd=-1;
  e=tick(c,g,&stamp);
@@ -238,6 +233,25 @@ int gp_draw(struct gp_context *c,uint32_t slot)
  if(e)return uncertain(c,g,e);
  if(fence.status!=1)return uncertain(c,g,-EIO);
  g->state=LT_COMPLETED;
+ return 0;
+}
+int gp_draw(struct gp_context *c,uint32_t slot)
+{
+ struct gp_slot *s;struct lp_context *g;struct lt_packet combined;const struct lt_packet *packet;int e;
+ if(!c || c->failed || c->quarantined || !c->pending || slot!=c->pending_slot || slot>=GP_SLOTS)return -EINVAL;
+ s=&c->slots[slot];g=&s->owner.gpu;
+ /* Metadata prefetch never grants access to a still-consumed destination. */
+ if(s->phase!=GP_FREE)return -EBUSY;
+ if(g->state!=LT_PREPARED || !g->bo[0].handle || !g->bo[1].handle)return failure(c,-EPROTO);
+ packet=&c->packet;
+ if(c->layers.ready){
+  combined=c->packet;
+  if(c->layers.app.handle){e=gp_overlay_append(&combined,g->bo[0].handle,c->layers.app.handle,0,0);if(e)return failure(c,e);}
+  /* Draw platform last, including the transparent none plane. */
+  e=gp_overlay_append(&combined,g->bo[0].handle,c->layers.atlas.handle,1,c->glyph);if(e)return failure(c,e);
+  packet=&combined;
+ }
+ e=submit_packet(c,s,packet);if(e)return e;
  s->phase=GP_READY;
  e=source_retire(c);
  return e?failure(c,e):0;
@@ -274,6 +288,8 @@ int gp_cleanup(struct gp_context *c)
  c->cleanup_called=1;
  e=source_retire(c);
  if(e)error=e;
+ e=gp_overlay_cleanup(&c->layers,&c->slots[0].owner.gpu);
+ if(e && !error)error=e;
  /* Both target handles live in ONE DRM file. Drop every handle while that
   * namespace is open, then close its fd ONCE, before exporter-owner cleanup. */
  for(unsigned i=0;i<GP_SLOTS;++i){struct lp_context *g=&c->slots[i].owner.gpu;

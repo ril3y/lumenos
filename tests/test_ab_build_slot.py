@@ -45,6 +45,14 @@ class BuildSlot(unittest.TestCase):
         helper = src / 'usr/local/sbin/helper'
         helper.write_bytes(b'#!/bin/sh\n')
         os.setxattr(helper, 'user.lumenos-test', bytes.fromhex('01000002'))
+        # debugfs rdump writes only rwx bits: setuid, setgid and sticky must come back from the inodes.
+        (src / 'usr/bin').mkdir(parents=True)
+        (src / 'usr/bin/sudo').write_bytes(b'sudo')
+        (src / 'usr/bin/sudo').chmod(0o4755)
+        (src / 'usr/bin/crontab').write_bytes(b'crontab')
+        (src / 'usr/bin/crontab').chmod(0o2755)
+        (src / 'var/tmp').mkdir(parents=True)
+        (src / 'var/tmp').chmod(0o1777)
         ext4 = tmp / 'rootfs.img'
         with open(ext4, 'wb') as f:
             f.truncate(64 << 20)
@@ -78,10 +86,22 @@ class BuildSlot(unittest.TestCase):
         self.assertEqual(owner('usr/local/sbin/helper'), '%d/%d' % (os.getuid(), os.getgid()), 'owners kept')
         self.assertEqual(owner('usr/lib/modules/%s/extra/mirror_reset_now.ko' % KVER), '0/0')
         self.assertEqual(owner('lumenos/userdata'), '0/0')
+        perms = lambda path: next(l.split()[0] for l in listing.splitlines() if l.endswith('squashfs-root/' + path))
+        self.assertEqual(perms('usr/bin/sudo'), '-rwsr-xr-x', 'setuid kept')
+        self.assertEqual(perms('usr/bin/crontab'), '-rwxr-sr-x', 'setgid kept')
+        self.assertEqual(perms('var/tmp'), 'drwxrwxrwt', 'sticky kept')
         cat = lambda p: subprocess.run(['unsquashfs', '-cat', str(out / 'root.img'), p], capture_output=True,
                                        check=True).stdout
         self.assertNotIn(b'MIRRORROOT', cat('etc/fstab'))
-        self.assertEqual(cat('usr/local/sbin/mirror-buttond'), b'new-buttond')
+        button = cat('usr/local/sbin/mirror-buttond')
+        self.assertEqual(button[:6], b'\x7fELF\x02\x01', 'current ARM64 helper is rebuilt, not copied from old kernel dist')
+        self.assertIn(b'/run/lumenos-media-local-stop', button)
+        button_receipt = json.loads(cat('usr/share/lumenos/button-component.json'))
+        self.assertEqual(button_receipt['sha256'], hashlib.sha256(button).hexdigest())
+        self.assertEqual(button_receipt['source_sha256'], hashlib.sha256((ROOT / 'tools/mirror-buttond/mirror-buttond.c').read_bytes()).hexdigest())
+        self.assertEqual(slot['button_component']['receipt_sha256'], hashlib.sha256(cat('usr/share/lumenos/button-component.json')).hexdigest())
+        self.assertEqual(slot['button_component']['binary_sha256'], hashlib.sha256(button).hexdigest())
+        self.assertEqual(slot['button_component']['toolchain_lock_sha256'], hashlib.sha256((ROOT / 'build/locks/kernel-sources.json').read_bytes()).hexdigest())
         self.assertEqual(cat('usr/share/lumenos/layout'), b'ab-1\n')
         self.assertEqual(cat('usr/local/sbin/lumenos-os-update'),
                          (ROOT / 'services/lumenos-ab/lumenos-os-update').read_bytes())
