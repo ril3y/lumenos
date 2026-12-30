@@ -327,7 +327,7 @@ in_root systemctl mask systemd-backlight@backlight:backlight.service getty@ttymx
 # pinned files for an offline build; otherwise they are fetched over HTTPS.
 python3 "$REPO/image/prepare-ui-release.py" --lock "$REPO/build/locks/lumenos-ui.json" \
     --root "$ROOT" --receipt "$OUT/ui-component.json" ${LUMENOS_UI_CACHE:+--cache "$LUMENOS_UI_CACHE"}
-in_root systemctl enable lumenos-update.timer
+in_root systemctl enable lumenos-update.timer lumenos-update-recover.service
 # GC520 video on by default, with the Hantro player as fallback (all-or-nothing,
 # checked by check-image-profile.py media_activation). The markers come from the
 # overlay; set their modes explicitly because the overlay copy keeps checkout modes.

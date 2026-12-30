@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 import shutil
 import uuid
 from pathlib import Path
@@ -157,6 +158,22 @@ class Device(unittest.TestCase):
         rest = bytearray(data)
         rest[COPY0:COPY0 + 512] = rest[COPY1:COPY1 + 512] = bytes(512)
         self.assertEqual(bytes(rest), bytes(SIZE), 'only the two copies are touched; sectors 0-1 stay zero')
+
+    def test_live_status_reads_the_mounted_block_with_this_boots_id_and_never_a_named_device(self):
+        import contextlib, io, json, tempfile
+        dev = device()
+        self.assertEqual(A.main(['--device', str(dev), 'init', '--active', 'a']), 0)
+        self.assertNotEqual(A.main(['--device', str(dev), 'live-status']), 0, 'no selectable device')
+        boot = Path(tempfile.mkdtemp()) / 'boot_id'
+        boot.write_text('11111111-2222-3333-4444-555555555555\n')
+        out = io.StringIO()
+        with mock.patch.object(A, 'BOOT_ID_FILE', str(boot)), \
+             mock.patch.object(A, 'booted', lambda writable=False: A.Transaction(str(dev), writable)), \
+             contextlib.redirect_stdout(out):
+            self.assertEqual(A.main(['live-status']), 0)
+        self.assertEqual(json.loads(out.getvalue()),
+                         {'boot_id': '11111111-2222-3333-4444-555555555555', 'copy': 0,
+                          'state': {'active': 'a', 'seq': 1, 'tries_left': 0, 'trial': None}})
 
     def test_transaction_refuses_a_write_computed_from_stale_data(self):
         dev = device(A.pack(b'a', b'\0', 0, 1))

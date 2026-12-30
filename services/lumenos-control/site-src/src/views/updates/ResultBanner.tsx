@@ -1,6 +1,7 @@
 // The outcome of the last run, from root's boot-bound status: kept, rolled back, failed or stale.
 // Nothing here assumes success; an unreadable or stale document says so.
 import { checkedAt, PHASE_LABELS } from './messages';
+import { restartNeeded } from './presentation';
 import type { UpdateProgress } from './types';
 
 interface Props {
@@ -15,6 +16,14 @@ function at(progress: UpdateProgress): string {
 
 export function ResultBanner({ progress, system }: Props) {
   const reason = progress.last_error || 'No reason was recorded.';
+  if (system && restartNeeded(progress)) {
+    // Before every other branch: an armed trial waits for a restart nobody is making.
+    return (
+      <p className="upd-banner" data-tone="warn" role="status">
+        {'The Mirror could not restart by itself' + at(progress) + ': ' + reason}
+      </p>
+    );
+  }
   if (progress.stale) {
     const step = (PHASE_LABELS[progress.phase] ?? progress.phase).toLowerCase();
     const text =

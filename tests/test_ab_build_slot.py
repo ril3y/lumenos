@@ -87,6 +87,8 @@ class BuildSlot(unittest.TestCase):
                          (ROOT / 'services/lumenos-ab/lumenos-os-update').read_bytes())
         for path in ('etc/systemd/system/multi-user.target.wants/lumenos-boot-ok.service',
                      'etc/systemd/system/timers.target.wants/lumenos-os-update.timer',
+                     'etc/systemd/system/sockets.target.wants/lumenos-abctl-status.socket',
+                     'etc/systemd/system/lumenos-abctl-status@.service',
                      'etc/systemd/system.conf.d/lumenos-watchdog.conf', 'usr/local/sbin/lumenos-abctl'):
             self.assertIn('squashfs-root/' + path, listing)
 

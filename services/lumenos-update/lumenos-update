@@ -28,6 +28,7 @@ import inspect
 import io
 import types
 import stat
+import struct
 import json
 import os
 import re
@@ -663,18 +664,47 @@ def stage_release(component, channel, fetcher=fetch, status=None):
         if missing:
             raise UpdateError('release lacks required files: ' + ', '.join(missing))
         durable_write(staging / 'manifest.json', manifest_bytes, mode=0o644)
-        for folder in staging.rglob('*'):
-            if folder.is_dir():
-                os.chmod(folder, 0o755)
+        folders = sorted((p for p in staging.rglob('*') if p.is_dir() and not p.is_symlink()),
+                         key=lambda p: len(p.parts), reverse=True)
+        for folder in folders:
+            os.chmod(folder, 0o755)
+        # Every directory entry is durable before the release is published: deepest first,
+        # then the staging root, then (after the rename) the component directory.
+        for folder in folders + [staging]:
+            fsync_dir(folder)
         final = base / channel['version']
         if final.exists():
             shutil.rmtree(final)
         os.chmod(staging, 0o755)
         os.replace(staging, final)
+        fsync_dir(base)
         return final
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        leftover = remove_tree(staging)
+        if leftover:
+            log('cleanup-incomplete', component=component, path=staging.name, error=leftover)
         raise
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def remove_tree(path):
+    """Remove `path`; None when it is gone, else a bounded description of what stayed."""
+    first, count = [], [0]
+    def failed(_func, where, exc):
+        count[0] += 1
+        if not first:
+            first.append('%s: %s' % (Path(where).name, getattr(exc, 'strerror', None) or exc))
+    shutil.rmtree(path, onexc=failed)
+    if not os.path.lexists(path):
+        return None
+    return (first[0] if first else 'still present') + (' and %d more' % (count[0] - 1) if count[0] > 1 else '')
 
 
 def switch_current(component, version):
@@ -695,36 +725,50 @@ def systemctl(*args):
     return subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=60)
 
 
-def restart_and_check(component, version, settle=20, probe=None):
+def restart_and_check(component, version, settle=20, probe=None, feeders=None):
     spec = COMPONENTS[component]
-    # Actively (re)start the units that must run, even if a failed candidate left
-    # them failed/inactive; feeders restart only if they were running.
+    # Feeders that were running before the switch (`feeders`, fixed by the caller for the whole
+    # transaction) must come back; those that were stopped, disabled or condition-gated stay as
+    # they were (never started here).
+    running = list(feeders) if feeders is not None else running_feeders(component)
+    # Actively (re)start the units that must run, even if a failed candidate left them
+    # failed/inactive. reset-failed only clears old failure records: its result decides nothing.
     systemctl('reset-failed', *spec['restart'])
-    systemctl('try-restart', *[u for u in spec['restart'] if u not in spec['must_be_active']])
+    if running:
+        result = systemctl('restart', *running)
+        if result.returncode != 0:
+            return False, 'restart of %s failed: %s' % (', '.join(running), (result.stderr or '').strip()[:200])
     result = systemctl('restart', *spec['must_be_active'])
     if result.returncode != 0:
         return False, 'restart failed: ' + (result.stderr or '').strip()[:200]
     if probe is not None:
-        return probe(component, version)
-    want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
-    deadline = time.monotonic() + settle
-    served_ok = False
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(spec['health_url'], timeout=3) as response:
-                served_ok = hashlib.sha256(response.read()).hexdigest() == want
-        except OSError:
-            served_ok = False
-        if served_ok:
-            break
-        time.sleep(1)
-    if not served_ok:
-        return False, 'web server does not serve the new release'
-    time.sleep(5)  # the kiosk must survive startup, not just launch
-    for unit in spec['must_be_active']:
+        ok, why = probe(component, version)
+        if not ok:
+            return False, why
+    else:
+        want = hashlib.sha256((component_dir(component) / version / spec['health_file']).read_bytes()).hexdigest()
+        deadline = time.monotonic() + settle
+        served_ok = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(spec['health_url'], timeout=3) as response:
+                    served_ok = hashlib.sha256(response.read()).hexdigest() == want
+            except OSError:
+                served_ok = False
+            if served_ok:
+                break
+            time.sleep(1)
+        if not served_ok:
+            return False, 'web server does not serve the new release'
+        time.sleep(5)  # the kiosk must survive startup, not just launch
+        for unit in spec['must_be_active']:
+            if systemctl('is-active', '--quiet', unit).returncode != 0:
+                return False, unit + ' is not active'
+        why = 'healthy'
+    for unit in running:
         if systemctl('is-active', '--quiet', unit).returncode != 0:
-            return False, unit + ' is not active'
-    return True, 'healthy'
+            return False, unit + ' did not come back on the new release'
+    return True, why
 
 
 def prune(component, keep):
@@ -738,7 +782,10 @@ def prune(component, keep):
             except UpdateError:
                 if not child.name.startswith('.staging-'):
                     continue
-            shutil.rmtree(child, ignore_errors=True)
+            leftover = remove_tree(child)
+            if leftover:
+                # Storage debt, reported: never current or the retained rollback release.
+                log('prune-incomplete', component=component, path=child.name, error=leftover)
 
 
 def in_window(conf, now=None):
@@ -898,10 +945,13 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
     status.set(phase='staged')
     # Durable intent BEFORE the switch: if this process dies before the health
     # verdict, the next run restores `previous` (recover_pending).
-    record['pending'] = {'version': available, 'previous': current}
+    # The feeders running now must run again on whichever release ends up current: kept with
+    # the intent so activation, restoration and a later recovery all hold the same set.
+    feeders = running_feeders(component)
+    record['pending'] = {'version': available, 'previous': current, 'feeders': feeders}
     save_state(state)
     status.set(phase='trial')
-    ok, reason = activate(component, available, probe)
+    ok, reason = activate(component, available, probe, feeders)
     if ok:
         record.pop('pending', None)
         record.update({'version': available, 'previous': current, 'last_error': None,
@@ -914,25 +964,40 @@ def _apply(component, conf, platform, now, fetcher, signers, probe, status):
                    installed_notes=channel['notes'], known_bad=False)
         log('installed', component=component, version=available, previous=current)
         return 'installed'
-    return restore(component, state, record, available, current, reason, probe, status)
+    return restore(component, state, record, available, current, reason, probe, status, feeders)
 
 
-def activate(component, version, probe=None):
+def running_feeders(component):
+    spec = COMPONENTS[component]
+    return [u for u in spec['restart'] if u not in spec['must_be_active']
+            and systemctl('is-active', '--quiet', u).returncode == 0]
+
+
+def saved_feeders(component, value):
+    """The expected feeders recorded with a pending activation, or None if absent/invalid."""
+    spec = COMPONENTS[component]
+    allowed = [u for u in spec['restart'] if u not in spec['must_be_active']]
+    if type(value) is list and all(type(u) is str and u in allowed for u in value) and len(set(value)) == len(value):
+        return value
+    return None
+
+
+def activate(component, version, probe=None, feeders=None):
     """Switch to `version` and check it. Any failure is a verdict, never an escape."""
     try:
         switch_current(component, version)
-        return restart_and_check(component, version, probe=probe)
+        return restart_and_check(component, version, probe=probe, feeders=feeders)
     except Exception as exc:   # noqa: BLE001 - every failure must lead to restoration
         return False, '%s: %s' % (type(exc).__name__, exc)
 
 
-def restore(component, state, record, failed, previous, reason, probe=None, status=None):
+def restore(component, state, record, failed, previous, reason, probe=None, status=None, feeders=None):
     """Mark `failed` bad and put `previous` back; report whether that worked."""
     if failed not in record.setdefault('bad_versions', []):
         record['bad_versions'].append(failed)
     record['last_error'] = 'activation of %s failed: %s' % (failed, reason)
     if previous and (component_dir(component) / previous).is_dir():
-        ok, why = activate(component, previous, probe)
+        ok, why = activate(component, previous, probe, feeders)
     else:
         ok, why = False, 'no previous version to restore'
         link = component_dir(component) / 'current'
@@ -964,8 +1029,17 @@ def recover_pending(component, probe=None, status=None):
     pending = record.get('pending')
     if not pending:
         return None
+    if 'feeders' in pending:
+        feeders = saved_feeders(component, pending['feeders'])
+        if feeders is None:
+            # A recorded intent that cannot be read is never replaced by a guess: keep it.
+            raise UpdateError('the pending activation of %s has an invalid feeder record'
+                              % pending.get('version'))
+    else:
+        feeders = None
+        log('pending-feeders-unknown', component=component)   # an older intent: use what runs now
     return restore(component, state, record, pending['version'], pending.get('previous'),
-                   'interrupted before its health check', probe, status)
+                   'interrupted before its health check', probe, status, feeders)
 
 
 def rollback(component, probe=None):
@@ -975,10 +1049,11 @@ def rollback(component, probe=None):
     if not previous or not (component_dir(component) / previous).is_dir():
         raise UpdateError('no previous version is installed')
     current = installed_version(component)
-    ok, why = activate(component, previous, probe)
+    feeders = running_feeders(component)
+    ok, why = activate(component, previous, probe, feeders)
     if not ok:
         # Put back what was running; the operator asked for a change, not an outage.
-        back, _ = activate(component, current, probe) if current else (False, '')
+        back, _ = activate(component, current, probe, feeders) if current else (False, '')
         raise UpdateError('rollback to %s failed: %s%s' % (previous, why, '' if back else
                           '; and %s could not be restored' % current))
     record.update({'version': previous, 'previous': current})
@@ -1066,37 +1141,57 @@ def _settings_live_guard(policy, store):
     layout = _settings_read(store, ('usr','share','lumenos'), 'layout', 64, private=False)
     if layout is None or layout.strip() == b'single-root': return
     if layout.strip() != b'ab-1': raise UpdateError('update settings layout is unsupported')
-    with store._walk(parts=('usr','local','sbin')) as directory:
-        if directory is None: raise UpdateError('live boot control checker is missing')
-        pin=os.open('lumenos-abctl',os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory)
-        fd=None
+    # The settings helper keeps PrivateDevices; the live control block is read by the fixed
+    # root-only status service (lumenos-abctl-status), which takes no request. The shared
+    # mutation lock stays held by this settings transaction while it answers.
+    raw = _settings_live_status(store)
+    block=policy.strict_json(raw,4096,'live boot control')
+    if (type(block) is not dict or set(block)!={'boot_id','copy','state'}
+            or type(block['copy']) is not int or block['copy'] not in (0,1)):
+        raise UpdateError('live boot control is invalid')
+    if block['boot_id']!=boot_id(): raise UpdateError('live boot control is not from this boot')
+    state=block['state']
+    if (type(state) is not dict or set(state)!={'active','seq','trial','tries_left'}
+            or state['active'] not in ('a','b') or state['trial'] not in (None,'a','b')
+            or type(state['seq']) is not int or not 0<state['seq']<2**64
+            or type(state['tries_left']) is not int or not 0<=state['tries_left']<=3):
+        raise UpdateError('live boot control is invalid')
+    if state['trial'] is not None: raise UpdateBusy('an A/B trial is pending')
+
+
+LIVE_STATUS_SOCKET = 'lumenos-abctl-status.sock'
+
+
+def _settings_live_status(store, timeout=10):
+    """One fresh reply from the root-owned live status socket under <root>/run, at most 4 KiB."""
+    import socket
+    with store._walk(parts=('run',)) as directory:
+        if directory is None: raise UpdateError('live boot control is unavailable')
         try:
-            info=os.fstat(pin)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=store.owner or info.st_nlink!=1
-                    or info.st_mode&0o022 or not 0<info.st_size<=1024*1024):
-                raise UpdateError('live boot control checker is unsafe')
-            fd=os.open('/proc/self/fd/'+str(pin),os.O_RDONLY|os.O_CLOEXEC)
-            stamp=lambda st:(st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
-            if stamp(os.fstat(fd))!=stamp(info): raise UpdateError('live boot control checker changed')
-            argv=['/usr/bin/python3','-I','-B','-X','pycache_prefix=/dev/null','/proc/self/fd/'+str(fd),'status']
-            result=subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                env={'PATH':'/usr/bin:/usr/local/sbin','LC_ALL':'C'},pass_fds=(fd,),close_fds=True,timeout=10)
-            if stamp(os.fstat(fd))!=stamp(info): raise UpdateError('live boot control checker changed')
-            if result.returncode!=0 or len(result.stdout)>4096: raise UpdateError('live boot control is unavailable')
-            block=policy.strict_json(result.stdout,4096,'live boot control')
-            if (type(block) is not dict or set(block)!={'copy','state'}
-                    or type(block['copy']) is not int or block['copy'] not in (0,1)):
-                raise UpdateError('live boot control is invalid')
-            state=block['state']
-            if (type(state) is not dict or set(state)!={'active','seq','trial','tries_left'}
-                    or state['active'] not in ('a','b') or state['trial'] not in (None,'a','b')
-                    or type(state['seq']) is not int or not 0<state['seq']<2**64
-                    or type(state['tries_left']) is not int or not 0<=state['tries_left']<=3):
-                raise UpdateError('live boot control is invalid')
-            if state['trial'] is not None: raise UpdateBusy('an A/B trial is pending')
+            info=os.stat(LIVE_STATUS_SOCKET,dir_fd=directory,follow_symlinks=False)
+        except FileNotFoundError:
+            raise UpdateError('live boot control is unavailable') from None
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=store.owner or info.st_mode&0o077:
+            raise UpdateError('live boot control socket is unsafe')
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM|socket.SOCK_CLOEXEC)
+        try:
+            sock.settimeout(timeout)
+            sock.connect('/proc/self/fd/%d/%s' % (directory, LIVE_STATUS_SOCKET))
+            uid=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+            if uid!=store.owner: raise UpdateError('live boot control peer is not trusted')
+            sock.shutdown(socket.SHUT_WR)
+            chunks,total=[],0
+            while True:
+                chunk=sock.recv(4097-total)
+                if not chunk: break
+                chunks.append(chunk);total+=len(chunk)
+                if total>4096: raise UpdateError('live boot control reply exceeds its bound')
+        except OSError as exc:
+            raise UpdateError('live boot control is unavailable') from exc
         finally:
-            if fd is not None: os.close(fd)
-            os.close(pin)
+            sock.close()
+    if not total: raise UpdateError('live boot control is unavailable')
+    return b''.join(chunks)
 
 
 def _settings_invalidate(policy, store, components):
@@ -1216,7 +1311,7 @@ def _settings_command(command):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=('status', 'check', 'apply', 'scheduled', 'rollback') + SETTINGS_COMMANDS)
+    parser.add_argument('command', choices=('status', 'check', 'apply', 'scheduled', 'rollback', 'recover') + SETTINGS_COMMANDS)
     parser.add_argument('--component', default='ui', choices=sorted(COMPONENTS))
     parser.add_argument('--now', action='store_true', help='ignore INSTALL_HOURS')
     parser.add_argument('--json', action='store_true',
@@ -1224,8 +1319,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command in SETTINGS_COMMANDS and (args.now or args.component != 'ui'):
         parser.error('settings commands do not accept install or component overrides')
-    if args.command == 'scheduled' and args.now:
-        parser.error('--now is not allowed for scheduled updates')
+    if args.command in ('scheduled', 'recover') and args.now:
+        parser.error('--now is not allowed for scheduled updates or recovery')
     if args.json and args.command not in ('status','settings'):
         parser.error('--json is only for status or settings')
     if args.command in SETTINGS_COMMANDS:
@@ -1258,6 +1353,14 @@ def main(argv=None):
             with exclusive():
                 result=check(args.component,conf,platform)
             print(json.dumps(result,sort_keys=True))
+        elif args.command == 'recover':
+            # Offline, at every boot (lumenos-update-recover.service): finish an activation a
+            # crash or power cut interrupted by restoring the release it replaced. Never
+            # fetches or installs anything new, so automatic-Off is respected.
+            with exclusive():
+                result = recover_pending(args.component, status=open_status(args.component))
+            log('recover', component=args.component, result=result or 'nothing-pending')
+            return {'rollback-failed': 3}.get(result, 0)
         elif args.command in ('apply', 'scheduled'):
             with exclusive():
                 ensure_scheduled_policy()

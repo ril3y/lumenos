@@ -75,6 +75,7 @@ class OsUpdate(unittest.TestCase):
         self.factory(None)     # as installed: a valid slot.json in slot a (unversioned unless a test says)
 
     def tearDown(self):
+        getattr(self, 'unlock', lambda: None)()
         shutil.rmtree(self.tmp)
 
     # -- fakes ---------------------------------------------------------------
@@ -103,6 +104,12 @@ class OsUpdate(unittest.TestCase):
     def systemctl(self, *args):
         self.calls.append(args)
         code = 3 if args[:1] == ('is-active',) and args[-1] in self.down else 0
+        if args == ('reboot',) and getattr(self, 'refuse_reboot', False):
+            if self.refuse_reboot == 'timeout':
+                raise subprocess.TimeoutExpired(['systemctl', 'reboot'], 60)
+            if self.refuse_reboot == 'oserror':
+                raise OSError(2, 'No such file or directory')
+            return subprocess.CompletedProcess(args, 1, '', 'Failed to reboot: Access denied\n')
         return subprocess.CompletedProcess(args, code, '', '')
 
     def sign(self, data, key=None, namespace='lumenos-os-update'):
@@ -244,6 +251,32 @@ class OsUpdate(unittest.TestCase):
         state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
         self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
         self.assertEqual(self.apply(), 'up-to-date', 'the committed slot carries its signed version')
+
+    def test_a_commit_whose_record_fails_to_save_asks_for_a_retry_that_reconciles_it(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.assertEqual(self.uboot(), 'b')
+        real, failed = self.m.save_state, []
+        def flaky(state):
+            if 'installed_at' in state and not failed:
+                failed.append(True)
+                raise OSError(28, 'No space left on device')
+            return real(state)
+        self.m.save_state = flaky
+        self.addCleanup(setattr, self.m, 'save_state', real)
+        with self.assertRaisesRegex(self.m.Reconcile, 'commit of slot b is not recorded yet'):
+            self.boot_ok()
+        self.assertEqual((self.control()['active'], self.control()['trial']), ('b', None),
+                         'the control block was committed first')
+        self.assertEqual(self.m.RETRY_EXIT, 4)
+        unit = (ROOT / 'services/lumenos-ab/lumenos-boot-ok.service').read_text()
+        self.assertIn('Restart=on-failure', unit)
+        self.assertNotIn('4', [w for line in unit.splitlines() if line.startswith('RestartPreventExitStatus=')
+                               for w in line.partition('=')[2].split()])
+        self.assertEqual(self.boot_ok(), 'unchanged', 'the retry reconciles the recorded commit')
+        state = json.loads((self.tmp / 'userdata/os-update/state.json').read_text())
+        self.assertEqual((state['version'], 'pending' in state), ('1.1.0', False))
+        self.assertEqual(self.status_doc()['phase'], 'committed')
 
     # -- power cuts --------------------------------------------------------
     # A power cut is modelled by a forked child that dies with os._exit (no except/finally
@@ -390,6 +423,51 @@ class OsUpdate(unittest.TestCase):
         self.down = set()
         self.assertEqual(self.apply(), 'staged', 'a newer version is still taken, into the same slot')
 
+    def test_a_refused_restart_after_staging_is_reported_and_keeps_the_armed_trial(self):
+        self.publish('1.1.0')
+        self.refuse_reboot = True
+        self.assertEqual(self.apply(), 'reboot-refused')
+        self.assertIn(('reboot',), self.calls)
+        self.assertEqual(self.control()['trial'], 'b', 'the trial stays armed for the next restart')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('staged', 'reboot-refused'))
+        self.assertIn('restart was refused (Failed to reboot: Access denied)', doc['last_error'])
+        self.assertIn('Restart the Mirror', doc['last_error'])
+        self.refuse_reboot = False                     # the owner restarts: the trial runs as usual
+        self.assertEqual(self.uboot(), 'b')
+        self.assertEqual(self.boot_ok(), 'committed')
+
+    def unconfirmed_restart(self, how):
+        self.publish('1.1.0')
+        self.refuse_reboot = how
+        self.assertEqual(self.apply(), 'reboot-refused')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('staged', 'reboot-refused'))
+        self.assertIn('Restart the Mirror', doc['last_error'])
+        self.assertEqual(self.control()['trial'], 'b', 'the trial stays armed')
+        self.refuse_reboot = False
+        self.assertEqual(self.uboot(), 'b')
+        self.assertEqual(self.boot_ok(), 'committed')
+        return doc
+
+    def test_a_restart_that_times_out_is_reported_as_unconfirmed_not_failed(self):
+        self.assertIn('TimeoutExpired', self.unconfirmed_restart('timeout')['last_error'])
+
+    def test_a_restart_that_cannot_be_asked_for_is_reported_as_unconfirmed_not_failed(self):
+        self.assertIn('No such file or directory', self.unconfirmed_restart('oserror')['last_error'])
+
+    def test_a_refused_restart_after_an_unhealthy_trial_is_reported(self):
+        self.publish('1.1.0')
+        self.apply()
+        self.down = {'lumenos-web.service'}
+        self.assertEqual(self.uboot(), 'b')
+        self.refuse_reboot = True
+        self.assertEqual(self.boot_ok(), 'unhealthy-reboot-refused')
+        doc = self.status_doc()
+        self.assertEqual((doc['phase'], doc['result']), ('trial', 'reboot-refused'))
+        self.assertIn('unhealthy (lumenos-web.service not active)', doc['last_error'])
+        self.assertEqual(self.control()['trial'], 'b', 'boot.scr still counts the trial on the next restart')
+
     def test_a_dead_screen_path_is_unhealthy(self):
         for unit in ('lumenos-compositor.service', 'lumenos-kiosk.service'):
             self.setUp()
@@ -433,8 +511,8 @@ class OsUpdate(unittest.TestCase):
         def cut(state):
             raise OSError('power cut')
         self.m.save_state = cut
-        with self.assertRaises(OSError):
-            self.boot_ok()                        # block committed, state not saved
+        with self.assertRaises(self.m.Reconcile):
+            self.boot_ok()                        # block committed, state not saved: retry exit
         self.m.save_state = real
         self.assertEqual(self.control()['active'], 'b')
         self.assertEqual(self.boot_ok(), 'unchanged')
@@ -559,6 +637,68 @@ class OsUpdate(unittest.TestCase):
         self.assertFalse((self.tmp / 'userdata/slots/b/old-file').exists())
         self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
         self.assertNotIn(('reboot',), self.calls)
+
+    def unremovable(self, folder):
+        """A /var layer the updater cannot fully remove, as a slot's earlier boot leaves one for a
+        root without DAC override (directories owned by other users, mode 0700). Here: a directory
+        this user may not write."""
+        if os.geteuid() == 0:
+            self.skipTest('root removes the directory regardless of its mode')
+        locked = folder / 'var/upper/cache/lumenos-kiosk'
+        locked.mkdir(parents=True)
+        (locked / 'state').write_text('x')
+        locked.chmod(0o500)
+        self.unlock = lambda: locked.chmod(0o700)   # tearDown removes the tree before cleanups run
+        return locked
+
+    def test_a_previously_booted_inactive_slot_that_cannot_be_cleared_refuses_before_download(self):
+        # 0.6.3 -> 0.7.0 on hardware: the old slot's /var layer survived a silent removal and the
+        # final rename failed with "Directory not empty" after the whole download.
+        self.unremovable(self.tmp / 'userdata/slots/b')
+        self.publish('1.1.0')
+        opened = []
+        opener = self.opener
+        self.opener = lambda url: opened.append(url) or opener(url)
+        with self.assertRaisesRegex(self.m.UpdateError,
+                                    r'could not clear the inactive slot b \(slots/b/var/upper/cache/lumenos-kiosk/state: Permission denied and \d+ more\); no slot file was downloaded'):
+            self.apply(reboot=False)
+        self.assertEqual(opened, [])
+        self.assertFalse((self.tmp / 'userdata/slots/.staging-b').exists())
+        self.assertIsNone(self.control()['trial'])
+        self.assertNotIn(('reboot',), self.calls)
+        self.assertEqual(self.status_doc()['phase'], 'failed')
+
+    def test_an_interrupted_download_that_cannot_be_cleared_refuses_before_download(self):
+        self.unremovable(self.tmp / 'userdata/slots/.staging-b')
+        self.publish('1.1.0')
+        with self.assertRaisesRegex(self.m.UpdateError, 'could not clear an interrupted download for slot b'):
+            self.apply(reboot=False)
+        self.assertFalse((self.tmp / 'userdata/slots/b').exists())
+        self.assertIsNone(self.control()['trial'])
+
+    def test_every_unit_that_runs_an_os_install_may_clear_a_previously_booted_slot(self):
+        """Both ways an install runs (owner page, timer) must be able to delete files other users
+        own, in 0700 and sticky directories, or clearing the inactive slot fails on hardware."""
+        need = {'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER'}
+        for unit in ('services/lumenos-control/server/lumenos-control-os-install.service',
+                     'services/lumenos-ab/lumenos-os-update.service'):
+            lines = [l.strip() for l in (ROOT / unit).read_text().splitlines()]
+            caps = [l.partition('=')[2].split() for l in lines if l.startswith('CapabilityBoundingSet=')]
+            with self.subTest(unit=unit):
+                if caps:   # unrestricted when absent
+                    self.assertLessEqual(need, set(caps[-1]), unit)
+                self.assertFalse([l for l in lines if l.startswith(('User=', 'DynamicUser=yes')) and l != 'User=root'])
+
+    def test_a_previously_booted_inactive_slot_is_cleared_completely(self):
+        b = self.tmp / 'userdata/slots/b'
+        for rel in ('var/upper/cache/lumenos-kiosk/state', 'var/upper/tmp/x', 'var/work/work/.keep', 'root.img'):
+            (b / rel).parent.mkdir(parents=True, exist_ok=True)
+            (b / rel).write_text('old')
+        (b / 'var/upper/lib-link').symlink_to('/nonexistent')
+        self.publish('1.1.0')
+        self.assertEqual(self.apply(reboot=False), 'staged')
+        self.assertEqual(sorted(p.name for p in b.iterdir()),
+                         sorted(['channel.json', 'channel.json.sig', 'origin.json', 'slot.json', *self.m.SLOT_FILES]))
 
 
     # -- signed release notes, components and the public status document ---------------

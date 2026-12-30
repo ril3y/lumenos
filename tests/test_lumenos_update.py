@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import contextlib
 import shutil
 import subprocess
 import tarfile
@@ -183,6 +184,38 @@ class UpdaterTests(unittest.TestCase):
         self.assertNotIn('pending', self.m.load_state()['components']['ui'])
         self.assertFalse((self.tmp / 'opt/ui/1.1.0').exists())
 
+    def test_boot_recovery_restores_an_interrupted_activation_offline_through_the_cli(self):
+        """lumenos-update-recover.service at boot: `recover` restores the release the interrupted
+        switch replaced, without fetching anything, whatever the automatic-install setting."""
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def dies(component, version):
+            raise KeyboardInterrupt   # stands in for a kill/power loss mid-activation
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.current(), '1.1.0')
+        def no_network(*a, **k):
+            raise AssertionError('recovery must not fetch')
+        checked = []
+        with mock.patch.object(self.m, 'fetch', no_network), \
+             mock.patch.object(self.m, 'restart_and_check', lambda c, v, **k: (checked.append(v), (True, 'ok'))[1]):
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 0)
+            self.assertEqual(self.current(), '1.0.0')
+            self.assertEqual(checked, ['1.0.0'], 'the restored release is health-checked')
+            record = self.m.load_state()['components']['ui']
+            self.assertNotIn('pending', record)
+            self.assertIn('1.1.0', record['bad_versions'])
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 0, 'nothing pending: no change')
+            self.assertEqual(checked, ['1.0.0'])
+        self.publish('1.2.0')
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        with mock.patch.object(self.m, 'restart_and_check', lambda c, v, **k: (False, 'web down')):
+            self.assertEqual(self.m.main(['recover', '--component', 'ui']), 3, 'a failed restore is a failed unit')
+
     def test_exception_during_activation_restores_previous_and_marks_bad(self):
         self.publish('1.0.0')
         self.apply()
@@ -221,7 +254,8 @@ class UpdaterTests(unittest.TestCase):
         self.calls.clear()
         self.probe = lambda c, v: (v == '1.0.0', 'probe')
         self.assertEqual(self.apply(), 'rolled-back')
-        restarts = [c for c in self.calls if c[0] == 'restart']
+        must = self.m.COMPONENTS['ui']['must_be_active']
+        restarts = [c for c in self.calls if c[0] == 'restart' and c[1:] == must]
         self.assertEqual(len(restarts), 2, 'candidate and restored version are both started')
         self.assertEqual(restarts[-1][1:], ('lumenos-web.service', 'lumenos-kiosk.service'))
         self.assertNotIn('try-restart', [c[0] for c in restarts])
@@ -243,6 +277,111 @@ class UpdaterTests(unittest.TestCase):
         self.m.systemctl = lambda *a: subprocess.CompletedProcess(a, 1 if a[0] == 'restart' else 0, '', 'boom')
         self.assertEqual(self.apply(), 'rollback-failed')
 
+    def feeders(self, running, refuse=(), dead_after=(), times=1):
+        """systemd as the health check sees it: which feeders ran before, which restarts fail and
+        which units are down once the new release started."""
+        state = {'restarted': 0}
+        up = set(running) | set(self.m.COMPONENTS['ui']['must_be_active'])
+        def systemctl(*a):
+            self.calls.append(a)
+            if a[0] == 'restart':
+                state['restarted'] += 1
+                fail = set(a[1:]) & set(refuse) and state['restarted'] <= times
+                if fail:
+                    up.difference_update(a[1:])      # a failed restart leaves the unit down
+                else:
+                    up.update(a[1:])                 # a unit restarted successfully runs
+                return subprocess.CompletedProcess(a, 1 if fail else 0, '', 'unit failed')
+            if a[0] == 'is-active':
+                # Down only while the candidate runs (its first restarts), not after restoration.
+                down = dead_after if 0 < state['restarted'] <= 2 else ()
+                ok = a[-1] in up and a[-1] not in down
+                return subprocess.CompletedProcess(a, 0 if ok else 3, '', '')
+            return subprocess.CompletedProcess(a, 0, '', '')
+        self.m.systemctl = systemctl
+
+    def test_a_feeder_that_was_running_must_restart_and_stay_up_or_the_release_is_rolled_back(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.feeders(running={'lumenos-brief.service'}, refuse={'lumenos-brief.service'})
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertIn('restart of lumenos-brief.service failed', self.m.load_state()['components']['ui']['last_error'])
+        self.publish('1.2.0')
+        self.feeders(running={'lumenos-brief.service'}, dead_after={'lumenos-brief.service'})
+        self.assertEqual(self.apply(), 'rolled-back')
+        self.assertIn('lumenos-brief.service did not come back', self.m.load_state()['components']['ui']['last_error'])
+
+    def test_restoration_brings_back_the_feeders_that_ran_before_even_if_the_candidate_killed_them(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        # brief ran before; under the candidate it dies after its restart (and is still down when
+        # restoration starts). Recomputing "running" then would leave it out.
+        self.feeders(running={'lumenos-brief.service'}, dead_after={'lumenos-brief.service'})
+        self.calls.clear()
+        self.assertEqual(self.apply(), 'rolled-back')
+        restarts = [a[1:] for a in self.calls if a[0] == 'restart']
+        self.assertEqual(restarts.count(('lumenos-brief.service',)), 2, 'restarted for the candidate and again on restore')
+        self.assertEqual(self.m.load_state()['components']['ui'].get('pending'), None)
+
+    def test_the_expected_feeders_are_kept_with_the_pending_intent_for_recovery(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.feeders(running={'lumenos-brief.service', 'lumenos-conditions.service'})
+        def dies(component, version):
+            raise KeyboardInterrupt
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        pending = self.m.load_state()['components']['ui']['pending']
+        self.assertEqual(sorted(pending['feeders']), ['lumenos-brief.service', 'lumenos-conditions.service'])
+        self.feeders(running=set())                     # after the crash nothing feeds yet
+        self.calls.clear()
+        self.probe = lambda c, v: (True, 'ok')
+        self.assertEqual(self.m.recover_pending('ui', probe=self.probe), 'rolled-back')
+        restarted = {u for a in self.calls if a[0] == 'restart' for u in a[1:]}
+        self.assertLessEqual({'lumenos-brief.service', 'lumenos-conditions.service'}, restarted)
+        self.assertIsNone(self.m.saved_feeders('ui', ['lumenos-kiosk.service']), 'only feeders, never must-run units')
+        self.assertIsNone(self.m.saved_feeders('ui', 'lumenos-brief.service'))
+
+    def test_a_present_but_invalid_feeder_record_refuses_recovery_and_keeps_the_intent(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        def dies(component, version):
+            raise KeyboardInterrupt
+        self.probe = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.probe = lambda c, v: (True, 'ok')
+        for bad in (None, 'lumenos-brief.service', ['lumenos-kiosk.service'], ['nope.service'],
+                    ['lumenos-brief.service', 'lumenos-brief.service'], [1]):
+            with self.subTest(bad=bad):
+                state = self.m.load_state()
+                state['components']['ui']['pending']['feeders'] = bad
+                self.m.save_state(state)
+                with self.assertRaisesRegex(self.m.UpdateError, 'invalid feeder record'):
+                    self.m.recover_pending('ui', probe=self.probe)
+                self.assertEqual(self.m.load_state()['components']['ui']['pending']['feeders'], bad)
+                self.assertEqual(self.current(), '1.1.0', 'nothing was switched')
+        state = self.m.load_state()
+        del state['components']['ui']['pending']['feeders']          # an older intent: absent
+        self.m.save_state(state)
+        self.assertEqual(self.m.recover_pending('ui', probe=self.probe), 'rolled-back')
+        self.assertEqual(self.current(), '1.0.0')
+
+    def test_a_feeder_that_was_stopped_is_neither_started_nor_required(self):
+        self.publish('1.0.0')
+        self.apply()
+        self.publish('1.1.0')
+        self.calls.clear()
+        self.feeders(running=set())
+        self.assertEqual(self.apply(), 'installed')
+        restarted = {u for a in self.calls if a[0] == 'restart' for u in a[1:]}
+        self.assertEqual(restarted, set(self.m.COMPONENTS['ui']['must_be_active']))
+
     def test_state_is_fsynced_before_and_after_rename(self):
         events = []
         real_fsync, real_replace = os.fsync, os.replace
@@ -258,6 +397,51 @@ class UpdaterTests(unittest.TestCase):
         finally:
             self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
         self.assertEqual(events, [('fsync', 'state.json.tmp'), ('replace', 'state.json'), ('fsync', 'state')])
+
+    def test_every_staged_directory_is_durable_before_the_release_is_published(self):
+        self.publish('1.0.0', files={'www/index.html': b'<p>1</p>', 'www/img/deep/a.png': b'x', 'lib/feed.py': b'#'})
+        events = []
+        real_fsync, real_replace = os.fsync, os.replace
+        def fsync(fd):
+            target = os.readlink('/proc/self/fd/%d' % fd)
+            if os.path.isdir(target):
+                events.append(('fsync-dir', os.path.basename(target)))
+            return real_fsync(fd)
+        def replace(a, b):
+            events.append(('replace', os.path.basename(a), os.path.basename(b)))
+            return real_replace(a, b)
+        self.m.os.fsync, self.m.os.replace = fsync, replace
+        try:
+            self.assertEqual(self.apply(), 'installed')
+        finally:
+            self.m.os.fsync, self.m.os.replace = real_fsync, real_replace
+        publish = next(i for i, e in enumerate(events) if e[0] == 'replace' and e[2] == '1.0.0')
+        before = {e[1] for e in events[:publish] if e[0] == 'fsync-dir'}
+        self.assertLessEqual({'deep', 'img', 'www', 'lib'}, before)
+        self.assertTrue(any(e[1].startswith('.staging-') for e in events[:publish] if e[0] == 'fsync-dir'))
+        self.assertIn(('fsync-dir', 'ui'), events[publish:], 'the component directory after the rename')
+
+    def test_a_prune_that_cannot_free_an_old_release_is_reported(self):
+        if os.geteuid() == 0:
+            self.skipTest('root removes the directory regardless of its mode')
+        for v in ('1.0.0', '1.1.0', '1.2.0'):
+            self.publish(v)
+            self.apply()
+        base = self.m.component_dir('ui')
+        stuck = base / '0.9.0' / 'www'
+        stuck.mkdir(parents=True)
+        (stuck / 'index.html').write_text('x')
+        stuck.chmod(0o500)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                self.m.prune('ui', {'1.2.0', '1.1.0'})
+        finally:
+            stuck.chmod(0o700)
+        logged = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(e['event'], e['path']) for e in logged], [('prune-incomplete', '0.9.0')])
+        self.assertIn('Permission denied', logged[0]['error'])
+        self.assertTrue((base / '1.2.0').is_dir() and (base / '1.1.0').is_dir(), 'kept releases untouched')
 
     def test_durable_write_completes_short_writes(self):
         real_write = os.write

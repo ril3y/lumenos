@@ -153,6 +153,22 @@ class OsUpdates(Jobs):
   self.backend.ab(phase='rebooting',result='staged',updated_at=BOOTED_AT+60);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['can_install'],os_['progress']['stale']),('rebooting',False,False))
   with self.assertRaisesRegex(P.UpdateError,'update_not_available'):self.c.dispatch({'op':'os-install'})
+ def test_a_refused_restart_asks_the_owner_to_restart_and_offers_no_install(self):
+  for phase in ('staged','trial'):
+   self.backend.ab(phase=phase,result='reboot-refused',last_error='restart was refused',updated_at=BOOTED_AT+60);os_=self.c.status()['os']
+   self.assertEqual((os_['state'],os_['can_install'],os_['progress']['stale']),('restart-needed',False,False),phase)
+  self.backend.ab(phase='staged',result='reboot-refused',updated_at=BOOTED_AT-60,boot_id=OLD_BOOT)
+  self.assertNotEqual(self.c.status()['os']['state'],'restart-needed','an earlier boot\'s refusal is not this boot\'s')
+  self.backend.os_result='reboot-refused';self.backend.ab();self.c.dispatch({'op':'os-install'})
+  self.assertTrue(self.c.worker('os-install'));self.assertEqual(self.c.status()['os']['job']['outcome'],'reboot-refused')
+ def test_a_refused_restart_on_an_unadmitted_trial_boot_still_asks_for_a_restart(self):
+  self.backend.ab(phase='trial',result='reboot-refused',last_error='restart was refused',updated_at=BOOTED_AT+60)
+  self.backend.layout.update(admitted=False,reason='boot_check_pending')
+  os_=self.c.status()['os']
+  self.assertEqual((os_['state'],os_['admitted'],os_['can_install'],os_['can_check']),('restart-needed',False,False,False))
+  self.assertEqual(os_['progress']['result'],'reboot-refused')
+  self.backend.ab(phase='trial',result='unhealthy',updated_at=BOOTED_AT+60);self.backend.layout.update(admitted=False,reason='boot_check_pending')
+  self.assertEqual(self.c.status()['os']['state'],'unavailable','only a refusal overrides the unadmitted answer')
  def test_stale_phases_are_reported_not_assumed(self):
   self.backend.ab(phase='downloading',file='root.img',bytes_done=5,bytes_total=10,updated_at=BOOTED_AT+60);os_=self.c.status()['os']
   self.assertEqual((os_['state'],os_['progress']['stale']),('stale',True),'no updater holds the lock: it will not finish')

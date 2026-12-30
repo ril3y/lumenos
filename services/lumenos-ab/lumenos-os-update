@@ -463,10 +463,12 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
 
     target = other(booted).decode()
     staging = slots_dir() / ('.staging-' + target)
-    shutil.rmtree(staging, ignore_errors=True)
+    clear(staging, 'an interrupted download for slot ' + target)
     # The inactive slot is never booted while no trial points at it (checked above),
-    # so removing it can't affect the next boot. It also frees its space.
-    shutil.rmtree(slots_dir() / target, ignore_errors=True)
+    # so removing it can't affect the next boot. It also frees its space. A slot that was
+    # booted before keeps that boot's /var layer, owned by many users: clear() must remove
+    # all of it, or refuse here, before anything is downloaded.
+    clear(slots_dir() / target, 'the inactive slot ' + target)
     fsync_dir(slots_dir())
     need = sum(row['bytes'] for row in slot['files'].values()) + SPACE_MARGIN
     fs = os.statvfs(USERDATA)
@@ -498,7 +500,12 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
         os.rename(staging, slots_dir() / target)
         fsync_dir(slots_dir())
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        # The original failure is what the owner sees; a leftover is reported here and the next
+        # attempt's clear() refuses before downloading until it is gone.
+        try:
+            clear(staging, 'the failed download for slot ' + target)
+        except UpdateError as leftover:
+            log('cleanup-incomplete', error=str(leftover))
         raise
     channel.context.recheck()
     with control(writable=True) as tx:
@@ -512,8 +519,57 @@ def _apply(conf, now, reboot, fetcher, opener, signers, systemctl, status):
     if reboot:
         status.set(phase='rebooting')
         log('rebooting', into=target)
-        systemctl('reboot')
+        if not request_reboot(systemctl, status, phase='staged',
+                              why='%s is staged and its trial is armed' % available):
+            return 'reboot-refused'
     return 'staged'
+
+
+def request_reboot(systemctl, status, phase, why):
+    """Ask systemd to restart. A refusal is reported as it is, never as a restart underway: the
+    armed trial stays armed (the next restart runs it), and the owner page asks for a restart."""
+    try:
+        result = systemctl('reboot')
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Unconfirmed is not underway: report it the same way, with the armed trial kept.
+        detail = U.public_error(exc)[:160]
+    else:
+        if result.returncode == 0:
+            return True
+        detail = ((getattr(result, 'stderr', '') or '').strip().splitlines() or ['exit %d' % result.returncode])[-1][:160]
+    status.set(phase=phase, result='reboot-refused',
+               last_error='%s, but the restart was refused (%s). Restart the Mirror to continue.' % (why, detail))
+    log('reboot-refused', phase=phase, error=detail)
+    return False
+
+
+def clear(path, what):
+    """Remove `path` completely, or raise. Never leaves a partly removed tree behind silently:
+    a leftover makes the later rename into place fail after the whole download."""
+    if not os.path.lexists(path):
+        return
+    first, count = [], [0]
+    def failed(where, exc):
+        count[0] += 1
+        if not first:
+            first.append((Path(where), exc))
+    if path.is_symlink() or not path.is_dir():
+        try:
+            path.unlink()
+        except OSError as exc:
+            failed(path, exc)
+    else:
+        shutil.rmtree(path, onexc=lambda _func, where, exc: failed(where, exc))
+    if os.path.lexists(path):
+        where, exc = first[0] if first else (path, None)
+        try:
+            shown = where.relative_to(USERDATA)
+        except ValueError:
+            shown = where.name
+        reason = getattr(exc, 'strerror', None) or 'still present'
+        more = ' and %d more' % (count[0] - 1) if count[0] > 1 else ''
+        raise UpdateError('could not clear %s (%s: %s%s); no slot file was downloaded'
+                          % (what, shown, reason, more))
 
 
 def write_layout_receipt(booted):
@@ -577,7 +633,9 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
                        last_error='trial of %s is unhealthy: %s not active (%d tries left)'
                        % (running['version'], ', '.join(bad), block['tries_left']))
             log('trial-unhealthy', slot=booted.decode(), units=bad, tries_left=block['tries_left'])
-            systemctl('reboot')
+            if not request_reboot(systemctl, status, phase='trial',
+                                  why='the trial of %s is unhealthy (%s not active)' % (running['version'], ', '.join(bad))):
+                return 'unhealthy-reboot-refused'
             return 'unhealthy'
     # Order matters for power loss. Record a failure in our state BEFORE clearing it from the
     # control block: if power is cut between the two, the block still shows the failed trial,
@@ -607,7 +665,13 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
                      installed_at=int(time.time()))
         state['installed_release'] = running
         state.pop('pending', None)
-        save_state(state)
+        try:
+            save_state(state)
+        except (OSError, UpdateError) as exc:
+            # The control block already says committed; a re-run reconciles it (outcome
+            # 'unchanged' with this slot pending). Ask the unit to retry instead of waiting a boot.
+            log('commit-not-recorded', slot=booted.decode(), error=U.public_error(exc))
+            raise Reconcile('the commit of slot %s is not recorded yet: %s' % (booted.decode(), U.public_error(exc))) from exc
         before = slot_release(other(booted))
         status.set(phase='committed', result='committed', current=running['version'],
                    installed_notes=running['notes'], notes=running['notes'], available=running['version'],
@@ -632,6 +696,13 @@ def _boot_ok(conf, systemctl, wait, clock, sleep, status):
         status.set(current=running['version'],installed_notes=running['notes'])
     write_layout_receipt(booted)
     return outcome
+
+
+class Reconcile(UpdateError):
+    """The boot-control block changed but this updater's record of it did not: retry soon."""
+
+
+RETRY_EXIT = 4   # lumenos-boot-ok.service restarts on it (only 1 and 2 are final)
 
 
 def main(argv=None):
@@ -675,10 +746,13 @@ def main(argv=None):
         else:
             with exclusive(wait=BOOT_OK_LOCK_WAIT):
                 outcome = boot_ok(conf)
-            return 2 if outcome == 'unhealthy' else 0
+            return 2 if outcome in ('unhealthy', 'unhealthy-reboot-refused') else 0
     except U.UpdateBusy as exc:
         log('busy', error=str(exc))
         return U.BUSY_EXIT
+    except Reconcile as exc:
+        log('error', error=str(exc), retry=True)
+        return RETRY_EXIT
     except (UpdateError, A.ControlError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log('error', error=str(exc))
         return 1

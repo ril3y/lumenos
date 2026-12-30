@@ -32,6 +32,7 @@ export const OS_STATE_LABELS: Readonly<Record<string, string>> = {
   'result-unconfirmed': 'The last request finished, but its result was not recorded',
   stale: 'The last update step did not finish',
   rebooting: 'Restarting into the new system…',
+  'restart-needed': 'The Mirror could not restart by itself. Restart it to continue the update.',
   committed: 'Update installed',
   'rolled-back': 'Update rolled back',
   failed: 'Last update operation failed',

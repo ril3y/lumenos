@@ -1,4 +1,4 @@
-"""Root CLI settings adapters with synthetic root facts and a fake read-only abctl."""
+"""Root CLI settings adapters with synthetic root facts and a fake live A/B status socket."""
 import contextlib
 import copy
 import io
@@ -31,12 +31,37 @@ class SettingsCli(unittest.TestCase):
         while parent!=self.root:parent.chmod(0o700);parent=parent.parent
         raw=value if isinstance(value,bytes)else json.dumps(value).encode()
         path.write_bytes(raw);path.chmod(mode);return path
-    def abctl(self,value):
+    def abctl(self,value,boot=None,mode=0o600):
+        """The root-only live status socket (lumenos-abctl-status): one fixed reply per connection.
+        The helper sends nothing; the reply carries this boot's id unless `boot` overrides it."""
+        import socket,threading
         self.write('/usr/share/lumenos/layout',b'ab-1\n',0o644)
-        source=('import os,sys\nassert sys.argv[1:]==["status"]\n'
-                'assert "LUMENOS_AB_DEVICE" not in os.environ\n'
-                'print('+repr(json.dumps(value))+')\n').encode()
-        return self.write('/usr/local/sbin/lumenos-abctl',source,0o755)
+        run=self.root/'run';run.mkdir(mode=0o755,exist_ok=True);run.chmod(0o755)
+        path=run/'lumenos-abctl-status.sock'
+        if hasattr(self,'server'):self.server.close()
+        path.unlink(missing_ok=True)
+        server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(4)
+        os.chmod(path,mode);self.server=server;self.addCleanup(server.close)
+        reply=value if isinstance(value,bytes) else json.dumps(
+            value if not isinstance(value,dict) or 'boot_id' in value or boot is False
+            else dict(value,boot_id=boot or U.boot_id())).encode()
+        self.requests=[]
+        def serve():
+            while True:
+                try:conn,_=server.accept()
+                except OSError:return
+                with conn:
+                    conn.settimeout(5);got=b''
+                    try:
+                        while True:
+                            chunk=conn.recv(4096)
+                            if not chunk:break
+                            got+=chunk
+                    except OSError:pass
+                    self.requests.append(got)
+                    conn.sendall(reply)
+        threading.Thread(target=serve,daemon=True).start()
+        return path
     def test_live_trial_is_queried_not_inferred_from_old_receipt(self):
         block={'copy':0,'state':{'active':'a','trial':None,'tries_left':0,'seq':7}}
         self.abctl(block);U._settings_live_guard(P,self.storage)
@@ -58,8 +83,17 @@ class SettingsCli(unittest.TestCase):
         for bad in ({},dict(good,copy=True),dict(good,state=None),dict(good,state=good['state']|{'seq':True})):
             self.abctl(bad)
             with self.assertRaises(U.UpdateError):U._settings_live_guard(P,self.storage)
-        path=self.abctl(good);path.chmod(0o777)
+        for bad in (dict(good,boot_id='00000000-0000-0000-0000-000000000000'),
+                    {'copy':1,'state':good['state']}|{'boot_id':None},b'',b'x'*5000):
+            self.abctl(bad)
+            with self.assertRaises(U.UpdateError):U._settings_live_guard(P,self.storage)
+        self.abctl(good)
+        U._settings_live_guard(P,self.storage)
+        self.assertEqual(self.requests,[b''])                     # the helper sends no request
+        self.abctl(good,mode=0o666)                               # a socket others could reach
         with self.assertRaises(U.UpdateError):U._settings_live_guard(P,self.storage)
+        self.server.close();(self.root/'run/lumenos-abctl-status.sock').unlink()
+        with self.assertRaisesRegex(U.UpdateError,'unavailable'):U._settings_live_guard(P,self.storage)
         self.write('/usr/share/lumenos/layout',b'unknown-layout\n',0o644)
         with self.assertRaises(U.UpdateError):U._settings_live_guard(P,self.storage)
     def test_invalidation_keeps_installed_identity_and_bad_versions_but_erases_old_offers(self):

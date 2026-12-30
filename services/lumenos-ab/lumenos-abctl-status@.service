@@ -1,0 +1,35 @@
+[Unit]
+Description=LumenOS live A/B control status (fixed, read-only)
+# Only an A/B slot image has a control block to read.
+ConditionPathExists=/usr/share/lumenos/layout
+[Service]
+Type=exec
+User=root
+Group=root
+# No input is read from the caller: no device, path or operation is selectable.
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/lumenos-abctl live-status
+StandardInput=null
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=15
+NoNewPrivileges=yes
+# Root reads the root:disk userdata partition it owns, /proc and /sys; nothing else.
+CapabilityBoundingSet=
+# Not PrivateDevices: the control block is on the real mounted userdata partition, which
+# lumenos-abctl resolves from the mount and checks against lumenos.datauuid.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=48M
+TasksMax=2
