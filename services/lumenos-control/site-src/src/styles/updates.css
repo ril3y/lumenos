@@ -289,6 +289,52 @@
   }
 }
 
+/* A running check: a thin bar under the tile's state line, with an accent band passing through.
+   Reduced motion keeps the bar and the band, still. */
+.upd-checking {
+  margin: 2px 0 4px;
+}
+.upd-checking progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  overflow: hidden;
+  background-color: var(--line-2);
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent) 30%,
+    var(--accent) 70%,
+    transparent
+  );
+  background-repeat: no-repeat;
+  background-size: 60% 100%;
+  background-position: -150% 0;
+  animation: upd-check 1.6s linear infinite;
+}
+.upd-checking progress::-webkit-progress-bar {
+  background: transparent;
+}
+.upd-checking progress::-moz-progress-bar {
+  background: transparent;
+}
+@keyframes upd-check {
+  from {
+    background-position: -150% 0;
+  }
+  to {
+    background-position: 250% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upd-checking progress {
+    animation: none;
+    background-position: 50% 0;
+  }
+}
+
 /* Automatic installs: two switches and the install hours, as rows. */
 .upd-rows {
   display: grid;
@@ -603,6 +649,24 @@ button.upd-link:hover {
   }
   .upd-install .tile-hint {
     font-size: 13px;
+  }
+  /* Both parts offer an update (usual after the automatic checks): the two install tiles share
+     a row, each under its own part, so the page still fits one screen. */
+  .upd-grid:has(.upd-install-ui):has(.upd-install-os) {
+    grid-template-areas:
+      'ui os'
+      'uiact osact'
+      'osnote osnote'
+      'autos autos'
+      'feedback feedback'
+      'foot foot';
+  }
+  .upd-grid:has(.upd-install-ui):has(.upd-install-os) .upd-install {
+    column-gap: 8px;
+    padding: 8px 12px 10px;
+  }
+  .upd-grid:has(.upd-install-ui):has(.upd-install-os) .upd-install .tile-title {
+    font-size: 22px;
   }
   .upd-auto .upd-rows {
     margin-top: 0;

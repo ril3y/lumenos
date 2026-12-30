@@ -20,16 +20,18 @@ The default window is 02–05, Mirror local time. The settings site has no switc
 
 The display software draws the face and cards.
 
+Opening **Updates** checks the display software and then the operating system by itself. Each tile shows **Checking…** and then the result. A part checked in the last five minutes isn't checked again; select **Check now** to check anyway.
+
 To update now:
 
-1. Select **Check now**.
+1. Open **Updates** and wait for the check, or select **Check now**.
 2. If a newer release is found, select **Install now**.
 
 The display restarts. The settings site stays available. If the new version isn't healthy, the updater tries to roll back.
 
 ## Update the operating system
 
-1. Select **Check now**.
+1. Open **Updates** and wait for the check, or select **Check now**.
 2. Read **Changes in** to see what the release changes.
 3. Select **Install and restart**.
 

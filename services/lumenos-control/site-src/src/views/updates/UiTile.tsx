@@ -1,6 +1,7 @@
 // Mirror software (the display UI channel): its status tile, the install tile while a newer
 // release is offered, and a Details sheet with what changes and where it comes from.
 import { Fact } from '../../components/Fact';
+import { partChecking } from './autoCheck';
 import { ComponentTile, type StateTone } from './ComponentTile';
 import { InstallTile } from './InstallTile';
 import { LiveLines } from './LiveLines';
@@ -8,11 +9,14 @@ import { checkedAt, RUNNING_STATES, STATE_LABELS } from './messages';
 import { isMoving, offeredVersion } from './presentation';
 import { offeredNotesTitle, ReleaseInfo } from './ReleaseInfo';
 import type { UiUpdateStatus, UpdateOp } from './types';
+import type { PartCheck } from './useChecks';
 
 interface Props {
   ui: UiUpdateStatus;
   /** Disable every button (a request is in flight or the last read failed). */
   locked: boolean;
+  /** This page's own check of the part (useChecks). */
+  run: PartCheck;
   onRequest: (op: UpdateOp) => void;
 }
 
@@ -24,7 +28,7 @@ function tone(state: string, offered: boolean): StateTone {
   return ATTENTION.includes(state) ? 'warn' : undefined;
 }
 
-export function UiTile({ ui, locked, onRequest }: Props) {
+export function UiTile({ ui, locked, run, onRequest }: Props) {
   const running = RUNNING_STATES.includes(ui.state);
   const notDowngraded = Boolean(
     ui.available && !ui.has_update && ui.installed && ui.available !== ui.installed,
@@ -42,6 +46,8 @@ export function UiTile({ ui, locked, onRequest }: Props) {
   // While this part's own install runs, the tile shows its progress; a disabled install tile
   // would only repeat it. Blocked by anything else, the install tile stays and says why.
   const ownRun = ui.state === 'installing' || isMoving(ui.progress);
+  // A running check says so in the state line; the updater's first report is not awaited aloud.
+  const checking = run.phase === 'checking' || partChecking(ui);
   return (
     <div className="upd-part" data-component="ui">
       <ComponentTile
@@ -52,6 +58,9 @@ export function UiTile({ ui, locked, onRequest }: Props) {
         tone={tone(ui.state, ui.has_update)}
         checked={ui.last_check}
         check={{ disabled: locked || !ui.can_check, onClick: () => onRequest('check') }}
+        checking={checking}
+        run={run}
+        upToDate={ui.state === 'up-to-date' && !notDowngraded}
         details={<UiDetails ui={ui} notDowngraded={notDowngraded} fallback={fallback} />}
       >
         {notesTitle ? <p className="upd-meta upd-offer-notes">{notesTitle}</p> : null}
@@ -61,7 +70,7 @@ export function UiTile({ ui, locked, onRequest }: Props) {
           </p>
         ) : null}
         <LiveLines progress={ui.progress} system={false} />
-        {ui.progress_withheld ? (
+        {ui.progress_withheld && !checking ? (
           <p className="upd-meta">
             {running
               ? 'Waiting for the updater’s first report on this request.'

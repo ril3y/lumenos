@@ -507,6 +507,14 @@ input[type='checkbox'][role='switch']:checked::after {
 #status:empty {
   display: none;
 }
+/* On the sign-in screen the message belongs to the form: directly below it, on its column. */
+#status[data-place='signin'] {
+  align-self: center;
+  box-sizing: border-box;
+  width: min(372px, calc(100vw - 48px));
+  max-width: none;
+  margin: -24px 0 16px;
+}
 #status[data-tone='error'] {
   background: #2a0f0c;
   box-shadow: inset 0 0 0 1px var(--danger);

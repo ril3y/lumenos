@@ -1,7 +1,9 @@
 // State and server calls for the Updates view.
 // Reads happen on show, on Refresh, on return-to-tab, and every 2 s only while an update runs and
-// the view is visible; nothing polls in the background. During an OS install the Mirror restarts:
-// a failed read then means "reconnecting", and reads continue every 5 s until it answers.
+// the view is visible; nothing polls in the background. Opening the view also checks each part
+// that may be checked, one after the other (autoCheck.ts decides; useChecks remembers). During an
+// OS install the Mirror restarts: a failed read then means "reconnecting", and reads continue
+// every 5 s until it answers.
 import { useEffect, useRef, useState } from 'react';
 import { api, errorText, hasStatus } from '../../api/client';
 import { useDocumentVisibility } from '../../hooks/useDocumentVisibility';
@@ -12,10 +14,12 @@ import { useSession } from '../../hooks/useSession';
 import { useStatus } from '../../hooks/useStatus';
 import { useView } from '../../hooks/useView';
 import { useLiveStatus } from '../../hooks/useLiveStatus';
+import { CHECK_OP, type Part } from './autoCheck';
 import { reconnectMessage } from './presentation';
 import type { Tone } from '../../status/StatusContext';
 import { expectsRestart, updateErrorMessage, updatesRunning } from './messages';
 import type { UpdateOp, UpdatesStatus } from './types';
+import { useChecks } from './useChecks';
 
 const POLL_MS = 2000;
 const RECONNECT_MS = 5000;
@@ -27,12 +31,12 @@ const PATHS: Readonly<Record<UpdateOp, string>> = {
   'os-install': '/owner/updates/os/install-now',
 };
 
-const PENDING: Readonly<Record<UpdateOp, string>> = {
-  check: 'Requesting a display-software check…',
+// A check reports in its own tile (Checking…, then the result); installs use the feedback line.
+const PENDING: Readonly<Partial<Record<UpdateOp, string>>> = {
   install: 'Starting the display update…',
-  'os-check': 'Requesting a system update check…',
   'os-install': 'Starting the system update…',
 };
+const CHECKS: Readonly<Partial<Record<UpdateOp, Part>>> = { check: 'ui', 'os-check': 'os' };
 
 export interface Feedback {
   text: string;
@@ -56,6 +60,13 @@ export function useUpdates() {
   const busy = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const last = useRef<UpdatesStatus | null>(null);
+  const checks = useChecks();
+
+  /** Every fresh status: settle finished checks, then start the next automatic one, if any. */
+  function fresh(next: UpdatesStatus): void {
+    const start = checks.observe(next, updatesRunning(next.ui, next.os));
+    if (start) void request(CHECK_OP[start], true);
+  }
 
   const live = useLiveStatus<UpdatesStatus>({
     path: '/owner/updates',
@@ -69,8 +80,10 @@ export function useUpdates() {
       setBodyLocked(false);
       if (updatesRunning(next.ui, next.os))
         timer.current = window.setTimeout(() => void read(true, true), POLL_MS);
+      fresh(next);
     },
     fail: (error) => {
+      checks.lost();
       setBodyLocked(true);
       if (hasStatus(error, 401)) signin(errorText(error));
       else setFeedback({ text: updateErrorMessage(error), tone: 'error' });
@@ -88,8 +101,9 @@ export function useUpdates() {
     if (busy.current || !isVisible()) return false;
     busy.current = true;
     live.cancel();
+    let next: UpdatesStatus | null;
     try {
-      const next = await api<UpdatesStatus>('/owner/updates', 'GET', undefined, { passive });
+      next = await api<UpdatesStatus>('/owner/updates', 'GET', undefined, { passive });
       last.current = next;
       setValue(next);
       setBodyLocked(false);
@@ -97,8 +111,9 @@ export function useUpdates() {
       if (updatesRunning(next.ui, next.os)) {
         timer.current = window.setTimeout(() => void read(false, true), POLL_MS);
       }
-      return true;
     } catch (error) {
+      next = null;
+      checks.lost();
       if (hasStatus(error, 401)) {
         signin(errorText(error));
       } else if (expectsRestart(last.current?.os)) {
@@ -113,25 +128,30 @@ export function useUpdates() {
         setFeedback({ text: updateErrorMessage(error), tone: 'error' });
         setBodyLocked(true);
       }
-      return false;
     } finally {
       busy.current = false;
       setRefreshLocked(false);
     }
+    if (next) fresh(next);
+    return next !== null;
   }
 
   async function send(op: UpdateOp, password?: string): Promise<unknown> {
     return api(PATHS[op], 'POST', password === undefined ? {} : { password });
   }
 
-  async function request(op: UpdateOp): Promise<void> {
+  /** `auto`: started by the view itself, so a refusal stays in the tile and raises no toast. */
+  async function request(op: UpdateOp, auto = false): Promise<void> {
     if (busy.current) return;
     busy.current = true;
     live.cancel();
     window.clearTimeout(timer.current);
     setBodyLocked(true);
     setRefreshLocked(true);
-    setFeedback({ text: PENDING[op], tone: 'info' });
+    const part = CHECKS[op];
+    if (part) checks.began(part);
+    else checks.forget();
+    if (!auto) setFeedback({ text: PENDING[op] ?? '', tone: 'info' });
     let cancelled = false;
     try {
       if (op === 'install' || op === 'os-install') {
@@ -162,31 +182,41 @@ export function useUpdates() {
       } else {
         await send(op);
       }
-      setFeedback(
-        cancelled
-          ? { text: 'Install cancelled. Nothing was changed.', tone: 'info' }
-          : { text: 'Request accepted.', tone: 'info' },
-      );
+      if (!part)
+        setFeedback(
+          cancelled
+            ? { text: 'Install cancelled. Nothing was changed.', tone: 'info' }
+            : { text: 'Request accepted.', tone: 'info' },
+        );
     } catch (error) {
       // As before: a 401 returns to sign-in and still reports the unconfirmed request.
       if (hasStatus(error, 401)) signin(errorText(error));
       const message = updateErrorMessage(error);
-      setFeedback({ text: message, tone: 'error' });
-      status(message, 'error');
+      if (part) checks.refused(part, message);
+      if (!auto) {
+        setFeedback({ text: message, tone: 'error' });
+        status(message, 'error');
+      }
     } finally {
       busy.current = false;
       await read(true);
     }
   }
 
-  useOnShow(() => void read());
+  useOnShow(() => {
+    checks.arm();
+    void read();
+  });
 
   useDocumentVisibility(() => {
     if (!isVisible()) window.clearTimeout(timer.current);
-    else void read();
+    else {
+      checks.arm();
+      void read();
+    }
   });
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  return { value, feedback, bodyLocked, refreshLocked, read, request };
+  return { value, feedback, bodyLocked, refreshLocked, checks: checks.checks, read, request };
 }

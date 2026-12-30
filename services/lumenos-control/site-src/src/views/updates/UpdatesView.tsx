@@ -1,5 +1,6 @@
 // Updates: one screen of tiles. Mirror software and operating system each show their version,
-// state and last check, with Check now; an offered update adds an accent install tile. Automatic
+// state and last check, with Check now; opening the view checks both by itself, and each tile
+// shows its own check and result. An offered update adds an accent install tile. Automatic
 // installs are one compact tile; release notes, details and the developer channel sit behind
 // sheets, so the page never becomes one long scroll.
 import { ViewSection } from '../../shell/ViewSection';
@@ -27,7 +28,7 @@ function Reading({ name, title, what }: { name: 'ui' | 'os'; title: string; what
 }
 
 export function UpdatesView() {
-  const { value, feedback, bodyLocked, refreshLocked, read, request } = useUpdates();
+  const { value, feedback, bodyLocked, refreshLocked, checks, read, request } = useUpdates();
   const settled = useSettled(value ? updatesRunning(value.ui, value.os) : false);
   const settings = useUpdateSettings(settled);
   // Saving stays off until a failed read is resolved, so nothing is saved over unknown state.
@@ -41,8 +42,18 @@ export function UpdatesView() {
       <div className="upd-grid">
         {value ? (
           <>
-            <UiTile ui={value.ui} locked={bodyLocked} onRequest={(op) => void request(op)} />
-            <OsTile os={value.os} locked={bodyLocked} onRequest={(op) => void request(op)} />
+            <UiTile
+              ui={value.ui}
+              locked={bodyLocked}
+              run={checks.ui}
+              onRequest={(op) => void request(op)}
+            />
+            <OsTile
+              os={value.os}
+              locked={bodyLocked}
+              run={checks.os}
+              onRequest={(op) => void request(op)}
+            />
           </>
         ) : (
           <>

@@ -3,6 +3,7 @@
 // offered, the tile is followed by the install tile, what the restart does, and the note that
 // admission is not hardware qualification.
 import { Fact } from '../../components/Fact';
+import { partChecking } from './autoCheck';
 import { ComponentTile, type StateTone } from './ComponentTile';
 import { InstallTile } from './InstallTile';
 import { LiveLines } from './LiveLines';
@@ -18,10 +19,13 @@ import {
 import { isMoving, layoutText, offeredVersion, unadmittedHeadline } from './presentation';
 import { offeredNotesTitle, ReleaseInfo } from './ReleaseInfo';
 import type { OsUpdateStatus, UpdateOp } from './types';
+import type { PartCheck } from './useChecks';
 
 interface Props {
   os: OsUpdateStatus;
   locked: boolean;
+  /** This page's own check of the part (useChecks). */
+  run: PartCheck;
   onRequest: (op: UpdateOp) => void;
 }
 
@@ -41,9 +45,9 @@ function tone(state: string, offered: boolean): StateTone {
   return ATTENTION.includes(state) ? 'warn' : undefined;
 }
 
-export function OsTile({ os, locked, onRequest }: Props) {
+export function OsTile({ os, locked, run, onRequest }: Props) {
   return os.admitted ? (
-    <AdmittedTile os={os} locked={locked} onRequest={onRequest} />
+    <AdmittedTile os={os} locked={locked} run={run} onRequest={onRequest} />
   ) : (
     <UnadmittedTile os={os} />
   );
@@ -85,7 +89,7 @@ function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
   );
 }
 
-function AdmittedTile({ os, locked, onRequest }: Props) {
+function AdmittedTile({ os, locked, run, onRequest }: Props) {
   const state = os.state ?? 'unavailable';
   const running = OS_RUNNING_STATES.includes(state);
   const installed = os.installed ?? os.version;
@@ -103,6 +107,8 @@ function AdmittedTile({ os, locked, onRequest }: Props) {
   // a disabled install tile would only repeat it. Blocked by anything else, it stays and says why.
   const ownRun = ['installing', 'rebooting'].includes(state) || isMoving(os.progress);
   const install = (offered && !ownRun) || Boolean(os.can_install);
+  // A running check says so in the state line; the updater's first report is not awaited aloud.
+  const checking = run.phase === 'checking' || partChecking(os);
   return (
     <div className="upd-part" data-component="os">
       <ComponentTile
@@ -113,6 +119,9 @@ function AdmittedTile({ os, locked, onRequest }: Props) {
         tone={tone(state, offered)}
         checked={os.last_check ?? null}
         check={{ disabled: locked || !os.can_check, onClick: () => onRequest('os-check') }}
+        checking={checking}
+        run={run}
+        upToDate={state === 'up-to-date' && !ahead}
         details={<OsDetails os={os} installed={installed} offered={offered} />}
       >
         <p className="upd-meta upd-place">{layoutText(os.layout, os.slot)}</p>
@@ -121,7 +130,7 @@ function AdmittedTile({ os, locked, onRequest }: Props) {
           <p className="upd-meta">{offeredVersion(installed, os.available, true, true)}</p>
         ) : null}
         <LiveLines progress={os.progress} system />
-        {os.progress_withheld ? (
+        {os.progress_withheld && !checking ? (
           <p className="upd-meta">
             {running
               ? 'Waiting for the system updater’s first report on this request.'

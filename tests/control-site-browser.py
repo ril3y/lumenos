@@ -187,6 +187,24 @@ with tempfile.TemporaryDirectory()as folder:
         out=ROOT/'services/lumenos-control/evidence';out.mkdir(exist_ok=True)
         with sync_playwright()as p:
             browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+            # A sign-in error (here the Mirror clock is not set yet) belongs to the form: directly
+            # below it, on the form's own column, not at the far bottom-right of the window.
+            for width,height,scale in [(1440,900,1),(1120,860,1),(390,844,2)]:
+                on_server(lambda c:(c.peer_buckets.clear(),c.buckets.clear()))
+                page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)
+                page.route('**/owner/login',lambda r:r.fulfill(status=503,json={'error':'clock_not_synchronized'}))
+                page.goto(origin);page.get_by_label('Mirror password',exact=True).fill('synthetic-password');page.get_by_role('button',name='Sign in',exact=True).click()
+                note=page.locator('#status');expect(note).to_have_text('Waiting for the Mirror clock to synchronize. Try again when it is online.')
+                expect(note).to_have_attribute('data-tone','error');assert page.locator('[role=status]:visible').count()==1,'one live region'
+                box=lambda sel:page.locator(sel).evaluate('e=>{const r=e.getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]}')
+                form=box('#login');button=box('#login button.primary');field=box('#login input');toast=box('#status')
+                assert toast[1]>=button[3] and toast[1]-button[3]<=40,('directly below the sign-in button',width,button,toast)
+                assert form[0]<=toast[0] and toast[2]<=form[2],('inside the form edges',width,form,toast)
+                assert abs(toast[0]-field[0])<=1 and abs(toast[2]-field[2])<=1,('same column as the field',width,field,toast)
+                assert toast[3]<=height and page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,toast)
+                assert note.evaluate("e=>getComputedStyle(e).boxShadow")!='none','error tone kept'
+                if SHOTS:SHOTS.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(SHOTS/('signin-error-%s.png'%width)))
+                page.close()
             for width,height,scale in [(1120,860,1),(540,960,2)]:
                 # Test-only: refill the per-peer request budget for each viewport. Home also reads the
                 # update, privacy and face status now, and both walkthroughs run inside one minute.
