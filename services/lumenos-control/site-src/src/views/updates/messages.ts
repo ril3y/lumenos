@@ -49,7 +49,7 @@ export const OS_REASONS: Readonly<Record<string, string>> = {
   updater_missing: 'The system updater is not installed on this Mirror.',
   updater_mismatch: 'The system updater does not match this control software.',
   update_policy_failed:
-    'Updates are paused. A file that keeps updates safe on this Mirror doesn’t match a known version. Nothing was changed. Restarting the Mirror may clear it; if it doesn’t, it needs a repair over SSH.',
+    'Updates are paused. A file that keeps updates safe on this Mirror doesn’t match a known version. Restarting the Mirror may clear it; if it doesn’t, it needs a repair over SSH.',
   boot_check_pending:
     'The Mirror is still confirming this boot is healthy. System updates are offered once that check finishes.',
 };
