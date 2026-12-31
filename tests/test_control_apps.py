@@ -1322,7 +1322,7 @@ class StageRoutes(RoutesCase):
                          [(reply['stage']['publisher'], reply['stage']['id'], reply['stage']['revision'])])
         self.assertTrue(type(reply['stage']['revision']) is int and reply['stage']['revision'] >= 1 and 0 < reply['stage']['seconds'] <= 15)
         self.assertRegex(self.media.request, r'^app-[0-9a-f]{32}$')
-        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14)
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14 + sys.modules['lumenos_apps_stage'].CARD_WAIT_S)
         async with self.kiosk.get('http://localhost/stage/clip') as r:
             self.assertEqual(r.headers['Cache-Control'], 'no-store')
         self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))
@@ -1424,7 +1424,8 @@ class StageRoutes(RoutesCase):
         self.now[0] += 5.0        # the helper's clock too: the prepared action (10 s) outlives the wait
         await asyncio.sleep(0.3)  # more than one poll of the wait
         self.assertFalse(task.done(), 'still waiting at 5 s')
-        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14 + wait)
+        shown = (await self.frame_card())['message']
+        self.assertEqual(shown['ttl_s'], 14 + wait)
         seq = self.control.seq
         self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))   # card and picture are still there
         self.renderer_paints = True
@@ -1434,10 +1435,12 @@ class StageRoutes(RoutesCase):
         # The card lasts video + 2 s from the start of the sound, not from when it was shown.
         row = self.control.messages[('app_boo', 'playing')]
         left = row['expires'] - self.control.clock()
-        self.assertEqual(row['message']['ttl_s'], 14)
+        # The published message is untouched (the kiosk page refuses a frame whose message changed
+        # under an unchanged revision, lumenos-ui display-state.js): only the time left moves.
+        self.assertEqual(row['message'], shown)
         self.assertTrue(13.0 < left <= 14.0, left)
-        entry = await self.frame_card()   # after the start: ttl_s and the time left moved together
-        self.assertEqual((entry['message']['ttl_s'], entry['revision']), (14, row['revision']))
+        entry = await self.frame_card()
+        self.assertEqual((entry['message']['ttl_s'], entry['revision']), (14 + wait, row['revision']))
         self.assertTrue(13000 < entry['remaining_ms'] <= 14000, entry['remaining_ms'])
         self.assertGreater(self.control.seq, seq, 'the page is told the card changed')
         # The longest clip admission allows (15 s) stays inside the contract: 15 + 2 + the wait.

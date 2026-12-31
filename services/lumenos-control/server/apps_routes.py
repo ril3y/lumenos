@@ -137,10 +137,12 @@ def card_publisher(control, validate):
     def started(app_id, revision):
         """The run began now: this card lasts its own length from here, however long the receipt took."""
         row = control.messages.get(('app_' + app_id, 'playing'))
-        if row is not None and row['revision'] == revision and row['message']['ttl_s'] != row['run_s']:
-            # Expiry and the published ttl_s move together: remaining time never exceeds ttl_s.
-            row['message'] = dict(row['message'], ttl_s=row['run_s'])
-            row['expires'] = control.clock() + row['run_s']
+        if row is not None and row['revision'] == revision and not row.get('started'):
+            # Only the expiry moves, and only earlier. The published message stays as it is: the
+            # kiosk page refuses a frame whose message changed under an unchanged revision, and
+            # ttl_s (run + wait) still bounds the time left.
+            row['started'] = True
+            row['expires'] = min(row['expires'], control.clock() + row['run_s'])
             control.seq += 1
     return show, clear, started
 
