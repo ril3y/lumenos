@@ -34,8 +34,9 @@ def load(name, path):
 
 OK = b'{"ok":true}\n'
 JPEG = b'\xff\xd8' + bytes(range(256)) * 4 + b'\xff\xd9'
+LATE = b'\xff\xd8' + b'late' * 64 + b'\xff\xd9'   # a frame the helper makes only after the sign was lost
 BOOT = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-FAST = {'CUSTODY_POLL_S': 0.05, 'FEED_PERIOD_S': 0.05, 'PRIVACY_POLL_S': 0.05}
+FAST = {'CUSTODY_POLL_S': 0.05, 'FEED_PERIOD_S': 0.05, 'PRIVACY_POLL_S': 0.05, 'SIGN_SETTLE_S': 0.05}
 
 
 def part(data=JPEG, kind=b'image/jpeg', length=None, boundary=b'lumenosview'):
@@ -43,8 +44,24 @@ def part(data=JPEG, kind=b'image/jpeg', length=None, boundary=b'lumenosview'):
 
 
 class Auth:
+    def __init__(self):
+        self.epoch, self.checks = 'epoch', 0
+
     async def check(self, password=None):
-        return 'epoch' if password in (None, 'right') else None
+        self.checks += password is None
+        return self.epoch if password in (None, 'right') else None
+
+
+class Privacy:
+    """The root privacy helper's client as the owner's Privacy route sees it."""
+    def __init__(self):
+        self.calls, self.fail = [], None
+
+    async def request(self, value):
+        self.calls.append(value)
+        if self.fail is not None:
+            raise self.fail
+        return {'camera': {'allowed': False}, 'microphone': {'allowed': False}}
 
 
 class Case(unittest.IsolatedAsyncioTestCase):
@@ -62,18 +79,27 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.sock = top / 'helper.sock'
         self.allowed, self.awake, self.renderer_paints = True, True, True
         self.line, self.script, self.interval, self.frame = OK, None, 0.02, JPEG
-        self.connects, self.hangups, self.seen_feed = [], 0, []
+        self.connects, self.hangups, self.seen_feed, self.on_connect = [], 0, [], None
+        self.privacy_client = Privacy()
+        self.connected_at, self.receipt_at, self.asked, self.privacy_delay = [], None, 0, 0
         self.helper = await asyncio.start_unix_server(self.serve, str(self.sock))
         self.control = R.Control(top / 'state', auth=Auth(), utc=lambda: 2000000000.)
         self.origin = 'https://mirror.test:8443'
         self.headers = {'Host': 'mirror.test:8443', 'Origin': self.origin}
 
         async def connect():
-            return await self.C.connect_helper(str(self.sock), peer_uid=os.getuid())
+            pair = await self.C.connect_helper(str(self.sock), peer_uid=os.getuid())
+            if self.on_connect is not None:  # something happens while control awaits the helper
+                await self.on_connect()
+            return pair
 
         async def privacy():
+            self.asked += 1
+            await asyncio.sleep(self.privacy_delay)
+            if isinstance(self.allowed, Exception):
+                raise self.allowed
             return self.allowed
-        app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'],
+        app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'], privacy_client=self.privacy_client,
                            camera_view={'connect': connect, 'privacy': privacy, 'feed_path': self.feed, 'trust_root': self.root})
         self.C = sys.modules['lumenos_camera_view']
         self.tune(**FAST)
@@ -112,12 +138,18 @@ class Case(unittest.IsolatedAsyncioTestCase):
             card = ({'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'],
                      'generation': self.control.generation, 'state': 'shown'} if rows and self.renderer_paints else None)
             self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
+            if self.receipt_at is None and card is not None and card['publisher'] == 'platform_camera':
+                self.receipt_at = asyncio.get_running_loop().time()
 
     async def serve(self, reader, writer):
         """The fake helper. It records whether the sign was proven on glass when it was connected."""
         self.connects.append(self.sign_on_glass())
+        self.connected_at.append(asyncio.get_running_loop().time())
         self.seen_feed.append(self.feed.exists())
         try:
+            if self.line is None:  # connected, and no line ever comes
+                await reader.read(1)
+                return
             writer.write(self.line)
             if self.line == OK:
                 for chunk in self.script or []:
@@ -196,7 +228,21 @@ class Case(unittest.IsolatedAsyncioTestCase):
             await self.settle(lambda: self.hangups == len(self.connects), 'helper socket left open')
         row = self.sign()
         self.assertTrue(row is None or row['expires'] - self.control.clock() <= self.C.CARD_LINGER_S)
-        self.assertFalse(self.feed.exists())
+        if row is None:  # the wake feed goes with the sign, not before it
+            self.assertFalse(self.feed.exists())
+
+    def lingers(self):
+        """The sign is still up, on its short remaining time, and the wake feed with it."""
+        row = self.sign()
+        self.assertIsNotNone(row, 'the sign was taken down at once although the helper may still hold the camera')
+        self.assertTrue(0 < row['expires'] - self.control.clock() <= self.C.CARD_LINGER_S)
+        self.assertTrue(self.feed.exists())
+
+    async def all_dark(self):
+        """The lingering sign runs out, and only then the wake feed stops."""
+        await self.settle(lambda: not self.feed.exists(), 'the wake feed never stopped')
+        self.control.expire()
+        self.assertIsNone(self.sign(), 'the wake feed stopped before the sign was gone')
 
 
 class Authority(Case):
@@ -368,7 +414,7 @@ class Start(Case):
         self.assertEqual(await pending, (401, {'error': 'owner_session_expired'}))
         self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
 
-    async def test_helper_lines_are_mapped_and_take_the_sign_down(self):
+    async def test_helper_lines_are_mapped_and_the_sign_lingers_after_any_connect_attempt(self):
         h = await self.login()
         for line, error in ((b'{"ok":false,"error":"privacy_camera_blocked"}\n', 'privacy_camera_blocked'),
                             (b'{"ok":false,"error":"camera_unavailable"}\n', 'camera_unavailable'),
@@ -380,14 +426,17 @@ class Start(Case):
             self.control.buckets.clear()
             self.line = line
             self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': error}), line[:40])
-            self.assertEqual((self.sign(), self.feed.exists()), (None, False))
+            self.lingers()
         self.assertTrue(all(self.connects))
         self.helper.close()
         await self.helper.wait_closed()
         self.sock.unlink(missing_ok=True)
         self.control.buckets.clear()
         self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}))  # no socket at all
-        self.assertEqual((self.sign(), self.feed.exists()), (None, False))
+        self.lingers()
+        self.tune(CARD_LINGER_S=0.2)  # only the wait below: the sign's expiry is already set
+        self.control.messages[('platform_camera', 'viewing')]['expires'] = self.control.clock() + 0.2
+        await self.all_dark()
 
     async def test_starts_are_rate_limited(self):
         self.allowed = True
@@ -568,6 +617,400 @@ class Custody(Case):
         self.assertFalse(self.feed.exists())
 
 
+class SignOutlastsCamera(Case):
+    """The sign must outlast the camera: from the first attempt to reach the helper, every end
+    leaves the sign (and the wake feed) up for the linger."""
+    async def test_a_start_refused_while_the_last_helper_is_still_stopping_keeps_the_sign(self):
+        h, view, r = await self.held()
+        await self.read_frame(r)
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        self.lingers()
+        self.line = b''   # systemd MaxConnections=1 while the old instance is alive: accepted, closed, no line
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}))
+        self.lingers()
+        self.assertEqual(self.audits('camera.view.end'), ['stopped', 'camera_unavailable'])
+
+    async def test_a_start_refused_before_the_helper_keeps_the_last_views_lingering_sign(self):
+        h, view, r = await self.held()
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        self.awake = False   # the next start gets no further than its own sign
+        self.tune(CARD_WAIT_S=0.2)
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+        self.assertEqual(len(self.connects), 1)
+        self.lingers()
+
+    async def test_a_helper_that_connects_and_never_answers_keeps_the_sign(self):
+        self.tune(CONNECT_TIMEOUT_S=0.3)
+        self.line = None
+        h = await self.login()
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}))
+        self.assertEqual(self.connects, [True])
+        self.lingers()
+        await self.settle(lambda: self.hangups == 1, 'helper socket left open')
+
+    async def test_the_wake_feed_is_written_until_the_lingering_sign_is_gone(self):
+        self.tune(CARD_LINGER_S=0.6)
+        h, view, r = await self.held()
+        live = self.control.camera_view['state']['view']
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        await self.ended('stopped', r)
+        self.lingers()
+        seq = json.loads(self.feed.read_text())['seq']
+        await self.settle(lambda: self.feed.exists() and json.loads(self.feed.read_text())['seq'] >= seq + 3, 'the feed was not written while the sign lingered')
+        self.assertIsNotNone(self.sign())
+        await self.all_dark()
+        await self.settle(lambda: live['feed'].done() and all(task.done() for task in live['tasks']), 'a task of the ended view is still running')
+        self.assertIsNone(self.control.camera_view['state']['feed'])
+        seq = self.control.camera_view['state']['seq']
+        await asyncio.sleep(0.2)
+        self.assertEqual((self.control.camera_view['state']['seq'], self.feed.exists()), (seq, False), 'the feed was written after it stopped')
+
+    async def test_the_wake_feed_stops_when_the_lingering_sign_is_taken_away(self):
+        h, view, r = await self.held()
+        live = self.control.camera_view['state']['view']
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        self.lingers()
+        self.control.dismiss(self.control.kiosk_principal, 'platform_camera', 'viewing', self.sign()['revision'])
+        await self.settle(lambda: not self.feed.exists() and live['feed'].done(), 'the feed outlived the sign')
+
+    async def test_shutdown_stops_the_wake_feed_of_a_lingering_sign(self):
+        h, view, r = await self.held()
+        live = self.control.camera_view['state']['view']
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        self.lingers()
+        await self.client.close()   # server shutdown
+        self.assertFalse(self.feed.exists())
+        await self.settle(lambda: live['feed'].done(), 'the feed task survived shutdown')
+        seq = self.control.camera_view['state']['seq']
+        await asyncio.sleep(0.2)
+        self.assertEqual((self.control.camera_view['state']['seq'], self.feed.exists()), (seq, False))
+
+    async def test_a_new_view_takes_the_wake_feed_over_from_a_lingering_sign(self):
+        h, view, r = await self.held()
+        first = self.control.camera_view['state']['view']
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual(status, 200, value)
+        second = self.control.camera_view['state']['view']
+        await self.settle(lambda: first['feed'].done())
+        self.assertTrue(self.feed.exists())
+        self.assertIs(self.control.camera_view['state']['feed'], second['feed'])
+        seq = json.loads(self.feed.read_text())['seq']
+        await self.settle(lambda: json.loads(self.feed.read_text())['seq'] > seq)
+
+
+class SignFullyVisibleFirst(Case):
+    """The receipt arrives while the sign is still fading in: the camera waits for it to settle,
+    and checks everything again before it is touched."""
+    async def test_the_helper_is_connected_only_after_the_sign_has_settled(self):
+        fresh = load('camera_view_settle_default', BASE / 'camera_view.py')
+        self.assertEqual(fresh.SIGN_SETTLE_S, 0.6)
+        self.tune(SIGN_SETTLE_S=fresh.SIGN_SETTLE_S)
+        h = await self.login()
+        status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual(status, 200, value)
+        self.assertEqual(self.connects, [True])
+        self.assertGreaterEqual(self.connected_at[0] - self.receipt_at, 0.6)
+        self.assertEqual(self.asked, 2, 'privacy is asked again after the settle')
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
+
+    async def test_a_receipt_lost_while_the_sign_settles_refuses_and_never_reaches_the_helper(self):
+        self.tune(SIGN_SETTLE_S=0.6)
+        with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
+            h = await self.login()
+            pending = asyncio.create_task(self.post('/owner/camera/view', h))
+            await self.settle(lambda: self.receipt_at is not None)
+            self.renderer_paints = False   # the page says the sign is no longer painted
+            self.assertEqual(await pending, (409, {'error': 'camera_sign_not_visible'}))
+        self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
+        self.assertEqual(self.audits('camera.view.end'), ['camera_sign_not_visible'])
+
+    async def test_asleep_session_or_privacy_lost_while_the_sign_settles_refuses(self):
+        self.tune(SIGN_SETTLE_S=0.4)
+        for n, (error, status) in enumerate((('display_asleep', 409), ('privacy_camera_blocked', 409), ('owner_session_expired', 401))):
+            self.control.buckets.clear()
+            self.awake, self.allowed, self.receipt_at = True, True, None
+            h = await self.login()
+            pending = asyncio.create_task(self.post('/owner/camera/view', h))
+            await self.settle(lambda: self.receipt_at is not None)
+            if n == 0:
+                self.awake = False
+            elif n == 1:
+                self.allowed = False
+            else:
+                self.assertEqual((await self.post('/owner/logout', h))[0], 200)
+            self.assertEqual(await pending, (status, {'error': error}))
+            self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False), error)
+
+    async def test_in_the_face_sleep_hours_the_answer_is_at_once_with_no_feed_no_sign_no_helper(self):
+        self.tune(CARD_WAIT_S=8)
+        feed = {'schema': 1, 'boot_id': BOOT, 'generation': self.control.generation, 'seq': 1, 'mono_ms': int(self.control.clock() * 1000),
+                'valid_for_ms': 3000, 'active': True, 'asleep': True, 'page': 'home', 'why': 'sleep', 'wake': 'none', 'mode': 'off'}
+        self.control.face_sleep.published(feed)
+        self.assertEqual(self.control.face_sleep.current()['mode'], 'off')
+        writes = []
+        self.renderer_paints, self.awake = False, False
+        h = await self.login()
+        with mock.patch.object(self.C.FEED.AtomicFeed, 'write', side_effect=lambda value: writes.append(value)):
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+            self.assertLess(loop.time() - began, 1)
+        self.assertEqual((writes, self.connects, self.sign(), self.feed.exists(), self.asked), ([], [], None, False, 0))
+        self.assertNotIn(('platform_camera', 'viewing'), self.control.revisions)
+        self.assertEqual((self.audits('camera.view.start'), self.audits('camera.view.end')), ([], []))
+        # Awake hours of the same window (mode full), or a feed too old to trust: the start goes on.
+        for value in ({**feed, 'asleep': False, 'why': 'motion', 'wake': 'motion', 'mode': 'full', 'mono_ms': int(self.control.clock() * 1000)},
+                      {**feed, 'mono_ms': int(self.control.clock() * 1000) - 4000}):
+            self.control.face_sleep.published(value)
+            self.tune(CARD_WAIT_S=0.2)
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))   # the later check: not known awake
+            self.assertIn(('platform_camera', 'viewing'), self.control.revisions)
+
+
+class NoFrameWithoutTheSign(Case):
+    """The headline rule with the custody poll out of the picture: the check made immediately
+    before each frame is written is what keeps a frame from leaving without the sign."""
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.tune(CUSTODY_POLL_S=600)
+
+    async def frames_until_the_end(self, r):
+        frames = []
+        async def read():
+            while True:
+                frame = await self.read_frame(r)
+                if frame is None:
+                    return
+                frames.append(frame)
+        await asyncio.wait_for(read(), 5)
+        return frames
+
+    async def test_a_receipt_gone_stale_before_the_stream_is_opened_sends_no_frame(self):
+        with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
+            h = await self.login()
+            status, value = await self.post('/owner/camera/view', h)
+            self.assertEqual(status, 200, value)
+            self.renderer_paints = False
+            await self.settle(lambda: not self.sign_on_glass())
+            r = await self.client.get('/owner/camera/view/%s/stream' % value['view'], headers=h)
+            body = await asyncio.wait_for(r.read(), 5)
+        self.assertNotIn(b'\xff\xd8', body)
+        await self.ended('camera_sign_not_visible')
+
+    async def test_a_receipt_gone_stale_mid_stream_stops_the_frames(self):
+        with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
+            h, view, r = await self.held()
+            self.assertEqual(await self.read_frame(r), JPEG)
+            self.renderer.cancel()   # the renderer goes silent
+            await self.settle(lambda: not self.sign_on_glass())
+            self.frame = LATE        # every frame the helper makes from here on comes after the loss
+            frames = await self.frames_until_the_end(r)
+        self.assertNotIn(LATE, frames)
+        await self.ended('camera_sign_not_visible')
+
+    async def test_a_receipt_for_another_revision_mid_stream_stops_the_frames(self):
+        h, view, r = await self.held()
+        self.assertEqual(await self.read_frame(r), JPEG)
+        self.renderer.cancel()
+        row = self.sign()
+        self.indicator.acknowledge(0, 0, 'cleared', 'cleared', {'publisher': 'platform_camera', 'id': 'viewing', 'revision': row['revision'] + 1,
+                                                                 'generation': self.control.generation, 'state': 'shown'})
+        self.assertFalse(self.sign_on_glass())
+        self.frame = LATE
+        frames = await self.frames_until_the_end(r)
+        self.assertNotIn(LATE, frames)
+        await self.ended('camera_sign_not_visible')
+
+    async def test_the_display_no_longer_awake_mid_stream_stops_the_frames(self):
+        h, view, r = await self.held()
+        self.assertEqual(await self.read_frame(r), JPEG)
+        self.awake, self.frame = False, LATE
+        self.assertNotIn(LATE, await self.frames_until_the_end(r))
+        await self.ended('display_asleep')
+
+    async def test_a_receipt_lapsing_while_the_helper_is_awaited_refuses_the_view(self):
+        async def lapse():
+            self.renderer_paints = False
+            await self.settle(lambda: not self.sign_on_glass())
+        self.on_connect = lapse
+        with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
+            h = await self.login()
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_sign_not_visible'}))
+        self.assertEqual((self.connects, self.control.camera_view['state']['view']), ([True], None))
+        await self.settle(lambda: self.hangups == 1, 'the helper was left connected')
+        self.assertEqual(self.audits('camera.view.end'), ['camera_sign_not_visible'])
+        self.lingers()
+
+    async def test_the_sign_replaced_or_dismissed_ends_the_view_without_waiting_for_a_poll(self):
+        key = self.control.create_key(self.control.owner_principal, 'agent', ['cards:write'], None)
+        agent = {'Host': 'mirror.test:8443', 'Authorization': 'Bearer ' + key['key']}
+        card = {'schema': 1, 'id': 'other', 'type': 'text', 'title': 'Hello', 'content': {'body': 'x'}}
+        h = await self.login()
+        for n, replace in enumerate(('card', 'dismiss', 'toast')):
+            self.control.buckets.clear()
+            self.control.tokens.db.execute("DELETE FROM audit WHERE event='camera.view.end'")
+            status, value = await self.post('/owner/camera/view', h)   # no stream: only custody could end it
+            self.assertEqual(status, 200, value)
+            if replace == 'card':
+                self.assertEqual((await self.client.post('/v1/show', json=card, headers={**agent, 'Idempotency-Key': 'k%d' % n})).status, 201)
+            elif replace == 'dismiss':
+                self.control.dismiss(self.control.kiosk_principal, 'platform_camera', 'viewing', self.sign()['revision'])
+            else:   # a toast does not take the sign's place: the view goes on
+                toast = {'schema': 1, 'id': 'note', 'type': 'notify', 'content': {'text': 'Hello'}}
+                self.assertEqual((await self.client.post('/v1/notify', json=toast, headers={**agent, 'Idempotency-Key': 'k%d' % n})).status, 201)
+                await asyncio.sleep(0.2)
+                self.assertEqual(self.audits('camera.view.end'), [])
+                self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+                break
+            await self.ended('camera_sign_not_visible')
+            self.assertEqual((await self.post('/owner/camera/view/%s/renew' % value['view'], h)),
+                             (404, {'error': 'camera_view_gone', 'reason': 'camera_sign_not_visible'}))
+
+
+class Ending(Case):
+    async def test_a_wake_feed_that_cannot_be_cleared_does_not_keep_the_view_held(self):
+        self.tune(CARD_LINGER_S=0.3)
+        h, view, r = await self.held()
+        camera = self.control.camera_view['state']
+        with mock.patch.object(self.C.FEED.AtomicFeed, 'clear', side_effect=RuntimeError('no')):
+            self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))
+            self.assertIsNone(camera['view'])
+            await asyncio.wait_for(self.drained(r), 5)   # the waiting stream was woken
+            await self.settle(lambda: camera['feed'] is None)   # the lingering feed stopped although clear raised
+            self.awake = False
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))   # clear raises inside end()
+            self.assertIsNone(camera['view'])
+            self.awake = True
+            status, value = await self.post('/owner/camera/view', h)
+            self.assertEqual(status, 200, value)
+            self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
+        await self.all_dark()
+
+    async def test_an_end_while_the_helper_is_being_connected_hangs_up_on_it(self):
+        async def end_now():
+            camera = self.control.camera_view
+            camera['end'](camera['state']['view'], 'shutdown')   # what shutdown, or a Privacy block, does
+        self.on_connect = end_now
+        h = await self.login()
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}))
+        self.assertEqual(len(self.connects), 1)
+        await self.settle(lambda: self.hangups == 1, 'the helper was left connected after the view had ended')
+        self.assertEqual(self.audits('camera.view.end'), ['shutdown'])
+        self.lingers()
+
+
+class PrivacyGate(Case):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.tune(PRIVACY_POLL_S=600)   # only the owner's Privacy route can end the view here
+
+    async def test_blocking_the_camera_in_privacy_ends_the_view_at_once(self):
+        h, view, r = await self.held()
+        self.assertEqual((await self.post('/owner/privacy/microphone', h, {'allowed': False}))[0], 200)
+        self.assertEqual((await self.post('/owner/privacy/camera', h, {'allowed': True, 'password': 'right'}))[0], 200)
+        self.assertEqual(self.audits('camera.view.end'), [])
+        self.assertEqual(await self.read_frame(r), JPEG)
+        self.assertEqual((await self.post('/owner/privacy/camera', h, {'allowed': False}))[0], 200)
+        self.assertEqual(self.audits('camera.view.end'), ['privacy_camera_blocked'])
+        await self.ended('privacy_camera_blocked', r)
+        self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (404, {'error': 'camera_view_gone', 'reason': 'privacy_camera_blocked'}))
+
+    async def test_a_block_the_privacy_helper_did_not_answer_still_ends_the_view(self):
+        h, view, r = await self.held()
+        self.privacy_client.fail = OSError('gone')
+        self.assertEqual(await self.post('/owner/privacy/camera', h, {'allowed': False}), (503, {'error': 'privacy_unavailable'}))
+        await self.ended('camera_unavailable', r)   # ended, and not called a block: the gate's state is not known
+
+    async def test_a_block_while_the_view_is_starting_refuses_it(self):
+        self.renderer_paints = False
+        h = await self.login()
+        pending = asyncio.create_task(self.post('/owner/camera/view', h))
+        await self.settle(lambda: self.sign() is not None)
+        self.assertEqual((await self.post('/owner/privacy/camera', h, {'allowed': False}))[0], 200)
+        self.renderer_paints = True
+        self.assertEqual(await pending, (409, {'error': 'privacy_camera_blocked'}))
+        self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
+
+    async def test_a_helper_that_ends_because_of_a_block_is_reported_as_the_block(self):
+        h, view, r = await self.held()
+        self.assertEqual(await self.read_frame(r), JPEG)
+        asked = self.asked
+        self.allowed = False       # the camera helper reads the gate itself and ends: control sees only the hang-up
+        self.helper.close()
+        self.helper.close_clients()
+        await self.ended('privacy_camera_blocked', r)
+        self.assertEqual(self.asked, asked + 1, 'asked once')
+        self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (404, {'error': 'camera_view_gone', 'reason': 'privacy_camera_blocked'}))
+
+    async def test_a_helper_that_ends_with_privacy_unanswered_is_unavailable(self):
+        self.tune(HELPER_END_ASK_S=0.2)
+        h, view, r = await self.held()
+        self.allowed, self.privacy_delay = False, 30   # the answer would be a block, but it does not come
+        self.helper.close()
+        self.helper.close_clients()
+        await self.ended('camera_unavailable', r)
+
+    async def test_no_answer_from_the_privacy_helper_is_unavailable_not_blocked(self):
+        h = await self.login()
+        for answer in (None, 1, 'yes', OSError('gone'), asyncio.TimeoutError()):
+            self.control.buckets.clear()
+            self.allowed = answer
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}), answer)
+            self.assertEqual((self.connects, self.sign(), self.feed.exists(), self.audits('camera.view.start')), ([], None, False, []))
+        self.allowed = True
+        self.tune(PRIVACY_POLL_S=0.05)
+        h, view, r = await self.held()
+        self.allowed = OSError('gone')
+        await self.ended('camera_unavailable', r)
+
+    async def test_the_backstop_poll_is_slow_and_the_helper_is_not_asked_every_few_seconds(self):
+        self.assertEqual(sys.modules['lumenos_camera_view'].PRIVACY_POLL_S, 600)
+        self.assertEqual(load('camera_view_defaults', BASE / 'camera_view.py').PRIVACY_POLL_S, 15)
+
+
+class Renew(Case):
+    async def test_renew_does_not_ask_the_pam_helper_each_time(self):
+        h, view, r = await self.held()
+        asked = self.control.auth.checks
+        for _ in range(5):
+            self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (200, {'lease_s': 6}))
+        self.assertEqual(self.control.auth.checks, asked)
+        self.tune(AUTH_CHECK_S=0)
+        for _ in range(2):
+            self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (200, {'lease_s': 6}))
+        self.assertEqual(self.control.auth.checks, asked + 2)
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))
+
+    async def test_a_changed_password_ends_the_view_within_the_lease(self):
+        self.assertLessEqual(self.C.AUTH_CHECK_S, self.C.LEASE_S)
+        self.tune(AUTH_CHECK_S=0.5)
+        h, view, r = await self.held()
+        self.control.auth.epoch = 'epoch2'   # the password was changed
+        loop = asyncio.get_running_loop()
+        began, replies = loop.time(), []
+        while not replies or replies[-1][0] == 200:
+            await asyncio.sleep(0.1)
+            replies.append(await self.post('/owner/camera/view/%s/renew' % view, h))
+        self.assertEqual(replies[-1], (401, {'error': 'owner_session_expired'}))
+        await self.ended('session_ended', r)
+        self.assertLess(loop.time() - began, 3)
+
+    async def test_a_changed_password_seen_by_any_owner_request_ends_the_view(self):
+        h, view, r = await self.held()
+        self.control.auth.epoch = 'epoch2'
+        state = await self.client.get('/owner/state', headers=h)
+        self.assertEqual(state.status, 401)
+        await self.ended('session_ended', r)
+
+    async def test_renew_still_needs_the_session_csrf_and_origin(self):
+        h, view, r = await self.held()
+        for bad in ({k: v for k, v in h.items() if k != 'X-CSRF-Token'}, {**h, 'Origin': 'https://evil.test'}):
+            self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, bad), (403, {'error': 'csrf_required'}))
+        self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, {**h, 'Cookie': '__Host-lumenos=' + 'x' * 43}))[0], 401)
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))
+
+
 class PrivacyHelper(unittest.IsolatedAsyncioTestCase):
     """Without the test seam the camera gate is asked of the root privacy helper's client (the
     gate directory is root-only), and anything but a clear `allowed: true` is a block."""
@@ -607,8 +1050,11 @@ class PrivacyHelper(unittest.IsolatedAsyncioTestCase):
                         privacy.reply = reply
                         r = await client.post('/owner/camera/view', json={}, headers=h)
                         blocked = not (isinstance(reply, dict) and reply.get('camera', {}).get('allowed') is True)
-                        # allowed: it goes on to the sign, which nobody paints here
-                        self.assertEqual((r.status, (await r.json())['error']), (409, 'privacy_camera_blocked' if blocked else 'camera_sign_not_visible'), reply)
+                        # allowed: it goes on to the sign, which nobody paints here. Refused as "blocked"
+                        # only on a clear block; no answer or an odd one is refused as unavailable.
+                        clear = isinstance(reply, dict) and reply.get('camera', {}).get('allowed') is False
+                        error = 'camera_sign_not_visible' if not blocked else 'privacy_camera_blocked' if clear else 'camera_unavailable'
+                        self.assertEqual((r.status, (await r.json())['error']), (409, error), reply)
                         self.assertEqual(('platform_camera', 'viewing') in control.revisions, not blocked)
                 self.assertEqual((privacy.calls, connects), ([{'op': 'status'}] * 6, []))
             finally:
@@ -622,6 +1068,7 @@ class WakeFeed(Case):
         return raw, json.loads(raw)
 
     async def test_exact_fields_and_the_dimmers_own_reader_accepts_two_views_in_a_row(self):
+        self.tune(CARD_LINGER_S=0.4)
         dim = load('dim_for_camera_view', ROOT / 'services/lumenos-dim/lumenos-dim.py')
         tracker = dim.FaceSleepTracker()
         cfg = {'CAMERA_VIEW_FILE': str(self.feed)}
@@ -652,7 +1099,8 @@ class WakeFeed(Case):
             self.assertEqual(decide(), {'view': True, 'status': 'fresh'})
             last = later['seq']
             self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
-            self.assertFalse(self.feed.exists())
+            self.assertEqual(decide(), {'view': True, 'status': 'fresh'}, 'the screen stays lit while the sign lingers')
+            await self.all_dark()
             self.assertEqual(decide(), {'view': False, 'status': 'missing'})
             last = self.control.camera_view['state']['seq']
 

@@ -77,6 +77,17 @@ FACE_SLEEP=_face_sleep_module()
 
 class Control(CORE.DisplayCore):
     """HTTPS owner sessions and credential adapter; agent policy is inherited core."""
+    # Every change to what the screen is to show bumps seq (cards shown, replaced, dismissed,
+    # cleared, expired), so that is where the watchers are told. A watcher must only take note
+    # and act later: the core is in the middle of the change (camera_view.py ends a view whose
+    # sign is gone this way).
+    display_watchers=()
+    @property
+    def seq(self):return self._seq
+    @seq.setter
+    def seq(self,value):
+        self._seq=value
+        for watcher in self.display_watchers:watcher()
     def __init__(self,path,*,auth,sleep=asyncio.sleep,**kwargs):
         super().__init__(path,**kwargs);self.auth=auth;self.sessions={};self.sleep=sleep;self.login_failures=0;self.login_last_failure=0;self.csrf_secret=secrets.token_bytes(32)
         self.setup_card=SETUP.SetupCard(self,need=need)

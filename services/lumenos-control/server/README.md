@@ -34,13 +34,19 @@ Routes:
   -> `{view, lease_s: 6, max_s: 600}`; GET `/owner/camera/view/{view}/stream`
   (`multipart/x-mixed-replace; boundary=lumenosframe`, JPEG parts); POST
   `.../renew` -> `{lease_s: 6}` and `.../stop` -> `{stopped: true}`. Owner session
-  only (start and renew: cookie + account check + Origin + CSRF; the stream: the
-  same-origin rule and the session that started it). The camera is never viewed
+  only (start: cookie + account check + Origin + CSRF; renew and stop: cookie +
+  Origin + CSRF, and a renew repeats the account check once it is 6 s old, so a
+  changed password ends the view within the lease; the stream: the same-origin
+  rule and the session that started it). The camera is never viewed
   without the sign: the platform card "Camera is being viewed" (publisher
   `platform_camera`, not dismissible) must be confirmed by the renderer's receipt
-  before the helper socket `/run/lumenos-control-camera.sock` is connected, and the
+  and then given 0.6 s to finish fading in (with privacy, receipt, awake and session
+  checked again) before the helper socket `/run/lumenos-control-camera.sock` is
+  connected; in the face's Sleep hours the start is refused at once
+  (`display_asleep`, nothing shown, nothing written); the
   receipt and the known-awake display are checked again before every frame. Refusals
-  are 409 `privacy_camera_blocked`, `camera_view_busy`, `display_asleep`,
+  are 409 `privacy_camera_blocked` (only on a clear answer from the privacy helper;
+  no answer is `camera_unavailable`), `camera_view_busy`, `display_asleep`,
   `camera_sign_not_visible`, `camera_unavailable`; an unknown or ended view is 404
   `camera_view_gone` (with `reason` for the session that started it). One view, one
   stream, 600 s at most, a 6 s lease the page renews; the latest frame only, in
@@ -48,9 +54,15 @@ Routes:
   writes the wake feed `/run/lumenos-control/camera-view.json` each second
   (`{schema:1, boot_id, generation, seq, mono_ms, valid_for_ms:3000, view:true}`,
   `face_sleep.AtomicFeed`; `seq` is one counter for the life of the process) and
-  removes it at the end; the dimmer lights the screen from it. Every end closes the
-  helper socket, takes the sign down (it stays up to 3 s after the camera was open,
-  while the helper stops ffmpeg), and audits `camera.view.end` with the reason.
+  keeps writing it until the sign is gone; the dimmer lights the screen from it.
+  Every end closes the helper socket and audits `camera.view.end` with the reason.
+  The sign outlasts the camera: from the first attempt to connect the helper, any
+  end leaves the sign up 3 s more while the helper stops ffmpeg. Blocking the camera
+  on the Privacy page ends the view at once; a replaced or dismissed sign ends it
+  without waiting for the 0.5 s custody poll; control's own look at the privacy
+  gate is a 15 s backstop (the helper reads the gate every 0.5 s). Privacy Block
+  also stops running `lumenos-control-camera@*.service` instances, and the staged
+  drop-in keeps systemd from starting one while the camera is blocked.
   `/owner/state` `capabilities.camera_view` is true.
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
   GET `/v1/state`. Write POSTs need `Idempotency-Key`. Grants are cards:write and

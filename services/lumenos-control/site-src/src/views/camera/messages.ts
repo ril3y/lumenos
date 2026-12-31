@@ -31,8 +31,27 @@ const REASONS: Readonly<Record<string, string>> = {
   failed: 'The Mirror did not answer, so the camera stayed off. Try again.',
 };
 
+// Why the Mirror ended a view that was live (the `reason` of its answer, see camera_view.py).
+const PICTURE_LOST = 'The live picture stopped reaching this page, so the view ended.';
+const VIEW_ENDED: Readonly<Record<string, string>> = {
+  privacy_camera_blocked: 'The camera was turned off in Privacy, so the view ended.',
+  display_asleep: 'The Mirror’s screen went to sleep, so the view ended.',
+  camera_sign_not_visible: 'The Mirror could not keep its sign on screen, so the view ended.',
+  camera_unavailable: 'The camera stopped answering, so the view ended.',
+  session_ended: 'You were signed out, so the view ended.',
+  stopped: 'Looking in was stopped from another place.',
+  lease_lapsed: 'This page lost touch with the Mirror for a few seconds, so the view ended.',
+  stream_disconnected: PICTURE_LOST,
+  stream_stalled: PICTURE_LOST,
+  stream_not_attached: PICTURE_LOST,
+};
+
 /** One sentence for why a view ended or did not start. `text` is the API client's own sentence. */
 export function endedText(reason: string, text = '', max_s = 0): string {
+  if (reason.startsWith('ended:')) {
+    const why = reason.slice('ended:'.length);
+    return why === 'max_time' ? endedText('time_up', '', max_s) : VIEW_ENDED[why] || LOST;
+  }
   if (reason === 'time_up') {
     const minutes = Math.round(max_s / 60);
     return minutes >= 1

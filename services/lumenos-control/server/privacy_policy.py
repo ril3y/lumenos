@@ -11,6 +11,12 @@ spec=importlib.util.spec_from_file_location('privacy_services',Path(__file__).wi
 SENSORS=('camera','microphone')
 CAMHTTP=re.compile(r'camhttp@[A-Za-z0-9_.:@\\-]{1,128}\.service\Z')
 LEGACY_CAMERA=('camhttp@8080.service','camhttp@8081.service')
+# The owner's live view (camera_view.py): one socket-activated instance per view, named by systemd.
+# Block stops whatever instance is running; the template is static, so there is nothing to disable.
+CAMERA_VIEW=re.compile(r'lumenos-control-camera@[A-Za-z0-9_.:@\\-]{1,128}\.service\Z')
+CAMERA_TEMPLATES=(('camhttp@',CAMHTTP),('lumenos-control-camera@',CAMERA_VIEW))
+NO_DISABLE=('lumenos-control-mic-test.service',)
+def stop_only(unit):return unit in NO_DISABLE or CAMERA_VIEW.fullmatch(unit)is not None
 # lumenos-motion.service is RETIRED (replaced by presence-cam, 2026-12-22) but may remain on upgraded Mirrors:
 # Block still stops it. On images without it the unit is not-found and is reported unavailable.
 BROKERS={'camera':('camhub.service','lumenos-motion.service'),'microphone':('lumenos-control-mic-test.service',)}
@@ -18,12 +24,13 @@ BROKERS={'camera':('camhub.service','lumenos-motion.service'),'microphone':('lum
 class Backend(S.Systemd):
  def camera_units(self):
   units=set(LEGACY_CAMERA)
-  for op in ('list-units','list-unit-files'):
-   text=self.call([op,'--all','--plain','--no-legend','--type=service','--','camhttp@*.service'])
-   for line in text.splitlines():
-    name=line.split()[0]if line.split()else ''
-    if name=='camhttp@.service':continue
-    S.require(CAMHTTP.fullmatch(name)is not None,'privacy_camera_discovery_failed');units.add(name)
+  for prefix,pattern in CAMERA_TEMPLATES:
+   for op in ('list-units','list-unit-files'):
+    text=self.call([op,'--all','--plain','--no-legend','--type=service','--',prefix+'*.service'])
+    for line in text.splitlines():
+     name=line.split()[0]if line.split()else ''
+     if name==prefix+'.service':continue
+     S.require(pattern.fullmatch(name)is not None,'privacy_camera_discovery_failed');units.add(name)
   S.require(len(units)<=32,'privacy_camera_discovery_failed');return sorted(units)
  def gain(self):
   try:
@@ -58,7 +65,7 @@ class Controller:
    units=list(BROKERS[sensor])
    if sensor=='camera':
     units+=camera_units
-    if discovery_failed:brokers.append({'unit':'camhttp@*.service','active':'unknown','available':False})
+    if discovery_failed:brokers+=[{'unit':prefix+'*.service','active':'unknown','available':False}for prefix,_ in CAMERA_TEMPLATES]
    for unit in dict.fromkeys(units):
     try:live=snapshot[unit]if unit in snapshot else self.backend.status(unit);brokers.append({'unit':unit,'active':live.get('ActiveState','unknown'),'available':live.get('LoadState')=='loaded'})
     except S.ServiceError:brokers.append({'unit':unit,'active':'unknown','available':False})
@@ -101,11 +108,11 @@ class Controller:
      try:
       live=self.backend.status(unit)
       if live.get('LoadState')=='loaded':
-       if unit!='lumenos-control-mic-test.service':
+       if not stop_only(unit):
         try:self.backend.command('disable',unit)
         except (S.ServiceError,OSError):failed.append(unit)
        self.backend.command('stop',unit);after=self.backend.status(unit)
-       S.require(after.get('ActiveState')in ('inactive','failed')and (unit=='lumenos-control-mic-test.service'or after.get('UnitFileState')in ('disabled','static','masked')),'privacy_stop_incomplete')
+       S.require(after.get('ActiveState')in ('inactive','failed')and (stop_only(unit)or after.get('UnitFileState')in ('disabled','static','masked')),'privacy_stop_incomplete')
      except (S.ServiceError,OSError):failed.append(unit)
     for row in self.registry.values():
      if sensor in row['uses']:

@@ -179,6 +179,86 @@ test('renew goes out every 2 s while live, and the time left counts down', async
   assert.equal(r.look.state().phase, 'live');
 });
 
+const GENERIC =
+  'The view ended. The Mirror stops sending pictures whenever its sign is not on screen.';
+const ENDED = {
+  max_time: 'Looking in stops by itself after 10 minutes. Look in again to keep watching.',
+  privacy_camera_blocked: 'The camera was turned off in Privacy, so the view ended.',
+  display_asleep: 'The Mirror’s screen went to sleep, so the view ended.',
+  camera_sign_not_visible: 'The Mirror could not keep its sign on screen, so the view ended.',
+  camera_unavailable: 'The camera stopped answering, so the view ended.',
+  session_ended: 'You were signed out, so the view ended.',
+  stopped: 'Looking in was stopped from another place.',
+  lease_lapsed: 'This page lost touch with the Mirror for a few seconds, so the view ended.',
+  stream_disconnected: 'The live picture stopped reaching this page, so the view ended.',
+  stream_stalled: 'The live picture stopped reaching this page, so the view ended.',
+  stream_not_attached: 'The live picture stopped reaching this page, so the view ended.',
+  shutdown: GENERIC,
+  something_new: GENERIC,
+};
+
+for (const [reason, sentence] of Object.entries(ENDED)) {
+  test('renew 404 with reason ' + reason + ': ended with the true sentence', async () => {
+    const r = await live();
+    r.script.renew = { status: 404, body: { error: 'camera_view_gone', reason } };
+    await r.advance(2000);
+    const state = r.look.state();
+    assert.equal(state.phase, 'ended');
+    assert.equal(state.reason, 'ended:' + reason);
+    assert.equal(state.src, '');
+    const text = T.endedText(state.reason, state.text, state.max_s);
+    assert.equal(text, sentence);
+    assert.doesNotMatch(text, /[—–_"']|camera_/);
+    assert.equal(r.count('/stop'), 0);
+    assert.equal(r.timers(), 0);
+  });
+}
+
+test('a reason that is not a plain code is not used', async () => {
+  for (const reason of [7, null, '', '<b>', 'x'.repeat(41), 'Max Time', { a: 1 }]) {
+    const r = await live();
+    r.script.renew = { status: 404, body: { error: 'camera_view_gone', reason } };
+    await r.advance(2000);
+    assert.equal(r.look.state().reason, 'lost');
+  }
+});
+
+test('the picture breaking off is cleared at once, then the Mirror is asked why', async () => {
+  let release;
+  const r = await live({ renew: () => new Promise((resolve) => (release = resolve)) });
+  r.look.pictureFailed();
+  // Before any answer: no picture is left on the page.
+  assert.equal(r.look.state().phase, 'ended');
+  assert.equal(r.look.state().src, '');
+  assert.equal(r.look.state().reason, 'lost');
+  assert.equal(r.timers(), 0);
+  r.look.pictureFailed();
+  await settle();
+  release({ status: 404, body: { error: 'camera_view_gone', reason: 'privacy_camera_blocked' } });
+  await settle();
+  assert.equal(r.look.state().phase, 'ended');
+  assert.equal(r.look.state().reason, 'ended:privacy_camera_blocked');
+  assert.equal(r.look.state().max_s, 600);
+  assert.equal(r.count('/renew'), 1);
+  assert.equal(r.count('/stop'), 0);
+
+  const out = await live({ renew: refusal('owner_login_required', 401) });
+  out.look.pictureFailed();
+  await settle();
+  assert.equal(T.endedText(out.look.state().reason), ENDED.session_ended);
+
+  // Look in again pressed while the answer is on its way: the late answer changes nothing.
+  const late = await live({ renew: () => new Promise((resolve) => (release = resolve)) });
+  late.look.pictureFailed();
+  await settle();
+  const old = release;
+  await late.look.start();
+  old({ status: 404, body: { error: 'camera_view_gone', reason: 'max_time' } });
+  await settle();
+  assert.equal(late.look.state().phase, 'live');
+  assert.equal(late.look.state().reason, '');
+});
+
 test('renew 404 camera_view_gone: ended, renewing stops, no stop is sent', async () => {
   const r = await live();
   await r.advance(2000);
@@ -196,7 +276,10 @@ test('renew 404 camera_view_gone: ended, renewing stops, no stop is sent', async
 test('renew 401 ends the view; three unanswered renews end it and send stop', async () => {
   const gone = await live({ renew: refusal('owner_login_required', 401) });
   await gone.advance(2000);
-  assert.equal(gone.look.state().reason, 'lost');
+  assert.equal(gone.look.state().reason, 'ended:session_ended');
+  const forbidden = await live({ renew: refusal('csrf_required', 403) });
+  await forbidden.advance(2000);
+  assert.equal(forbidden.look.state().reason, 'lost');
 
   const r = await live({ renew: { status: 0, body: null } });
   await r.advance(4000);
@@ -215,7 +298,7 @@ test('renew 401 ends the view; three unanswered renews end it and send stop', as
   assert.equal(flaky.look.state().phase, 'live');
 });
 
-test('the picture failing ends the view and sends stop', async () => {
+test('the picture failing while the Mirror still holds the view ends it and sends stop', async () => {
   const r = await live();
   r.look.pictureFailed();
   await settle();
@@ -223,6 +306,7 @@ test('the picture failing ends the view and sends stop', async () => {
   assert.equal(r.look.state().reason, 'lost');
   assert.equal(r.look.state().src, '');
   assert.equal(r.calls.at(-1), 'POST /owner/camera/view/' + VIEW + '/stop');
+  assert.equal(r.count('/renew'), 1);
   assert.equal(r.timers(), 0);
   r.look.pictureFailed();
   await settle();

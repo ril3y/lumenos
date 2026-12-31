@@ -15,7 +15,8 @@ export interface LookInState {
   /** Seconds left of this view, and the most one view lasts. */
   left_s: number;
   max_s: number;
-  /** Why the view ended or did not start: a server refusal code or one of END. */
+  /** Why the view ended or did not start: a server refusal code, one of END, or VIEW_ENDED
+   *  followed by the Mirror's own reason for ending a view that was live. */
   reason: string;
   /** The API client's own sentence for a refusal this page has no words for. */
   text: string;
@@ -62,6 +63,9 @@ export const END = {
   failed: 'failed',
 } as const;
 
+/** Marks a reason the Mirror gave for ending a live view (the `reason` of its 404 answer). */
+export const VIEW_ENDED = 'ended:';
+
 export const IDLE: LookInState = {
   phase: 'idle',
   view: '',
@@ -72,6 +76,15 @@ export const IDLE: LookInState = {
   text: '',
   status: 0,
 };
+
+/** Why the Mirror says a live view is over: its own reason when it gave one. */
+function goneReason(reply: Reply): string {
+  if (reply.status === 401) return VIEW_ENDED + 'session_ended';
+  const reason = reply.status === 404 ? field(reply.body, 'reason') : undefined;
+  return typeof reason === 'string' && /^[a-z_]{1,40}$/.test(reason)
+    ? VIEW_ENDED + reason
+    : END.lost;
+}
 
 function field(body: unknown, key: string): unknown {
   return typeof body === 'object' && body !== null
@@ -166,11 +179,32 @@ export function createLookIn(deps: LookInDeps): LookIn {
     }
     // Gone, or this session may no longer hold it: the Mirror has already ended the view.
     if (reply.status === 404 || reply.status === 401 || reply.status === 403) {
-      finish(ended(END.lost), false);
+      finish(ended(goneReason(reply)), false);
       return;
     }
     missed += 1;
     if (missed >= MISSED_RENEWS) finish(ended(END.lost), true);
+  };
+
+  /** The picture broke off: take it off the page at once, then ask the Mirror why. It answers a
+   *  renew for an ended view with its reason; if it still holds the view, give it up. */
+  const pictureFailed = async () => {
+    if (state.phase !== 'live') return;
+    const view = state.view;
+    finish(ended(END.lost), false);
+    const mine = turn;
+    let reply: Reply;
+    try {
+      reply = await deps.renew(view);
+    } catch {
+      reply = { status: 0, body: null };
+    }
+    if (reply.status !== 404 && reply.status !== 401) {
+      giveUp(view, false);
+      return;
+    }
+    const reason = goneReason(reply);
+    if (mine === turn && reason !== END.lost) set(ended(reason));
   };
 
   const tick = () => {
@@ -222,9 +256,7 @@ export function createLookIn(deps: LookInDeps): LookIn {
       if (state.phase === 'live') finish(ended(END.stopped), true);
       else if (state.phase === 'starting') finish(IDLE, false);
     },
-    pictureFailed: () => {
-      if (state.phase === 'live') finish(ended(END.lost), true);
-    },
+    pictureFailed: () => void pictureFailed(),
     hidden: (hidden) => {
       cancelHidden?.();
       cancelHidden = null;

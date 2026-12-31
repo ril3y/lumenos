@@ -12,8 +12,10 @@ The rule this module exists to keep: the camera is never viewed without the plat
 - One view, one stream consumer, the owner session that started it. Frames live in memory (the
   latest one only); nothing is written to disk. The only file is the one-second wake feed the
   dimmer reads so the screen is lit while a view is starting or held.
-- Losing any condition ends the view: helper socket closed, card taken down, wake feed stopped,
-  `camera.view.end` audited with the reason.
+- Losing any condition ends the view: helper socket closed, `camera.view.end` audited with the
+  reason. The sign outlasts the camera: from the first attempt to reach the helper, any end
+  leaves the sign up a few seconds more (the helper needs that long to stop ffmpeg), and the wake
+  feed is written until that sign is gone.
 """
 import asyncio
 import importlib.util
@@ -43,6 +45,9 @@ BODY = 'The owner is looking in through the camera now.'
 LEASE_S = 6               # the page renews every 2 s
 MAX_S = 600               # one view never lasts longer
 CARD_WAIT_S = 8           # the screen may have to wake before the renderer can paint the sign
+# The page sends its receipt as the sign enters the page, while its 0.45 s fade-in is still at
+# opacity 0: the camera waits this long after the receipt, so the sign is fully visible first.
+SIGN_SETTLE_S = 0.6
 CARD_TTL_S = MAX_S + CARD_WAIT_S + 10
 CARD_LINGER_S = 3         # the sign outlasts the helper's ffmpeg (hang-up poll 0.5 s, TERM, 1 s, KILL)
 CONNECT_TIMEOUT_S = 5     # helper connect, and again its one reply line
@@ -51,8 +56,15 @@ FRAME_STALE_S = 3
 ATTACH_S = 10             # the page must open the stream this soon after the start
 WRITE_TIMEOUT_S = 5
 CUSTODY_POLL_S = 0.5
-PRIVACY_POLL_S = 5       # control's own look at the gate; the helper polls it every 0.5 s and ends itself
+# Control's own look at the gate is a backstop (each one starts the root privacy helper). The fast
+# paths: the owner's Privacy route ends the view itself, and the camera helper reads the gate every 0.5 s.
+PRIVACY_POLL_S = 15
 PRIVACY_TIMEOUT_S = 5
+HELPER_END_ASK_S = 2      # when the helper's stream ends: one question to the privacy helper, to name the reason
+# Renew is a live cookie + Origin/CSRF check; the full owner check (the root PAM helper, one systemd
+# instance a call) is made again by a renew once it is this old, so a changed password still ends
+# the view within the lease.
+AUTH_CHECK_S = 6
 FEED_PERIOD_S = 1
 FRAME_MAX = 512 * 1024
 LINE_MAX = 256
@@ -141,18 +153,27 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
     stream's headers go out before it runs."""
     connect = connect or connect_helper
 
-    async def camera_allowed():
-        """Fail closed: no answer, a late answer or an odd answer is a block."""
+    async def camera_gate():
+        """None when the camera gate is known open, else the refusal code. Fail closed, and say
+        only what is known: `privacy_camera_blocked` when the answer is a clear block (the owner
+        turned the camera off), `camera_unavailable` for no answer, a late one or an odd one."""
+        allowed = None
         try:
             if privacy is not None:
-                return await asyncio.wait_for(privacy(), PRIVACY_TIMEOUT_S) is True
-            value = await asyncio.wait_for(privacy_client.request({'op': 'status'}), PRIVACY_TIMEOUT_S)
-            return type(value) is dict and type(value.get('camera')) is dict and value['camera'].get('allowed') is True
+                allowed = await asyncio.wait_for(privacy(), PRIVACY_TIMEOUT_S)
+            else:
+                value = await asyncio.wait_for(privacy_client.request({'op': 'status'}), PRIVACY_TIMEOUT_S)
+                if type(value) is dict and type(value.get('camera')) is dict:
+                    allowed = value['camera'].get('allowed')
         except Exception:
-            return False
+            allowed = None
+        return None if allowed is True else 'privacy_camera_blocked' if allowed is False else 'camera_unavailable'
     # seq: one counter for the life of the process, so the feed never repeats or goes back
     # within this generation from one view to the next (the dimmer refuses that as a replay).
-    state = {'view': None, 'last': None, 'seq': 0, 'feed_failed': False}
+    # camera_until: until this moment (the display core's clock) a helper may still hold the
+    # camera, so a sign taken down before it only has its expiry moved there.
+    # feed: the one wake-feed task (of the held view, or of the last one while its sign lingers).
+    state = {'view': None, 'last': None, 'seq': 0, 'feed_failed': False, 'camera_until': -math.inf, 'feed': None}
     key = (PUBLISHER, CARD_ID)
     output = FEED.AtomicFeed(feed_path, trust_root=trust_root, generation=control.generation)
     if boot_id is None:
@@ -192,18 +213,24 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             raise
         return revision
 
-    def clear_card(revision, linger):
-        """Take down exactly this view's sign. Once the helper has opened the camera the sign stays a few
-        seconds more (only its expiry moves, and only earlier), so it is still on the screen
-        while the helper stops ffmpeg."""
+    def clear_card(revision):
+        """Take down exactly this view's sign. While a helper may still hold the camera (this
+        view's, or the one before it that is still stopping ffmpeg) the sign stays: only its
+        expiry moves, and only earlier."""
         row = control.messages.get(key)
         if row is None or row['revision'] != revision:
             return
-        if linger:
-            row['expires'] = min(row['expires'], control.clock() + CARD_LINGER_S)
+        if control.clock() < state['camera_until']:
+            row['expires'] = min(row['expires'], state['camera_until'])
         else:
             del control.messages[key]
         control.seq += 1
+
+    def sign_up(view):
+        """This view's sign is still a card of the display core (held, or lingering after the end)."""
+        control.expire()
+        row = control.messages.get(key)
+        return row is not None and row['revision'] == view['revision']
 
     # ---- the wake feed ----
     def feed_write():
@@ -217,11 +244,33 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                 print('lumenos-control: camera view wake feed unavailable: ' + FEED.failure_reason(error), flush=True)
             state['feed_failed'] = True
 
+    def feed_clear():
+        try:
+            output.clear()
+        except Exception:
+            pass
+
     async def feed_loop(view):
-        while not view['ended']:
-            await asyncio.sleep(FEED_PERIOD_S)
-            if not view['ended']:
+        """Written while the view is starting or held, and after its end for as long as its sign
+        lingers: the screen stays lit until the sign is gone. It always stops: the sign's expiry
+        is bounded, and so is this loop."""
+        task = asyncio.current_task()
+        try:
+            while True:
+                await asyncio.sleep(FEED_PERIOD_S)
+                if view['ended'] and not (control.clock() < view['ended_at'] + CARD_LINGER_S + FEED_PERIOD_S and sign_up(view)):
+                    return
                 feed_write()
+        finally:
+            if state['feed'] is task:  # not when a newer view has taken the feed over
+                state['feed'] = None
+                feed_clear()
+
+    def feed_stop():
+        task, state['feed'] = state['feed'], None
+        if task is not None:
+            task.cancel()
+        feed_clear()
 
     # ---- custody ----
     def lost(view):
@@ -265,17 +314,20 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         except Exception:
             return 'camera_unavailable'
 
-    def end(view, reason):
-        """Idempotent and synchronous: helper socket, sign, wake feed, audit. Each step runs
-        whatever the one before it did."""
-        if view['ended']:
-            return
-        view['ended'], view['reason'] = True, reason
+    def hang_up(view):
         try:
             if view['writer'] is not None:
                 view['writer'].transport.abort()
         except Exception:
             pass
+
+    def end(view, reason):
+        """Idempotent and synchronous: helper socket, sign, wake feed, audit. Each step runs
+        whatever the one before it did, and none of them can leave the view held."""
+        if view['ended']:
+            return
+        view['ended'], view['reason'], view['ended_at'] = True, reason, control.clock()
+        hang_up(view)
         try:
             current = asyncio.current_task()
         except RuntimeError:
@@ -284,12 +336,20 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             if task is not current:
                 task.cancel()
         view['frame'] = None
+        lingers = False
         try:
+            if view['camera']:  # the helper was reached for: it may hold the camera a little longer
+                state['camera_until'] = max(state['camera_until'], view['ended_at'] + CARD_LINGER_S)
             if view['revision'] is not None:
-                clear_card(view['revision'], view['camera'])
+                clear_card(view['revision'])
+                lingers = sign_up(view)
         except Exception:
             pass
-        output.clear()
+        try:
+            if not lingers and state['feed'] is view['feed']:  # else the feed loop stops with the sign
+                feed_stop()
+        except Exception:
+            pass
         if state['view'] is view:
             state['view'] = None
             state['last'] = {'id': view['id'], 'owner': view['owner'], 'reason': reason}
@@ -299,8 +359,37 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         except Exception:
             pass
 
+    def end_current(reason):
+        """End the view that is starting or held, if any (the owner's Privacy route calls this)."""
+        if state['view'] is not None:
+            end(state['view'], reason)
+
+    def display_changed():
+        """Called by the display core whenever what the screen is to show changed. When this
+        view's sign is no longer its card (another card replaced it, it was dismissed), the view
+        ends on the next turn of the loop instead of at the next custody poll. Never inline: the
+        core is in the middle of its own change."""
+        view = state['view']
+        if view is None or view['ended'] or view['revision'] is None or view['sign_check']:
+            return
+        row = control.messages.get(key)
+        if row is not None and row['revision'] == view['revision']:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        view['sign_check'] = True
+        loop.call_soon(sign_check, view)
+
+    def sign_check(view):
+        view['sign_check'] = False
+        if not view['ended']:
+            reason = check(view)
+            if reason:
+                end(view, reason)
+
     async def read_frames(view, reader):
-        reason = 'camera_unavailable'
         try:
             while True:
                 frame = await read_part(reader)
@@ -308,9 +397,19 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                 view['frames'] += 1
                 view['changed'].set()
         except asyncio.CancelledError:
-            reason = 'shutdown'
+            end(view, 'shutdown')
             raise
         except Exception:  # helper exit, a malformed or oversize part
+            pass
+        # No frame can follow. The helper ends itself when the camera is blocked in Privacy, so
+        # ask once and give that as the reason when it is the known one.
+        hang_up(view)
+        view['frame'] = None
+        reason = 'camera_unavailable'
+        try:
+            if await asyncio.wait_for(camera_gate(), HELPER_END_ASK_S) == 'privacy_camera_blocked':
+                reason = 'privacy_camera_blocked'
+        except Exception:
             pass
         finally:
             end(view, reason)
@@ -328,12 +427,16 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             end(view, reason)
 
     async def privacy_watch(view):
-        """The second look at the camera gate. The helper is the first: it polls the gate itself
-        every 0.5 s and ends, which read_frames sees as the end of its stream."""
+        """The backstop look at the camera gate. Before it: the owner's Privacy route ends the
+        view when it blocks the camera, and the helper reads the gate itself every 0.5 s and
+        ends, which read_frames sees as the end of its stream."""
         while not view['ended']:
             await asyncio.sleep(PRIVACY_POLL_S)
-            if not view['ended'] and not await camera_allowed():
-                end(view, 'privacy_camera_blocked')
+            if view['ended']:
+                return
+            gate = await camera_gate()
+            if gate is not None:
+                end(view, gate)
 
     # ---- routes ----
     def gone(request, row):
@@ -350,6 +453,14 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             return None
         return view
 
+    def face_asleep():
+        """The face Sleep window says off right now (the dimmer obeys it over the wake feed)."""
+        try:
+            now = control.face_sleep.current()
+            return type(now) is dict and now.get('mode') == 'off'
+        except Exception:
+            return False
+
     def refuse(view):
         reason = check(view)
         if reason == 'session_ended':
@@ -358,35 +469,57 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
 
     async def start(request):
         owner = await control.owner(request, True)
+        checked = control.clock()
         session = hashed(request.cookies.get(cookie, ''))
         control.rate('camera-view', 6, 60)
         need(state['view'] is None, 409, 'camera_view_busy')
-        need(await camera_allowed(), 409, 'privacy_camera_blocked')
+        # In the face's Sleep hours the screen stays off and the sign could never be shown:
+        # answer at once, before the wake feed, the sign or any helper.
+        need(not face_asleep(), 409, 'display_asleep')
+        gate = await camera_gate()
+        need(gate is None, 409, gate)
         need(control.sessions.get(session) is owner, 401, 'owner_session_expired')
         need(state['view'] is None, 409, 'camera_view_busy')  # nothing awaits from here until the view is the one view
         audit('camera.view.start')
         view = {'id': secrets.token_hex(16), 'session': session, 'owner': owner, 'revision': None,
                 'started': None, 'camera': False, 'lease': None, 'writer': None, 'reading': None, 'tasks': [], 'frame': None, 'frame_at': None,
-                'frames': 0, 'stream': None, 'ended': False, 'reason': None, 'changed': asyncio.Event()}
+                'frames': 0, 'stream': None, 'ended': False, 'reason': None, 'ended_at': None, 'changed': asyncio.Event(),
+                'feed': None, 'sign_check': False, 'auth_at': checked}
         state['view'] = view
         try:
             # The wake feed first: the dimmer lights the screen from it, and the display's
             # known-awake record can follow two seconds or more behind.
             feed_write()
-            view['tasks'].append(asyncio.create_task(feed_loop(view)))
+            lingering, view['feed'] = state['feed'], asyncio.create_task(feed_loop(view))
+            state['feed'] = view['feed']
+            if lingering is not None:  # the last view's feed, kept for its lingering sign: this one takes over
+                lingering.cancel()
             view['revision'] = show_card()
             # The sign must be on the screen, confirmed by the renderer, before the camera is touched.
             seen = await confirm_card(PUBLISHER, CARD_ID, view['revision'], CARD_WAIT_S)
-            need(not view['ended'], 409, 'camera_unavailable')
+            if view['ended']:
+                refuse(view)
             need(seen, 409, 'camera_sign_not_visible' if awake() else 'display_asleep')
+            # The receipt comes before the sign has faded in: let it become fully visible, then
+            # everything again (privacy, and the receipt still fresh for this revision, awake,
+            # session) as the last step before the camera is touched.
+            await asyncio.sleep(SIGN_SETTLE_S)
+            if not view['ended']:
+                gate = await camera_gate()
+                need(gate is None, 409, gate)
             refuse(view)
+            # From the attempt on, the helper may have the camera open (a reply that never came,
+            # or the last view's helper still stopping, which systemd answers with a hang-up):
+            # whatever ends this view now, the sign lingers.
+            view['camera'] = True
             try:
                 reader, view['writer'] = await asyncio.wait_for(connect(), CONNECT_TIMEOUT_S)
+                if view['ended']:  # ended while connecting: do not wait for a line
+                    refuse(view)
                 error = helper_reply(await asyncio.wait_for(reader.readline(), CONNECT_TIMEOUT_S))
             except (OSError, asyncio.TimeoutError, ValueError):
                 raise Refused(409, 'camera_unavailable') from None
             need(error is None, 409, error)
-            view['camera'] = True  # the helper has the camera open from here: the sign lingers past the end
             # The helper was awaited: the same conditions again, as the last step before the view is held.
             refuse(view)
             view['started'] = control.clock()
@@ -395,15 +528,25 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             view['tasks'] += [view['reading'], asyncio.create_task(custody(view)), asyncio.create_task(privacy_watch(view))]
         except Refused as exc:
             end(view, exc.code)
+            hang_up(view)  # end() may have run before the helper socket was this view's
             raise
         except BaseException:
             end(view, 'camera_unavailable')
+            hang_up(view)
             raise
         return web.json_response({'view': view['id'], 'lease_s': LEASE_S, 'max_s': MAX_S})
 
     async def renew(request):
-        row = await control.owner(request, True)
+        # A live cookie plus Origin/CSRF, as Stop; logout and a new login end the view through
+        # custody's session check. The full owner check (PAM epoch) is repeated once it is
+        # AUTH_CHECK_S old: it drops the session when the password changed, and custody ends the view.
+        row = control.local_owner(request, True)
         view = find(request, row)
+        if view is not None and control.clock() - view['auth_at'] >= AUTH_CHECK_S:
+            row = await control.owner(request, True)
+            view = find(request, row)
+            if view is not None:
+                view['auth_at'] = control.clock()
         if view is not None:
             reason = check(view)
             if reason is None:
@@ -468,13 +611,15 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         raise Refused(409, 'camera_unavailable')
 
     async def shutdown(_app):
-        if state['view'] is not None:
-            end(state['view'], 'shutdown')
+        end_current('shutdown')
+        feed_stop()  # also the feed kept for a lingering sign: nothing is written after shutdown
 
     app.on_shutdown.append(shutdown)
     app.router.add_post('/owner/camera/view', start)
     app.router.add_get('/owner/camera/view/{view}/stream', stream)
     app.router.add_post('/owner/camera/view/{view}/renew', renew)
     app.router.add_post('/owner/camera/view/{view}/stop', stop)
-    control.camera_view = {'state': state, 'end': end}  # the one view of this daemon (tests and shutdown reach it here)
+    control.display_watchers = (*getattr(control, 'display_watchers', ()), display_changed)
+    # The one view of this daemon: tests reach it here, and the Privacy route ends it through end_current.
+    control.camera_view = {'state': state, 'end': end, 'end_current': end_current}
     return control.camera_view

@@ -43,10 +43,15 @@ def install(app,control,*,web,need,Refused,body,same_origin,cookie,hashed,client
   recorded=audit('privacy.requested')
   need(recorded or blocking,503,'privacy_audit_unavailable')
   invalidate()
+  # Blocking the camera ends the owner's live view here, at once (camera_view.py), whatever the
+  # helper answered; the reason says "blocked" only when the gate is known closed.
+  view=getattr(control,'camera_view',None)if blocking and subject=='camera'else None
   try:r=await call(v)
-  except Refused:
+  except Refused as error:
+   if view:view['end_current']('privacy_camera_blocked'if error.code=='privacy_stop_incomplete'else 'camera_unavailable')
    audit('privacy.failed');raise
   finally:invalidate()
+  if view:view['end_current']('privacy_camera_blocked')
   need(audit('privacy.changed')and recorded,503,'privacy_audit_unavailable')
   return r
  async def gain(request):
