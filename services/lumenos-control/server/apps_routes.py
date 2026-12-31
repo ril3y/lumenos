@@ -315,6 +315,19 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             if started is None:
                 clear_card(target, revision)
         run = {'request_id': started['request_id'], 'instance': started['instance']}
+        # The helper commit was awaited: the same conditions again, now that the sound has started.
+        # The card went (Stop, turned off, another card), the display slept or the session ended
+        # meanwhile: this run has nothing to stand behind it. Stop exactly it, and never answer
+        # that it is playing.
+        lost = ('app_card_not_visible' if not still_shown(target, revision, staged is not None) else
+                'display_not_awake' if not awake() else
+                'app_action_expired' if control.sessions.get(hashed(request.cookies.get(cookie, ''))) is not owner else None)
+        if lost:
+            try:
+                await asyncio.shield(fenced_stop(target, run))
+            finally:
+                clear_card(target, revision)
+            raise Refused(409, lost)
         task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s'],
                                            staged is not None))
         watchers.add(task)
