@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "boo",
   "name": "Boo — three scare sounds",
-  "description": "Three scare sounds you play yourself. Quiet by design. A visible card and Stop stay on the Mirror. No camera, microphone, recording or triggers.",
+  "description": "Three scare sounds you play yourself. Quiet by design. Shows a playback card on the Mirror; Stop is on this page. No camera, microphone, recording or triggers.",
   "version": "1.0.1",
   "revision": 2,
   "publisher": {
