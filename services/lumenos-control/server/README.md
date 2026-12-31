@@ -583,6 +583,12 @@ The digest is a continuity check, not an alternate source of policy authority.
 - lumenos-web proxies them as `GET /api/stage/clip` and `/api/stage/poster`: Host check, query
   refused, 8 MiB cap, fixed content types, single byte ranges, 404 when no run is live, 503 when
   the control core cannot be read.
+- The receipt for a stage card must say the full-screen layer is painted: `card.stage: true` in
+  `POST /ack` (one optional boolean in the card object, advertised in the feed as `ack.stage`;
+  ignored for ordinary cards; non-boolean is `400 ack_invalid`). A page without the stage layer
+  never sends it, so the wait (6 s) ends in `app_card_not_visible` and nothing starts.
+- A receipt that arrives after Stop, or after another card retired this one, starts nothing: the
+  card revision (and for the stage, the held run) is checked again right before the commit.
 - Nothing starts sound until the page has painted and sent the card receipt. Losing the receipt,
   the display or the owner session stops the sound within the custody poll and clears the stage.
 

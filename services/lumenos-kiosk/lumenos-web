@@ -289,7 +289,7 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 seq=lambda v:type(v) is int and 0<=v<=2**53
                 surface=lambda v:isinstance(v,str) and v in ('shown','cleared','hidden')
                 card=body.get('card')
-                card_ok=card is None or (isinstance(card,dict) and set(card)=={'publisher','id','revision','generation','state'} and all(isinstance(card[k],str) and ID_RE.fullmatch(card[k]) for k in ('publisher','id'))
+                card_ok=card is None or (isinstance(card,dict) and set(card)-{'stage'}=={'publisher','id','revision','generation','state'} and type(card.get('stage',False)) is bool and all(isinstance(card[k],str) and ID_RE.fullmatch(card[k]) for k in ('publisher','id'))
                                          and isinstance(card['generation'],str) and re.fullmatch(r'[0-9a-f]{32}',card['generation']) is not None
                                          and type(card['revision']) is int and 1<=card['revision']<=2**53 and card['state'] in ('shown','cleared'))
                 epoch=body.get('epoch')

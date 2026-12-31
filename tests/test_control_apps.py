@@ -946,6 +946,9 @@ class RoutesCase(unittest.IsolatedAsyncioTestCase, StoreCase):
         self.indicator = R.indicator_for(self.control)
         self.indicator.awake = lambda: True
         self.renderer_paints, self.generation = True, None
+        # card_extra: what the renderer adds to its card receipt. None = like the real page: stage true for a
+        # stage card it has painted full screen. late_card: a receipt sent whatever the display holds now.
+        self.card_extra, self.late_card = None, None
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.renderer = asyncio.create_task(self.paint())
@@ -957,6 +960,9 @@ class RoutesCase(unittest.IsolatedAsyncioTestCase, StoreCase):
             rows = [(k, r) for k, r in self.control.messages.items() if r['message']['placement'] != 'toast']
             card = ({'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'],
                      'generation': self.generation or self.control.generation, 'state': 'shown'} if rows and self.renderer_paints else None)
+            if card is not None:
+                card.update({'stage': True} if self.card_extra is None and rows[-1][1]['message']['placement'] == 'stage' else self.card_extra or {})
+            card = self.late_card or card
             self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
 
     async def asyncTearDown(self):
@@ -1347,6 +1353,107 @@ class StageRoutes(RoutesCase):
         self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
         await self.gone()
 
+    AUDIO = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+
+    async def test_a_late_receipt_after_stop_or_retirement_starts_nothing(self):
+        self.h = await self.allowed()
+        for value in (self.STAGE, self.AUDIO):
+            for how in ('stop', 'retired'):
+                name = value['args']['surface'] + ' ' + how
+                self.renderer_paints, self.late_card = False, None
+                task = await self.waiting(value)
+                revision = self.control.messages[('app_boo', 'playing')]['revision']
+                if how == 'stop':
+                    status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, self.h)
+                    self.assertEqual((status, self.control.messages), (200, {}), name)
+                else:   # another foreground card took the display
+                    self.control.messages = {('agent', 'note'): dict(self.control.messages[('app_boo', 'playing')], publisher='agent')}
+                self.assertFalse(task.done(), name)
+                # The page's receipt for the card it had painted arrives only now.
+                self.late_card = {'publisher': 'app_boo', 'id': 'playing', 'revision': revision, 'generation': self.control.generation,
+                                  'state': 'shown', 'stage': True}
+                status, reply = await task
+                self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'), name)
+                self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'], name)
+                self.assertFalse([c for c in self.media.calls if c['op'] == 'start'], name)
+                self.assertIsNone(self.media.request, name)
+                self.assertNotIn(('app_boo', 'playing'), self.control.messages, name)
+                self.late_card, self.control.messages = None, {}
+                await self.gone()
+
+    async def test_a_stage_card_is_confirmed_only_by_a_receipt_that_says_the_layer_is_painted(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        # A page without the stage layer confirms the text card like any card: with or without stage:false, not enough.
+        for extra in ({}, {'stage': False}):
+            self.card_extra = extra
+            task = await self.waiting(self.STAGE)
+            await asyncio.sleep(0.2)
+            self.assertFalse(task.done(), extra)
+            skew[0] += sys.modules['lumenos_apps_stage'].CARD_WAIT_S
+            status, value = await task
+            self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_card_not_visible', {}, None), extra)
+            self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+            await self.gone()
+        self.card_extra = {'stage': True}
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+        self.assertEqual((status, value['installed']['playing']['surface']), (200, 'stage'))
+        # The layer goes (video failed, torn down) while the text card stays: the sound stops.
+        self.card_extra = {}
+        await self.settle(lambda: self.media.request is None and not self.control.messages)
+        await self.gone()
+        # An ordinary card is confirmed, and kept, whatever the marker says.
+        for extra in ({}, {'stage': False}, {'stage': True}):
+            self.card_extra = extra
+            status, value = await self.post('/owner/apps/boo/actions', self.AUDIO, self.h)
+            self.assertEqual((status, value['installed']['playing']['surface']), (200, 'audio'), extra)
+            await asyncio.sleep(0.3)   # several custody polls
+            self.assertIsNotNone(self.media.request, extra)
+            await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, self.h)
+
+    async def test_the_receipt_marker_is_one_optional_boolean_and_the_feed_advertises_it(self):
+        async with self.kiosk.get('http://localhost/display') as r:
+            self.assertEqual((await r.json())['ack'], {'card': True, 'epoch': True, 'stage': True})
+        self.renderer.cancel()
+        card = {'publisher': 'app_boo', 'id': 'playing', 'revision': 1, 'generation': self.control.generation, 'state': 'shown'}
+        ack = {'indicator_seq': 0, 'voice_seq': 0, 'indicator': 'cleared', 'voice': 'cleared'}
+        for extra, status in (({}, 200), ({'stage': True}, 200), ({'stage': False}, 200), ({'stage': 1}, 400), ({'stage': 'true'}, 400),
+                              ({'stage': None}, 400), ({'stage': {}}, 400), ({'staged': True}, 400), ({'stage': True, 'layer': 'x'}, 400)):
+            async with self.kiosk.post('http://localhost/ack', json={**ack, 'card': {**card, **extra}}) as r:
+                self.assertEqual(r.status, status, extra)
+            if status == 200:
+                self.assertEqual(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation), True, extra)
+                self.assertEqual(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation, True), extra == {'stage': True}, extra)
+        # A cleared card never counts as a painted stage.
+        async with self.kiosk.post('http://localhost/ack', json={**ack, 'card': {**card, 'state': 'cleared', 'stage': True}}) as r:
+            self.assertEqual(r.status, 200)
+        self.assertFalse(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation, True))
+
+    async def test_an_oversized_clip_or_poster_is_refused_on_its_size_before_it_is_read(self):
+        stage, routes = sys.modules['lumenos_apps_stage'], sys.modules['lumenos_apps_routes']
+        self.assertEqual((stage.CLIP_MAX, stage.POSTER_MAX), (8 * 1024 * 1024, 2 * 1024 * 1024))
+        self.h = await self.allowed()
+        reads, real = [], os.read
+
+        def counted(fd, n):
+            reads.append(n)
+            return real(fd, n)
+        for name, limit in (('CLIP_MAX', len(MP4) - 1), ('POSTER_MAX', len(POSTER) - 1)):
+            old = getattr(stage, name)
+            setattr(stage, name, limit)
+            routes.os.read, reads[:] = counted, []
+            try:
+                status, value = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+            finally:
+                routes.os.read = real
+                setattr(stage, name, old)
+            self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_stage_unavailable', {}, None), name)
+            self.assertEqual(sum(reads), 0 if name == 'CLIP_MAX' else len(MP4), name + ': the oversized file itself was never read')
+            self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+            await self.gone()
+        status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+        self.assertEqual(status, 200)
+
     def skewed(self):
         """The control and indicator clocks, movable: returns the list whose [0] is seconds added."""
         skew, real = [0.0], self.control.clock
@@ -1404,7 +1511,7 @@ class StageRoutes(RoutesCase):
         await asyncio.sleep(0.2)
         self.assertEqual((await self.part('clip'))[0], 200)
         self.assertIsNotNone(self.media.request)
-        self.assertEqual(self.waits, [((sys.modules['lumenos_apps_stage'].CARD_WAIT_S,), {})])
+        self.assertEqual(self.waits, [((sys.modules['lumenos_apps_stage'].CARD_WAIT_S,), {'stage': True})])
         self.assertEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S, 6)
         self.assertLessEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S + 2, A.PREPARE_TTL_S, 'the prepared action outlives the wait')
 
@@ -1442,7 +1549,7 @@ class StageRoutes(RoutesCase):
         skew[0] += 1.0
         status, value = await task
         self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_card_not_visible', {}, None))
-        self.assertEqual(self.waits, [((), {})], 'the default wait, indicator.CARD_WAIT_S')
+        self.assertEqual(self.waits, [((), {'stage': False})], 'the default wait, indicator.CARD_WAIT_S')
         self.assertEqual(R.INDICATOR.CARD_WAIT_S, 3)
         # Confirmed late (2 s): the card's life is not re-armed for audio.
         self.now[0] += 20

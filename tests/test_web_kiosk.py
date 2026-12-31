@@ -423,7 +423,7 @@ class StageBridge(unittest.TestCase):
             status,headers,body=self.get(url+'/api/stage/clip',{**self.HOST,'Range':spec})
             self.assertEqual((status,body,headers['Content-Range'],headers['Content-Length'],headers['Content-Type']),
                              (206,clip[start:end+1],'bytes %d-%d/1024'%(start,end),str(end-start+1),'video/mp4'),spec)
-        for spec in ('bytes=1024-','bytes=5-2','bytes=0-1,4-5','items=0-1','bytes=-','bytes=a-b'):
+        for spec in ('bytes=1024-','bytes=1024-2000','bytes=5000-6000','bytes=5-2','bytes=0-1,4-5','items=0-1','bytes=-','bytes=a-b'):
             status,headers,body=self.get(url+'/api/stage/clip',{**self.HOST,'Range':spec})
             self.assertEqual((status,headers['Content-Range'],body),(416,'bytes */1024',b''),spec)
 
@@ -501,6 +501,12 @@ class IndicatorBridge(unittest.TestCase):
                 card={'publisher':'app_boo','id':'playing','revision':3,'generation':'a'*32,'state':'shown'}
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'card':card}).encode(),headers=headers)),200)
                 self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'epoch':'b'*32}).encode(),headers=headers)),200)
+                # The stage marker: one optional boolean inside the card, forwarded as sent; anything else is refused here.
+                for stage in (True,False):
+                    self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'card':{**card,'stage':stage}}).encode(),headers=headers)),200)
+                    self.assertEqual(calls.pop(),('POST','/ack',{**ack,'card':{**card,'stage':stage}}))
+                for bad_stage in (1,0,'true',None,[],{}):
+                    self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'card':{**card,'stage':bad_stage}}).encode(),headers=headers)),400,bad_stage)
                 for bad_epoch in (None,True,[],{},'x','b'*33):
                     self.assertEqual(code(urllib.request.Request(url+'/api/display/ack',data=json.dumps({**ack,'epoch':bad_epoch}).encode(),headers=headers)),400,bad_epoch)
                 for bad_card in ({**card,'generation':'nope'},{k:v for k,v in card.items() if k!='generation'},{**card,'state':'visible'},{**card,'revision':0},{**card,'revision':True},{**card,'publisher':'../x'},{**card,'extra':1},'shown'):
