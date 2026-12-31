@@ -299,7 +299,7 @@ class StoreIndex(unittest.TestCase):
         self.assertIn('boo', doc['publishers']['lumenos']['apps'])
 
 
-@unittest.skipUnless(shutil.which('ssh-keygen') and shutil.which('ffprobe'), 'needs ssh-keygen and ffprobe')
+@unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
 class BooAdmission(unittest.TestCase):
     """The package lmapp-build.py makes from apps/boo, through the Mirror's own package checks
     (services/lumenos-control/server/apps_package.py), signed with a throwaway key."""
