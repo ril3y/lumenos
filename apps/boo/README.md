@@ -6,7 +6,7 @@ starts only when you press Play on the app's **Scares** tab in the owner site.
 | Tile | What happens on the Mirror |
 |---|---|
 | Creaky door (3 s), Whisper (4 s), Thunder (5 s) | A card naming the app and the sound appears, then the sound plays. |
-| Face in the glass (6 s) | The video fills the screen with a label on it saying what is playing, and its sound (the "sting", 5.9 s) plays with it. |
+| Face in the glass (6 s) | The video fills the screen with a label on it saying what is playing, and its sound (the "sting", 5.9 s) plays with it. If the Mirror cannot play the video, it shows the still picture full screen with a simple animation instead, with the same label and sound. |
 
 **Stop** is on the same tab, under "now playing". Everything also ends by itself: nothing
 in this app is longer than 6 seconds, and the Mirror allows it at most 15.
@@ -19,7 +19,7 @@ video's sound is a bundled sound like any other.
 `display:card`, `display:stage` (the full screen), `media:play` and `panel` (its tab on the
 owner site), and no exceptions: it never plays without the card or the label. If you leave
 "use the full screen" unticked when you allow the app, the three sounds still work and the
-face plays only on the owner site.
+face tile is switched off, with the reason shown.
 
 It does not use the camera or the microphone, does not record anything, sends nothing
 anywhere, and has no automatic triggers. Version 1.1.0 cannot do any of those: the Mirror
