@@ -4,6 +4,8 @@
 media/creak.wav    a door creak: a stick-slip pulse train through wooden resonances (3 s)
 media/whisper.wav  whisper-like texture: noise shaped by moving vowel formants (4 s)
 media/thunder.wav  a crack and a long rumble: filtered brown noise (5 s)
+media/sting.wav    the sound of "Face in the glass": a low uneasy drone that builds, then a
+                   sharp hit as the face rushes at the glass (5.9 s)
 media/face.mp4     "Face in the glass": a pale face fades in from the fog, its eyes glow,
                    then it rushes at the glass and fades away (6 s, 360 frames, no audio)
 media/face.webp    poster for the owner page, a frame from the rush (540x960)
@@ -143,6 +145,51 @@ def thunder(rng, seconds=5.0):
     return out
 
 
+# When the face rushes in face.mp4, measured on the committed clip: the mean brightness of
+# the picture (ffmpeg signalstats YAVG) climbs from 4.0 s, changes most between two frames at
+# 4.25 s and peaks at 4.30 s. The hit starts on the frame of the biggest change.
+RUSH = 4.25
+
+
+def sting(rng, seconds=5.9, hit=RUSH):
+    """The companion sound of the face video. It is a little shorter than the 6 s picture,
+    because a video's sound may never outlast it."""
+    n = int(RATE * seconds)
+    # The drone: two low notes a tritone apart, each doubled a few cents off so it beats, with
+    # enough harmonics to be heard on a small speaker. It never settles.
+    voices = [(55.0, 1.0), (55.6, 0.8), (77.8, 0.7), (78.5, 0.55), (110.9, 0.35)]
+    harmonics = [(1, 1.0), (2, 0.55), (3, 0.4), (4, 0.22), (6, 0.12)]
+    air = Bandpass(420, 2.5)                       # breathy noise that swells with the drone
+    shriek = [Bandpass(1380, 14), Bandpass(1955, 14), Bandpass(2770, 12), Bandpass(3920, 9)]
+    crack = Bandpass(2400, 0.7)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        noise = rng.uniform(-1, 1)
+        # Builds slowly, faster in the last second, and holds its breath just before the hit.
+        build = 0.2 * smooth(0.0, 0.6, t) + 0.5 * smooth(0.4, hit - 0.1, t) ** 2 + \
+            0.38 * smooth(hit - 1.1, hit - 0.08, t)
+        build *= 1 - 0.85 * smooth(hit - 0.07, hit - 0.01, t)
+        wobble = 1 + 0.25 * math.sin(2 * math.pi * (0.7 + 0.5 * t) * t)
+        drone = sum(g * h * math.sin(2 * math.pi * f * k * t) for f, g in voices for k, h in harmonics)
+        x = build * (0.26 * drone * wobble + 2.0 * air(noise) * smooth(1.0, hit, t))
+        after = t - hit
+        if after >= 0:
+            # The hit: a noise crack, a thump that drops from 150 to 45 Hz, and a cluster of
+            # ringing high notes that do not agree with each other. Then a low tail.
+            thump = math.sin(2 * math.pi * (45 * after + 105 * 0.09 * (1 - math.exp(-after / 0.09))))
+            ring = sum(b(noise) for b in shriek)
+            x *= math.exp(-after / 0.9)
+            x += 1.6 * math.exp(-after / 0.035) * crack(noise) + 1.3 * math.exp(-after / 0.22) * thump + \
+                2.2 * math.exp(-after / 0.45) * ring * smooth(0.0, 0.004, after)
+        else:
+            for b in shriek:
+                b(noise)
+            crack(noise)
+        out.append(x * (1 - smooth(seconds - 0.5, seconds, t)))
+    return out
+
+
 def write_wav(path, samples, peak=0.7):
     top = max(abs(s) for s in samples) or 1.0
     pcm = array.array('h', (int(round(s / top * peak * 32767)) for s in samples))
@@ -276,7 +323,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     report = {}
     if args.only in (None, 'audio'):
-        for name, make, seed in (('creak.wav', creak, 1), ('whisper.wav', whisper, 2), ('thunder.wav', thunder, 3)):
+        for name, make, seed in (('creak.wav', creak, 1), ('whisper.wav', whisper, 2), ('thunder.wav', thunder, 3),
+                                 ('sting.wav', sting, 4)):
             write_wav(out / name, make(random.Random(seed)))
             report[name] = check_wav(out / name)
     if args.only in (None, 'video'):

@@ -65,7 +65,7 @@ class Package(unittest.TestCase):
         cls.other_key, cls.other_pub = keygen(cls.dir, 'other')
         cls.signers = cls.dir / 'allowed_signers'
         cls.signers.write_text('lumenos namespaces="lumenos-app" %s\n' % cls.pub)
-        cls.package = cls.dir / 'boo-1.0.0.lmapp'
+        cls.package = cls.dir / 'boo-1.1.0.lmapp'
         result = run('lmapp-build.py', BOO, '--key', cls.key, '--out', cls.package)
         assert result.returncode == 0, result.stderr
         cls.build_output = result.stdout
@@ -91,7 +91,7 @@ class Package(unittest.TestCase):
         result = run('lmapp-build.py', '--verify-only', self.package, '--allowed-signers', self.signers,
                      '--publisher', 'lumenos')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('ok boo 1.0.0', result.stdout)
+        self.assertIn('ok boo 1.1.0', result.stdout)
 
     def test_archive_is_deterministic_and_plain(self):
         again = self.dir / 'again.lmapp'
@@ -106,7 +106,7 @@ class Package(unittest.TestCase):
                              (0, 0, 0, '', '', 0o644))
         self.assertEqual(sorted(self.members), [
             'app.json', 'files.json', 'files.json.sig', 'media/creak.wav', 'media/face.mp4',
-            'media/face.webp', 'media/thunder.wav', 'media/whisper.wav', 'panel.json'])
+            'media/face.webp', 'media/sting.wav', 'media/thunder.wav', 'media/whisper.wav', 'panel.json'])
         listing = json.loads(self.members['files.json'])
         self.assertEqual(self.members['files.json'], lmapp.canonical(listing))
         self.assertEqual(set(listing['files']), set(self.members) - {'files.json', 'files.json.sig'})
@@ -207,7 +207,7 @@ class StoreIndex(unittest.TestCase):
         self.packages = self.dir / 'dist'
         self.packages.mkdir()
         self.assertEqual(run('lmapp-build.py', BOO, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
         self.publishers = self.dir / 'publishers.json'
         self.publishers.write_text(json.dumps(
             {'schema': 1, 'publishers': {'lumenos': {'key': self.pub + ' comment', 'apps': ['boo']}}}))
@@ -233,20 +233,20 @@ class StoreIndex(unittest.TestCase):
         raw = (self.dir / 'out/index.json').read_bytes()
         index = json.loads(raw)
         self.assertEqual(raw, lmapp.canonical(index))
-        package = (self.packages / 'boo-1.0.0.lmapp').read_bytes()
+        package = (self.packages / 'boo-1.1.0.lmapp').read_bytes()
         app = json.loads((BOO / 'app.json').read_text())
         self.assertEqual(index['schema'], 1)
         self.assertEqual(index['store'], 'lumenos')
         self.assertEqual(index['revision'], 7)
         self.assertEqual(index['publishers'], {'lumenos': self.pub})
         self.assertEqual(index['apps'], [{
-            'id': 'boo', 'version': '1.0.0', 'revision': 1, 'publisher': 'lumenos',
-            'url': BASE + '/app-boo-1.0.0/boo-1.0.0.lmapp', 'bytes': len(package),
+            'id': 'boo', 'version': '1.1.0', 'revision': 2, 'publisher': 'lumenos',
+            'url': BASE + '/app-boo-1.1.0/boo-1.1.0.lmapp', 'bytes': len(package),
             'sha256': lmapp.sha256(package),
             'declaration_sha256': lmapp.sha256((BOO / 'app.json').read_bytes()),
             'title': 'Boo', 'summary': app['description'],
             'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'],
-            'limits': {'stageMaxS': 15, 'volumeMax': 0.8}}])
+            'limits': {'stageMaxS': 15, 'volumeMax': 0.5}}])
         self.assertEqual(self.verify_sig('lumenos-store'), 0)
         self.assertNotEqual(self.verify_sig('lumenos-app'), 0)
 
@@ -257,7 +257,7 @@ class StoreIndex(unittest.TestCase):
         app['exceptions'] = ['stage-without-card', 'sound-without-card']
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 0, result.stderr)
         row = json.loads((self.dir / 'out/index.json').read_bytes())['apps'][0]
@@ -267,22 +267,22 @@ class StoreIndex(unittest.TestCase):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
         app = json.loads((src / 'app.json').read_text())
-        app['version'] = '1.0.1'
+        app['version'] = '1.1.1'
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.1.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.1.1.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('app boo appears twice', result.stderr)
 
     def test_package_file_name_must_match(self):
-        (self.packages / 'boo-1.0.0.lmapp').rename(self.packages / 'boo.lmapp')
-        self.assertIn('file name must be boo-1.0.0.lmapp', self.index().stderr)
+        (self.packages / 'boo-1.1.0.lmapp').rename(self.packages / 'boo.lmapp')
+        self.assertIn('file name must be boo-1.1.0.lmapp', self.index().stderr)
 
     def test_package_not_signed_by_publisher_refused(self):
         other_key, _ = keygen(self.dir, 'intruder')
         self.assertEqual(run('lmapp-build.py', BOO, '--key', other_key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('does not verify', result.stderr)
@@ -299,19 +299,115 @@ class StoreIndex(unittest.TestCase):
         self.assertIn('boo', doc['publishers']['lumenos']['apps'])
 
 
+@unittest.skipUnless(shutil.which('ssh-keygen') and shutil.which('ffprobe'), 'needs ssh-keygen and ffprobe')
+class BooAdmission(unittest.TestCase):
+    """The package lmapp-build.py makes from apps/boo, through the Mirror's own package checks
+    (services/lumenos-control/server/apps_package.py), signed with a throwaway key."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.key, cls.pub = keygen(cls.tmp.name, 'publisher')
+        package = Path(cls.tmp.name) / 'boo-1.1.0.lmapp'
+        result = run('lmapp-build.py', BOO, '--key', cls.key, '--out', package)
+        assert result.returncode == 0, result.stderr
+        cls.P = load('lumenos_apps_package_for_boo', ROOT / 'services/lumenos-control/server/apps_package.py')
+        cls.blob = package.read_bytes()
+        cls.pkg = cls.P.admit(cls.blob, cls.pub, 'lumenos')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_admitted_with_exactly_what_it_declares(self):
+        m = self.pkg['manifest']
+        self.assertEqual((m['id'], m['version'], m['revision']), ('boo', '1.1.0', 2))
+        self.assertEqual(m['capabilities'], ['display:card', 'display:stage', 'media:play', 'panel'])
+        self.assertEqual(m['exceptions'], [])
+        self.assertEqual(m['limits'], {'stageMaxS': 15, 'volumeMax': 0.5})
+        self.assertEqual(m['requested_limits'], m['limits'])   # nothing was clamped
+        self.assertEqual(self.pkg['panel'], json.loads((BOO / 'panel.json').read_text()))
+        self.assertEqual(self.pkg['declaration'], lmapp.sha256((BOO / 'app.json').read_bytes()))
+        self.assertEqual(self.pkg['digest'], lmapp.sha256(self.blob))
+
+    def test_the_face_is_admitted_with_its_sound(self):
+        media = self.pkg['media']
+        self.assertEqual(list(media), ['creak', 'whisper', 'thunder', 'face', 'sting'])
+        self.assertEqual(media['face']['sound'], 'sting')
+        self.assertEqual({k for k, i in media.items() if 'sound' in i}, {'face'})
+        # Measured lengths: the sound ends before its picture does.
+        self.assertAlmostEqual(media['face']['seconds'], 6.0, places=3)
+        self.assertAlmostEqual(media['sting']['seconds'], 5.9, places=3)
+        self.assertLess(media['sting']['seconds'], media['face']['seconds'])
+
+    def test_every_sound_is_stored_at_half_gain(self):
+        for name in ('creak', 'whisper', 'thunder', 'sting'):
+            original = (BOO / 'media' / (name + '.wav')).read_bytes()
+            stream = self.pkg['media'][name]['stream']
+            self.assertEqual(stream, self.P.M.scaled_wav(original, 0.5), name)
+            a, b = memoryview(original[44:]).cast('h'), memoryview(stream[44:]).cast('h')
+            self.assertEqual(max(map(abs, b)), round(max(map(abs, a)) * 0.5), name)
+
+    def test_a_sound_longer_than_the_clip_is_refused(self):
+        # The same sources with a sting 0.3 s longer than the 6 s picture: built, never admitted.
+        src = Path(self.tmp.name) / 'long'
+        shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
+        with wave.open(str(src / 'media/sting.wav'), 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            w.writeframes(bytes(2 * int(48000 * 6.2)))
+        out = Path(self.tmp.name) / 'long.lmapp'
+        self.assertEqual(run('lmapp-build.py', src, '--key', self.key, '--out', out).returncode, 0)
+        with self.assertRaises(self.P.PackageError) as caught:
+            self.P.admit(out.read_bytes(), self.pub, 'lumenos')
+        self.assertEqual(str(caught.exception), 'app_media_refused:face:sound_too_long')
+
+
 class BooSources(unittest.TestCase):
     def test_manifest_and_panel_shape(self):
         app = json.loads((BOO / 'app.json').read_text())
-        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.0.0', 1))
+        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.1.0', 2))
         self.assertEqual(app['publisher'], {'id': 'lumenos', 'name': 'LumenOS'})
         self.assertEqual(app['platform_api'], {'app_api': [2, 2]})
-        self.assertNotIn('exceptions', app)
+        self.assertEqual(app['name'], 'Boo')
+        self.assertEqual(app['exceptions'], [])
+        self.assertEqual(app['privacy'], 'high')
         self.assertEqual(app['capabilities'], ['display:card', 'display:stage', 'media:play', 'panel'])
-        ids = [m['id'] for m in app['media']['bundled']]
+        self.assertEqual(app['limits'], {'stageMaxS': 15, 'volumeMax': 0.5})
+        for words in ('only when you press Play', 'A label stays on screen', 'Stop is on this page',
+                      'No camera, microphone, recording or automatic triggers'):
+            self.assertIn(words, app['description'])
+        self.assertLessEqual(len(app['description']), 200)
+        rows = {m['id']: m for m in app['media']['bundled']}
+        self.assertEqual(list(rows), ['creak', 'whisper', 'thunder', 'face', 'sting'])
+        self.assertEqual([m['kind'] for m in rows.values()], ['audio', 'audio', 'audio', 'video', 'audio'])
+        # The face plays full screen with its own sound; no other row names one.
+        self.assertEqual({k: m['sound'] for k, m in rows.items() if 'sound' in m}, {'face': 'sting'})
+        self.assertEqual(rows['sting']['title'], 'Sting')
         panel = json.loads((BOO / 'panel.json').read_text())
-        grid = [b for t in panel['tabs'] for b in t['blocks'] if b['type'] == 'media-grid']
-        self.assertEqual(grid[0]['media'], ids)
-        self.assertEqual([t['label'] for t in panel['tabs']], ['Scares', 'Gallery'])
+        self.assertEqual([t['label'] for t in panel['tabs']], ['Scares'])
+        self.assertEqual(panel['tabs'][0]['blocks'], [
+            {'type': 'now-playing'},
+            # The sting is the face's sound, not a tile of its own.
+            {'type': 'media-grid', 'media': ['creak', 'whisper', 'thunder', 'face']}])
+
+    def test_sting_is_shorter_than_the_clip_and_hits_on_the_rush(self):
+        media = load('boo_media', BOO / 'make-media.py')
+        with wave.open(str(BOO / 'media/sting.wav')) as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 48000))
+            pcm = memoryview(w.readframes(w.getnframes())).cast('h')
+        seconds = len(pcm) / 48000
+        self.assertEqual(seconds, 5.9)
+        self.assertLess(seconds, media.FRAMES / media.FPS)   # the picture is 6 s; admission compares
+        # The rush in face.mp4 was measured at 4.25 s (MEDIA.md). The loudest sample is the hit,
+        # within two video frames after it; nothing before it comes near.
+        self.assertEqual(media.RUSH, 4.25)
+        loudest = max(range(len(pcm)), key=lambda i: abs(pcm[i]))
+        self.assertTrue(media.RUSH <= loudest / 48000 <= media.RUSH + 2 / 60, loudest / 48000)
+        before = max(abs(x) for x in pcm[:int((media.RUSH - 0.02) * 48000)])
+        self.assertLess(before, 0.5 * abs(pcm[loudest]))
+        self.assertGreater(before, 0.2 * abs(pcm[loudest]))   # the drone is there to be heard
 
     def test_committed_media_is_in_profile(self):
         app = json.loads((BOO / 'app.json').read_text())
@@ -335,7 +431,7 @@ class BooSources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([sys.executable, '-I', str(BOO / 'make-media.py'), '--only', 'audio', '--out', tmp],
                            check=True, capture_output=True)
-            for name in ('creak.wav', 'whisper.wav', 'thunder.wav'):
+            for name in ('creak.wav', 'whisper.wav', 'thunder.wav', 'sting.wav'):
                 self.assertEqual((Path(tmp) / name).read_bytes(), (BOO / 'media' / name).read_bytes(), name)
 
     @unittest.skipUnless(os.environ.get('LUMENOS_APPS_MEDIA') and shutil.which('ffmpeg'),

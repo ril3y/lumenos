@@ -139,6 +139,14 @@ def package(key, m=None, panel=PANEL, payload=None, namespace='lumenos-app', ext
     return tar(members, typeflags)
 
 
+def boo_package(key):
+    """The real apps/boo sources, signed by a throwaway publisher key. Never a production key."""
+    source = ROOT / 'apps/boo'
+    m = json.loads((source / 'app.json').read_text())
+    payload = {row[k]: (source / row[k]).read_bytes() for row in m['media']['bundled'] for k in ('file', 'poster') if k in row}
+    return package(key, m=m, panel=json.loads((source / 'panel.json').read_text()), payload=payload)
+
+
 class Keys(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -604,6 +612,44 @@ class Store(StoreCase):
         self.store.stop('boo')
         self.assertIsNone(self.media.request)
         self.assertNotIn('stage', self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION))
+
+    def test_the_boo_package_plays_its_face_full_screen_with_the_sting_at_half_gain(self):
+        source = ROOT / 'apps/boo/media'
+        self.publish(boo_package(self.pub_key), revision=2)
+        app = self.installed()
+        self.assertEqual((app['version'], app['exceptions']), ('1.1.0', []))
+        self.assertEqual(self.store.status()['installs'][0]['consent_items'], ['display:stage'])
+        self.store.consent('boo', app['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+        row = self.store.status()['installs'][0]
+        self.assertEqual(row['granted'], {'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'], 'exceptions': []})
+        self.assertEqual(row['limits'], {'stageMaxS': 15, 'volumeMax': 0.5})
+        # The owner page gets every row; the panel's grid names four of them, so the sting is no tile.
+        self.assertEqual(sorted((m['id'], m['kind'], m['seconds'], m['stage']) for m in row['media']),
+                         [('creak', 'audio', 3.0, False), ('face', 'video', 6.0, True), ('sting', 'audio', 5.9, False),
+                          ('thunder', 'audio', 5.0, False), ('whisper', 'audio', 4.0, False)])
+        self.assertEqual([b['media'] for t in row['panel']['tabs'] for b in t['blocks'] if b['type'] == 'media-grid'],
+                         [['creak', 'whisper', 'thunder', 'face']])
+        assets = json.loads((self.root / 'media.json').read_text())['assets']
+        self.assertEqual(set(assets), {'app_boo_creak', 'app_boo_whisper', 'app_boo_thunder', 'app_boo_sting', 'app_boo_face'})
+        for name in ('creak', 'whisper', 'thunder', 'sting'):
+            self.assertEqual(Path(assets['app_boo_' + name]['audio']).read_bytes(),
+                             M.scaled_wav((source / (name + '.wav')).read_bytes(), 0.5), name)
+        prepared, started = self.play('face', 'stage')
+        self.assertEqual((prepared['surface'], prepared['media'], prepared['seconds']), ('stage', 'face', 6.0))
+        self.assertEqual(prepared['stage'], {'clip_sha256': P.sha256((source / 'face.mp4').read_bytes()),
+                                             'poster_sha256': P.sha256((source / 'face.webp').read_bytes())})
+        starts = [c for c in self.media.calls if c['op'] == 'start']
+        self.assertEqual(starts, [{'op': 'start', 'request_id': started['request_id'], 'asset_id': 'app_boo_sting', 'deadline_s': 7.0,
+                                   'lease_s': A.LEASE_S, 'sha256': P.sha256(M.scaled_wav((source / 'sting.wav').read_bytes(), 0.5))}])
+        self.assertEqual(self.store.status()['installs'][0]['playing'], {'media': 'face', 'surface': 'stage', 'title': 'Face in the glass'})
+        self.store.stop('boo')
+        self.assertIsNone(self.media.request)
+        # A sound by itself still plays with the card, and never as a stage.
+        prepared, started = self.play('creak', 'audio')
+        self.assertNotIn('stage', prepared)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'][-1]['asset_id'], 'app_boo_creak')
+        self.store.stop('boo')
+        self.refused('app_surface_invalid', self.store.prepare, 'boo', {'media': 'sting', 'surface': 'stage'}, SESSION)
 
     def test_stage_deadline_never_exceeds_the_platform_bound(self):
         self.stage_granted()

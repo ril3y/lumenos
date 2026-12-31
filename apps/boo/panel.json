@@ -1,12 +1,23 @@
 {
- "schema": 1,
- "tabs": [
-  {"id": "scares", "label": "Scares", "blocks": [
-   {"type": "now-playing"},
-   {"type": "media-grid", "media": ["creak", "whisper", "thunder", "face"]}
-  ]},
-  {"id": "gallery", "label": "Gallery", "blocks": [
-   {"type": "gallery"}
-  ]}
- ]
+  "schema": 1,
+  "tabs": [
+    {
+      "id": "scares",
+      "label": "Scares",
+      "blocks": [
+        {
+          "type": "now-playing"
+        },
+        {
+          "type": "media-grid",
+          "media": [
+            "creak",
+            "whisper",
+            "thunder",
+            "face"
+          ]
+        }
+      ]
+    }
+  ]
 }
