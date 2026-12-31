@@ -421,6 +421,9 @@ class Store:
             self.save(state)
         except (OSError, PackageError):
             persisted = False
+            # Neither the fence nor the grant change reached the disk, so a commit would still
+            # read the old state: the app's prepared plays are removed instead, as Stop does.
+            self._drop_actions(app_id)
         try:
             retired = self._stop_and_retire(state, app_id)
         except PackageError:
@@ -532,7 +535,7 @@ class Store:
         stop=True (Stop itself, which changes nothing else a record is bound to): the fence is
         saved here and the app's prepared records are removed too, so the refusal does not rest
         on that save. Otherwise the caller saves the state, and the grant or install change it
-        makes already voids the records."""
+        makes already voids the records (and removes them itself if that save fails)."""
         app = state['installs'].get(app_id)
         if app is not None:
             app['action_fence'] = app.get('action_fence', 0) + 1
@@ -542,6 +545,10 @@ class Store:
             self.save(state)
         except (OSError, PackageError):
             pass  # the records below are removed all the same
+        self._drop_actions(app_id)
+
+    def _drop_actions(self, app_id):
+        """Remove every prepared action record of this app. Never raises."""
         try:
             paths = list(self.actions.iterdir())
         except OSError:
