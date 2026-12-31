@@ -423,6 +423,7 @@ class Store:
             persisted = False
             # Neither the fence nor the grant change reached the disk, so a commit would still
             # read the old state: the app's prepared plays are removed instead, as Stop does.
+            # The callers never report success here (apps_state_unwritable), removed or not.
             self._drop_actions(app_id)
         try:
             retired = self._stop_and_retire(state, app_id)
@@ -535,30 +536,48 @@ class Store:
         stop=True (Stop itself, which changes nothing else a record is bound to): the fence is
         saved here and the app's prepared records are removed too, so the refusal does not rest
         on that save. Otherwise the caller saves the state, and the grant or install change it
-        makes already voids the records (and removes them itself if that save fails)."""
+        makes already voids the records (and removes them itself if that save fails).
+        Returns whether the prepared plays are PROVEN ended: the moved fence is on disk, or every
+        record of this app is known removed. Both are always attempted; when neither is proven
+        the caller must not report the stop as done."""
         app = state['installs'].get(app_id)
         if app is not None:
             app['action_fence'] = app.get('action_fence', 0) + 1
         if not stop:
-            return
+            return True
         try:
             self.save(state)
+            saved = True
         except (OSError, PackageError):
-            pass  # the records below are removed all the same
-        self._drop_actions(app_id)
+            saved = False  # the records below are removed all the same
+        return self._drop_actions(app_id) or saved
 
     def _drop_actions(self, app_id):
-        """Remove every prepared action record of this app. Never raises."""
+        """Remove every prepared action record of this app. Never raises. True only when it is
+        proven that none is left that a commit could accept: the folder was listed, and every
+        record in it was removed, belongs to another app, or is not a record at all."""
         try:
             paths = list(self.actions.iterdir())
+        except FileNotFoundError:
+            return True   # nothing was ever prepared
         except OSError:
-            paths = []
+            return False
+        proven = True
         for path in paths:
             try:
-                if json.loads(path.read_bytes()[:4096]).get('app') == app_id:
+                try:
+                    record = json.loads(path.read_bytes()[:4096])
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    record = None   # cannot tell whose it is: it goes
+                except ValueError:
+                    continue        # not a record: commit refuses it and _prune_actions drops it
+                if record is None or type(record) is not dict or record.get('app') == app_id:
                     path.unlink(missing_ok=True)
-            except (OSError, ValueError, AttributeError):
-                pass  # unreadable records are dropped by _prune_actions and refused by commit
+            except OSError:
+                proven = False
+        return proven
 
     def _authorize(self, state, app_id, verb, args):
         app = self._get(state, app_id)
@@ -726,10 +745,12 @@ class Store:
             audited = self._try_audit('app.action', app=app_id, verb='media.stop')
             need(self._retire(state, app_id, live), 'app_stop_unconfirmed')
             return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
-        # The owner's Stop: nothing prepared before it may start after it.
-        self._void_actions(state, app_id)
+        # The owner's Stop: nothing prepared before it may start after it. The run is always
+        # stopped first; the stop is reported done only when that too is proven.
+        voided = self._void_actions(state, app_id)
         audited = self._try_audit('app.action', app=app_id, verb='media.stop')
         need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
+        need(voided, 'app_stop_unconfirmed')
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
 
     def renew(self, app_id, run):

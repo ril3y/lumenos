@@ -751,6 +751,71 @@ class Store(StoreCase):
                 self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
         self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
 
+    def failing(self, save=False, unlink=False, listing=False):
+        """Patches for the IO a Stop uses to end prepared plays: the state save, record removal, the folder listing."""
+        from contextlib import ExitStack
+        from unittest import mock
+        stack = ExitStack()
+        if save:
+            stack.enter_context(mock.patch.object(self.store, 'save', side_effect=OSError('state write failure')))
+        if unlink:
+            stack.enter_context(mock.patch.object(Path, 'unlink', side_effect=OSError('action removal failure')))
+        if listing:
+            stack.enter_context(mock.patch.object(Path, 'iterdir', side_effect=OSError('action listing failure')))
+        return stack
+
+    def test_stop_is_not_reported_done_unless_prepared_plays_are_proven_ended(self):
+        self.stage_granted()
+        args = {'media': 'creak', 'surface': 'audio'}
+        for fault in ({'unlink': True}, {'listing': True}):
+            # A run is playing and another play is prepared; the save and the record removal both fail.
+            _, started = self.play('creak', 'audio')
+            prepared = self.store.prepare('boo', args, SESSION)
+            with self.failing(save=True, **fault):
+                self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+            # Retirement was still attempted, and done: the run is gone.
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'], fault)
+            self.assertIsNone(self.media.request, fault)
+            self.assertTrue((self.store.actions / prepared['token']).exists(), fault)
+            # IO is back. A second Stop is confirmed, and the old token is refused.
+            self.assertEqual(self.store.stop('boo')['stopped'], True, fault)
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            self.assertEqual(len([c for c in self.media.calls if c['op'] == 'start']), 1, fault)
+            self.media.calls.clear()
+        # One mechanism is enough, either one: Stop is confirmed and the old token is refused.
+        for fault, code in (({'save': True}, 'app_action_invalid'), ({'unlink': True}, 'app_action_expired'), ({'listing': True}, 'app_action_expired')):
+            prepared = self.store.prepare('boo', args, SESSION)
+            with self.failing(**fault):
+                self.assertEqual(self.store.stop('boo')['stopped'], True, fault)
+            self.refused(code, self.store.commit, 'boo', prepared['token'], SESSION)
+        # With nothing prepared at all, a failed save alone does not hold a Stop up; other apps' records are not this app's.
+        (self.store.actions / ('f' * 32)).write_text(json.dumps({'token': 'f' * 32, 'app': 'other', 'boot': 'boot-1', 'expires': self.now[0] + 5}))
+        with self.failing(save=True, unlink=True):
+            self.assertEqual(self.store.stop('boo')['stopped'], True)
+        # A record that cannot be read cannot be shown to be another app's: unremoved, the stop is unconfirmed.
+        prepared = self.store.prepare('boo', args, SESSION)
+        from unittest import mock
+        with self.failing(save=True, unlink=True), mock.patch.object(Path, 'read_bytes', side_effect=OSError('read failure')):
+            self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+        self.store.stop('boo')
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+        # A custody watcher's stop of its own run never depends on any of this.
+        _, started = self.play('creak', 'audio')
+        with self.failing(save=True, unlink=True):
+            self.assertEqual(self.store.stop('boo', {'request_id': started['request_id'], 'instance': 'mgr-1'})['stopped'], True)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start' and c['request_id'] != started['request_id']], [])
+
+    def test_an_unconfirmed_stop_never_claims_success_even_if_the_old_token_is_used_at_once(self):
+        self.stage_granted()
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        with self.failing(save=True, unlink=True):
+            self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+        # No Stop has been reported done, so this start is not "after a completed Stop"; the next Stop ends it.
+        started = self.store.commit('boo', prepared['token'], SESSION)
+        self.assertEqual(self.store.stop('boo')['stopped'], True)
+        self.assertIsNone(self.media.request)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'])
+
     def test_a_changed_sound_file_is_refused_at_stage_commit(self):
         self.stage_granted()
         prepared = self.store.prepare('boo', {'media': 'face', 'surface': 'stage'}, SESSION)
@@ -1628,6 +1693,22 @@ class StageRoutes(RoutesCase):
         self.media.request = self.media.asset = None
         status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
         self.assertEqual(status, 200, reply)
+
+    async def test_the_owner_route_reports_an_unproven_stop_as_unconfirmed_and_still_clears_the_card(self):
+        from unittest import mock
+        h = await self.allowed()
+        status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual(status, 200)
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)   # another play, prepared and waiting
+        with mock.patch.object(self.store, 'save', side_effect=OSError('state write failure')), \
+                mock.patch.object(Path, 'unlink', side_effect=OSError('action removal failure')):
+            status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, reply['error']), (409, 'app_stop_unconfirmed'))
+        self.assertEqual((self.media.request, self.control.messages), (None, {}), 'the run is stopped and the card and stage are gone all the same')
+        await self.gone()
+        status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual(status, 200, reply)
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
 
     async def test_stop_during_the_commit_leaves_nothing_playing_and_the_play_is_refused(self):
         await self.reduce_during_commit('stop')
