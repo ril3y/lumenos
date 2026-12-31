@@ -1281,6 +1281,19 @@ class StageRoutes(RoutesCase):
         async with self.kiosk.get('http://localhost/display') as r:
             return (await r.json())['stage']
 
+    async def frame_card(self):
+        """The app's card as the kiosk page really receives it, checked by the page's own frame rule
+        (lumenos-ui display-state.js: 0 < remaining_ms <= ttl_s * 1000, else the whole frame is dropped)
+        and the display contract's ttl_s bounds."""
+        bounds = json.loads((BASE / 'display-v1.json').read_text())['properties']['ttl_s']
+        async with self.kiosk.get('http://localhost/display') as r:
+            reply = await r.json()
+        for entry in reply['display']['entries']:
+            ttl = entry['message']['ttl_s']
+            self.assertTrue(type(ttl) is int and bounds['minimum'] <= ttl <= bounds['maximum'], ttl)
+            self.assertTrue(0 < entry['remaining_ms'] <= ttl * 1000, (entry['remaining_ms'], ttl))
+        return next(e for e in reply['display']['entries'] if e['publisher'] == 'app_boo')
+
     async def gone(self):
         self.assertEqual(((await self.part('clip'))[0], (await self.part('poster'))[0], await self.feed()), (404, 404, None))
         self.assertIsNone(self.control.app_stage, 'the bytes are released, not only hidden')
@@ -1309,6 +1322,7 @@ class StageRoutes(RoutesCase):
                          [(reply['stage']['publisher'], reply['stage']['id'], reply['stage']['revision'])])
         self.assertTrue(type(reply['stage']['revision']) is int and reply['stage']['revision'] >= 1 and 0 < reply['stage']['seconds'] <= 15)
         self.assertRegex(self.media.request, r'^app-[0-9a-f]{32}$')
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14)
         async with self.kiosk.get('http://localhost/stage/clip') as r:
             self.assertEqual(r.headers['Cache-Control'], 'no-store')
         self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))
@@ -1402,10 +1416,16 @@ class StageRoutes(RoutesCase):
         skew = self.skewed()
         self.renderer_paints = False
         task = await self.waiting(self.STAGE)
+        wait = sys.modules['lumenos_apps_stage'].CARD_WAIT_S
+        entry = await self.frame_card()   # while awaited: the wait is in the published ttl_s, not only in the expiry
+        self.assertEqual((entry['message']['ttl_s'], entry['message']['placement']), (14 + wait, 'stage'))
+        self.assertGreater(entry['remaining_ms'], (14 + wait - 1) * 1000)
         skew[0] += 5.0
         self.now[0] += 5.0        # the helper's clock too: the prepared action (10 s) outlives the wait
         await asyncio.sleep(0.3)  # more than one poll of the wait
         self.assertFalse(task.done(), 'still waiting at 5 s')
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14 + wait)
+        seq = self.control.seq
         self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))   # card and picture are still there
         self.renderer_paints = True
         status, value = await task
@@ -1416,6 +1436,13 @@ class StageRoutes(RoutesCase):
         left = row['expires'] - self.control.clock()
         self.assertEqual(row['message']['ttl_s'], 14)
         self.assertTrue(13.0 < left <= 14.0, left)
+        entry = await self.frame_card()   # after the start: ttl_s and the time left moved together
+        self.assertEqual((entry['message']['ttl_s'], entry['revision']), (14, row['revision']))
+        self.assertTrue(13000 < entry['remaining_ms'] <= 14000, entry['remaining_ms'])
+        self.assertGreater(self.control.seq, seq, 'the page is told the card changed')
+        # The longest clip admission allows (15 s) stays inside the contract: 15 + 2 + the wait.
+        self.assertLessEqual(P.CEILINGS['stageMaxS'] + A.CARD_GRACE_S + wait,
+                             json.loads((BASE / 'display-v1.json').read_text())['properties']['ttl_s']['maximum'])
         skew[0] += 12.5           # the whole clip later the card, the picture and the sound's custody are still held
         await asyncio.sleep(0.2)
         self.assertEqual((await self.part('clip'))[0], 200)
@@ -1433,6 +1460,7 @@ class StageRoutes(RoutesCase):
         await asyncio.sleep(0.3)
         self.assertFalse(task.done(), 'a stage card is still awaited after 3 s')
         self.assertIn(('app_boo', 'playing'), self.control.messages, 'and has not expired while awaited')
+        await self.frame_card()
         skew[0] += 1.0
         status, value = await task
         self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
@@ -1449,6 +1477,8 @@ class StageRoutes(RoutesCase):
         task = await self.waiting(audio)
         row = self.control.messages[('app_boo', 'playing')]
         self.assertTrue(4.5 < row['expires'] - self.control.clock() <= 5.0, 'no wait added to a sound card')
+        entry = await self.frame_card()
+        self.assertEqual((entry['message']['ttl_s'], entry['message']['placement']), (5, 'card'))
         skew[0] += 2.0
         await asyncio.sleep(0.3)
         self.assertFalse(task.done())
@@ -1465,6 +1495,7 @@ class StageRoutes(RoutesCase):
         self.renderer_paints = True
         status, _ = await task
         self.assertEqual((status, self.control.messages[('app_boo', 'playing')]['expires']), (200, shown))
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 5)
 
     async def test_asleep_missing_grant_and_soundless_video_are_refused_before_anything_shows(self):
         h = await self.allowed()
