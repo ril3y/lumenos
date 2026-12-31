@@ -540,10 +540,23 @@ class Store:
         needed = 'display:card' if surface == 'audio' else 'display:stage'
         need(needed in app['capabilities'], 'app_capability_missing')
         need(needed in grant['capabilities'], 'app_grant_missing')   # requested, but the owner did not approve it
-        # A DOM card cannot be proven visible over a native scanout plane: stage playback waits
-        # for media-v1's native presentation/overlay/retirement protocol.
-        need(surface == 'audio', 'app_stage_unavailable')
+        # A DOM card cannot be proven visible over a native scanout plane, so app video never goes
+        # to the native player here. The stage is the kiosk page: it shows the admitted clip muted
+        # under the platform card, and the only thing started is the video's companion sound,
+        # through the audio path. A video that names no sound has nothing to start.
+        need(surface == 'audio' or self._sound(app, item) is not None, 'app_stage_unavailable')
         return app, item
+
+    @staticmethod
+    def _sound(app, item):
+        """The admitted audio item a video names as its sound, or None."""
+        sound = app['media'].get(item.get('sound')) if item['kind'] == 'video' else None
+        return sound if sound is not None and sound['kind'] == 'audio' else None
+
+    def _playable(self, app, media_id, item):
+        """(media id, item) lumenos-media is asked to play for this action: the sound itself, or
+        a video's companion sound."""
+        return (media_id, item) if item['kind'] == 'audio' else (item['sound'], self._sound(app, item))
 
     def prepare(self, app_id, args, session):
         """One single-use platform action record for media.play (docs/app-store.md §9). Bound to
@@ -555,14 +568,20 @@ class Store:
         app, item = self._authorize(state, app_id, 'media.play', args)
         self._prune_actions()
         token = secrets.token_hex(16)
+        _, played = self._playable(app, args['media'], item)
         record = {'token': token, 'app': app_id, 'installation': app['installation'], 'digest': app['digest'], 'grant_revision': app['grant_revision'],
-                  'stream_sha256': item['stream_sha256'],
+                  'stream_sha256': played['stream_sha256'], 'clip_sha256': item['sha256']['clip'],
                   'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
                   'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
         self.actions.mkdir(mode=0o700, exist_ok=True)
         self._json(self.actions / token, record, 0o600)
-        return {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
-                'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+        prepared = {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
+                    'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+        if args['surface'] == 'stage':
+            # The signed digests of the exact picture files this action is bound to: the web
+            # serves the kiosk only bytes that match them.
+            prepared['stage'] = {'clip_sha256': item['sha256']['clip'], 'poster_sha256': item['sha256'].get('poster')}
+        return prepared
 
     def _prune_actions(self):
         """Drop expired or foreign-boot prepared actions; refuse when too many are live."""
@@ -594,8 +613,10 @@ class Store:
         need(record.get('boot') == self.boot_id() and self.monotonic() < record.get('expires', 0), 'app_action_expired')
         state = self.state()
         app, item = self._authorize(state, app_id, 'media.play', record['args'])
-        need((app['installation'], app['digest'], app['grant_revision'], item['stream_sha256']) ==
-             (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256')), 'app_action_expired')
+        played_id, played = self._playable(app, record['args']['media'], item)
+        need((app['installation'], app['digest'], app['grant_revision'], played['stream_sha256'], item['sha256']['clip']) ==
+             (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256'), record.get('clip_sha256')),
+             'app_action_expired')
         unretired = state.get('unretired')
         if unretired:
             status = self._media_status()
@@ -610,9 +631,11 @@ class Store:
         app['pending'] = play  # beside any earlier play record, never over it
         self.save(state)
         try:
-            reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, record['args']['media']),
+            # For the stage this is the companion sound, bounded by the picture's length; the
+            # play record still names the video the owner pressed.
+            reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, played_id),
                                 'deadline_s': min(P.CEILINGS['stageMaxS'] + 2, item['seconds'] + 1), 'lease_s': LEASE_S,
-                                'sha256': item['stream_sha256']})
+                                'sha256': played['stream_sha256']})
         except PackageError:
             # Reply lost: the run may exist. The pending record stays; Stop and status
             # reconcile it by request id.
@@ -694,7 +717,9 @@ class Store:
             row['consent_wording'] = P.CONSENT_WORDING
             grant = app['grant'] if app['status'] == 'granted' else None
             row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
-            row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
+            row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i,
+                             # A video the Mirror can show full screen: it names a companion sound.
+                             'stage': self._sound(app, i) is not None}
                             for m, i in app['media'].items() if i['kind'] != 'overlay']
             row['playing'] = None
             play = self._current_play(state, app_id, media_status) if media_status else None

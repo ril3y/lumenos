@@ -223,7 +223,7 @@ def parse_manifest(raw):
     need(type(media) is dict and set(media) == {'bundled'} and type(media['bundled']) is list and len(media['bundled']) <= 32, 'app_media_invalid')
     seen, files = set(), set()
     for row in media['bundled']:
-        need(type(row) is dict and {'id', 'kind', 'file', 'title'} <= set(row) <= {'id', 'kind', 'file', 'title', 'seconds', 'poster'}, 'app_media_invalid')
+        need(type(row) is dict and {'id', 'kind', 'file', 'title'} <= set(row) <= {'id', 'kind', 'file', 'title', 'seconds', 'poster', 'sound'}, 'app_media_invalid')
         need(type(row['id']) is str and MEDIA_ID.fullmatch(row['id']) is not None and row['id'] not in seen, 'app_media_invalid')
         need(type(row['kind']) is str and row['kind'] in MEDIA_KINDS and text(row['title'], 1, 40), 'app_media_invalid')
         suffix = MEDIA_KINDS[row['kind']]
@@ -237,6 +237,11 @@ def parse_manifest(raw):
         need('poster' not in row or row['poster'].endswith(('.webp', '.jpg')), 'app_media_invalid')
         need('seconds' not in row or (type(row['seconds']) in (int, float) and 0 < row['seconds'] <= 3600), 'app_media_invalid')
         seen.add(row['id'])
+    # A video's companion sound: a bundled audio id of this same app. The browser stage plays the picture
+    # muted and this sound through the audio path; a video without one is admitted but cannot be staged.
+    audio = {row['id'] for row in media['bundled'] if row['kind'] == 'audio'}
+    need(all(row['kind'] == 'video' and type(row['sound']) is str and row['sound'] in audio
+             for row in media['bundled'] if 'sound' in row), 'app_media_invalid')
     need(not media['bundled'] or 'media:play' in caps, 'app_capability_missing')
     need(not any(r['kind'] == 'audio' for r in media['bundled']) or 'volumeMax' in m['limits'], 'app_limits_invalid')
     need(('panel' in m) == ('panel' in caps), 'app_panel_mismatch')
@@ -334,7 +339,13 @@ def admit(blob, publisher_key, publisher_id, expect=None, ssh_keygen=SSH_KEYGEN,
             raise PackageError('app_admission_unavailable') from None
         need('seconds' not in row or abs(row['seconds'] - item['seconds']) <= 0.5, 'app_media_refused:%s:seconds_mismatch' % row['id'])
         referenced.add(row['file'])
+        if 'sound' in row:
+            item['sound'] = row['sound']
         media[row['id']] = item
+    for media_id, item in media.items():
+        # Measured lengths, not declared ones: the sound may never outlast its picture.
+        need('sound' not in item or media[item['sound']]['seconds'] <= item['seconds'] + 1e-9,
+             'app_media_refused:%s:sound_too_long' % media_id)
     need(referenced == set(listing['files']), 'package_member_set')
     return {'digest': digest, 'declaration': declaration, 'manifest': manifest, 'panel': panel,
             'files': {n: members[n] for n in referenced}, 'media': media}

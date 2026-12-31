@@ -31,6 +31,7 @@ def _shared(name, file):
 
 
 P = _shared('lumenos_apps_package', 'apps_package.py')
+STAGE = _shared('lumenos_apps_stage', 'apps_stage.py')
 SOCKET = '/run/lumenos-control-apps.sock'
 APPS_ROOT = Path('/var/lib/lumenos/apps/installed')
 OWNER_UID = 0  # the apps helper writes installs as root
@@ -101,6 +102,7 @@ def card_publisher(control, validate):
                           'title': '%s is playing' % action['app_name'], 'source': '%s app' % action['app_name'],
                           'content': {'body': '%s\n\n%s' % (action['title'], STOP_HINT)}})
         control.expire()
+        STAGE.drop(control)  # a new foreground card retires whatever was staged
         key = (publisher, 'playing')
         before, revisions, seq = dict(control.messages), dict(control.revisions), control.seq
         control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast' and k != key}
@@ -121,6 +123,7 @@ def card_publisher(control, validate):
 
     def clear(app_id, revision=None):
         key = ('app_' + app_id, 'playing')
+        STAGE.drop(control, key[0], revision)  # the staged picture goes with its card
         row = control.messages.get(key)
         if row is not None and (revision is None or row['revision'] == revision):
             del control.messages[key]
@@ -264,16 +267,24 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         session = {'session': hashed(request.cookies.get(cookie, '')), 'epoch': str(owner['epoch'])}
         need(awake(), 409, 'display_not_awake')
         prepared = (await helper({'op': 'prepare', 'id': target, 'args': value['args'], 'session': session}))['action']
+        # Full screen: the exact admitted picture is in hand before anything is shown.
+        staged = await stage_files(target, prepared) if prepared['surface'] == 'stage' else None
+        need(awake(), 409, 'display_not_awake')
         # The platform card must be on glass, confirmed by the renderer, before any sound or
-        # picture; a refusal anywhere after this point takes down exactly this card.
+        # picture; a failure anywhere after this point takes down exactly this card, and the
+        # staged picture with it.
         revision = show_card(target, prepared)
+        started = None
         try:
+            if staged is not None:
+                # Same step as the card: the kiosk can fetch the picture only for this revision.
+                STAGE.hold(control, 'app_' + target, revision, prepared['seconds'], *staged)
             need(await confirm_card('app_' + target, 'playing', revision), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
             started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
-        except Refused:
-            clear_card(target, revision)
-            raise
+        finally:
+            if started is None:
+                clear_card(target, revision)
         run = {'request_id': started['request_id'], 'instance': started['instance']}
         task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
         watchers.add(task)
@@ -315,6 +326,37 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                     pass
             clear_card(target, revision)
 
+    async def stage_files(target, prepared):
+        """(clip, poster, poster type) of a prepared stage action: each read once through the
+        checked path and matched to the signed digest the helper bound into the action."""
+        bound = prepared.get('stage')
+        need(type(bound) is dict and set(bound) == {'clip_sha256', 'poster_sha256'}, 503, 'apps_reply_invalid')
+        loaded = {}
+        for part in ('clip', 'poster'):
+            if bound[part + '_sha256'] is None:
+                need(part == 'poster', 503, 'apps_reply_invalid')
+                continue
+            kind, data = await media_bytes(target, prepared['media'], part, expect=bound[part + '_sha256'])
+            need(kind == 'video/mp4' if part == 'clip' else kind in STAGE.POSTER_TYPES, 503, 'apps_reply_invalid')
+            loaded[part] = (kind, data)
+        # The kiosk proxy forwards a bounded reply; a longer clip is not staged at all.
+        need(len(loaded['clip'][1]) <= STAGE.CLIP_MAX, 409, 'app_stage_unavailable')
+        poster_type, poster = loaded.get('poster', (None, None))
+        return loaded['clip'][1], poster, poster_type
+
+    async def media_bytes(target, media_id, part, expect=None):
+        found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
+        path = Path(found['path'])
+        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
+             and type(found.get('sha256')) is str and P.HEX.fullmatch(found['sha256']) is not None, 503, 'apps_reply_invalid')
+        need(expect is None or found['sha256'] == expect, 409, 'app_action_expired')
+        # One read of one checked inode, matched to the signed digest: what is served is exactly
+        # what was admitted, whatever happens to the path afterwards.
+        try:
+            return found['type'], await asyncio.to_thread(read_media, path, found['sha256'])
+        except (P.PackageError, OSError):
+            raise Refused(503, 'apps_reply_invalid') from None
+
     async def fenced_stop(target, run):
         try:
             await helper({'op': 'stop', 'id': target, 'run': run})
@@ -326,14 +368,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         await control.owner(request)
         target, media_id, part = app_id(request), request.match_info['media'], request.match_info['part']
         need(P.MEDIA_ID.fullmatch(media_id) is not None and part in ('clip', 'poster'), 404, 'app_media_unknown')
-        found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
-        path = Path(found['path'])
-        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
-             and type(found.get('sha256')) is str and P.HEX.fullmatch(found['sha256']) is not None, 503, 'apps_reply_invalid')
-        # One read of one checked inode, matched to the signed digest: what is served is exactly
-        # what was admitted, whatever happens to the path afterwards.
-        data = await asyncio.to_thread(read_media, path, found['sha256'])
-        return ranged(web, request, data, found['type'])
+        kind, data = await media_bytes(target, media_id, part)
+        return ranged(web, request, data, kind)
 
     app.router.add_get('/owner/apps', read)
     app.router.add_post('/owner/apps/store/refresh', refresh)
