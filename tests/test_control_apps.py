@@ -683,6 +683,57 @@ class Store(StoreCase):
         self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
         self.assertEqual(self.media.request, started['request_id'])
 
+    def test_stop_ends_every_play_prepared_before_it(self):
+        self.stage_granted()
+        for args in ({'media': 'face', 'surface': 'stage'}, {'media': 'creak', 'surface': 'audio'}):
+            # Stop between prepare and commit: the record is gone.
+            prepared = self.store.prepare('boo', args, SESSION)
+            self.store.stop('boo')
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            # Even a record that survived (it could not be removed) is behind the app's fence.
+            prepared = self.store.prepare('boo', args, SESSION)
+            record = (self.store.actions / prepared['token']).read_bytes()
+            self.store.stop('boo')
+            self.assertFalse((self.store.actions / prepared['token']).exists())
+            (self.store.actions / prepared['token']).write_bytes(record)
+            self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+            # The fence holds when the state cannot be saved at Stop: the record is still removed.
+            prepared = self.store.prepare('boo', args, SESSION)
+            save, self.store.save = self.store.save, lambda state: (_ for _ in ()).throw(OSError('disk full'))
+            try:
+                self.store.stop('boo')
+            finally:
+                self.store.save = save
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+            # A custody watcher's stop of one named, ended run is not the owner's Stop: a newer prepared play goes on.
+            prepared = self.store.prepare('boo', args, SESSION)
+            self.assertEqual(self.store.stop('boo', {'request_id': 'app-' + '0' * 32, 'instance': 'mgr-1'})['stopped'], False)
+            started = self.store.commit('boo', prepared['token'], SESSION)
+            self.assertEqual(self.media.request, started['request_id'])
+            # A commit that got in first is stopped by its request id.
+            self.store.stop('boo')
+            self.assertIsNone(self.media.request)
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'])
+            self.media.calls.clear()
+        # Stop removes only this app's prepared records.
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        other = self.store.actions / ('f' * 32)
+        other.write_text(json.dumps({'token': 'f' * 32, 'app': 'other', 'boot': 'boot-1', 'expires': self.now[0] + 5}))
+        self.store.stop('boo')
+        self.assertEqual(sorted(p.name for p in self.store.actions.iterdir()), ['f' * 32])
+        # Turning the app off and removing it move the fence too (their grant and install changes already void the records).
+        fence = self.store.state()['installs']['boo']['action_fence']
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.revoke('boo')
+        self.assertEqual(self.store.state()['installs']['boo']['action_fence'], fence + 1)
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.uninstall('boo')
+        self.refused('app_not_installed', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
     def test_a_changed_sound_file_is_refused_at_stage_commit(self):
         self.stage_granted()
         prepared = self.store.prepare('boo', {'media': 'face', 'surface': 'stage'}, SESSION)
@@ -1400,6 +1451,195 @@ class StageRoutes(RoutesCase):
         await self.gone()
 
     AUDIO = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+
+    async def reduce_during_commit(self, how):
+        """The owner stops (or turns off, or removes) the app while the helper commit of a Play is
+        awaited: 'before' it reaches the helper, or 'after' the helper started the sound but before
+        the route hears of it. Either way nothing is left playing, the Play is refused, and card
+        and stage are cleared."""
+        h = await self.allowed()
+        real = self.helper.request
+        for value in (self.STAGE, self.AUDIO):
+            for when in ('before', 'after'):
+                name = '%s %s %s' % (value['args']['surface'], how, when)
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def held(request, when=when, entered=entered, release=release):
+                    if request['op'] != 'commit':
+                        return await real(request)
+                    reply = await real(request) if when == 'after' else None
+                    entered.set()
+                    await release.wait()
+                    return reply if when == 'after' else await real(request)
+                self.helper.request = held
+                self.media.calls.clear()
+                task = asyncio.create_task(self.post('/owner/apps/boo/actions', value, h))
+                await asyncio.wait_for(entered.wait(), 5)
+                self.assertIn(('app_boo', 'playing'), self.control.messages, name)
+                started = [c for c in self.media.calls if c['op'] == 'start']
+                self.assertEqual(len(started), 1 if when == 'after' else 0, name)
+                if how == 'stop':
+                    status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+                elif how == 'revoke':
+                    status, _ = await self.post('/owner/apps/boo/revoke', {}, h)
+                else:
+                    status = (await self.client.delete('/owner/apps/boo', headers=h)).status
+                self.assertEqual((status, self.control.messages, self.media.request), (200, {}, None), name)
+                if when == 'after':   # the start had been sent: it was stopped by exactly its request id
+                    self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][0]['expect_request_id'], started[0]['request_id'], name)
+                calls = len(self.media.calls)
+                release.set()
+                status, reply = await task
+                self.assertEqual(status, 409 if reply.get('error') != 'app_not_installed' else 404, (name, reply))
+                self.assertIn(reply['error'], ('app_card_not_visible',) if when == 'after' else
+                              ('app_action_invalid', 'app_action_expired', 'app_not_granted', 'app_not_installed'), name)
+                self.assertFalse([c for c in self.media.calls[calls:] if c['op'] == 'start'], name + ': nothing starts after it returned')
+                self.assertEqual((self.control.messages, self.media.request), ({}, None), name)
+                await self.gone()
+                self.assertFalse([t for t in asyncio.all_tasks() if t.get_coro().__name__ == 'custody'], name + ': no watcher for a refused play')
+                # The app can be played again afterwards.
+                self.helper.request = real
+                if how == 'remove':
+                    await self.post('/owner/apps/store/install', {'id': 'boo'}, h)
+                if how != 'stop':
+                    listing = await (await self.client.get('/owner/apps', headers=h)).json()
+                    status, reply = await self.post('/owner/apps/boo/consent', {'grant_revision': listing['installed'][0]['grant_revision'],
+                                                                              'approved': ['display:stage'], 'password': 'right', 'wording': P.CONSENT_WORDING}, h)
+                    self.assertEqual(status, 200, reply)
+                status, reply = await self.post('/owner/apps/boo/actions', value, h)
+                self.assertEqual((status, reply['installed']['playing']['surface']), (200, value['args']['surface']), name)
+                self.assertIsNotNone(self.media.request, name)
+                status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+                self.assertEqual((status, self.media.request, self.control.messages), (200, None, {}), name)
+                await self.settle(lambda: not [t for t in asyncio.all_tasks() if t.get_coro().__name__ == 'custody'])
+
+    async def test_stop_during_the_commit_needs_no_audit_or_password_check(self):
+        h = await self.allowed()
+        real, entered, release = self.helper.request, asyncio.Event(), asyncio.Event()
+
+        async def held(request):
+            if request['op'] == 'commit':
+                entered.set()
+                await release.wait()
+            return await real(request)
+        self.helper.request = held
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        await asyncio.wait_for(entered.wait(), 5)
+        saved = self.control.tokens.audit, self.control.auth.check, self.store.audit
+        def broken(*_a, **_k):
+            raise __import__('sqlite3').OperationalError('database or disk is full')
+
+        async def no_auth(*_a, **_k):
+            raise OSError('pam helper down')
+        self.control.tokens.audit, self.control.auth.check = broken, no_auth
+        self.store.audit = lambda *a, **k: (_ for _ in ()).throw(P.PackageError('audit_unavailable'))
+        try:
+            status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        finally:
+            self.control.tokens.audit, self.control.auth.check, self.store.audit = saved
+        self.assertEqual((status, self.control.messages), (200, {}))
+        release.set()
+        status, reply = await task
+        self.assertEqual((status, reply['error']), (409, 'app_action_invalid'))
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    async def test_sleep_or_a_lost_session_during_the_commit_stops_the_run_it_started(self):
+        h = await self.allowed()
+        real = self.helper.request
+        for lose, code in (('sleep', 'display_not_awake'), ('session', 'app_action_expired')):
+            sessions = dict(self.control.sessions)
+
+            async def lost(request):
+                reply = await real(request)
+                if request['op'] == 'commit':
+                    if lose == 'sleep':
+                        self.indicator.awake = lambda: False
+                    else:
+                        self.control.sessions.clear()
+                return reply
+            self.helper.request = lost
+            self.media.calls.clear()
+            status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+            self.assertEqual((status, reply['error']), (409, code), lose)
+            ops = [c for c in self.media.calls if c['op'] in ('start', 'stop')]
+            self.assertEqual(([c['op'] for c in ops], ops[1]['expect_request_id']), (['start', 'stop'], ops[0]['request_id']), lose)
+            self.assertEqual((self.media.request, self.control.messages), (None, {}), lose)
+            self.indicator.awake, self.helper.request = (lambda: True), real
+            self.control.sessions.update(sessions)
+            await self.gone()
+
+    async def test_a_lost_start_reply_or_an_unconfirmed_retirement_never_reports_playing(self):
+        h = await self.allowed()
+        # The manager's reply to the start is lost: the run may exist. The play is refused, the card and
+        # stage are cleared, and Stop still finds that run by its request id.
+        self.media.lost_start_reply = True
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, reply['error'], self.control.messages), (503, 'media_unavailable', {}))
+        await self.gone()
+        lost = self.media.request
+        self.assertIsNotNone(lost)
+        self.media.lost_start_reply = False
+        status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, self.media.request), (200, None))
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], lost)
+        # Stop while a commit is in flight, and the manager will not confirm the run gone: Stop does not
+        # report completion, the play is refused, and no later start is accepted until it is gone.
+        real, entered, release = self.helper.request, asyncio.Event(), asyncio.Event()
+
+        async def held(request):
+            reply = await real(request)
+            if request['op'] == 'commit':
+                entered.set()
+                await release.wait()
+            return reply
+        self.helper.request = held
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        await asyncio.wait_for(entered.wait(), 5)
+        self.media.stuck = True
+        status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, reply['error'], self.control.messages), (409, 'app_stop_unconfirmed', {}))
+        release.set()
+        status, reply = await task
+        self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'))
+        await self.gone()
+        self.helper.request = real
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, reply['error']), (409, 'media_unretired'))
+        self.assertEqual(len([c for c in self.media.calls if c['op'] == 'start']), 2, 'the lost one and the in-flight one, nothing since')
+        self.media.stuck = False
+        self.media.request = self.media.asset = None
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual(status, 200, reply)
+
+    async def test_stop_during_the_commit_leaves_nothing_playing_and_the_play_is_refused(self):
+        await self.reduce_during_commit('stop')
+
+    async def test_turning_the_app_off_during_the_commit_leaves_nothing_playing(self):
+        await self.reduce_during_commit('revoke')
+
+    async def test_removing_the_app_during_the_commit_leaves_nothing_playing(self):
+        await self.reduce_during_commit('remove')
+
+    async def test_another_card_during_the_commit_stops_the_run_it_started(self):
+        h = await self.allowed()
+        real = self.helper.request
+        for value in (self.STAGE, self.AUDIO):
+            async def retired(request):
+                reply = await real(request)
+                if request['op'] == 'commit':   # another foreground card took the display meanwhile
+                    self.control.messages = {('agent', 'note'): dict(self.control.messages[('app_boo', 'playing')], publisher='agent')}
+                return reply
+            self.helper.request = retired
+            self.media.calls.clear()
+            status, reply = await self.post('/owner/apps/boo/actions', value, h)
+            self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'), value)
+            ops = [c for c in self.media.calls if c['op'] in ('start', 'stop')]
+            self.assertEqual([c['op'] for c in ops], ['start', 'stop'])
+            self.assertEqual(ops[1]['expect_request_id'], ops[0]['request_id'])
+            self.assertIsNone(self.media.request)
+            self.helper.request, self.control.messages = real, {}
+            await self.gone()
 
     async def test_a_late_receipt_after_stop_or_retirement_starts_nothing(self):
         self.h = await self.allowed()

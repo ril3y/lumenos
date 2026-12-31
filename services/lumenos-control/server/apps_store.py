@@ -321,6 +321,7 @@ class Store:
         os.replace(tmp, final)
         self._fsync_dir(base)
         if old:
+            self._void_actions(state, app_id, stop=False)
             old['status'], old['grant'] = 'revoked', None
             self._registry(state, drop=app_id)
             self.save(state)
@@ -412,6 +413,7 @@ class Store:
         stop its run. Returns (persisted, retired)."""
         app = state['installs'][app_id]
         persisted = True
+        self._void_actions(state, app_id, stop=False)  # saved with the reduction just below
         try:
             app['status'], app['grant'] = 'revoked', None
             app['grant_revision'] = self._next_grant(state)
@@ -520,6 +522,37 @@ class Store:
             pass
         return False
 
+    def _void_actions(self, state, app_id, stop=True):
+        """An owner Stop (and turning off, removing or replacing the app) also ends every play
+        that was prepared but has not started: the app's action fence moves on, so a commit that
+        arrives afterwards starts nothing. Callers hold the exclusive lock, as commit does, so a
+        commit is either wholly before this (its run is then stopped by request id and its
+        retirement awaited, as ever) or wholly after it (refused). Never raises and needs no
+        audit: a stop must go on.
+        stop=True (Stop itself, which changes nothing else a record is bound to): the fence is
+        saved here and the app's prepared records are removed too, so the refusal does not rest
+        on that save. Otherwise the caller saves the state, and the grant or install change it
+        makes already voids the records."""
+        app = state['installs'].get(app_id)
+        if app is not None:
+            app['action_fence'] = app.get('action_fence', 0) + 1
+        if not stop:
+            return
+        try:
+            self.save(state)
+        except (OSError, PackageError):
+            pass  # the records below are removed all the same
+        try:
+            paths = list(self.actions.iterdir())
+        except OSError:
+            paths = []
+        for path in paths:
+            try:
+                if json.loads(path.read_bytes()[:4096]).get('app') == app_id:
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError, AttributeError):
+                pass  # unreadable records are dropped by _prune_actions and refused by commit
+
     def _authorize(self, state, app_id, verb, args):
         app = self._get(state, app_id)
         grant = app['grant']
@@ -570,6 +603,7 @@ class Store:
         token = secrets.token_hex(16)
         _, played = self._playable(app, args['media'], item)
         record = {'token': token, 'app': app_id, 'installation': app['installation'], 'digest': app['digest'], 'grant_revision': app['grant_revision'],
+                  'fence': app.get('action_fence', 0),
                   'stream_sha256': played['stream_sha256'], 'clip_sha256': item['sha256']['clip'],
                   'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
                   'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
@@ -613,6 +647,9 @@ class Store:
         need(record.get('boot') == self.boot_id() and self.monotonic() < record.get('expires', 0), 'app_action_expired')
         state = self.state()
         app, item = self._authorize(state, app_id, 'media.play', record['args'])
+        # Stopped (or turned off, removed, replaced) since it was prepared: read from the state
+        # this commit holds the lock on, immediately before anything is asked of the manager.
+        need(record.get('fence') == app.get('action_fence', 0), 'app_action_expired')
         played_id, played = self._playable(app, record['args']['media'], item)
         need((app['installation'], app['digest'], app['grant_revision'], played['stream_sha256'], item['sha256']['clip']) ==
              (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256'), record.get('clip_sha256')),
@@ -682,6 +719,8 @@ class Store:
             audited = self._try_audit('app.action', app=app_id, verb='media.stop')
             need(self._retire(state, app_id, live), 'app_stop_unconfirmed')
             return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
+        # The owner's Stop: nothing prepared before it may start after it.
+        self._void_actions(state, app_id)
         audited = self._try_audit('app.action', app=app_id, verb='media.stop')
         need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
