@@ -75,7 +75,7 @@ class CommittedOutput(unittest.TestCase):
 
 class SiteInventory(unittest.TestCase):
     # server/site holds exactly these. qrcode.js is build-only (imported by the bundle): never served or staged.
-    EXPECTED={'index.html','app.js','app.css','owner.css','face-model.js','agent.html','manrope.woff2','manrope-OFL.txt','outfit.woff2','outfit-OFL.txt','qrcode.js'}
+    EXPECTED={'index.html','app.js','app.css','owner.css','face-model.js','agent.html','manrope.woff2','manrope-OFL.txt','outfit.woff2','outfit-OFL.txt','qrcode.js','icon.svg','icon-32.png','icon-180.png'}
     def test_site_folder_holds_only_known_files(self):
         self.assertEqual({p.name for p in SITE.iterdir()},self.EXPECTED)
     def test_served_and_staged_assets_exist_and_qrcode_is_build_only(self):
@@ -85,6 +85,35 @@ class SiteInventory(unittest.TestCase):
         for name in served|staged:self.assertTrue((SITE/name).is_file(),name)
         self.assertNotIn('qrcode.js',served);self.assertNotIn('qrcode.js',staged)
         self.assertEqual(served|staged|{'qrcode.js'},self.EXPECTED)
+
+
+class WebIcon(unittest.TestCase):
+    # Made by site-src/icon/build-icons.sh from site-src/icon/icon.svg.
+    def test_served_svg_is_the_source_and_pngs_have_their_sizes(self):
+        import struct
+        self.assertEqual((SITE/'icon.svg').read_bytes(),(SRC/'icon/icon.svg').read_bytes())
+        for size in (32,180):
+            raw=(SITE/f'icon-{size}.png').read_bytes()
+            self.assertEqual(raw[:8]+raw[12:16],b'\x89PNG\r\n\x1a\nIHDR')
+            width,height,_depth,colour=struct.unpack('>IIBB',raw[16:26])
+            self.assertEqual((width,height),(size,size))
+            self.assertIn(colour,(0,2,3));self.assertNotIn(b'tRNS',raw) # opaque: no alpha channel, no transparent palette entry
+    def test_pages_link_the_icon_and_the_server_types_it(self):
+        import runtime as R
+        runtime=(BASE/'runtime.py').read_text()
+        self.assertEqual({p:R.STATIC[p] for p in ('/icon.svg','/icon-180.png','/favicon.ico')},{'/icon.svg':'icon.svg','/icon-180.png':'icon-180.png','/favicon.ico':'icon-32.png'})
+        for name,mime in (('icon.svg','image/svg+xml'),('icon-180.png','image/png'),('icon-32.png','image/png')):
+            self.assertIn(f"'{name}':'{mime}'",runtime)
+        self.assertIn("img-src 'self'",runtime)
+        for page in (SITE/'index.html',SRC/'index.html'):
+            html=page.read_text()
+            self.assertRegex(html,r'<link rel="icon" href="/icon\.svg" type="image/svg\+xml"')
+            self.assertRegex(html,r'<link rel="apple-touch-icon" href="/icon-180\.png"')
+            self.assertRegex(html,r'<meta name="theme-color" content="#000000"')
+        self.assertIn('<link rel="icon" href="/icon.svg" type="image/svg+xml">',(SITE/'agent.html').read_text())
+        spec=load('openapi_spec_icon',BASE/'openapi_spec.py').build()
+        for path,mime in (('/icon.svg','image/svg+xml'),('/icon-180.png','image/png'),('/favicon.ico','image/png')):
+            self.assertIn(mime,spec['paths'][path]['get']['responses']['200']['content'])
 
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('npm'),'node and npm required to rebuild the owner site')

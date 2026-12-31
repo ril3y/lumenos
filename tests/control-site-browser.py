@@ -204,6 +204,14 @@ with tempfile.TemporaryDirectory()as folder:
             browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
             # A sign-in error (here the Mirror clock is not set yet) belongs to the form: directly
             # below it, on the form's own column, not at the far bottom-right of the window.
+            # The web icon loads before sign-in, with no cookie asked for or set.
+            page=browser.new_page(ignore_https_errors=True);page.goto(origin);page.wait_for_selector('#login:not([hidden])')
+            assert page.locator('link[rel=icon]').get_attribute('href')=='/icon.svg'
+            assert page.locator('link[rel=apple-touch-icon]').get_attribute('href')=='/icon-180.png'
+            for path,kind,start in [('/icon.svg','image/svg+xml',b'<svg'),('/icon-180.png','image/png',b'\x89PNG'),('/favicon.ico','image/png',b'\x89PNG')]:
+                icon=page.request.get(origin+path);assert icon.status==200 and icon.headers['content-type']==kind and icon.body().startswith(start),(path,icon.status,icon.headers)
+                assert 'set-cookie' not in icon.headers,path
+            assert not page.context.cookies(),'no session before sign-in';page.close()
             for width,height,scale in [(1440,900,1),(1120,860,1),(390,844,2)]:
                 on_server(lambda c:(c.peer_buckets.clear(),c.buckets.clear()))
                 page=browser.new_page(viewport={'width':width,'height':height},device_scale_factor=scale,ignore_https_errors=True)

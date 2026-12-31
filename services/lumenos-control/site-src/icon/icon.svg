@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- LumenOS web icon: the tall mirror as a lit pane of glass on a square teal tile, with one
+       diagonal glint. Edges sit on the 4-unit grid, so at 16x16 the pane is whole pixels.
+       Rebuild with ./build-icons.sh. -->
+  <rect width="64" height="64" fill="#0f3b36"/>
+  <rect x="20" y="8" width="24" height="48" fill="#c1f3e2"/>
+  <path d="M20 36 44 12v8L20 44z" fill="#0f3b36"/>
+</svg>
