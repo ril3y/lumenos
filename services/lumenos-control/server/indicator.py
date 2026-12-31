@@ -358,17 +358,22 @@ class Indicator:
         """What the renderer has on glass now, per surface (contract 7.1). `card` is the
         foreground card the renderer painted: {publisher, id, revision, generation, state:
         shown|cleared}; generation is the display frame's (random per control process), so a
-        receipt from an earlier process can never match a card revision reused after restart."""
+        receipt from an earlier process can never match a card revision reused after restart.
+        The card may also carry `stage` (boolean): true only while the page has the full-screen
+        stage layer for that card painted. It is required for an app's stage card and ignored
+        for every other card."""
         require(strict_int(indicator_seq, 0, 2 ** 53) and strict_int(voice_seq, 0, 2 ** 53)
                 and isinstance(indicator, str) and indicator in SURFACES and isinstance(voice, str) and voice in SURFACES)
-        require(card is None or (isinstance(card, dict) and set(card) == {'publisher', 'id', 'revision', 'generation', 'state'}
+        require(card is None or (isinstance(card, dict) and set(card) - {'stage'} == {'publisher', 'id', 'revision', 'generation', 'state'}
+                                 and type(card.get('stage', False)) is bool
                                  and all(isinstance(card[k], str) and CARD_ID.fullmatch(card[k]) for k in ('publisher', 'id'))
                                  and isinstance(card['generation'], str) and GENERATION.fullmatch(card['generation']) is not None
                                  and strict_int(card['revision'], 1, 2 ** 53) and card['state'] in ('shown', 'cleared')))
         require(epoch is None or (isinstance(epoch, str) and GENERATION.fullmatch(epoch) is not None))
         now = self.clock()
         self.ack = {'indicator_seq': indicator_seq, 'voice_seq': voice_seq, 'indicator': indicator, 'voice': voice, 'at': now,
-                    'card': dict(card) if card else None}
+                    'card': {k: v for k, v in card.items() if k != 'stage'} if card else None,
+                    'card_stage': bool(card and card.get('stage', False))}
         if indicator == 'shown' and indicator_seq == self.indicator_seq and self.kind is not None:
             self.shown_at = now
         self.sweep()
@@ -390,18 +395,21 @@ class Indicator:
         return (self._fresh() and self.ack['indicator_seq'] == self.indicator_seq
                 and self.ack['indicator'] == ('shown' if self.kind is not None else 'cleared'))
 
-    def card_visible(self, publisher, card_id, revision, generation):
+    def card_visible(self, publisher, card_id, revision, generation, stage=False):
         """A fresh ACK (at most ACK_FRESH_S old) shows exactly this card revision of this display
-        generation on glass, and the display is known awake."""
+        generation on glass, and the display is known awake. stage: the same ACK must also say the
+        page's full-screen stage layer for that card is painted (a page without that layer shows
+        only the text card and never says so)."""
         self.sweep()
         if self.native.phase != 'software':
             return False
         card = self.ack.get('card') if self._fresh() else None
-        return bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
-                                               'generation': generation, 'state': 'shown'}
+        return (bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
+                                                'generation': generation, 'state': 'shown'}
+                and (not stage or self.ack.get('card_stage') is True))
 
-    async def wait_card(self, publisher, card_id, revision, generation, timeout=CARD_WAIT_S):
-        return await self._wait(lambda: self.card_visible(publisher, card_id, revision, generation), timeout)
+    async def wait_card(self, publisher, card_id, revision, generation, timeout=CARD_WAIT_S, stage=False):
+        return await self._wait(lambda: self.card_visible(publisher, card_id, revision, generation, stage), timeout)
 
     def indicator_visible(self):
         self.sweep()

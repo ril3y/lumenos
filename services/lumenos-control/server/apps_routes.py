@@ -299,9 +299,15 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             if staged is not None:
                 # Same step as the card: the kiosk can fetch the picture only for this revision.
                 STAGE.hold(control, 'app_' + target, revision, prepared['seconds'], *staged)
+            # A stage card is confirmed only by a receipt that says the page's full-screen layer is
+            # painted: a page without that layer shows the text card alone, and that is not the stage.
             need(await (confirm_card('app_' + target, 'playing', revision) if wait_s is None else
-                        confirm_card('app_' + target, 'playing', revision, wait_s)), 409, 'app_card_not_visible')
+                        confirm_card('app_' + target, 'playing', revision, wait_s, stage=True)), 409, 'app_card_not_visible')
+            # A receipt can arrive after Stop, or after another card retired this one: the card
+            # (and the staged picture) must still be the display's, here and at the commit.
+            need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
+            need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
             if wait_s is not None:
                 card_started(target, revision)
@@ -309,12 +315,21 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             if started is None:
                 clear_card(target, revision)
         run = {'request_id': started['request_id'], 'instance': started['instance']}
-        task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
+        task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s'],
+                                           staged is not None))
         watchers.add(task)
         task.add_done_callback(watchers.discard)
         return web.json_response({'installed': await one(target)})
 
-    async def custody(target, run, revision, session_key, owner, ttl_s):
+    def still_shown(target, revision, stage):
+        """The card an action published is still the display's, and for the stage its picture is
+        still the held run."""
+        control.expire()
+        row = control.messages.get(('app_' + target, 'playing'))
+        return (row is not None and row['revision'] == revision
+                and (not stage or STAGE.holds(control, 'app_' + target, revision)))
+
+    async def custody(target, run, revision, session_key, owner, ttl_s, stage=False):
         """For as long as THIS run lasts (its request id + manager instance): the card must stay
         on glass (fresh renderer ACK of this exact revision and display generation), the display
         awake and the owner session live. While they hold, the run's short lumenos-media lease
@@ -326,7 +341,9 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         try:
             while time.monotonic() < end:
                 await asyncio.sleep(CUSTODY_POLL_S)
-                held = (card_visible('app_' + target, 'playing', revision) and awake()
+                # For the stage, the receipt must keep saying the full-screen layer is painted.
+                held = ((card_visible('app_' + target, 'playing', revision, stage=True) if stage else
+                         card_visible('app_' + target, 'playing', revision)) and awake()
                         and control.sessions.get(session_key) is owner)
                 if not held:
                     break
@@ -359,15 +376,17 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             if bound[part + '_sha256'] is None:
                 need(part == 'poster', 503, 'apps_reply_invalid')
                 continue
-            kind, data = await media_bytes(target, prepared['media'], part, expect=bound[part + '_sha256'])
+            kind, data = await media_bytes(target, prepared['media'], part, expect=bound[part + '_sha256'],
+                                           limit=STAGE.CLIP_MAX if part == 'clip' else STAGE.POSTER_MAX)
             need(kind == 'video/mp4' if part == 'clip' else kind in STAGE.POSTER_TYPES, 503, 'apps_reply_invalid')
             loaded[part] = (kind, data)
-        # The kiosk proxy forwards a bounded reply; a longer clip is not staged at all.
+        # The kiosk proxy forwards a bounded reply; a longer clip is not staged at all (refused
+        # on the file's size, before it is read).
         need(len(loaded['clip'][1]) <= STAGE.CLIP_MAX, 409, 'app_stage_unavailable')
         poster_type, poster = loaded.get('poster', (None, None))
         return loaded['clip'][1], poster, poster_type
 
-    async def media_bytes(target, media_id, part, expect=None):
+    async def media_bytes(target, media_id, part, expect=None, limit=None):
         found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
         path = Path(found['path'])
         need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
@@ -376,7 +395,9 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         # One read of one checked inode, matched to the signed digest: what is served is exactly
         # what was admitted, whatever happens to the path afterwards.
         try:
-            return found['type'], await asyncio.to_thread(read_media, path, found['sha256'])
+            return found['type'], await asyncio.to_thread(read_media, path, found['sha256'], limit)
+        except TooLarge:
+            raise Refused(409, 'app_stage_unavailable') from None
         except (P.PackageError, OSError):
             raise Refused(503, 'apps_reply_invalid') from None
 
@@ -426,11 +447,18 @@ def ranged(web, request, data, content_type):
     return web.Response(status=206, body=data[start:end + 1], headers=headers)
 
 
-def read_media(path, digest):
+class TooLarge(Exception):
+    """A file within the platform's bounds, but over the caller's own limit."""
+
+
+def read_media(path, digest, limit=None):
+    """limit: the caller's own size bound, checked on the open file before any byte is read."""
     check_media(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
+        if limit is not None and stat.S_ISREG(info.st_mode) and info.st_size > limit:
+            raise TooLarge()
         P.need(stat.S_ISREG(info.st_mode) and info.st_size <= CLIP_MAX and info.st_uid == sys.modules[__name__].OWNER_UID
                and not info.st_mode & 0o022, 'apps_reply_invalid')
         chunks, left = [], info.st_size

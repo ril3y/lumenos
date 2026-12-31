@@ -10,6 +10,7 @@ it), and no request names an app, a media id or a path.
 """
 CARD_ID = 'playing'
 CLIP_MAX = 8 * 1024 * 1024       # what the kiosk web proxy forwards; a larger clip is not staged
+POSTER_MAX = 2 * 1024 * 1024     # a still; admission already keeps posters far smaller
 POSTER_TYPES = ('image/webp', 'image/jpeg')
 # How long a stage card waits for the renderer's receipt (a sound card keeps indicator.CARD_WAIT_S,
 # 3 s). The page sends it only after the picture is painted, which can take one display poll (1 s)
@@ -43,6 +44,12 @@ def live(control):
         control.app_stage = None
         return None
     return run
+
+
+def holds(control, publisher, revision):
+    """This exact run is the live one."""
+    run = live(control)
+    return run is not None and (run['publisher'], run['revision']) == (publisher, revision)
 
 
 def feed(control):
