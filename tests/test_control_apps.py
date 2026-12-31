@@ -1333,6 +1333,93 @@ class StageRoutes(RoutesCase):
         self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
         await self.gone()
 
+    def skewed(self):
+        """The control and indicator clocks, movable: returns the list whose [0] is seconds added."""
+        skew, real = [0.0], self.control.clock
+        self.control.clock = self.indicator.clock = lambda: real() + skew[0]
+        waits, wait_card = [], self.indicator.wait_card
+
+        def recorded(*args, **kwargs):
+            waits.append((args[4:], kwargs))
+            return wait_card(*args, **kwargs)
+        self.indicator.wait_card = recorded
+        self.waits = waits
+        return skew
+
+    async def waiting(self, value):
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', value, self.h))
+        await self.settle(lambda: self.control.messages)
+        return task
+
+    async def test_a_receipt_after_five_seconds_still_starts_the_sound_and_keeps_the_full_run(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        self.renderer_paints = False
+        task = await self.waiting(self.STAGE)
+        skew[0] += 5.0
+        self.now[0] += 5.0        # the helper's clock too: the prepared action (10 s) outlives the wait
+        await asyncio.sleep(0.3)  # more than one poll of the wait
+        self.assertFalse(task.done(), 'still waiting at 5 s')
+        self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))   # card and picture are still there
+        self.renderer_paints = True
+        status, value = await task
+        self.assertEqual((status, value['installed']['playing']['surface']), (200, 'stage'))
+        self.assertEqual([c['deadline_s'] for c in self.media.calls if c['op'] == 'start'], [13.0])
+        # The card lasts video + 2 s from the start of the sound, not from when it was shown.
+        row = self.control.messages[('app_boo', 'playing')]
+        left = row['expires'] - self.control.clock()
+        self.assertEqual(row['message']['ttl_s'], 14)
+        self.assertTrue(13.0 < left <= 14.0, left)
+        skew[0] += 12.5           # the whole clip later the card, the picture and the sound's custody are still held
+        await asyncio.sleep(0.2)
+        self.assertEqual((await self.part('clip'))[0], 200)
+        self.assertIsNotNone(self.media.request)
+        self.assertEqual(self.waits, [((sys.modules['lumenos_apps_stage'].CARD_WAIT_S,), {})])
+        self.assertEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S, 6)
+        self.assertLessEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S + 2, A.PREPARE_TTL_S, 'the prepared action outlives the wait')
+
+    async def test_no_receipt_within_six_seconds_starts_nothing_and_clears_card_and_stage(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        self.renderer_paints = False
+        task = await self.waiting(self.STAGE)
+        skew[0] += 5.0            # the little real time the test itself takes is on top of this
+        await asyncio.sleep(0.3)
+        self.assertFalse(task.done(), 'a stage card is still awaited after 3 s')
+        self.assertIn(('app_boo', 'playing'), self.control.messages, 'and has not expired while awaited')
+        skew[0] += 1.0
+        status, value = await task
+        self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
+        self.assertEqual((self.control.messages, self.media.request), ({}, None))
+        self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    async def test_a_sound_card_still_waits_three_seconds_and_lasts_from_when_it_was_shown(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        audio = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+        self.renderer_paints = False
+        task = await self.waiting(audio)
+        row = self.control.messages[('app_boo', 'playing')]
+        self.assertTrue(4.5 < row['expires'] - self.control.clock() <= 5.0, 'no wait added to a sound card')
+        skew[0] += 2.0
+        await asyncio.sleep(0.3)
+        self.assertFalse(task.done())
+        skew[0] += 1.0
+        status, value = await task
+        self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_card_not_visible', {}, None))
+        self.assertEqual(self.waits, [((), {})], 'the default wait, indicator.CARD_WAIT_S')
+        self.assertEqual(R.INDICATOR.CARD_WAIT_S, 3)
+        # Confirmed late (2 s): the card's life is not re-armed for audio.
+        self.now[0] += 20
+        task = await self.waiting(audio)
+        shown = self.control.messages[('app_boo', 'playing')]['expires']
+        skew[0] += 2.0
+        self.renderer_paints = True
+        status, _ = await task
+        self.assertEqual((status, self.control.messages[('app_boo', 'playing')]['expires']), (200, shown))
+
     async def test_asleep_missing_grant_and_soundless_video_are_refused_before_anything_shows(self):
         h = await self.allowed()
         self.indicator.awake = lambda: False

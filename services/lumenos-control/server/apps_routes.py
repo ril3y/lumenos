@@ -95,7 +95,9 @@ def card_publisher(control, validate):
     """The platform's own playback card for an app, through the display core's rules: one
     foreground (regions-v2, the same retirement /v1/show applies, audited as display.retire),
     and clears scoped to the exact (publisher, id, revision) an action created."""
-    def show(app_id, action):
+    def show(app_id, action, wait_s=0):
+        """wait_s: extra life while the receipt is awaited, so the wait never shortens the run;
+        started() re-arms the card to its own length once the sound has begun."""
         publisher = 'app_' + app_id
         value = validate({'schema': 1, 'id': 'playing', 'type': 'text', 'placement': 'card' if action['surface'] == 'audio' else 'stage',
                           'ttl_s': max(5, min(action['ttl_s'], 60)), 'replace': True, 'dismissible': False,
@@ -108,7 +110,7 @@ def card_publisher(control, validate):
         control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast' and k != key}
         revision = control.revisions.get(key, 0) + 1
         control.revisions[key] = revision
-        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'], 'message': value}
+        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'] + wait_s, 'message': value}
         control.seq += 1
         try:
             now = control.utc()
@@ -128,16 +130,22 @@ def card_publisher(control, validate):
         if row is not None and (revision is None or row['revision'] == revision):
             del control.messages[key]
             control.seq += 1
-    return show, clear
+
+    def started(app_id, revision):
+        """The run began now: this card lasts its own length from here, however long the receipt took."""
+        row = control.messages.get(('app_' + app_id, 'playing'))
+        if row is not None and row['revision'] == revision:
+            row['expires'] = control.clock() + row['message']['ttl_s']
+    return show, clear, started
 
 
 def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible, client=None):
-    """awake(): the display is known lit. confirm_card(publisher, id, revision) -> awaitable bool:
+    """awake(): the display is known lit. confirm_card(publisher, id, revision[, timeout_s]) -> awaitable bool:
     a fresh renderer ACK shows exactly that card on glass; card_visible(...) -> bool is the same
     check, now, for the custody of a running play."""
     client = client or Client()
     watchers = set()
-    show_card, clear_card = card_publisher(control, validate)
+    show_card, clear_card, card_started = card_publisher(control, validate)
 
     def refused(exc):
         code = str(exc)
@@ -273,15 +281,22 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         # The platform card must be on glass, confirmed by the renderer, before any sound or
         # picture; a failure anywhere after this point takes down exactly this card, and the
         # staged picture with it.
-        revision = show_card(target, prepared)
+        # A stage card waits longer for its receipt (the page paints the picture first); that wait
+        # is added to the card's life and taken back when the sound starts, so the run keeps its
+        # full length. A sound card is exactly as before.
+        wait_s = STAGE.CARD_WAIT_S if staged is not None else None
+        revision = show_card(target, prepared, wait_s or 0)
         started = None
         try:
             if staged is not None:
                 # Same step as the card: the kiosk can fetch the picture only for this revision.
                 STAGE.hold(control, 'app_' + target, revision, prepared['seconds'], *staged)
-            need(await confirm_card('app_' + target, 'playing', revision), 409, 'app_card_not_visible')
+            need(await (confirm_card('app_' + target, 'playing', revision) if wait_s is None else
+                        confirm_card('app_' + target, 'playing', revision, wait_s)), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
             started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
+            if wait_s is not None:
+                card_started(target, revision)
         finally:
             if started is None:
                 clear_card(target, revision)

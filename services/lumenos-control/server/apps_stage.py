@@ -11,6 +11,11 @@ it), and no request names an app, a media id or a path.
 CARD_ID = 'playing'
 CLIP_MAX = 8 * 1024 * 1024       # what the kiosk web proxy forwards; a larger clip is not staged
 POSTER_TYPES = ('image/webp', 'image/jpeg')
+# How long a stage card waits for the renderer's receipt (a sound card keeps indicator.CARD_WAIT_S,
+# 3 s). The page sends it only after the picture is painted, which can take one display poll (1 s)
+# + the clip load timeout (1.5 s) + the poster load timeout (1.5 s) + a paint: 4 s and a little,
+# so 6 s. It stays inside the helper's prepared-action lifetime (apps_store.PREPARE_TTL_S, 10 s).
+CARD_WAIT_S = 6
 
 
 def hold(control, publisher, revision, seconds, clip, poster=None, poster_type=None):
