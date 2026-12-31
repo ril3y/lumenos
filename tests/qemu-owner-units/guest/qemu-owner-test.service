@@ -1,0 +1,18 @@
+# TEST FIXTURE (tests/qemu-owner-units.py): injected into the QEMU guest's /etc overlay upper only.
+# Runs the owner-page driver once boot-ok has reached its verdict (the owner page offers OS
+# updates only after boot-ok's layout receipt). It never runs an updater itself.
+[Unit]
+Description=LumenOS QEMU owner-unit test driver (test fixture)
+After=lumenos-boot-ok.service lumenos-control-updates.socket network-online.target lumenos-update-policy.service
+Wants=network-online.target
+ConditionKernelCommandLine=lumenos.qemutest
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /etc/lumenos-qemu-test/owner-driver.py
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=4h
+
+[Install]
+WantedBy=multi-user.target

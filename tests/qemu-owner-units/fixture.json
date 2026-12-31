@@ -1,0 +1,243 @@
+{
+ "schema": 1,
+ "comment": "Pinned inputs for tests/qemu-owner-units.py. Every guest-side trust/config substitution is listed under guest_fixtures and copied into the run's report.",
+ "reference_images": {
+  "lumenos-os-0.7.0 (adb0bbb)": {
+   "Image": "6179d2a1ed90d366c562da338b32f57d57d4b4d5b2a85f43666159a9c9629e8f",
+   "initrd": "b003daea97713f3c16238919d24a3f5fefc384d79cfa4d20490984cc817b778f",
+   "root.img": "7b30acd45c1af821ca1848b23829901418457a2a6be56560a2aa930ab9f7f62b",
+   "imx8mm-mirror.dtb": "7991ee28d026f102cec57abe78fcf351d3e1e329ab5bacb4f50089619aa5a1fc"
+  },
+  "lumenos-os-0.7.1 (fa2fb6d reviewed release)": {
+   "Image": "6179d2a1ed90d366c562da338b32f57d57d4b4d5b2a85f43666159a9c9629e8f",
+   "imx8mm-mirror.dtb": "7991ee28d026f102cec57abe78fcf351d3e1e329ab5bacb4f50089619aa5a1fc",
+   "initrd": "b003daea97713f3c16238919d24a3f5fefc384d79cfa4d20490984cc817b778f",
+   "root.img": "fb16df25235607066b8196a152ad5abe018870a82e9ca639b1a844ef382b45c4",
+   "slot.json": "ca4137a48199afcb6995b1a22822dd2e279c17ba9ad4af39fb254284d21eeef6"
+  },
+  "lumenos-os-0.7.2 (708c4bc reviewed release)": {
+   "Image": "6179d2a1ed90d366c562da338b32f57d57d4b4d5b2a85f43666159a9c9629e8f",
+   "imx8mm-mirror.dtb": "7991ee28d026f102cec57abe78fcf351d3e1e329ab5bacb4f50089619aa5a1fc",
+   "initrd": "b003daea97713f3c16238919d24a3f5fefc384d79cfa4d20490984cc817b778f",
+   "root.img": "58813156102650e263539c31bd744502a40547b898eeb679aabcfa7e6bc13d3e",
+   "slot.json": "e98bef16e6a35b7f294d44858a0f97a88d8181bd3d1407ec240f09e436668fe2"
+  }
+ },
+ "userdata_uuid": "2f1c0d4e-8a3b-4c5d-9e6f-0123456789ab",
+ "results_uuid": "5e7a1c2b-0d3f-4e8a-9b6c-7d2e1f0a3b4c",
+ "userdata_bytes": 3221225472,
+ "initial_control": {
+  "active": "a",
+  "seq": [
+   6,
+   7
+  ]
+ },
+ "stable_os_channel": "https://github.com/ril3y/lumenos/releases/latest/download/image-stable.json",
+ "developer_version": "{next_patch}-dev.20261229.1",
+ "developer_version_comment": "{next_patch} = the image slot.json version core with patch+1, so the developer build always sorts newer than the image under test (0.7.0 -> 0.7.1-dev..., 0.7.1 -> 0.7.2-dev...)",
+ "developer_revision": 2,
+ "replay_variants": {
+  "comment": "Extra signed developer channels for the cross-slot replay-floor gate (trial boot, after commit). Same throwaway key, same version and slot; the guest driver selects one through the fixture server's /harness/select/<name> before each owner os-check.",
+  "lower": {
+   "revision": 1,
+   "notes_item": "Replay fixture: LOWER revision."
+  },
+  "equal-different": {
+   "revision": 2,
+   "notes_item": "Replay fixture: EQUAL revision, different signed bytes."
+  }
+ },
+ "developer_host": "10.0.2.2",
+ "automatic_os_install_hours": "03-05",
+ "image_default_health_units": [
+  "lumenos-compositor.service",
+  "lumenos-kiosk.service",
+  "lumenos-web.service",
+  "NetworkManager.service",
+  "ssh.service"
+ ],
+ "guest_fixtures": {
+  "health_override": {
+   "what": "OS_HEALTH_UNITS / OS_HEALTH_WAIT appended to the guest's /etc/lumenos/update.conf (etc overlay upper), after the image's own update.conf content",
+   "why": "QEMU virt has no GC520 GPU, display, panel or camera: lumenos-compositor and lumenos-kiosk can never be active there. ssh.service is dropped because mirror-firstboot (which makes the SSH host keys) needs the lemonshatter-composed MIRRORBOOT partition, which the QEMU disk does not carry; that failure is recorded in environment.json. Virtual success does not qualify the Mirror's GPU/display/camera/bootloader.",
+   "OS_HEALTH_UNITS": "NetworkManager.service lumenos-web.service lumenos-control-updates.socket",
+   "OS_HEALTH_WAIT": "180"
+  },
+  "driver": "tests/qemu-owner-units/guest/{owner-driver.py,qemu-owner-test.service} under /etc/lumenos-qemu-test and /etc/systemd/system (etc overlay upper), enabled via multi-user.target.wants",
+  "developer_trust": "throwaway ed25519 developer key and private CA (scripts/dev/serve-dev-channel.py init-pki --host 10.0.2.2), generated per run under WORK/keys and WORK/pki; entered ONLY through the owner settings-developer request",
+  "stable_trust": "none: the image's shipped production allowed_signers are used unchanged; stable checks go to the real published channel over QEMU user networking",
+  "boot_loader": "the host emulates boot.scr with the image's own lumenos-abctl plan_boot() between boots (QEMU -kernel/-initrd; no U-Boot), adding lumenos.qemutest/lumenos.qemuresults to the kernel command line",
+  "disks": "virtio GPT disk (partition 9 'userdata', ext4 + 1 MiB control reserve) and a separate virtio ext4 results disk; the Mirror uses eMMC"
+ },
+ "slot_b_previous": {
+  "comment": "Slot b as a previously booted slot: old placeholder slot files plus a var overlay layer with multi-owner, private and sticky entries (built unprivileged with fakeroot + mkfs.ext4 -d).",
+  "old_version": "0.6.3",
+  "entries": [
+   {
+    "path": "var/upper/lib/mirror-cache",
+    "type": "dir",
+    "uid": 1000,
+    "gid": 1000,
+    "mode": "0700"
+   },
+   {
+    "path": "var/upper/lib/mirror-cache/session.db",
+    "type": "file",
+    "uid": 1000,
+    "gid": 1000,
+    "mode": "0600"
+   },
+   {
+    "path": "var/upper/lib/mirror-cache/nested",
+    "type": "dir",
+    "uid": 1000,
+    "gid": 1000,
+    "mode": "0500"
+   },
+   {
+    "path": "var/upper/lib/mirror-cache/nested/blob",
+    "type": "file",
+    "uid": 1000,
+    "gid": 1000,
+    "mode": "0400"
+   },
+   {
+    "path": "var/upper/lib/lumenos-control",
+    "type": "dir",
+    "uid": 988,
+    "gid": 988,
+    "mode": "0700"
+   },
+   {
+    "path": "var/upper/lib/lumenos-control/tokens.sqlite",
+    "type": "file",
+    "uid": 988,
+    "gid": 988,
+    "mode": "0600"
+   },
+   {
+    "path": "var/upper/lib/systemd-net",
+    "type": "dir",
+    "uid": 998,
+    "gid": 998,
+    "mode": "0750"
+   },
+   {
+    "path": "var/upper/lib/systemd-net/lease",
+    "type": "file",
+    "uid": 998,
+    "gid": 998,
+    "mode": "0640"
+   },
+   {
+    "path": "var/upper/tmp",
+    "type": "dir",
+    "uid": 0,
+    "gid": 0,
+    "mode": "1777"
+   },
+   {
+    "path": "var/upper/tmp/mirror-owned",
+    "type": "file",
+    "uid": 1000,
+    "gid": 1000,
+    "mode": "0600"
+   },
+   {
+    "path": "var/upper/tmp/control-owned",
+    "type": "dir",
+    "uid": 988,
+    "gid": 988,
+    "mode": "0700"
+   },
+   {
+    "path": "var/upper/tmp/control-owned/x",
+    "type": "file",
+    "uid": 988,
+    "gid": 988,
+    "mode": "0600"
+   },
+   {
+    "path": "var/upper/cache/private",
+    "type": "dir",
+    "uid": 0,
+    "gid": 0,
+    "mode": "0700"
+   },
+   {
+    "path": "var/upper/cache/private/root-file",
+    "type": "file",
+    "uid": 0,
+    "gid": 0,
+    "mode": "0600"
+   },
+   {
+    "path": "var/upper/log/journal",
+    "type": "dir",
+    "uid": 0,
+    "gid": 101,
+    "mode": "2755"
+   },
+   {
+    "path": "var/upper/lib/old-whiteout",
+    "type": "whiteout",
+    "uid": 0,
+    "gid": 0
+   },
+   {
+    "path": "var/work/work",
+    "type": "dir",
+    "uid": 0,
+    "gid": 0,
+    "mode": "0000"
+   }
+  ]
+ },
+ "upgrade_baselines": {
+  "0.7.1": {
+   "dispatcher_sha256": "c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775",
+   "reference_label": "lumenos-os-0.7.1 (fa2fb6d reviewed release)",
+   "required_fallback": null
+  },
+  "0.7.2": {
+   "dispatcher_sha256": "a2ec6afa514ab76fd0a0b309ee8446684beb7273c2146c29b6f623aacfb58922",
+   "reference_label": "lumenos-os-0.7.2 (708c4bc reviewed release)",
+   "required_fallback": "0.7.1"
+  }
+ },
+ "failed_unit_policy": {
+  "virtual": {
+   "lumenos-compositor.service": "UNQUALIFIED: QEMU virt has no Mirror display/GPU.",
+   "mirror-firstboot.service": "UNQUALIFIED: QEMU has no Mirror vendor/MIRRORBOOT provisioning environment.",
+   "ssh.service": "UNQUALIFIED: firstboot cannot create the physical-image SSH identity in this fixture."
+  },
+  "negative": {
+   "immutable-leftover": {
+    "install": {
+     "lumenos-control-os-install.service": "Expected deliberate immutable-slot refusal."
+    }
+   },
+   "policy-foreign": {
+    "trial": {
+     "lumenos-update-policy.service": "Expected unknown guard refusal, asserted separately.",
+     "lumenos-boot-ok.service": "Expected unhealthy trial/reboot refusal, asserted separately."
+    }
+   },
+   "policy-foreign-committed": {
+    "committed-foreign": {
+     "lumenos-update-policy.service": "Expected unknown guard refusal, asserted separately.",
+     "lumenos-boot-ok.service": "Expected nontrial policy health refusal, asserted separately."
+    },
+    "trial": {
+     "lumenos-control-os-check.service": "Expected signed lower/equal-revision replay refusal; replay assertions must independently pass."
+    }
+   },
+   "none": {
+    "trial": {
+     "lumenos-control-os-check.service": "Expected signed lower/equal-revision replay refusal; replay assertions must independently pass."
+    }
+   }
+  }
+ }
+}

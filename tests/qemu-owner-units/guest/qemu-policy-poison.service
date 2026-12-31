@@ -1,0 +1,16 @@
+# Explicit negative fixture; no production unit, signer, verifier or health override.
+[Unit]
+Description=QEMU unrecognized persistent policy negative fixture
+DefaultDependencies=no
+After=local-fs.target
+Before=lumenos-update-policy.service lumenos-boot-ok.service
+ConditionKernelCommandLine=lumenos.qemutest=trial
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /etc/lumenos-qemu-test/poison-policy.py
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=sysinit.target
