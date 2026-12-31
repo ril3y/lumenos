@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import unittest
 
+from aiohttp import ClientSession, UnixConnector, web
 from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,23 @@ def manifest(**over):
     return m
 
 
+def stage_manifest(sound='creak', **over):
+    """A test app whose video names a companion sound: the pair the browser stage needs."""
+    m = manifest(**over)
+    m['media'] = {'bundled': [dict(row, sound=sound) if row['id'] == 'face' else dict(row) for row in m['media']['bundled']]}
+    return m
+
+
+def silence(seconds):
+    """A strict PCM WAV of that length."""
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100)
+        w.writeframes(bytes(2 * int(44100 * seconds)))
+    return out.getvalue()
+
+
 PANEL = {'schema': 1, 'tabs': [{'id': 'scares', 'label': 'Scares', 'blocks': [{'type': 'now-playing'}, {'type': 'media-grid', 'media': ['creak', 'face']}]},
                                {'id': 'gallery', 'label': 'Gallery', 'blocks': [{'type': 'gallery'}]}]}
 
@@ -129,6 +147,7 @@ class Keys(unittest.TestCase):
         cls.other_key, cls.other = keygen(cls.tmp.name, 'other')
         cls.store_key, cls.store_pub = keygen(cls.tmp.name, 'store')
         cls.good = package(cls.pub_key)
+        cls.staged = package(cls.pub_key, m=stage_manifest())
 
     @classmethod
     def tearDownClass(cls):
@@ -210,6 +229,26 @@ class Package(Keys):
         self.assertEqual(set(pkg['media']), {'creak', 'face'})
         self.assertEqual(pkg['media']['face']['poster_type'], 'image/webp')
         self.assertEqual(pkg['panel'], PANEL)
+
+    def test_a_video_may_name_a_bundled_sound_no_longer_than_itself(self):
+        pkg = P.admit(self.staged, self.pub, 'lumenos')
+        self.assertEqual(pkg['media']['face']['sound'], 'creak')
+        self.assertNotIn('sound', pkg['media']['creak'])
+        # A manifest without the key is admitted exactly as before: no sound on any item.
+        self.assertFalse([i for i in P.admit(self.good, self.pub, 'lumenos')['media'].values() if 'sound' in i])
+        rows = manifest()['media']['bundled']
+        bad = [stage_manifest(sound='face'), stage_manifest(sound='missing'), stage_manifest(sound=['creak']), stage_manifest(sound=None),
+               stage_manifest(sound='media/creak.wav'),
+               manifest(media={'bundled': [dict(rows[0], sound='creak'), rows[1]]}),                  # only a video has a sound
+               manifest(media={'bundled': [rows[0], dict(rows[1], sound='creak', overlay='x')]})]     # other keys stay refused
+        for m in bad:
+            self.refused('app_media_invalid', P.admit, package(self.pub_key, m=m), self.pub, 'lumenos')
+        self.refused('app_media_invalid', P.admit, package(self.pub_key, m=manifest(media={'bundled': [rows[0], dict(rows[1], loop=True)]})),
+                     self.pub, 'lumenos')
+        # Measured, not declared: a sound that outlasts its picture (12 s) is refused.
+        files = {'media/creak.wav': silence(12.5), 'media/face.mp4': MP4, 'media/face.webp': POSTER}
+        self.refused('app_media_refused:face:sound_too_long', P.admit, package(self.pub_key, m=stage_manifest(), payload=files), self.pub, 'lumenos')
+        P.admit(package(self.pub_key, m=stage_manifest(), payload=dict(files, **{'media/creak.wav': silence(12)})), self.pub, 'lumenos')
 
     def test_signature_rules(self):
         self.refused('signature_invalid', P.admit, self.good, self.other, 'lumenos')
@@ -538,6 +577,215 @@ class Store(StoreCase):
         self.refused('app_stop_unconfirmed', self.store.uninstall, 'boo')
         self.assertTrue((self.root / 'installed/boo').exists())
 
+    def stage_granted(self):
+        self.publish(self.staged, revision=1)
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+
+    def test_stage_starts_the_videos_sound_with_its_digest_and_a_bounded_deadline(self):
+        self.publish(self.staged, revision=1)
+        app = self.installed()
+        self.store.consent('boo', app['grant_revision'])
+        self.refused('app_grant_missing', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
+        self.store.revoke('boo')
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+        media = {m['id']: m for m in self.store.status()['installs'][0]['media']}
+        self.assertEqual((media['face']['stage'], media['creak']['stage']), (True, False))
+        prepared, started = self.play('face', 'stage')
+        self.assertEqual((prepared['surface'], prepared['media'], prepared['seconds'], prepared['ttl_s']), ('stage', 'face', 12.0, 14))
+        self.assertEqual(prepared['stage'], {'clip_sha256': P.sha256(MP4), 'poster_sha256': P.sha256(POSTER)})
+        starts = [c for c in self.media.calls if c['op'] == 'start']
+        self.assertEqual(starts, [{'op': 'start', 'request_id': started['request_id'], 'asset_id': 'app_boo_creak', 'deadline_s': 13.0,
+                                   'lease_s': A.LEASE_S, 'sha256': hashlib.sha256(M.scaled_wav(WAV, 0.8)).hexdigest()}])
+        # The registry never gained a browser-stage asset: the video entry is the native one, untouched.
+        self.assertEqual(set(json.loads((self.root / 'media.json').read_text())['assets']), {'app_boo_creak', 'app_boo_face'})
+        self.assertEqual(self.store.status()['installs'][0]['playing'], {'media': 'face', 'surface': 'stage', 'title': 'Face'})
+        self.refused('media_busy', self.play, 'creak', 'audio')
+        self.store.stop('boo')
+        self.assertIsNone(self.media.request)
+        self.assertNotIn('stage', self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION))
+
+    def test_stage_deadline_never_exceeds_the_platform_bound(self):
+        self.stage_granted()
+        state = self.store.state()
+        state['installs']['boo']['media']['face']['seconds'] = 400.0   # even if a stored length were wrong
+        self.store.save(state)
+        self.play('face', 'stage')
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'][0]['deadline_s'], 17)
+
+    def test_a_stage_token_is_single_use_and_bound_to_both_digests(self):
+        self.stage_granted()
+        args = {'media': 'face', 'surface': 'stage'}
+        prepared = self.store.prepare('boo', args, SESSION)
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], {'session': 'b' * 64, 'epoch': 'epoch'})
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)  # consumed
+        prepared = self.store.prepare('boo', args, SESSION)
+        self.now[0] += A.PREPARE_TTL_S + 1
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        for key, value in (('clip', lambda item: item['sha256'].__setitem__('clip', '0' * 64)),
+                           ('sound', lambda item: None)):
+            prepared = self.store.prepare('boo', args, SESSION)
+            good, state = self.store.state(), self.store.state()
+            value(state['installs']['boo']['media']['face'])
+            if key == 'sound':
+                state['installs']['boo']['media']['creak']['stream_sha256'] = '0' * 64
+            self.store.save(state)
+            self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+            self.store.save(good)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+        _, started = self.play('creak', 'audio')   # a reused stage token never reaches a later run
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual(self.media.request, started['request_id'])
+
+    def test_stop_ends_every_play_prepared_before_it(self):
+        self.stage_granted()
+        for args in ({'media': 'face', 'surface': 'stage'}, {'media': 'creak', 'surface': 'audio'}):
+            # Stop between prepare and commit: the record is gone.
+            prepared = self.store.prepare('boo', args, SESSION)
+            self.store.stop('boo')
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            # Even a record that survived (it could not be removed) is behind the app's fence.
+            prepared = self.store.prepare('boo', args, SESSION)
+            record = (self.store.actions / prepared['token']).read_bytes()
+            self.store.stop('boo')
+            self.assertFalse((self.store.actions / prepared['token']).exists())
+            (self.store.actions / prepared['token']).write_bytes(record)
+            self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+            # The fence holds when the state cannot be saved at Stop: the record is still removed.
+            prepared = self.store.prepare('boo', args, SESSION)
+            save, self.store.save = self.store.save, lambda state: (_ for _ in ()).throw(OSError('disk full'))
+            try:
+                self.store.stop('boo')
+            finally:
+                self.store.save = save
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+            # A custody watcher's stop of one named, ended run is not the owner's Stop: a newer prepared play goes on.
+            prepared = self.store.prepare('boo', args, SESSION)
+            self.assertEqual(self.store.stop('boo', {'request_id': 'app-' + '0' * 32, 'instance': 'mgr-1'})['stopped'], False)
+            started = self.store.commit('boo', prepared['token'], SESSION)
+            self.assertEqual(self.media.request, started['request_id'])
+            # A commit that got in first is stopped by its request id.
+            self.store.stop('boo')
+            self.assertIsNone(self.media.request)
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'])
+            self.media.calls.clear()
+        # Stop removes only this app's prepared records.
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        other = self.store.actions / ('f' * 32)
+        other.write_text(json.dumps({'token': 'f' * 32, 'app': 'other', 'boot': 'boot-1', 'expires': self.now[0] + 5}))
+        self.store.stop('boo')
+        self.assertEqual(sorted(p.name for p in self.store.actions.iterdir()), ['f' * 32])
+        # Turning the app off and removing it move the fence too (their grant and install changes already void the records).
+        fence = self.store.state()['installs']['boo']['action_fence']
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.revoke('boo')
+        self.assertEqual(self.store.state()['installs']['boo']['action_fence'], fence + 1)
+        self.store.consent('boo', self.store.state()['installs']['boo']['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+        self.refused('app_action_expired', self.store.commit, 'boo', prepared['token'], SESSION)
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.uninstall('boo')
+        self.refused('app_not_installed', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
+    def test_turning_off_or_removing_with_an_unwritable_state_still_ends_prepared_plays(self):
+        self.stage_granted()
+        for reduce in (self.store.revoke, self.store.uninstall):
+            for args in ({'media': 'face', 'surface': 'stage'}, {'media': 'creak', 'surface': 'audio'}):
+                prepared = self.store.prepare('boo', args, SESSION)
+                before = (self.root / 'state.json').read_bytes()
+                save, self.store.save = self.store.save, lambda state: (_ for _ in ()).throw(OSError('disk full'))
+                try:
+                    self.refused('apps_state_unwritable', reduce, 'boo')
+                finally:
+                    self.store.save = save
+                # Nothing reached the disk: the app is still granted there, with the same grant revision and fence.
+                self.assertEqual((self.root / 'state.json').read_bytes(), before)
+                self.assertEqual(self.store.state()['installs']['boo']['status'], 'granted')
+                self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
+    def failing(self, save=False, unlink=False, listing=False):
+        """Patches for the IO a Stop uses to end prepared plays: the state save, record removal, the folder listing."""
+        from contextlib import ExitStack
+        from unittest import mock
+        stack = ExitStack()
+        if save:
+            stack.enter_context(mock.patch.object(self.store, 'save', side_effect=OSError('state write failure')))
+        if unlink:
+            stack.enter_context(mock.patch.object(Path, 'unlink', side_effect=OSError('action removal failure')))
+        if listing:
+            stack.enter_context(mock.patch.object(Path, 'iterdir', side_effect=OSError('action listing failure')))
+        return stack
+
+    def test_stop_is_not_reported_done_unless_prepared_plays_are_proven_ended(self):
+        self.stage_granted()
+        args = {'media': 'creak', 'surface': 'audio'}
+        for fault in ({'unlink': True}, {'listing': True}):
+            # A run is playing and another play is prepared; the save and the record removal both fail.
+            _, started = self.play('creak', 'audio')
+            prepared = self.store.prepare('boo', args, SESSION)
+            with self.failing(save=True, **fault):
+                self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+            # Retirement was still attempted, and done: the run is gone.
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'], fault)
+            self.assertIsNone(self.media.request, fault)
+            self.assertTrue((self.store.actions / prepared['token']).exists(), fault)
+            # IO is back. A second Stop is confirmed, and the old token is refused.
+            self.assertEqual(self.store.stop('boo')['stopped'], True, fault)
+            self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+            self.assertEqual(len([c for c in self.media.calls if c['op'] == 'start']), 1, fault)
+            self.media.calls.clear()
+        # One mechanism is enough, either one: Stop is confirmed and the old token is refused.
+        for fault, code in (({'save': True}, 'app_action_invalid'), ({'unlink': True}, 'app_action_expired'), ({'listing': True}, 'app_action_expired')):
+            prepared = self.store.prepare('boo', args, SESSION)
+            with self.failing(**fault):
+                self.assertEqual(self.store.stop('boo')['stopped'], True, fault)
+            self.refused(code, self.store.commit, 'boo', prepared['token'], SESSION)
+        # With nothing prepared at all, a failed save alone does not hold a Stop up; other apps' records are not this app's.
+        (self.store.actions / ('f' * 32)).write_text(json.dumps({'token': 'f' * 32, 'app': 'other', 'boot': 'boot-1', 'expires': self.now[0] + 5}))
+        with self.failing(save=True, unlink=True):
+            self.assertEqual(self.store.stop('boo')['stopped'], True)
+        # A record that cannot be read cannot be shown to be another app's: unremoved, the stop is unconfirmed.
+        prepared = self.store.prepare('boo', args, SESSION)
+        from unittest import mock
+        with self.failing(save=True, unlink=True), mock.patch.object(Path, 'read_bytes', side_effect=OSError('read failure')):
+            self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+        self.store.stop('boo')
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+        # A custody watcher's stop of its own run never depends on any of this.
+        _, started = self.play('creak', 'audio')
+        with self.failing(save=True, unlink=True):
+            self.assertEqual(self.store.stop('boo', {'request_id': started['request_id'], 'instance': 'mgr-1'})['stopped'], True)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start' and c['request_id'] != started['request_id']], [])
+
+    def test_an_unconfirmed_stop_never_claims_success_even_if_the_old_token_is_used_at_once(self):
+        self.stage_granted()
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        with self.failing(save=True, unlink=True):
+            self.refused('app_stop_unconfirmed', self.store.stop, 'boo')
+        # No Stop has been reported done, so this start is not "after a completed Stop"; the next Stop ends it.
+        started = self.store.commit('boo', prepared['token'], SESSION)
+        self.assertEqual(self.store.stop('boo')['stopped'], True)
+        self.assertIsNone(self.media.request)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], started['request_id'])
+
+    def test_a_changed_sound_file_is_refused_at_stage_commit(self):
+        self.stage_granted()
+        prepared = self.store.prepare('boo', {'media': 'face', 'surface': 'stage'}, SESSION)
+        next((self.root / 'installed/boo').glob('*/stream/creak.wav')).write_bytes(WAV)
+        self.refused('media_unavailable', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertIsNone(self.media.request)
+        self.assertIsNone(self.store.status()['installs'][0]['playing'])
+
+    def test_a_video_whose_sound_is_gone_cannot_be_staged(self):
+        self.stage_granted()
+        state = self.store.state()
+        state['installs']['boo']['media']['face']['sound'] = 'face'   # not an audio item
+        self.store.save(state)
+        self.refused('app_stage_unavailable', self.store.prepare, 'boo', {'media': 'face', 'surface': 'stage'}, SESSION)
+        self.refused('app_surface_invalid', self.store.prepare, 'boo', {'media': 'creak', 'surface': 'stage'}, SESSION)
+
     def test_prepared_actions_are_single_use_and_bound(self):
         app = self.installed()
         self.store.consent('boo', app['grant_revision'])
@@ -811,7 +1059,7 @@ class StoreClient:
         return H.run(self.store, dict(value))
 
 
-class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
+class RoutesCase(unittest.IsolatedAsyncioTestCase, StoreCase):
     @classmethod
     def setUpClass(cls):
         Keys.setUpClass.__func__(cls)
@@ -831,6 +1079,9 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         self.indicator = R.indicator_for(self.control)
         self.indicator.awake = lambda: True
         self.renderer_paints, self.generation = True, None
+        # card_extra: what the renderer adds to its card receipt. None = like the real page: stage true for a
+        # stage card it has painted full screen. late_card: a receipt sent whatever the display holds now.
+        self.card_extra, self.late_card = None, None
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.renderer = asyncio.create_task(self.paint())
@@ -842,6 +1093,9 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
             rows = [(k, r) for k, r in self.control.messages.items() if r['message']['placement'] != 'toast']
             card = ({'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'],
                      'generation': self.generation or self.control.generation, 'state': 'shown'} if rows and self.renderer_paints else None)
+            if card is not None:
+                card.update({'stage': True} if self.card_extra is None and rows[-1][1]['message']['placement'] == 'stage' else self.card_extra or {})
+            card = self.late_card or card
             self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
 
     async def asyncTearDown(self):
@@ -860,6 +1114,8 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         r = await self.client.post(path, json=value, headers=headers)
         return r.status, await r.json()
 
+
+class Routes(RoutesCase):
     async def test_agents_anonymous_and_missing_csrf_get_nothing(self):
         for method, path in (('GET', '/owner/apps'), ('POST', '/owner/apps/store/refresh'), ('POST', '/owner/apps/boo/actions'),
                              ('GET', '/owner/apps/boo/media/face/clip')):
@@ -1073,6 +1329,736 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StageRoutes(RoutesCase):
+    """Full-screen app video through the kiosk page: the owner action route holds the admitted
+    picture for the one live run, the kiosk socket serves it only for that run, and the sound is
+    the only thing started."""
+    STAGE = {'verb': 'media.play', 'args': {'media': 'face', 'surface': 'stage'}}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        routes = sys.modules['lumenos_apps_routes']
+        old = routes.APPS_ROOT, routes.OWNER_UID, routes.CUSTODY_POLL_S
+        routes.APPS_ROOT, routes.OWNER_UID, routes.CUSTODY_POLL_S = self.root / 'installed', os.geteuid(), 0.05
+        self.addCleanup(lambda: [setattr(routes, k, v) for k, v in zip(('APPS_ROOT', 'OWNER_UID', 'CUSTODY_POLL_S'), old)])
+        self.kiosk_path = Path(self.ctl_dir.name) / 'kiosk.sock'
+        self.kiosk_runner = web.AppRunner(R.create_kiosk_app(self.control, uid=os.getuid()), access_log=None)
+        await self.kiosk_runner.setup()
+        await web.UnixSite(self.kiosk_runner, str(self.kiosk_path)).start()
+        self.kiosk = ClientSession(connector=UnixConnector(path=str(self.kiosk_path)))
+
+    async def asyncTearDown(self):
+        await self.kiosk.close()
+        await self.kiosk_runner.cleanup()
+        await super().asyncTearDown()
+
+    async def allowed(self, blob=None, approved=('display:stage',)):
+        """Logged in, the video+sound test app installed and allowed (full screen approved with the password)."""
+        self.publish(self.staged if blob is None else blob, revision=1)
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        self.root.chmod(0o755)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        extra = {'approved': list(approved), 'password': 'right', 'wording': P.CONSENT_WORDING} if approved else {}
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision'], **extra}, h)
+        self.assertEqual(status, 200, value)
+        return h
+
+    async def part(self, name, query=''):
+        async with self.kiosk.get('http://localhost/stage/' + name + query) as r:
+            return r.status, r.headers.get('Content-Type'), await r.read()
+
+    async def feed(self):
+        async with self.kiosk.get('http://localhost/display') as r:
+            return (await r.json())['stage']
+
+    async def frame_card(self):
+        """The app's card as the kiosk page really receives it, checked by the page's own frame rule
+        (lumenos-ui display-state.js: 0 < remaining_ms <= ttl_s * 1000, else the whole frame is dropped)
+        and the display contract's ttl_s bounds."""
+        bounds = json.loads((BASE / 'display-v1.json').read_text())['properties']['ttl_s']
+        async with self.kiosk.get('http://localhost/display') as r:
+            reply = await r.json()
+        for entry in reply['display']['entries']:
+            ttl = entry['message']['ttl_s']
+            self.assertTrue(type(ttl) is int and bounds['minimum'] <= ttl <= bounds['maximum'], ttl)
+            self.assertTrue(0 < entry['remaining_ms'] <= ttl * 1000, (entry['remaining_ms'], ttl))
+        return next(e for e in reply['display']['entries'] if e['publisher'] == 'app_boo')
+
+    async def gone(self):
+        self.assertEqual(((await self.part('clip'))[0], (await self.part('poster'))[0], await self.feed()), (404, 404, None))
+        self.assertIsNone(self.control.app_stage, 'the bytes are released, not only hidden')
+
+    async def settle(self, done):
+        for _ in range(100):
+            if done():
+                return
+            await asyncio.sleep(0.05)
+        self.fail('did not settle')
+
+    async def test_play_serves_the_admitted_picture_for_this_run_only_and_starts_the_sound(self):
+        h = await self.allowed()
+        self.assertEqual(((await self.part('clip'))[0], (await self.part('poster'))[0], await self.feed()), (404, 404, None))  # before any run
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['installed']['playing']), (200, {'media': 'face', 'surface': 'stage', 'title': 'Face'}))
+        row = self.control.messages[('app_boo', 'playing')]
+        self.assertEqual((row['message']['placement'], row['message']['title']), ('stage', 'Boo is playing'))
+        self.assertEqual(await self.feed(), {'publisher': 'app_boo', 'id': 'playing', 'revision': row['revision'], 'seconds': 12.0})
+        # What the kiosk page matches on: stage names the placed foreground card exactly, and the sound's
+        # request id is the form the page waits for in the media status before it starts the picture.
+        async with self.kiosk.get('http://localhost/display') as r:
+            reply = await r.json()
+        entry = [e for e in reply['display']['entries'] if e['message']['placement'] == 'stage']
+        self.assertEqual([(e['publisher'], e['message']['id'], e['revision']) for e in entry],
+                         [(reply['stage']['publisher'], reply['stage']['id'], reply['stage']['revision'])])
+        self.assertTrue(type(reply['stage']['revision']) is int and reply['stage']['revision'] >= 1 and 0 < reply['stage']['seconds'] <= 15)
+        self.assertRegex(self.media.request, r'^app-[0-9a-f]{32}$')
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 14 + sys.modules['lumenos_apps_stage'].CARD_WAIT_S)
+        async with self.kiosk.get('http://localhost/stage/clip') as r:
+            self.assertEqual(r.headers['Cache-Control'], 'no-store')
+        self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))
+        self.assertEqual(await self.part('poster'), (200, 'image/webp', POSTER))
+        for name in ('clip', 'poster'):
+            for query in ('?id=face', '?revision=1', '?'):
+                self.assertEqual((await self.part(name, query))[0], 400 if query != '?' else 200, name + query)
+        for path in ('/stage', '/stage/face', '/stage/clip/face', '/stage/boo/face/clip'):
+            async with self.kiosk.get('http://localhost' + path) as r:
+                self.assertEqual(r.status, 404, path)
+        async with self.kiosk.post('http://localhost/stage/clip', json={}) as r:
+            self.assertEqual(r.status, 405)
+        # Only the companion sound was started, with the admitted scaled bytes and the bounded deadline.
+        starts = [c for c in self.media.calls if c['op'] == 'start']
+        self.assertEqual([(c['asset_id'], c['deadline_s'], c['sha256']) for c in starts],
+                         [('app_boo_creak', 13.0, hashlib.sha256(M.scaled_wav(WAV, 0.8)).hexdigest())])
+        # Stop: sound, card and picture go together.
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, value['installed']['playing'], self.media.request, self.control.messages), (200, None, None, {}))
+        await self.gone()
+
+    async def test_the_kiosk_socket_is_peer_checked_and_the_owner_site_has_no_stage_read(self):
+        h = await self.allowed()
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        other = Path(self.ctl_dir.name) / 'other.sock'
+        runner = web.AppRunner(R.create_kiosk_app(self.control, uid=os.getuid() + 1), access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.UnixSite(runner, str(other)).start()
+        async with ClientSession(connector=UnixConnector(path=str(other))) as c:
+            async with c.get('http://localhost/stage/clip') as r:
+                self.assertEqual(r.status, 403)
+        for path in ('/stage/clip', '/stage/poster', '/owner/apps/stage/clip'):
+            r = await self.client.get(path, headers=h)
+            self.assertEqual(r.status, 404, path)
+
+    async def test_the_kiosk_web_proxy_reads_the_same_bytes(self):
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader('web_server_stage', str(ROOT / 'services/lumenos-kiosk/lumenos-web'))
+        spec = importlib.util.spec_from_loader('web_server_stage', loader)
+        WEB = importlib.util.module_from_spec(spec)
+        loader.exec_module(WEB)
+        WEB.pwd = type('Pwd', (), {'getpwnam': staticmethod(lambda name: type('U', (), {'pw_uid': os.getuid()}))})
+        read = lambda path: asyncio.to_thread(WEB.control_stage, path, socket_path=str(self.kiosk_path))
+        h = await self.allowed()
+        self.assertEqual((await read('/stage/clip'), await read('/stage/poster')), (None, None))
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual(await read('/stage/clip'), ('video/mp4', MP4))
+        self.assertEqual(await read('/stage/poster'), ('image/webp', POSTER))
+        self.assertEqual((await asyncio.to_thread(WEB.control_request, 'GET', '/display', socket_path=str(self.kiosk_path)))['stage']['publisher'], 'app_boo')
+        await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((await read('/stage/clip'), await read('/stage/poster')), (None, None))
+        self.assertLessEqual(sys.modules['lumenos_apps_stage'].CLIP_MAX, WEB.STAGE_LIMIT)
+
+    async def test_no_receipt_means_no_sound_and_the_stage_is_cleared(self):
+        h = await self.allowed()
+        self.renderer_paints = False
+        request = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        # While the platform waits for the receipt the page can already fetch the picture: it has to
+        # paint the first frame before it may send one.
+        await self.settle(lambda: self.control.messages)
+        self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))
+        self.assertEqual((await self.feed())['publisher'], 'app_boo')
+        status, value = await request
+        self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
+        self.assertEqual((self.control.messages, self.media.request), ({}, None))
+        self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    AUDIO = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+
+    async def reduce_during_commit(self, how):
+        """The owner stops (or turns off, or removes) the app while the helper commit of a Play is
+        awaited: 'before' it reaches the helper, or 'after' the helper started the sound but before
+        the route hears of it. Either way nothing is left playing, the Play is refused, and card
+        and stage are cleared."""
+        h = await self.allowed()
+        real = self.helper.request
+        for value in (self.STAGE, self.AUDIO):
+            for when in ('before', 'after'):
+                name = '%s %s %s' % (value['args']['surface'], how, when)
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def held(request, when=when, entered=entered, release=release):
+                    if request['op'] != 'commit':
+                        return await real(request)
+                    reply = await real(request) if when == 'after' else None
+                    entered.set()
+                    await release.wait()
+                    return reply if when == 'after' else await real(request)
+                self.helper.request = held
+                self.media.calls.clear()
+                task = asyncio.create_task(self.post('/owner/apps/boo/actions', value, h))
+                await asyncio.wait_for(entered.wait(), 5)
+                self.assertIn(('app_boo', 'playing'), self.control.messages, name)
+                started = [c for c in self.media.calls if c['op'] == 'start']
+                self.assertEqual(len(started), 1 if when == 'after' else 0, name)
+                if how == 'stop':
+                    status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+                elif how == 'revoke':
+                    status, _ = await self.post('/owner/apps/boo/revoke', {}, h)
+                else:
+                    status = (await self.client.delete('/owner/apps/boo', headers=h)).status
+                self.assertEqual((status, self.control.messages, self.media.request), (200, {}, None), name)
+                if when == 'after':   # the start had been sent: it was stopped by exactly its request id
+                    self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][0]['expect_request_id'], started[0]['request_id'], name)
+                calls = len(self.media.calls)
+                release.set()
+                status, reply = await task
+                self.assertEqual(status, 409 if reply.get('error') != 'app_not_installed' else 404, (name, reply))
+                self.assertIn(reply['error'], ('app_card_not_visible',) if when == 'after' else
+                              ('app_action_invalid', 'app_action_expired', 'app_not_granted', 'app_not_installed'), name)
+                self.assertFalse([c for c in self.media.calls[calls:] if c['op'] == 'start'], name + ': nothing starts after it returned')
+                self.assertEqual((self.control.messages, self.media.request), ({}, None), name)
+                await self.gone()
+                self.assertFalse([t for t in asyncio.all_tasks() if t.get_coro().__name__ == 'custody'], name + ': no watcher for a refused play')
+                # The app can be played again afterwards.
+                self.helper.request = real
+                if how == 'remove':
+                    await self.post('/owner/apps/store/install', {'id': 'boo'}, h)
+                if how != 'stop':
+                    listing = await (await self.client.get('/owner/apps', headers=h)).json()
+                    status, reply = await self.post('/owner/apps/boo/consent', {'grant_revision': listing['installed'][0]['grant_revision'],
+                                                                              'approved': ['display:stage'], 'password': 'right', 'wording': P.CONSENT_WORDING}, h)
+                    self.assertEqual(status, 200, reply)
+                status, reply = await self.post('/owner/apps/boo/actions', value, h)
+                self.assertEqual((status, reply['installed']['playing']['surface']), (200, value['args']['surface']), name)
+                self.assertIsNotNone(self.media.request, name)
+                status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+                self.assertEqual((status, self.media.request, self.control.messages), (200, None, {}), name)
+                await self.settle(lambda: not [t for t in asyncio.all_tasks() if t.get_coro().__name__ == 'custody'])
+
+    async def test_stop_during_the_commit_needs_no_audit_or_password_check(self):
+        h = await self.allowed()
+        real, entered, release = self.helper.request, asyncio.Event(), asyncio.Event()
+
+        async def held(request):
+            if request['op'] == 'commit':
+                entered.set()
+                await release.wait()
+            return await real(request)
+        self.helper.request = held
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        await asyncio.wait_for(entered.wait(), 5)
+        saved = self.control.tokens.audit, self.control.auth.check, self.store.audit
+        def broken(*_a, **_k):
+            raise __import__('sqlite3').OperationalError('database or disk is full')
+
+        async def no_auth(*_a, **_k):
+            raise OSError('pam helper down')
+        self.control.tokens.audit, self.control.auth.check = broken, no_auth
+        self.store.audit = lambda *a, **k: (_ for _ in ()).throw(P.PackageError('audit_unavailable'))
+        try:
+            status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        finally:
+            self.control.tokens.audit, self.control.auth.check, self.store.audit = saved
+        self.assertEqual((status, self.control.messages), (200, {}))
+        release.set()
+        status, reply = await task
+        self.assertEqual((status, reply['error']), (409, 'app_action_invalid'))
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    async def test_sleep_or_a_lost_session_during_the_commit_stops_the_run_it_started(self):
+        h = await self.allowed()
+        real = self.helper.request
+        for lose, code in (('sleep', 'display_not_awake'), ('session', 'app_action_expired')):
+            sessions = dict(self.control.sessions)
+
+            async def lost(request):
+                reply = await real(request)
+                if request['op'] == 'commit':
+                    if lose == 'sleep':
+                        self.indicator.awake = lambda: False
+                    else:
+                        self.control.sessions.clear()
+                return reply
+            self.helper.request = lost
+            self.media.calls.clear()
+            status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+            self.assertEqual((status, reply['error']), (409, code), lose)
+            ops = [c for c in self.media.calls if c['op'] in ('start', 'stop')]
+            self.assertEqual(([c['op'] for c in ops], ops[1]['expect_request_id']), (['start', 'stop'], ops[0]['request_id']), lose)
+            self.assertEqual((self.media.request, self.control.messages), (None, {}), lose)
+            self.indicator.awake, self.helper.request = (lambda: True), real
+            self.control.sessions.update(sessions)
+            await self.gone()
+
+    async def test_a_lost_start_reply_or_an_unconfirmed_retirement_never_reports_playing(self):
+        h = await self.allowed()
+        # The manager's reply to the start is lost: the run may exist. The play is refused, the card and
+        # stage are cleared, and Stop still finds that run by its request id.
+        self.media.lost_start_reply = True
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, reply['error'], self.control.messages), (503, 'media_unavailable', {}))
+        await self.gone()
+        lost = self.media.request
+        self.assertIsNotNone(lost)
+        self.media.lost_start_reply = False
+        status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, self.media.request), (200, None))
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_request_id'], lost)
+        # Stop while a commit is in flight, and the manager will not confirm the run gone: Stop does not
+        # report completion, the play is refused, and no later start is accepted until it is gone.
+        real, entered, release = self.helper.request, asyncio.Event(), asyncio.Event()
+
+        async def held(request):
+            reply = await real(request)
+            if request['op'] == 'commit':
+                entered.set()
+                await release.wait()
+            return reply
+        self.helper.request = held
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        await asyncio.wait_for(entered.wait(), 5)
+        self.media.stuck = True
+        status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, reply['error'], self.control.messages), (409, 'app_stop_unconfirmed', {}))
+        release.set()
+        status, reply = await task
+        self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'))
+        await self.gone()
+        self.helper.request = real
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, reply['error']), (409, 'media_unretired'))
+        self.assertEqual(len([c for c in self.media.calls if c['op'] == 'start']), 2, 'the lost one and the in-flight one, nothing since')
+        self.media.stuck = False
+        self.media.request = self.media.asset = None
+        status, reply = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual(status, 200, reply)
+
+    async def test_the_owner_route_reports_an_unproven_stop_as_unconfirmed_and_still_clears_the_card(self):
+        from unittest import mock
+        h = await self.allowed()
+        status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual(status, 200)
+        prepared = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)   # another play, prepared and waiting
+        with mock.patch.object(self.store, 'save', side_effect=OSError('state write failure')), \
+                mock.patch.object(Path, 'unlink', side_effect=OSError('action removal failure')):
+            status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual((status, reply['error']), (409, 'app_stop_unconfirmed'))
+        self.assertEqual((self.media.request, self.control.messages), (None, {}), 'the run is stopped and the card and stage are gone all the same')
+        await self.gone()
+        status, reply = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual(status, 200, reply)
+        self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+
+    async def test_stop_during_the_commit_leaves_nothing_playing_and_the_play_is_refused(self):
+        await self.reduce_during_commit('stop')
+
+    async def test_turning_the_app_off_during_the_commit_leaves_nothing_playing(self):
+        await self.reduce_during_commit('revoke')
+
+    async def test_removing_the_app_during_the_commit_leaves_nothing_playing(self):
+        await self.reduce_during_commit('remove')
+
+    async def test_another_card_during_the_commit_stops_the_run_it_started(self):
+        h = await self.allowed()
+        real = self.helper.request
+        for value in (self.STAGE, self.AUDIO):
+            async def retired(request):
+                reply = await real(request)
+                if request['op'] == 'commit':   # another foreground card took the display meanwhile
+                    self.control.messages = {('agent', 'note'): dict(self.control.messages[('app_boo', 'playing')], publisher='agent')}
+                return reply
+            self.helper.request = retired
+            self.media.calls.clear()
+            status, reply = await self.post('/owner/apps/boo/actions', value, h)
+            self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'), value)
+            ops = [c for c in self.media.calls if c['op'] in ('start', 'stop')]
+            self.assertEqual([c['op'] for c in ops], ['start', 'stop'])
+            self.assertEqual(ops[1]['expect_request_id'], ops[0]['request_id'])
+            self.assertIsNone(self.media.request)
+            self.helper.request, self.control.messages = real, {}
+            await self.gone()
+
+    async def test_a_late_receipt_after_stop_or_retirement_starts_nothing(self):
+        self.h = await self.allowed()
+        for value in (self.STAGE, self.AUDIO):
+            for how in ('stop', 'retired'):
+                name = value['args']['surface'] + ' ' + how
+                self.renderer_paints, self.late_card = False, None
+                task = await self.waiting(value)
+                revision = self.control.messages[('app_boo', 'playing')]['revision']
+                if how == 'stop':
+                    status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, self.h)
+                    self.assertEqual((status, self.control.messages), (200, {}), name)
+                else:   # another foreground card took the display
+                    self.control.messages = {('agent', 'note'): dict(self.control.messages[('app_boo', 'playing')], publisher='agent')}
+                self.assertFalse(task.done(), name)
+                # The page's receipt for the card it had painted arrives only now.
+                self.late_card = {'publisher': 'app_boo', 'id': 'playing', 'revision': revision, 'generation': self.control.generation,
+                                  'state': 'shown', 'stage': True}
+                status, reply = await task
+                self.assertEqual((status, reply['error']), (409, 'app_card_not_visible'), name)
+                self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'], name)
+                self.assertFalse([c for c in self.media.calls if c['op'] == 'start'], name)
+                self.assertIsNone(self.media.request, name)
+                self.assertNotIn(('app_boo', 'playing'), self.control.messages, name)
+                self.late_card, self.control.messages = None, {}
+                await self.gone()
+
+    async def test_a_stage_card_is_confirmed_only_by_a_receipt_that_says_the_layer_is_painted(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        # A page without the stage layer confirms the text card like any card: with or without stage:false, not enough.
+        for extra in ({}, {'stage': False}):
+            self.card_extra = extra
+            task = await self.waiting(self.STAGE)
+            await asyncio.sleep(0.2)
+            self.assertFalse(task.done(), extra)
+            skew[0] += sys.modules['lumenos_apps_stage'].CARD_WAIT_S
+            status, value = await task
+            self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_card_not_visible', {}, None), extra)
+            self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+            await self.gone()
+        self.card_extra = {'stage': True}
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+        self.assertEqual((status, value['installed']['playing']['surface']), (200, 'stage'))
+        # The layer goes (video failed, torn down) while the text card stays: the sound stops.
+        self.card_extra = {}
+        await self.settle(lambda: self.media.request is None and not self.control.messages)
+        await self.gone()
+        # An ordinary card is confirmed, and kept, whatever the marker says.
+        for extra in ({}, {'stage': False}, {'stage': True}):
+            self.card_extra = extra
+            status, value = await self.post('/owner/apps/boo/actions', self.AUDIO, self.h)
+            self.assertEqual((status, value['installed']['playing']['surface']), (200, 'audio'), extra)
+            await asyncio.sleep(0.3)   # several custody polls
+            self.assertIsNotNone(self.media.request, extra)
+            await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, self.h)
+
+    async def test_the_receipt_marker_is_one_optional_boolean_and_the_feed_advertises_it(self):
+        async with self.kiosk.get('http://localhost/display') as r:
+            self.assertEqual((await r.json())['ack'], {'card': True, 'epoch': True, 'stage': True})
+        self.renderer.cancel()
+        card = {'publisher': 'app_boo', 'id': 'playing', 'revision': 1, 'generation': self.control.generation, 'state': 'shown'}
+        ack = {'indicator_seq': 0, 'voice_seq': 0, 'indicator': 'cleared', 'voice': 'cleared'}
+        for extra, status in (({}, 200), ({'stage': True}, 200), ({'stage': False}, 200), ({'stage': 1}, 400), ({'stage': 'true'}, 400),
+                              ({'stage': None}, 400), ({'stage': {}}, 400), ({'staged': True}, 400), ({'stage': True, 'layer': 'x'}, 400)):
+            async with self.kiosk.post('http://localhost/ack', json={**ack, 'card': {**card, **extra}}) as r:
+                self.assertEqual(r.status, status, extra)
+            if status == 200:
+                self.assertEqual(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation), True, extra)
+                self.assertEqual(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation, True), extra == {'stage': True}, extra)
+        # A cleared card never counts as a painted stage.
+        async with self.kiosk.post('http://localhost/ack', json={**ack, 'card': {**card, 'state': 'cleared', 'stage': True}}) as r:
+            self.assertEqual(r.status, 200)
+        self.assertFalse(self.indicator.card_visible('app_boo', 'playing', 1, self.control.generation, True))
+
+    async def test_an_oversized_clip_or_poster_is_refused_on_its_size_before_it_is_read(self):
+        stage, routes = sys.modules['lumenos_apps_stage'], sys.modules['lumenos_apps_routes']
+        self.assertEqual((stage.CLIP_MAX, stage.POSTER_MAX), (8 * 1024 * 1024, 2 * 1024 * 1024))
+        self.h = await self.allowed()
+        reads, real = [], os.read
+
+        def counted(fd, n):
+            reads.append(n)
+            return real(fd, n)
+        for name, limit in (('CLIP_MAX', len(MP4) - 1), ('POSTER_MAX', len(POSTER) - 1)):
+            old = getattr(stage, name)
+            setattr(stage, name, limit)
+            routes.os.read, reads[:] = counted, []
+            try:
+                status, value = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+            finally:
+                routes.os.read = real
+                setattr(stage, name, old)
+            self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_stage_unavailable', {}, None), name)
+            self.assertEqual(sum(reads), 0 if name == 'CLIP_MAX' else len(MP4), name + ': the oversized file itself was never read')
+            self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+            await self.gone()
+        status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, self.h)
+        self.assertEqual(status, 200)
+
+    def skewed(self):
+        """The control and indicator clocks, movable: returns the list whose [0] is seconds added."""
+        skew, real = [0.0], self.control.clock
+        self.control.clock = self.indicator.clock = lambda: real() + skew[0]
+        waits, wait_card = [], self.indicator.wait_card
+
+        def recorded(*args, **kwargs):
+            waits.append((args[4:], kwargs))
+            return wait_card(*args, **kwargs)
+        self.indicator.wait_card = recorded
+        self.waits = waits
+        return skew
+
+    async def waiting(self, value):
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', value, self.h))
+        await self.settle(lambda: self.control.messages)
+        return task
+
+    async def test_a_receipt_after_five_seconds_still_starts_the_sound_and_keeps_the_full_run(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        self.renderer_paints = False
+        task = await self.waiting(self.STAGE)
+        wait = sys.modules['lumenos_apps_stage'].CARD_WAIT_S
+        entry = await self.frame_card()   # while awaited: the wait is in the published ttl_s, not only in the expiry
+        self.assertEqual((entry['message']['ttl_s'], entry['message']['placement']), (14 + wait, 'stage'))
+        self.assertGreater(entry['remaining_ms'], (14 + wait - 1) * 1000)
+        skew[0] += 5.0
+        self.now[0] += 5.0        # the helper's clock too: the prepared action (10 s) outlives the wait
+        await asyncio.sleep(0.3)  # more than one poll of the wait
+        self.assertFalse(task.done(), 'still waiting at 5 s')
+        shown = (await self.frame_card())['message']
+        self.assertEqual(shown['ttl_s'], 14 + wait)
+        seq = self.control.seq
+        self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))   # card and picture are still there
+        self.renderer_paints = True
+        status, value = await task
+        self.assertEqual((status, value['installed']['playing']['surface']), (200, 'stage'))
+        self.assertEqual([c['deadline_s'] for c in self.media.calls if c['op'] == 'start'], [13.0])
+        # The card lasts video + 2 s from the start of the sound, not from when it was shown.
+        row = self.control.messages[('app_boo', 'playing')]
+        left = row['expires'] - self.control.clock()
+        # The published message is untouched (the kiosk page refuses a frame whose message changed
+        # under an unchanged revision, lumenos-ui display-state.js): only the time left moves.
+        self.assertEqual(row['message'], shown)
+        self.assertTrue(13.0 < left <= 14.0, left)
+        entry = await self.frame_card()
+        self.assertEqual((entry['message']['ttl_s'], entry['revision']), (14 + wait, row['revision']))
+        self.assertTrue(13000 < entry['remaining_ms'] <= 14000, entry['remaining_ms'])
+        self.assertGreater(self.control.seq, seq, 'the page is told the card changed')
+        # The longest clip admission allows (15 s) stays inside the contract: 15 + 2 + the wait.
+        self.assertLessEqual(P.CEILINGS['stageMaxS'] + A.CARD_GRACE_S + wait,
+                             json.loads((BASE / 'display-v1.json').read_text())['properties']['ttl_s']['maximum'])
+        skew[0] += 12.5           # the whole clip later the card, the picture and the sound's custody are still held
+        await asyncio.sleep(0.2)
+        self.assertEqual((await self.part('clip'))[0], 200)
+        self.assertIsNotNone(self.media.request)
+        self.assertEqual(self.waits, [((sys.modules['lumenos_apps_stage'].CARD_WAIT_S,), {'stage': True})])
+        self.assertEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S, 6)
+        self.assertLessEqual(sys.modules['lumenos_apps_stage'].CARD_WAIT_S + 2, A.PREPARE_TTL_S, 'the prepared action outlives the wait')
+
+    async def test_no_receipt_within_six_seconds_starts_nothing_and_clears_card_and_stage(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        self.renderer_paints = False
+        task = await self.waiting(self.STAGE)
+        skew[0] += 5.0            # the little real time the test itself takes is on top of this
+        await asyncio.sleep(0.3)
+        self.assertFalse(task.done(), 'a stage card is still awaited after 3 s')
+        self.assertIn(('app_boo', 'playing'), self.control.messages, 'and has not expired while awaited')
+        await self.frame_card()
+        skew[0] += 1.0
+        status, value = await task
+        self.assertEqual((status, value['error']), (409, 'app_card_not_visible'))
+        self.assertEqual((self.control.messages, self.media.request), ({}, None))
+        self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    async def test_a_sound_card_still_waits_three_seconds_and_lasts_from_when_it_was_shown(self):
+        self.h = await self.allowed()
+        skew = self.skewed()
+        audio = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+        self.renderer_paints = False
+        task = await self.waiting(audio)
+        row = self.control.messages[('app_boo', 'playing')]
+        self.assertTrue(4.5 < row['expires'] - self.control.clock() <= 5.0, 'no wait added to a sound card')
+        entry = await self.frame_card()
+        self.assertEqual((entry['message']['ttl_s'], entry['message']['placement']), (5, 'card'))
+        skew[0] += 2.0
+        await asyncio.sleep(0.3)
+        self.assertFalse(task.done())
+        skew[0] += 1.0
+        status, value = await task
+        self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_card_not_visible', {}, None))
+        self.assertEqual(self.waits, [((), {'stage': False})], 'the default wait, indicator.CARD_WAIT_S')
+        self.assertEqual(R.INDICATOR.CARD_WAIT_S, 3)
+        # Confirmed late (2 s): the card's life is not re-armed for audio.
+        self.now[0] += 20
+        task = await self.waiting(audio)
+        shown = self.control.messages[('app_boo', 'playing')]['expires']
+        skew[0] += 2.0
+        self.renderer_paints = True
+        status, _ = await task
+        self.assertEqual((status, self.control.messages[('app_boo', 'playing')]['expires']), (200, shown))
+        self.assertEqual((await self.frame_card())['message']['ttl_s'], 5)
+
+    async def test_asleep_missing_grant_and_soundless_video_are_refused_before_anything_shows(self):
+        h = await self.allowed()
+        self.indicator.awake = lambda: False
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error']), (409, 'display_not_awake'))
+        self.assertFalse([c for c in self.helper.calls if c['op'] in ('prepare', 'media_file')])
+        self.indicator.awake = lambda: True
+        # Going dark while the picture is being read: still no card.
+        calls = self.helper.calls
+
+        class Sleepy(list):
+            def append(inner, value):
+                list.append(inner, value)
+                if value.get('op') == 'media_file':
+                    self.indicator.awake = lambda: False
+        self.helper.calls = Sleepy(calls)
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error'], self.control.messages), (409, 'display_not_awake', {}))
+        self.indicator.awake = lambda: True
+        await self.gone()
+        # The owner turned the app off and allowed it again without ticking full screen.
+        await self.post('/owner/apps/boo/revoke', {}, h)
+        listing = await (await self.client.get('/owner/apps', headers=h)).json()
+        await self.post('/owner/apps/boo/consent', {'grant_revision': listing['installed'][0]['grant_revision']}, h)
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error']), (409, 'app_grant_missing'))
+        self.assertEqual((self.control.messages, self.media.request), ({}, None))
+        self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        await self.gone()
+
+    async def test_an_app_without_a_video_sound_behaves_as_before(self):
+        h = await self.allowed(blob=self.good)
+        listing = await (await self.client.get('/owner/apps', headers=h)).json()
+        self.assertEqual([(m['id'], m['stage']) for m in listing['installed'][0]['media']], [('creak', False), ('face', False)])
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error']), (409, 'app_stage_unavailable'))
+        self.assertEqual((self.control.messages, self.media.request), ({}, None))
+        self.assertFalse([c for c in self.helper.calls if c['op'] in ('media_file', 'commit')])
+        await self.gone()
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual((status, value['installed']['playing']), (200, {'media': 'creak', 'surface': 'audio', 'title': 'Creaky door'}))
+        self.assertEqual(self.control.messages[('app_boo', 'playing')]['message']['placement'], 'card')
+        self.assertEqual([c['asset_id'] for c in self.media.calls if c['op'] == 'start'], ['app_boo_creak'])
+        await self.gone()   # an audio run never stages anything
+
+    async def test_a_superseded_revision_gets_nothing(self):
+        h = await self.allowed()
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        first = (await self.feed())['revision']
+        await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        second = await self.feed()
+        self.assertEqual((second['revision'], (await self.part('clip'))[2]), (first + 1, MP4))
+        # The card moved on to a revision this run does not own: its bytes are not that card's.
+        self.control.messages[('app_boo', 'playing')]['revision'] += 1
+        await self.gone()
+        await self.settle(lambda: self.media.request is None)
+        # An audio run of the same app replaces the card: nothing of the earlier picture is left to fetch.
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((await self.part('clip'))[0], 200)
+        await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        status, _ = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual(status, 200)
+        await self.gone()
+
+    async def test_another_foreground_card_or_expiry_ends_the_stage(self):
+        h = await self.allowed()
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((await self.part('clip'))[0], 200)
+        # Any other foreground card retires the app's card (regions-v2); the picture goes with it and custody stops the sound.
+        self.control.messages = {('agent', 'note'): dict(self.control.messages[('app_boo', 'playing')], publisher='agent')}
+        await self.gone()
+        await self.settle(lambda: self.media.request is None)
+        self.control.messages = {}
+        await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.control.messages[('app_boo', 'playing')]['expires'] = self.control.clock() - 1
+        await self.gone()
+        await self.settle(lambda: self.media.request is None)
+
+    async def test_losing_the_receipt_or_the_display_stops_the_sound_and_clears_the_stage(self):
+        h = await self.allowed()
+        for lose in ('paint', 'sleep'):
+            status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+            self.assertEqual((status, (await self.part('clip'))[0]), (200, 200), lose)
+            self.assertIsNotNone(self.media.request)
+            if lose == 'paint':
+                self.renderer_paints = False
+            else:
+                self.indicator.awake = lambda: False
+            await self.settle(lambda: self.media.request is None and not self.control.messages)
+            self.assertEqual([c for c in self.media.calls if c['op'] == 'stop'][-1]['expect_instance'], 'mgr-1')
+            await self.gone()
+            self.renderer_paints, self.indicator.awake = True, lambda: True
+
+    async def test_a_changed_file_on_disk_fails_the_digest_check_and_nothing_plays(self):
+        h = await self.allowed()
+        for name in ('media/face.mp4', 'media/face.webp', 'stream/creak.wav'):
+            target = next((self.root / 'installed/boo').glob('*/' + name))
+            data = target.read_bytes()
+            target.write_bytes(data[:-1] + bytes([data[-1] ^ 0xff]))
+            status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+            self.assertEqual((status, value['error']), (503, 'apps_reply_invalid' if name.startswith('media/') else 'media_unavailable'), name)
+            self.assertEqual((self.control.messages, self.media.request), ({}, None), name)
+            await self.gone()
+            target.write_bytes(data)
+        self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'][1:], 'only the changed sound got as far as a commit')
+        status, _ = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, (await self.part('clip'))[2]), (200, MP4))
+
+    async def test_a_picture_other_than_the_one_bound_into_the_action_is_refused(self):
+        h = await self.allowed()
+        real = self.helper.request
+
+        async def swapped(value):
+            reply = await real(value)
+            if value.get('op') == 'prepare':
+                reply['action']['stage']['clip_sha256'] = P.sha256(POSTER)
+            return reply
+        self.helper.request = swapped
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_action_expired', {}, None))
+        await self.gone()
+
+    async def test_a_clip_larger_than_the_kiosk_proxy_forwards_is_not_staged(self):
+        stage = sys.modules['lumenos_apps_stage']
+        old, stage.CLIP_MAX = stage.CLIP_MAX, len(MP4) - 1
+        self.addCleanup(setattr, stage, 'CLIP_MAX', old)
+        h = await self.allowed()
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error'], self.control.messages, self.media.request), (409, 'app_stage_unavailable', {}, None))
+        await self.gone()
+
+    async def test_a_failed_start_or_a_dropped_request_clears_the_stage(self):
+        h = await self.allowed()
+        self.media.request, self.media.asset = 'other-run', 'chime'
+        status, value = await self.post('/owner/apps/boo/actions', self.STAGE, h)
+        self.assertEqual((status, value['error'], self.control.messages), (409, 'media_busy', {}))
+        await self.gone()
+        self.media.request = self.media.asset = None
+        # The handler dies while it waits for the receipt (client gone, shutdown): not a refusal, still cleared.
+        indicator = self.indicator
+        waiting = asyncio.Event()
+
+        async def never(*_a, **_k):
+            waiting.set()
+            await asyncio.sleep(60)
+        old, indicator.wait_card = indicator.wait_card, never
+        task = asyncio.create_task(self.post('/owner/apps/boo/actions', self.STAGE, h))
+        await asyncio.wait_for(waiting.wait(), 5)
+        self.assertEqual((await self.part('clip'))[0], 200)
+        handlers = [t for t in asyncio.all_tasks() if 'action' in getattr(t.get_coro(), '__qualname__', '') or 'RequestHandler' in repr(t.get_coro())]
+        task.cancel()
+        await self.client.close()
+        for t in handlers:
+            t.cancel()
+        await asyncio.gather(task, *handlers, return_exceptions=True)
+        indicator.wait_card = old
+        await self.settle(lambda: not self.control.messages)
+        self.assertIsNone(self.control.app_stage)
+        self.assertIsNone(self.media.request)
 
 
 class HelperReachesMedia(unittest.TestCase):

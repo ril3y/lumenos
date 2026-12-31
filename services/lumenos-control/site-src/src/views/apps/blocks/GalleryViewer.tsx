@@ -6,7 +6,7 @@ import { useOwnerDialog } from '../../../hooks/useOwnerDialog';
 import { durationText, KIND_TEXT } from '../messages';
 import { mediaUrl } from '../route';
 import type { AppMedia, InstalledApp } from '../types';
-import { blockedReason, surfaceFor, play } from './media';
+import { blockedReason, surfaceFor, play, STAGE_TEXT } from './media';
 import type { Act } from './types';
 
 interface Props {
@@ -57,7 +57,7 @@ export function GalleryViewer({ app, media, busy, act, onClose }: Props) {
         </p>
         <p className="hint">
           {surface === 'stage'
-            ? 'On the Mirror it plays full screen, without sound, then the Mirror goes back to its face.'
+            ? STAGE_TEXT + ', then the Mirror goes back to its face.'
             : surface === 'audio'
               ? 'On the Mirror it plays as a sound, with a card saying what is playing.'
               : blockedReason(app, media)}

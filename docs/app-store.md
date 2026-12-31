@@ -126,6 +126,12 @@ An exception would switch off one named default protection for one app. They are
 
 Kinds: `audio` (`.wav`), `video` (`.mp4`) and `overlay` (`.png`).
 
+- A **video** may name its sound: `"sound": "<audio id>"`, a bundled audio item of the same app that
+  is no longer than the video (measured at admission, `app_media_refused:<id>:sound_too_long`). The
+  Mirror shows the video full screen without its own audio track and plays this sound with it. A
+  video without `sound` is still admitted, and the owner can watch it on the owner site, but the
+  Mirror cannot show it full screen yet (`app_stage_unavailable`).
+
 - An **overlay** is a still image the Mirror draws over the app's full-screen video, for text or
   graphics. It needs `display:stage`, has no poster or duration, and never plays on its own.
 - The qualified overlay is a full 1080x1920 canvas, PNG RGBA 8-bit, not interlaced, with every row

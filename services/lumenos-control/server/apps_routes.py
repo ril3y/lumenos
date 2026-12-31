@@ -31,6 +31,7 @@ def _shared(name, file):
 
 
 P = _shared('lumenos_apps_package', 'apps_package.py')
+STAGE = _shared('lumenos_apps_stage', 'apps_stage.py')
 SOCKET = '/run/lumenos-control-apps.sock'
 APPS_ROOT = Path('/var/lib/lumenos/apps/installed')
 OWNER_UID = 0  # the apps helper writes installs as root
@@ -94,19 +95,25 @@ def card_publisher(control, validate):
     """The platform's own playback card for an app, through the display core's rules: one
     foreground (regions-v2, the same retirement /v1/show applies, audited as display.retire),
     and clears scoped to the exact (publisher, id, revision) an action created."""
-    def show(app_id, action):
+    def show(app_id, action, wait_s=0):
+        """wait_s: extra life while the receipt is awaited, so the wait never shortens the run. It
+        is part of the published ttl_s (a renderer refuses a frame whose remaining time exceeds
+        its ttl_s); started() re-arms the card to the run's own length once the sound has begun."""
         publisher = 'app_' + app_id
+        run_s = max(5, min(action['ttl_s'], 60))
         value = validate({'schema': 1, 'id': 'playing', 'type': 'text', 'placement': 'card' if action['surface'] == 'audio' else 'stage',
-                          'ttl_s': max(5, min(action['ttl_s'], 60)), 'replace': True, 'dismissible': False,
+                          'ttl_s': run_s + wait_s, 'replace': True, 'dismissible': False,
                           'title': '%s is playing' % action['app_name'], 'source': '%s app' % action['app_name'],
                           'content': {'body': '%s\n\n%s' % (action['title'], STOP_HINT)}})
         control.expire()
+        STAGE.drop(control)  # a new foreground card retires whatever was staged
         key = (publisher, 'playing')
         before, revisions, seq = dict(control.messages), dict(control.revisions), control.seq
         control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast' and k != key}
         revision = control.revisions.get(key, 0) + 1
         control.revisions[key] = revision
-        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'], 'message': value}
+        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'], 'message': value,
+                                  'run_s': run_s}
         control.seq += 1
         try:
             now = control.utc()
@@ -121,20 +128,32 @@ def card_publisher(control, validate):
 
     def clear(app_id, revision=None):
         key = ('app_' + app_id, 'playing')
+        STAGE.drop(control, key[0], revision)  # the staged picture goes with its card
         row = control.messages.get(key)
         if row is not None and (revision is None or row['revision'] == revision):
             del control.messages[key]
             control.seq += 1
-    return show, clear
+
+    def started(app_id, revision):
+        """The run began now: this card lasts its own length from here, however long the receipt took."""
+        row = control.messages.get(('app_' + app_id, 'playing'))
+        if row is not None and row['revision'] == revision and not row.get('started'):
+            # Only the expiry moves, and only earlier. The published message stays as it is: the
+            # kiosk page refuses a frame whose message changed under an unchanged revision, and
+            # ttl_s (run + wait) still bounds the time left.
+            row['started'] = True
+            row['expires'] = min(row['expires'], control.clock() + row['run_s'])
+            control.seq += 1
+    return show, clear, started
 
 
 def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible, client=None):
-    """awake(): the display is known lit. confirm_card(publisher, id, revision) -> awaitable bool:
+    """awake(): the display is known lit. confirm_card(publisher, id, revision[, timeout_s]) -> awaitable bool:
     a fresh renderer ACK shows exactly that card on glass; card_visible(...) -> bool is the same
     check, now, for the custody of a running play."""
     client = client or Client()
     watchers = set()
-    show_card, clear_card = card_publisher(control, validate)
+    show_card, clear_card, card_started = card_publisher(control, validate)
 
     def refused(exc):
         code = str(exc)
@@ -264,23 +283,73 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         session = {'session': hashed(request.cookies.get(cookie, '')), 'epoch': str(owner['epoch'])}
         need(awake(), 409, 'display_not_awake')
         prepared = (await helper({'op': 'prepare', 'id': target, 'args': value['args'], 'session': session}))['action']
+        # Full screen: the exact admitted picture is in hand before anything is shown.
+        staged = await stage_files(target, prepared) if prepared['surface'] == 'stage' else None
+        need(awake(), 409, 'display_not_awake')
         # The platform card must be on glass, confirmed by the renderer, before any sound or
-        # picture; a refusal anywhere after this point takes down exactly this card.
-        revision = show_card(target, prepared)
+        # picture; a failure anywhere after this point takes down exactly this card, and the
+        # staged picture with it.
+        # A stage card waits longer for its receipt (the page paints the picture first); that wait
+        # is added to the card's life and taken back when the sound starts, so the run keeps its
+        # full length. A sound card is exactly as before.
+        wait_s = STAGE.CARD_WAIT_S if staged is not None else None
+        revision = show_card(target, prepared, wait_s or 0)
+        started = None
         try:
-            need(await confirm_card('app_' + target, 'playing', revision), 409, 'app_card_not_visible')
+            if staged is not None:
+                # Same step as the card: the kiosk can fetch the picture only for this revision.
+                STAGE.hold(control, 'app_' + target, revision, prepared['seconds'], *staged)
+            # A stage card is confirmed only by a receipt that says the page's full-screen layer is
+            # painted: a page without that layer shows the text card alone, and that is not the stage.
+            need(await (confirm_card('app_' + target, 'playing', revision) if wait_s is None else
+                        confirm_card('app_' + target, 'playing', revision, wait_s, stage=True)), 409, 'app_card_not_visible')
+            # A receipt can arrive after Stop, or after another card retired this one: the card
+            # (and the staged picture) must still be the display's, here and at the commit.
+            need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
+            # Redundant with the check two lines up for as long as nothing between them awaits
+            # (nothing does today, so no test can tell them apart). Kept as the last statement
+            # before the commit so that an await added above it later cannot reopen the gap.
+            need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
-        except Refused:
-            clear_card(target, revision)
-            raise
+            if wait_s is not None:
+                card_started(target, revision)
+        finally:
+            if started is None:
+                clear_card(target, revision)
         run = {'request_id': started['request_id'], 'instance': started['instance']}
-        task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s']))
+        # The helper commit was awaited: the same conditions again, now that the sound has started.
+        # The card went (Stop, turned off, another card), the display slept or the session ended
+        # meanwhile: this run has nothing to stand behind it. Stop exactly it, and never answer
+        # that it is playing.
+        lost = ('app_card_not_visible' if not still_shown(target, revision, staged is not None) else
+                'display_not_awake' if not awake() else
+                'app_action_expired' if control.sessions.get(hashed(request.cookies.get(cookie, ''))) is not owner else None)
+        if lost:
+            try:
+                await asyncio.shield(fenced_stop(target, run))
+            finally:
+                clear_card(target, revision)
+            raise Refused(409, lost)
+        task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s'],
+                                           staged is not None))
         watchers.add(task)
         task.add_done_callback(watchers.discard)
         return web.json_response({'installed': await one(target)})
 
-    async def custody(target, run, revision, session_key, owner, ttl_s):
+    def still_shown(target, revision, stage):
+        """The card an action published is still the display's, and for the stage its picture is
+        still the held run."""
+        control.expire()
+        row = control.messages.get(('app_' + target, 'playing'))
+        # The stage half is a backstop, not a distinct interleaving: every path that drops the
+        # held run (clear, a new card, expiry, retirement) also removes or replaces this card
+        # revision, which the first half already catches. It is here so that a stage sound can
+        # never start without its picture held, whatever is changed around it later.
+        return (row is not None and row['revision'] == revision
+                and (not stage or STAGE.holds(control, 'app_' + target, revision)))
+
+    async def custody(target, run, revision, session_key, owner, ttl_s, stage=False):
         """For as long as THIS run lasts (its request id + manager instance): the card must stay
         on glass (fresh renderer ACK of this exact revision and display generation), the display
         awake and the owner session live. While they hold, the run's short lumenos-media lease
@@ -292,7 +361,9 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         try:
             while time.monotonic() < end:
                 await asyncio.sleep(CUSTODY_POLL_S)
-                held = (card_visible('app_' + target, 'playing', revision) and awake()
+                # For the stage, the receipt must keep saying the full-screen layer is painted.
+                held = ((card_visible('app_' + target, 'playing', revision, stage=True) if stage else
+                         card_visible('app_' + target, 'playing', revision)) and awake()
                         and control.sessions.get(session_key) is owner)
                 if not held:
                     break
@@ -315,6 +386,41 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                     pass
             clear_card(target, revision)
 
+    async def stage_files(target, prepared):
+        """(clip, poster, poster type) of a prepared stage action: each read once through the
+        checked path and matched to the signed digest the helper bound into the action."""
+        bound = prepared.get('stage')
+        need(type(bound) is dict and set(bound) == {'clip_sha256', 'poster_sha256'}, 503, 'apps_reply_invalid')
+        loaded = {}
+        for part in ('clip', 'poster'):
+            if bound[part + '_sha256'] is None:
+                need(part == 'poster', 503, 'apps_reply_invalid')
+                continue
+            kind, data = await media_bytes(target, prepared['media'], part, expect=bound[part + '_sha256'],
+                                           limit=STAGE.CLIP_MAX if part == 'clip' else STAGE.POSTER_MAX)
+            need(kind == 'video/mp4' if part == 'clip' else kind in STAGE.POSTER_TYPES, 503, 'apps_reply_invalid')
+            loaded[part] = (kind, data)
+        # The kiosk proxy forwards a bounded reply; a longer clip is not staged at all (refused
+        # on the file's size, before it is read).
+        need(len(loaded['clip'][1]) <= STAGE.CLIP_MAX, 409, 'app_stage_unavailable')
+        poster_type, poster = loaded.get('poster', (None, None))
+        return loaded['clip'][1], poster, poster_type
+
+    async def media_bytes(target, media_id, part, expect=None, limit=None):
+        found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
+        path = Path(found['path'])
+        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
+             and type(found.get('sha256')) is str and P.HEX.fullmatch(found['sha256']) is not None, 503, 'apps_reply_invalid')
+        need(expect is None or found['sha256'] == expect, 409, 'app_action_expired')
+        # One read of one checked inode, matched to the signed digest: what is served is exactly
+        # what was admitted, whatever happens to the path afterwards.
+        try:
+            return found['type'], await asyncio.to_thread(read_media, path, found['sha256'], limit)
+        except TooLarge:
+            raise Refused(409, 'app_stage_unavailable') from None
+        except (P.PackageError, OSError):
+            raise Refused(503, 'apps_reply_invalid') from None
+
     async def fenced_stop(target, run):
         try:
             await helper({'op': 'stop', 'id': target, 'run': run})
@@ -326,14 +432,8 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         await control.owner(request)
         target, media_id, part = app_id(request), request.match_info['media'], request.match_info['part']
         need(P.MEDIA_ID.fullmatch(media_id) is not None and part in ('clip', 'poster'), 404, 'app_media_unknown')
-        found = await helper({'op': 'media_file', 'id': target, 'media': media_id, 'part': part})
-        path = Path(found['path'])
-        need(found['type'] in ('image/webp', 'image/jpeg', 'video/mp4', 'audio/wav') and sys.modules[__name__].APPS_ROOT / target in path.parents
-             and type(found.get('sha256')) is str and P.HEX.fullmatch(found['sha256']) is not None, 503, 'apps_reply_invalid')
-        # One read of one checked inode, matched to the signed digest: what is served is exactly
-        # what was admitted, whatever happens to the path afterwards.
-        data = await asyncio.to_thread(read_media, path, found['sha256'])
-        return ranged(web, request, data, found['type'])
+        kind, data = await media_bytes(target, media_id, part)
+        return ranged(web, request, data, kind)
 
     app.router.add_get('/owner/apps', read)
     app.router.add_post('/owner/apps/store/refresh', refresh)
@@ -367,11 +467,18 @@ def ranged(web, request, data, content_type):
     return web.Response(status=206, body=data[start:end + 1], headers=headers)
 
 
-def read_media(path, digest):
+class TooLarge(Exception):
+    """A file within the platform's bounds, but over the caller's own limit."""
+
+
+def read_media(path, digest, limit=None):
+    """limit: the caller's own size bound, checked on the open file before any byte is read."""
     check_media(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
+        if limit is not None and stat.S_ISREG(info.st_mode) and info.st_size > limit:
+            raise TooLarge()
         P.need(stat.S_ISREG(info.st_mode) and info.st_size <= CLIP_MAX and info.st_uid == sys.modules[__name__].OWNER_UID
                and not info.st_mode & 0o022, 'apps_reply_invalid')
         chunks, left = [], info.st_size

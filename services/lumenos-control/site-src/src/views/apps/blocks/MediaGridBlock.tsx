@@ -1,9 +1,9 @@
 // Big tiles that play a clip on the Mirror with one tap. Sounds play with a card on the Mirror;
-// videos are silent and play full screen, so they need the app's full-screen permission.
+// videos play full screen with their sound, so they need the app's full-screen permission.
 import { Icon } from '../../../components/Icon';
 import { durationText, KIND_TEXT } from '../messages';
 import type { AppMedia } from '../types';
-import { blockedReason, listedMedia, play, surfaceFor } from './media';
+import { blockedReason, listedMedia, play, STAGE_TEXT, surfaceFor } from './media';
 import type { BlockProps } from './types';
 
 export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
@@ -21,7 +21,7 @@ export function MediaGridBlock({ app, block, busy, act }: BlockProps) {
               type="button"
               className="app-tile-main"
               disabled={busy || surface === null}
-              title={blocked ?? undefined}
+              title={blocked ?? (surface === 'stage' ? STAGE_TEXT : undefined)}
               onClick={() => {
                 if (surface) void play(act, media, surface);
               }}

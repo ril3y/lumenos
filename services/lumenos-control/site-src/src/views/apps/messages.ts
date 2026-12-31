@@ -20,7 +20,8 @@ const ERRORS: Readonly<Record<string, string>> = {
     'The Mirror did not confirm its “playing” card on screen, so it played nothing. Make sure the Mirror is showing its face, then try again.',
   display_not_awake:
     'The Mirror’s screen is asleep, and it never plays without showing what is playing. Wake it, then try again.',
-  app_stage_unavailable: 'Full-screen video on the Mirror is not ready yet. Sounds work now.',
+  app_stage_unavailable:
+    'The Mirror cannot play this video full screen: it has no sound to play with, or it is too large. Sounds still work.',
   app_stop_unconfirmed:
     'The Mirror could not confirm the clip stopped. The app is turned off and nothing new will play until it has.',
   media_unretired:

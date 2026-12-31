@@ -82,6 +82,7 @@ class Control(CORE.DisplayCore):
         self.setup_card=SETUP.SetupCard(self,need=need)
         self.face_sleep=FACE_SLEEP.FaceSleep(self,face=CORE.FACE)
         self.settings_lock=asyncio.Lock()
+        self.app_stage=None  # the one live browser-stage run (apps_stage.py)
     def expire(self):
         super().expire();now=self.clock()
         self.sessions={k:v for k,v in self.sessions.items()if now-v['seen']<OWNER_IDLE_SECONDS and now-v['created']<OWNER_MAX_SECONDS}
@@ -325,7 +326,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     if apps is None:
         spec=importlib.util.spec_from_file_location('lumenos_apps_routes',Path(__file__).with_name('apps_routes.py'))
         apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
-    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r:indicator_for(control).wait_card(p,i,r,control.generation),card_visible=lambda p,i,r:indicator_for(control).card_visible(p,i,r,control.generation))
+    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r,*timeout,stage=False:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,stage=stage),card_visible=lambda p,i,r,stage=False:indicator_for(control).card_visible(p,i,r,control.generation,stage))
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app
@@ -340,6 +341,12 @@ def indicator_for(control):
         control.indicator=INDICATOR.Indicator(clock=control.clock,utc=control._utc,generation=control.generation,toast=INDICATOR.toast_publisher(control,CORE.validate_display))
     return control.indicator
 
+def _apps_stage_module():
+    if 'lumenos_apps_stage'not in sys.modules:
+        spec=importlib.util.spec_from_file_location('lumenos_apps_stage',Path(__file__).with_name('apps_stage.py'))
+        module=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_stage']=module;spec.loader.exec_module(module)
+    return sys.modules['lumenos_apps_stage']
+APPS_STAGE=_apps_stage_module()
 def create_kiosk_app(control,*,uid):
     """Separate Unix listener. Kernel credentials, never network headers, grant access."""
     indicator=indicator_for(control)
@@ -367,7 +374,11 @@ def create_kiosk_app(control,*,uid):
         return web.json_response({'display':frame,'settings':value,'revision':revision,'face_tag':control.face_tag(version),'setup':control.setup_card.snapshot(),'face_sleep':control.face_sleep.current(),
             # What /ack accepts beyond the four legacy keys. A renderer sends the optional card receipt only while
             # the latest feed advertises it, so a newer UI on an older control keeps the legacy ACK shape.
-            'ack':{'card':True,'epoch':True},**indicator.feed()},headers={'Cache-Control':'no-store'})
+            # stage: the card receipt may carry card.stage (the full-screen stage layer is painted), required for a stage card.
+            'ack':{'card':True,'epoch':True,'stage':True},
+            # The app picture the page may show full screen under its card: {publisher,id,revision,seconds} or null.
+            # Its bytes are the fixed reads /stage/clip and /stage/poster, valid only for this run.
+            'stage':APPS_STAGE.feed(control),**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):
         # The light poll for the mic glyph and the voice modal (level bars): no face or card work.
         need(not request.query,400,'schema_invalid');return web.json_response(indicator.feed(),headers={'Cache-Control':'no-store'})
@@ -390,6 +401,7 @@ def create_kiosk_app(control,*,uid):
         control.dismiss(control.kiosk_principal,value['publisher'],value['id'],value['revision']);return web.json_response({'status':'dismissed'})
     app.router.add_get('/display',feed);app.router.add_get('/face',face);app.router.add_post('/dismiss',dismiss)
     app.router.add_get('/indicator',indicator_feed);app.router.add_post('/ack',ack)
+    APPS_STAGE.install_kiosk(app,control,web=web,need=need)
     return app
 
 INDICATOR_SOCKET=Path('/run/lumenos-indicator/wakeword.sock')

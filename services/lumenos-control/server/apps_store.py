@@ -321,6 +321,7 @@ class Store:
         os.replace(tmp, final)
         self._fsync_dir(base)
         if old:
+            self._void_actions(state, app_id, stop=False)
             old['status'], old['grant'] = 'revoked', None
             self._registry(state, drop=app_id)
             self.save(state)
@@ -412,6 +413,7 @@ class Store:
         stop its run. Returns (persisted, retired)."""
         app = state['installs'][app_id]
         persisted = True
+        self._void_actions(state, app_id, stop=False)  # saved with the reduction just below
         try:
             app['status'], app['grant'] = 'revoked', None
             app['grant_revision'] = self._next_grant(state)
@@ -419,6 +421,10 @@ class Store:
             self.save(state)
         except (OSError, PackageError):
             persisted = False
+            # Neither the fence nor the grant change reached the disk, so a commit would still
+            # read the old state: the app's prepared plays are removed instead, as Stop does.
+            # The callers never report success here (apps_state_unwritable), removed or not.
+            self._drop_actions(app_id)
         try:
             retired = self._stop_and_retire(state, app_id)
         except PackageError:
@@ -520,6 +526,59 @@ class Store:
             pass
         return False
 
+    def _void_actions(self, state, app_id, stop=True):
+        """An owner Stop (and turning off, removing or replacing the app) also ends every play
+        that was prepared but has not started: the app's action fence moves on, so a commit that
+        arrives afterwards starts nothing. Callers hold the exclusive lock, as commit does, so a
+        commit is either wholly before this (its run is then stopped by request id and its
+        retirement awaited, as ever) or wholly after it (refused). Never raises and needs no
+        audit: a stop must go on.
+        stop=True (Stop itself, which changes nothing else a record is bound to): the fence is
+        saved here and the app's prepared records are removed too, so the refusal does not rest
+        on that save. Otherwise the caller saves the state, and the grant or install change it
+        makes already voids the records (and removes them itself if that save fails).
+        Returns whether the prepared plays are PROVEN ended: the moved fence is on disk, or every
+        record of this app is known removed. Both are always attempted; when neither is proven
+        the caller must not report the stop as done."""
+        app = state['installs'].get(app_id)
+        if app is not None:
+            app['action_fence'] = app.get('action_fence', 0) + 1
+        if not stop:
+            return True
+        try:
+            self.save(state)
+            saved = True
+        except (OSError, PackageError):
+            saved = False  # the records below are removed all the same
+        return self._drop_actions(app_id) or saved
+
+    def _drop_actions(self, app_id):
+        """Remove every prepared action record of this app. Never raises. True only when it is
+        proven that none is left that a commit could accept: the folder was listed, and every
+        record in it was removed, belongs to another app, or is not a record at all."""
+        try:
+            paths = list(self.actions.iterdir())
+        except FileNotFoundError:
+            return True   # nothing was ever prepared
+        except OSError:
+            return False
+        proven = True
+        for path in paths:
+            try:
+                try:
+                    record = json.loads(path.read_bytes()[:4096])
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    record = None   # cannot tell whose it is: it goes
+                except ValueError:
+                    continue        # not a record: commit refuses it and _prune_actions drops it
+                if record is None or type(record) is not dict or record.get('app') == app_id:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                proven = False
+        return proven
+
     def _authorize(self, state, app_id, verb, args):
         app = self._get(state, app_id)
         grant = app['grant']
@@ -540,10 +599,23 @@ class Store:
         needed = 'display:card' if surface == 'audio' else 'display:stage'
         need(needed in app['capabilities'], 'app_capability_missing')
         need(needed in grant['capabilities'], 'app_grant_missing')   # requested, but the owner did not approve it
-        # A DOM card cannot be proven visible over a native scanout plane: stage playback waits
-        # for media-v1's native presentation/overlay/retirement protocol.
-        need(surface == 'audio', 'app_stage_unavailable')
+        # A DOM card cannot be proven visible over a native scanout plane, so app video never goes
+        # to the native player here. The stage is the kiosk page: it shows the admitted clip muted
+        # under the platform card, and the only thing started is the video's companion sound,
+        # through the audio path. A video that names no sound has nothing to start.
+        need(surface == 'audio' or self._sound(app, item) is not None, 'app_stage_unavailable')
         return app, item
+
+    @staticmethod
+    def _sound(app, item):
+        """The admitted audio item a video names as its sound, or None."""
+        sound = app['media'].get(item.get('sound')) if item['kind'] == 'video' else None
+        return sound if sound is not None and sound['kind'] == 'audio' else None
+
+    def _playable(self, app, media_id, item):
+        """(media id, item) lumenos-media is asked to play for this action: the sound itself, or
+        a video's companion sound."""
+        return (media_id, item) if item['kind'] == 'audio' else (item['sound'], self._sound(app, item))
 
     def prepare(self, app_id, args, session):
         """One single-use platform action record for media.play (docs/app-store.md §9). Bound to
@@ -555,14 +627,21 @@ class Store:
         app, item = self._authorize(state, app_id, 'media.play', args)
         self._prune_actions()
         token = secrets.token_hex(16)
+        _, played = self._playable(app, args['media'], item)
         record = {'token': token, 'app': app_id, 'installation': app['installation'], 'digest': app['digest'], 'grant_revision': app['grant_revision'],
-                  'stream_sha256': item['stream_sha256'],
+                  'fence': app.get('action_fence', 0),
+                  'stream_sha256': played['stream_sha256'], 'clip_sha256': item['sha256']['clip'],
                   'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
                   'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
         self.actions.mkdir(mode=0o700, exist_ok=True)
         self._json(self.actions / token, record, 0o600)
-        return {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
-                'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+        prepared = {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
+                    'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+        if args['surface'] == 'stage':
+            # The signed digests of the exact picture files this action is bound to: the web
+            # serves the kiosk only bytes that match them.
+            prepared['stage'] = {'clip_sha256': item['sha256']['clip'], 'poster_sha256': item['sha256'].get('poster')}
+        return prepared
 
     def _prune_actions(self):
         """Drop expired or foreign-boot prepared actions; refuse when too many are live."""
@@ -594,8 +673,13 @@ class Store:
         need(record.get('boot') == self.boot_id() and self.monotonic() < record.get('expires', 0), 'app_action_expired')
         state = self.state()
         app, item = self._authorize(state, app_id, 'media.play', record['args'])
-        need((app['installation'], app['digest'], app['grant_revision'], item['stream_sha256']) ==
-             (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256')), 'app_action_expired')
+        # Stopped (or turned off, removed, replaced) since it was prepared: read from the state
+        # this commit holds the lock on, immediately before anything is asked of the manager.
+        need(record.get('fence') == app.get('action_fence', 0), 'app_action_expired')
+        played_id, played = self._playable(app, record['args']['media'], item)
+        need((app['installation'], app['digest'], app['grant_revision'], played['stream_sha256'], item['sha256']['clip']) ==
+             (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256'), record.get('clip_sha256')),
+             'app_action_expired')
         unretired = state.get('unretired')
         if unretired:
             status = self._media_status()
@@ -610,9 +694,11 @@ class Store:
         app['pending'] = play  # beside any earlier play record, never over it
         self.save(state)
         try:
-            reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, record['args']['media']),
+            # For the stage this is the companion sound, bounded by the picture's length; the
+            # play record still names the video the owner pressed.
+            reply = self.media({'op': 'start', 'request_id': request_id, 'asset_id': asset_id(app_id, played_id),
                                 'deadline_s': min(P.CEILINGS['stageMaxS'] + 2, item['seconds'] + 1), 'lease_s': LEASE_S,
-                                'sha256': item['stream_sha256']})
+                                'sha256': played['stream_sha256']})
         except PackageError:
             # Reply lost: the run may exist. The pending record stays; Stop and status
             # reconcile it by request id.
@@ -659,8 +745,12 @@ class Store:
             audited = self._try_audit('app.action', app=app_id, verb='media.stop')
             need(self._retire(state, app_id, live), 'app_stop_unconfirmed')
             return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
+        # The owner's Stop: nothing prepared before it may start after it. The run is always
+        # stopped first; the stop is reported done only when that too is proven.
+        voided = self._void_actions(state, app_id)
         audited = self._try_audit('app.action', app=app_id, verb='media.stop')
         need(self._stop_and_retire(state, app_id), 'app_stop_unconfirmed')
+        need(voided, 'app_stop_unconfirmed')
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
 
     def renew(self, app_id, run):
@@ -694,7 +784,9 @@ class Store:
             row['consent_wording'] = P.CONSENT_WORDING
             grant = app['grant'] if app['status'] == 'granted' else None
             row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
-            row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i}
+            row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i,
+                             # A video the Mirror can show full screen: it names a companion sound.
+                             'stage': self._sound(app, i) is not None}
                             for m, i in app['media'].items() if i['kind'] != 'overlay']
             row['playing'] = None
             play = self._current_play(state, app_id, media_status) if media_status else None

@@ -56,6 +56,8 @@ export interface AppMedia {
   kind: MediaKind;
   seconds: number;
   poster: boolean;
+  /** A video the Mirror can show full screen (it has a sound). Absent on older Mirror software. */
+  stage?: boolean;
 }
 
 export interface Playing {
@@ -126,7 +128,8 @@ function isMedia(value: unknown): value is AppMedia {
     typeof value.title === 'string' &&
     (value.kind === 'audio' || value.kind === 'video') &&
     typeof value.seconds === 'number' &&
-    typeof value.poster === 'boolean'
+    typeof value.poster === 'boolean' &&
+    (value.stage === undefined || typeof value.stage === 'boolean')
   );
 }
 

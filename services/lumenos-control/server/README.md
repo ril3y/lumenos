@@ -565,6 +565,33 @@ its independently loaded entry before any change; a concurrent package/registry
 update yields `service_registry_changed`, requiring refresh and fresh confirmation.
 The digest is a continuity check, not an alternate source of policy authority.
 
+## App full-screen video (the browser stage)
+
+- An app video plays full screen in the kiosk page, muted, under the platform's "app is playing"
+  card. The sound is the video's companion sound (manifest `sound`), started as an ordinary app
+  audio run. lumenos-media, the native stage and the camera indicator are not involved.
+- The only start is the owner action route (`POST /owner/apps/{app}/actions`, `media.play
+  {media, surface: "stage"}`): app installed from the signed store, `display:stage` approved.
+- `apps_stage.py` holds the one live run on the control object: the clip and poster bytes, read
+  through the digest-checked media path before the card is shown. They are dropped when the card
+  clears, on Stop, when custody ends and on any failure.
+- The kiosk `/display` reply carries `stage`: `{publisher, id, revision, seconds}` (the card's
+  identity) or `null`.
+- Kiosk socket, peer uid checked: `GET /stage/clip` (`video/mp4`) and `GET /stage/poster`
+  (`image/webp` or `image/jpeg`). No id, path or query. 200 with the exact admitted bytes only
+  while that run's card is on the display with the stored revision; 404 otherwise; 400 for a query.
+- lumenos-web proxies them as `GET /api/stage/clip` and `/api/stage/poster`: Host check, query
+  refused, 8 MiB cap, fixed content types, single byte ranges, 404 when no run is live, 503 when
+  the control core cannot be read.
+- The receipt for a stage card must say the full-screen layer is painted: `card.stage: true` in
+  `POST /ack` (one optional boolean in the card object, advertised in the feed as `ack.stage`;
+  ignored for ordinary cards; non-boolean is `400 ack_invalid`). A page without the stage layer
+  never sends it, so the wait (6 s) ends in `app_card_not_visible` and nothing starts.
+- A receipt that arrives after Stop, or after another card retired this one, starts nothing: the
+  card revision (and for the stage, the held run) is checked again right before the commit.
+- Nothing starts sound until the page has painted and sent the card receipt. Losing the receipt,
+  the display or the owner session stops the sound within the custody poll and clears the stage.
+
 ## Voice ("Hey Lumen") and the wake-word indicator
 
 - `indicator.py`: the wake-word adapter on `/run/lumenos-indicator/wakeword.sock` (peer uid

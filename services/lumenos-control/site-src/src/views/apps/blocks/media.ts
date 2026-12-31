@@ -2,23 +2,32 @@
 import type { AppMedia, InstalledApp, Surface } from '../types';
 import type { Act } from './types';
 
-/** Where a clip plays on the Mirror: sounds with a card, videos (silent) full screen. A video
- * has nowhere to play unless the app was granted display:stage (null). */
-/** Full-screen app video waits for the Mirror's native stage protocol; the server refuses it
- *  (app_stage_unavailable) until then, so the page offers it to nobody. */
-export const STAGE_AVAILABLE = false;
+/** The Mirror shows an app video full screen with the sound the app paired it with. */
+export const STAGE_AVAILABLE = true;
 
+/** What the owner is told a full-screen clip does on the Mirror. */
+export const STAGE_TEXT = 'Plays full screen on the Mirror with its sound';
+
+/** Where a clip plays on the Mirror: sounds with a card, videos full screen with their sound. A
+ * video has nowhere to play (null) unless the Mirror says it can show it (it has a sound) and
+ * the owner allowed this app the full screen. */
 export function surfaceFor(app: InstalledApp, media: AppMedia): Surface | null {
   if (media.kind === 'audio') return 'audio';
-  return STAGE_AVAILABLE && app.capabilities.includes('display:stage') ? 'stage' : null;
+  return STAGE_AVAILABLE &&
+    media.stage === true &&
+    app.granted?.capabilities.includes('display:stage')
+    ? 'stage'
+    : null;
 }
 
 /** Why a clip cannot play on the Mirror, in a few words; null when it can. */
 export function blockedReason(app: InstalledApp, media: AppMedia): string | null {
   if (surfaceFor(app, media)) return null;
-  if (!STAGE_AVAILABLE)
-    return 'Full-screen video on the Mirror is not ready yet, so this clip plays only here.';
-  return 'This app was not allowed to use the full screen, so its videos play only here.';
+  if (!STAGE_AVAILABLE || media.stage !== true)
+    return 'This video has no sound to play with on the Mirror, so it plays only here.';
+  if (!app.capabilities.includes('display:stage'))
+    return 'This app did not ask to use the full screen, so its videos play only here.';
+  return 'You did not allow this app to use the full screen, so its videos play only here. To change that, turn the app off, then allow it again with that box ticked.';
 }
 
 export function play(act: Act, media: AppMedia, surface: Surface): Promise<boolean> {
