@@ -21,6 +21,13 @@
    "initrd": "b003daea97713f3c16238919d24a3f5fefc384d79cfa4d20490984cc817b778f",
    "root.img": "58813156102650e263539c31bd744502a40547b898eeb679aabcfa7e6bc13d3e",
    "slot.json": "e98bef16e6a35b7f294d44858a0f97a88d8181bd3d1407ec240f09e436668fe2"
+  },
+  "lumenos-os-0.7.3 (2a24fa6 reviewed release)": {
+   "Image": "6179d2a1ed90d366c562da338b32f57d57d4b4d5b2a85f43666159a9c9629e8f",
+   "imx8mm-mirror.dtb": "7991ee28d026f102cec57abe78fcf351d3e1e329ab5bacb4f50089619aa5a1fc",
+   "initrd": "ba867e62f16b2de1d7f6ebc65427175e7d656aeaa80b0e99b708085c81d64b98",
+   "root.img": "6b88ae8fa97a284645786e8eccc2772754b11baa61d88d98842236c5ad6e4a7f",
+   "slot.json": "d06929660488502c237a15c2fef3021a6836e347e46799bddaf66383414dd19f"
   }
  },
  "userdata_uuid": "2f1c0d4e-8a3b-4c5d-9e6f-0123456789ab",
@@ -204,6 +211,11 @@
    "dispatcher_sha256": "a2ec6afa514ab76fd0a0b309ee8446684beb7273c2146c29b6f623aacfb58922",
    "reference_label": "lumenos-os-0.7.2 (708c4bc reviewed release)",
    "required_fallback": "0.7.1"
+  },
+  "0.7.3": {
+   "dispatcher_sha256": "c6971a22e644d8b4ceec0d2f4cd203b1734fc1364e27ed07128f95ed282aa775",
+   "reference_label": "lumenos-os-0.7.3 (2a24fa6 reviewed release)",
+   "required_fallback": null
   }
  },
  "failed_unit_policy": {
