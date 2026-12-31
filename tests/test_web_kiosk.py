@@ -436,6 +436,12 @@ class StageBridge(unittest.TestCase):
         url=self.serve(stage)
         replies['value']=None
         self.assertEqual(self.get(url+'/api/stage/clip')[0],404)
+        # The URL never varies, so no answer may be reused for a later run: every status says no-store.
+        self.assertEqual([self.get(url+path,headers)[1].get('Cache-Control') for path,headers in
+                          (('/api/stage/clip',None),('/api/stage/poster',None),('/api/stage/clip?x=1',None),('/api/stage/clip',{}))],['no-store']*4)
+        replies['value']=OSError('socket gone')
+        self.assertEqual(self.get(url+'/api/stage/clip')[1].get('Cache-Control'),'no-store')
+        replies['value']=None
         self.assertEqual(self.get(url+'/api/stage/poster')[0],404)
         for value in (OSError('socket gone'),ValueError('control peer refused'),('text/html',b'<script>'),('image/webp',b'x'),('video/mp4',b''),
                       ('video/mp4',bytes(WEB.STAGE_LIMIT+1)),'nonsense'):

@@ -1254,6 +1254,17 @@ class StageRoutes(RoutesCase):
         row = self.control.messages[('app_boo', 'playing')]
         self.assertEqual((row['message']['placement'], row['message']['title']), ('stage', 'Boo is playing'))
         self.assertEqual(await self.feed(), {'publisher': 'app_boo', 'id': 'playing', 'revision': row['revision'], 'seconds': 12.0})
+        # What the kiosk page matches on: stage names the placed foreground card exactly, and the sound's
+        # request id is the form the page waits for in the media status before it starts the picture.
+        async with self.kiosk.get('http://localhost/display') as r:
+            reply = await r.json()
+        entry = [e for e in reply['display']['entries'] if e['message']['placement'] == 'stage']
+        self.assertEqual([(e['publisher'], e['message']['id'], e['revision']) for e in entry],
+                         [(reply['stage']['publisher'], reply['stage']['id'], reply['stage']['revision'])])
+        self.assertTrue(type(reply['stage']['revision']) is int and reply['stage']['revision'] >= 1 and 0 < reply['stage']['seconds'] <= 15)
+        self.assertRegex(self.media.request, r'^app-[0-9a-f]{32}$')
+        async with self.kiosk.get('http://localhost/stage/clip') as r:
+            self.assertEqual(r.headers['Cache-Control'], 'no-store')
         self.assertEqual(await self.part('clip'), (200, 'video/mp4', MP4))
         self.assertEqual(await self.part('poster'), (200, 'image/webp', POSTER))
         for name in ('clip', 'poster'):

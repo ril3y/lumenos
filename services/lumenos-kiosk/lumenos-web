@@ -181,9 +181,9 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
                 # The admitted picture of the app run whose card is on the display now. Nothing in the
                 # request chooses what is read: no id, no path parameter, no query.
                 if self.headers.get('Host') != urlsplit(ORIGIN).netloc:
-                    self.send_error(403); return
+                    self.stage_refused(403); return
                 if request.query or '?' in self.path:
-                    self.send_error(400); return
+                    self.stage_refused(400); return
                 self.stage_reply(path[len('/api'):]); return
             if path == '/api/media/status':
                 self.media_reply({'op': 'status'}); return
@@ -227,12 +227,16 @@ def handler(release, manifest_bytes, receipt_bytes, feeds=FEEDS, media=media_req
             self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(body)
 
+        def stage_refused(self,status):
+            # The page cannot vary this fixed URL, so no answer, a refusal included, may be reused for a later run.
+            self.send_response(status);self.send_header('Content-Length','0');self.send_header('Cache-Control','no-store');self.end_headers()
+
         def stage_reply(self,path):
             try:
                 found=stage(path)
                 if found is not None and (found[0] not in STAGE_OPERATIONS[path] or not 0<len(found[1])<=STAGE_LIMIT):raise ValueError('stage reply refused')
-            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):self.send_error(503);return
-            if found is None:self.send_error(404);return
+            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException):self.stage_refused(503);return
+            if found is None:self.stage_refused(404);return
             mime,body=found;size=len(body);spec=self.headers.get('Range');span=None
             if spec is not None:
                 span=byte_range(spec,size)
