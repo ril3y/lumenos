@@ -25,7 +25,7 @@ CAPS = ['display:card', 'display:stage', 'media:play', 'panel']
 MEDIA = [
     {'id': 'creak', 'title': 'Creak', 'kind': 'audio', 'seconds': 4, 'poster': False},
     {'id': 'whisper', 'title': 'Whisper', 'kind': 'audio', 'seconds': 6, 'poster': False},
-    {'id': 'face', 'title': 'Face', 'kind': 'video', 'seconds': 8, 'poster': True},
+    {'id': 'face', 'title': 'Face', 'kind': 'video', 'seconds': 8, 'poster': True, 'stage': True},
 ]
 PANEL = {'schema': 1, 'tabs': [
     {'id': 'scares', 'label': 'Scares', 'blocks': [{'type': 'now-playing'}, {'type': 'media-grid', 'media': ['creak', 'whisper', 'face']}]},
@@ -275,10 +275,11 @@ def main():
                     frame.get_by_role('button', name='Creak').click()
                     expect(frame.locator('.app-stopbar')).to_contain_text('Creak')
                     assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}} for c in fake.calls), fake.calls[-3:]
-                    # Full-screen video waits for the native stage protocol: the tile says so and is off.
+                    # Full-screen video: the owner allowed the full screen and the clip has a sound, so the tile is on and says so.
                     face = frame.locator('.app-tile-main', has_text='Face')
-                    expect(face).to_contain_text('plays only here')
-                    expect(face).to_be_disabled()
+                    expect(face).to_contain_text('full screen')
+                    expect(face).to_be_enabled()
+                    expect(face).to_have_attribute('title', 'Plays full screen on the Mirror with its sound')
                     assert not any(c[2].get('args', {}).get('surface') == 'stage' for c in fake.calls if isinstance(c[2], dict))
                     # Something already playing: the server's refusal reads in plain words.
                     frame.get_by_role('button', name='Whisper').click()
@@ -289,6 +290,33 @@ def main():
                     # Polling while playing picks up a stop made elsewhere.
                     fake.app['playing'] = None
                     expect(frame.locator('.app-stopbar')).to_have_count(0, timeout=8000)
+                    # One tap plays the video full screen; the same Stop bar ends it.
+                    face.click()
+                    expect(frame.locator('.app-stopbar')).to_contain_text('Face')
+                    expect(frame.locator('.app-stopbar')).to_contain_text('Full screen on the Mirror')
+                    assert any(c[2] == {'verb': 'media.play', 'args': {'media': 'face', 'surface': 'stage'}} for c in fake.calls[-4:]), fake.calls[-4:]
+                    assert no_overflow(), name
+                    frame.locator('.app-stopbar button').click()
+                    expect(frame.locator('.app-stopbar')).to_have_count(0)
+                    assert any(c[2] == {'verb': 'media.stop', 'args': {}} for c in fake.calls[-4:]), fake.calls[-4:]
+                    # A video the Mirror cannot show (no sound), and an app not allowed the full screen: off, with the reason.
+                    saved = fake.app['media'], fake.app['granted']
+                    fake.app['media'] = [dict(m, stage=False) if m['id'] == 'face' else m for m in MEDIA]
+                    page.reload()
+                    face = page.locator('.app-frame .app-tile-main', has_text='Face')
+                    expect(face).to_contain_text('plays only here')
+                    expect(face).to_be_disabled()
+                    expect(face).to_have_attribute('title', 'This video has no sound to play with on the Mirror, so it plays only here.')
+                    fake.app['media'] = saved[0]
+                    fake.app['granted'] = dict(saved[1], capabilities=[c for c in saved[1]['capabilities'] if c != 'display:stage'])
+                    page.reload()
+                    face = page.locator('.app-frame .app-tile-main', has_text='Face')
+                    expect(face).to_be_disabled()
+                    expect(face).to_have_attribute('title', 'You did not allow this app to use the full screen, so its videos play only here. To change that, turn the app off, then allow it again with that box ticked.')
+                    fake.app['granted'] = saved[1]
+                    page.reload()
+                    frame = view.locator('.app-frame')
+                    expect(frame.locator('.app-tile-main', has_text='Face')).to_be_enabled()
                     # Unknown blocks: quiet placeholder.
                     frame.get_by_role('tab', name='Watch').click()
                     expect(frame.locator('.app-block-quiet')).to_have_count(2)
@@ -306,8 +334,8 @@ def main():
                     expect(viewer.locator('video')).to_have_attribute('src', '/owner/apps/boo/media/face/clip')
                     page.wait_for_function('document.querySelector("dialog.app-viewer video").readyState >= 1', timeout=5000)
                     shot('gallery-viewer')
-                    expect(viewer.get_by_role('button', name='Play on the Mirror')).to_be_disabled()
-                    expect(viewer).to_contain_text('Full-screen video on the Mirror is not ready yet')
+                    expect(viewer.get_by_role('button', name='Play on the Mirror')).to_be_enabled()
+                    expect(viewer).to_contain_text('Plays full screen on the Mirror with its sound')
                     viewer.get_by_role('button', name='Close').click()
                     expect(viewer).to_have_count(0)
                     # Installed: Turn off and Remove need a second press.
