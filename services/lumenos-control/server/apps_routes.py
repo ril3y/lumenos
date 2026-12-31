@@ -96,11 +96,13 @@ def card_publisher(control, validate):
     foreground (regions-v2, the same retirement /v1/show applies, audited as display.retire),
     and clears scoped to the exact (publisher, id, revision) an action created."""
     def show(app_id, action, wait_s=0):
-        """wait_s: extra life while the receipt is awaited, so the wait never shortens the run;
-        started() re-arms the card to its own length once the sound has begun."""
+        """wait_s: extra life while the receipt is awaited, so the wait never shortens the run. It
+        is part of the published ttl_s (a renderer refuses a frame whose remaining time exceeds
+        its ttl_s); started() re-arms the card to the run's own length once the sound has begun."""
         publisher = 'app_' + app_id
+        run_s = max(5, min(action['ttl_s'], 60))
         value = validate({'schema': 1, 'id': 'playing', 'type': 'text', 'placement': 'card' if action['surface'] == 'audio' else 'stage',
-                          'ttl_s': max(5, min(action['ttl_s'], 60)), 'replace': True, 'dismissible': False,
+                          'ttl_s': run_s + wait_s, 'replace': True, 'dismissible': False,
                           'title': '%s is playing' % action['app_name'], 'source': '%s app' % action['app_name'],
                           'content': {'body': '%s\n\n%s' % (action['title'], STOP_HINT)}})
         control.expire()
@@ -110,7 +112,8 @@ def card_publisher(control, validate):
         control.messages = {k: r for k, r in control.messages.items() if r['message']['placement'] == 'toast' and k != key}
         revision = control.revisions.get(key, 0) + 1
         control.revisions[key] = revision
-        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'] + wait_s, 'message': value}
+        control.messages[key] = {'publisher': publisher, 'revision': revision, 'expires': control.clock() + value['ttl_s'], 'message': value,
+                                  'run_s': run_s}
         control.seq += 1
         try:
             now = control.utc()
@@ -134,8 +137,11 @@ def card_publisher(control, validate):
     def started(app_id, revision):
         """The run began now: this card lasts its own length from here, however long the receipt took."""
         row = control.messages.get(('app_' + app_id, 'playing'))
-        if row is not None and row['revision'] == revision:
-            row['expires'] = control.clock() + row['message']['ttl_s']
+        if row is not None and row['revision'] == revision and row['message']['ttl_s'] != row['run_s']:
+            # Expiry and the published ttl_s move together: remaining time never exceeds ttl_s.
+            row['message'] = dict(row['message'], ttl_s=row['run_s'])
+            row['expires'] = control.clock() + row['run_s']
+            control.seq += 1
     return show, clear, started
 
 
