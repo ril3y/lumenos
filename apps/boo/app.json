@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "id": "boo",
-  "name": "Boo",
-  "description": "Jump scares and spooky sounds for the family. You press play; the Mirror does the rest.",
-  "version": "1.0.0",
-  "revision": 1,
+  "name": "Boo — three scare sounds",
+  "description": "Three scare sounds you play yourself. Quiet by design. A visible card and Stop stay on the Mirror. No camera, microphone, recording or triggers.",
+  "version": "1.0.1",
+  "revision": 2,
   "publisher": {
     "id": "lumenos",
     "name": "LumenOS"
@@ -18,13 +18,11 @@
   "privacy": "high",
   "capabilities": [
     "display:card",
-    "display:stage",
     "media:play",
     "panel"
   ],
   "limits": {
-    "stageMaxS": 15,
-    "volumeMax": 0.8
+    "volumeMax": 0.25
   },
   "media": {
     "bundled": [
@@ -48,16 +46,9 @@
         "file": "media/thunder.wav",
         "title": "Thunder",
         "seconds": 5
-      },
-      {
-        "id": "face",
-        "kind": "video",
-        "file": "media/face.mp4",
-        "title": "Face in the glass",
-        "seconds": 6,
-        "poster": "media/face.webp"
       }
     ]
   },
-  "panel": "panel.json"
+  "panel": "panel.json",
+  "exceptions": []
 }

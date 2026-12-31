@@ -121,6 +121,15 @@ def package(key, m=None, panel=PANEL, payload=None, namespace='lumenos-app', ext
     return tar(members, typeflags)
 
 
+def audio_boo_package(key):
+    """The actual reduced app sources, signed by an ephemeral publisher, never production keys."""
+    source = ROOT / 'apps/boo'
+    m = json.loads((source / 'app.json').read_text())
+    panel = json.loads((source / 'panel.json').read_text())
+    payload = {row['file']: (source / row['file']).read_bytes() for row in m['media']['bundled']}
+    return package(key, m=m, panel=panel, payload=payload)
+
+
 class Keys(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -495,6 +504,36 @@ class Store(StoreCase):
         self.assertEqual(assets['app_boo_creak'], {'audio': str(base / 'stream/creak.wav')})
         self.assertEqual((base / 'stream/creak.wav').read_bytes(), M.scaled_wav(WAV, 0.8))
         self.assertEqual((base / 'stream/face.h264').read_bytes(), M.check_mp4(MP4, 15)[2])
+
+    def test_audio_boo_update_reconsent_scaled_bytes_and_old_token_refusal(self):
+        old = self.installed()
+        self.store.consent('boo', old['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
+        token = self.store.prepare('boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        previous_install = self.store.state()['installs']['boo']['installation']
+        blob = audio_boo_package(self.pub_key)
+        self.publish(blob, revision=2)
+        new = self.installed()
+        self.assertNotEqual(self.store.state()['installs']['boo']['installation'], previous_install)
+        self.assertEqual(new['status'], 'pending_consent')
+        self.refused('app_grant_stale', self.store.consent, 'boo', old['grant_revision'])
+        self.refused('app_not_granted', self.store.prepare, 'boo', {'media': 'creak', 'surface': 'audio'}, SESSION)
+        self.store.consent('boo', new['grant_revision'])
+        self.refused('app_action_expired', self.store.commit, 'boo', token['token'], SESSION)
+        current = self.store.state()['installs']['boo']
+        self.assertEqual(set(current['grant']['capabilities']), {'display:card', 'media:play', 'panel'})
+        self.assertEqual(current['grant']['exceptions'], [])
+        assets = json.loads((self.root / 'media.json').read_text())['assets']
+        self.assertEqual(set(assets), {'app_boo_creak', 'app_boo_whisper', 'app_boo_thunder'})
+        for name in ('creak', 'whisper', 'thunder'):
+            original = (ROOT / 'apps/boo/media' / (name + '.wav')).read_bytes()
+            scaled = Path(assets['app_boo_' + name]['audio']).read_bytes()
+            self.assertEqual(scaled, M.scaled_wav(original, 0.25))
+        prepared, started = self.play('creak', 'audio')
+        launch = [c for c in self.media.calls if c['op'] == 'start'][-1]
+        self.assertEqual(launch['sha256'], P.sha256(Path(assets['app_boo_creak']['audio']).read_bytes()))
+        self.assertEqual(launch['deadline_s'], 4)
+        self.store.stop('boo')
+        self.assertIsNone(self.media.request)
 
     def test_play_stop_and_revoke(self):
         app = self.installed()
@@ -916,6 +955,28 @@ class Routes(unittest.IsolatedAsyncioTestCase, StoreCase):
         self.assertIn('Creaky door', card['content']['body'])
         status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
         self.assertEqual((status, value['installed']['playing']), (200, None))
+        self.assertEqual(self.control.messages, {})
+
+    async def test_audio_boo_owner_requests_cannot_claim_stage_or_no_card(self):
+        self.publish(audio_boo_package(self.pub_key), revision=2)
+        h = await self.login()
+        await self.post('/owner/apps/store/refresh', {}, h)
+        app = (await self.post('/owner/apps/store/install', {'id': 'boo'}, h))[1]['installed']
+        status, value = await self.post('/owner/apps/boo/consent', {'grant_revision': app['grant_revision']}, h)
+        self.assertEqual(status, 200)
+        for args, error in (({'media': 'creak', 'surface': 'stage'}, 'app_surface_invalid'),
+                            ({'media': 'creak', 'surface': 'audio', 'no_card': True}, 'app_args_invalid')):
+            status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': args}, h)
+            self.assertEqual((status, value['error']), (400, error))
+            self.assertEqual(self.control.messages, {})
+            self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}, h)
+        self.assertEqual(status, 200)
+        card = self.control.messages[('app_boo', 'playing')]['message']
+        self.assertEqual((card['placement'], card['dismissible']), ('card', False))
+        self.assertIn('Creaky door', card['content']['body'])
+        status, value = await self.post('/owner/apps/boo/actions', {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual(status, 200)
         self.assertEqual(self.control.messages, {})
 
     async def test_no_playback_unless_the_renderer_confirms_the_card(self):

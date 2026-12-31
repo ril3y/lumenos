@@ -3,6 +3,8 @@ import type { AppLimits, AppStatus, MediaKind, Surface } from './types';
 
 const ERRORS: Readonly<Record<string, string>> = {
   app_not_granted: 'This app is not allowed to do that. Open it and choose Allow first.',
+  app_surface_invalid: 'That playback mode is not available for this clip.',
+  app_args_invalid: 'That playback request is not supported. Use the app’s sound controls.',
   app_not_found: 'That app is no longer installed. Refresh to see the current list.',
   app_media_refused:
     'The Mirror refused this clip. It no longer matches the installed app; remove the app and install it again.',

@@ -65,7 +65,7 @@ class Package(unittest.TestCase):
         cls.other_key, cls.other_pub = keygen(cls.dir, 'other')
         cls.signers = cls.dir / 'allowed_signers'
         cls.signers.write_text('lumenos namespaces="lumenos-app" %s\n' % cls.pub)
-        cls.package = cls.dir / 'boo-1.0.0.lmapp'
+        cls.package = cls.dir / 'boo-1.0.1.lmapp'
         result = run('lmapp-build.py', BOO, '--key', cls.key, '--out', cls.package)
         assert result.returncode == 0, result.stderr
         cls.build_output = result.stdout
@@ -91,7 +91,7 @@ class Package(unittest.TestCase):
         result = run('lmapp-build.py', '--verify-only', self.package, '--allowed-signers', self.signers,
                      '--publisher', 'lumenos')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('ok boo 1.0.0', result.stdout)
+        self.assertIn('ok boo 1.0.1', result.stdout)
 
     def test_archive_is_deterministic_and_plain(self):
         again = self.dir / 'again.lmapp'
@@ -105,11 +105,19 @@ class Package(unittest.TestCase):
             self.assertEqual((info.mtime, info.uid, info.gid, info.uname, info.gname, info.mode),
                              (0, 0, 0, '', '', 0o644))
         self.assertEqual(sorted(self.members), [
-            'app.json', 'files.json', 'files.json.sig', 'media/creak.wav', 'media/face.mp4',
-            'media/face.webp', 'media/thunder.wav', 'media/whisper.wav', 'panel.json'])
+            'app.json', 'files.json', 'files.json.sig', 'media/creak.wav',
+            'media/thunder.wav', 'media/whisper.wav', 'panel.json'])
         listing = json.loads(self.members['files.json'])
         self.assertEqual(self.members['files.json'], lmapp.canonical(listing))
         self.assertEqual(set(listing['files']), set(self.members) - {'files.json', 'files.json.sig'})
+
+    def test_unlisted_video_and_generators_never_enter_audio_package(self):
+        # Source-only future media remains beside this app; the signed inventory is exact.
+        declared = {'app.json', 'panel.json', 'media/creak.wav', 'media/whisper.wav', 'media/thunder.wav'}
+        self.assertEqual(set(self.members) - set(lmapp.META), declared)
+        self.assertEqual(set(json.loads(self.members['files.json'])['files']), declared)
+        self.assertNotIn(b'face.mp4', self.members['app.json'])
+        self.assertNotIn(b'gallery', self.members['panel.json'])
 
     def test_tampered_member_refused(self):
         members = dict(self.members)
@@ -128,7 +136,7 @@ class Package(unittest.TestCase):
         self.refused(lmapp.write_tar(members), 'differ from what app.json names')
 
     def test_missing_member_refused(self):
-        members = {n: d for n, d in self.members.items() if n != 'media/face.webp'}
+        members = {n: d for n, d in self.members.items() if n != 'media/creak.wav'}
         self.refused(lmapp.write_tar(members), 'member set mismatch')
 
     def test_wrong_namespace_signature_refused(self):
@@ -207,7 +215,7 @@ class StoreIndex(unittest.TestCase):
         self.packages = self.dir / 'dist'
         self.packages.mkdir()
         self.assertEqual(run('lmapp-build.py', BOO, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.0.1.lmapp').returncode, 0)
         self.publishers = self.dir / 'publishers.json'
         self.publishers.write_text(json.dumps(
             {'schema': 1, 'publishers': {'lumenos': {'key': self.pub + ' comment', 'apps': ['boo']}}}))
@@ -233,20 +241,20 @@ class StoreIndex(unittest.TestCase):
         raw = (self.dir / 'out/index.json').read_bytes()
         index = json.loads(raw)
         self.assertEqual(raw, lmapp.canonical(index))
-        package = (self.packages / 'boo-1.0.0.lmapp').read_bytes()
+        package = (self.packages / 'boo-1.0.1.lmapp').read_bytes()
         app = json.loads((BOO / 'app.json').read_text())
         self.assertEqual(index['schema'], 1)
         self.assertEqual(index['store'], 'lumenos')
         self.assertEqual(index['revision'], 7)
         self.assertEqual(index['publishers'], {'lumenos': self.pub})
         self.assertEqual(index['apps'], [{
-            'id': 'boo', 'version': '1.0.0', 'revision': 1, 'publisher': 'lumenos',
-            'url': BASE + '/app-boo-1.0.0/boo-1.0.0.lmapp', 'bytes': len(package),
+            'id': 'boo', 'version': '1.0.1', 'revision': 2, 'publisher': 'lumenos',
+            'url': BASE + '/app-boo-1.0.1/boo-1.0.1.lmapp', 'bytes': len(package),
             'sha256': lmapp.sha256(package),
             'declaration_sha256': lmapp.sha256((BOO / 'app.json').read_bytes()),
-            'title': 'Boo', 'summary': app['description'],
-            'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'],
-            'limits': {'stageMaxS': 15, 'volumeMax': 0.8}}])
+            'title': app['name'], 'summary': app['description'],
+            'capabilities': ['display:card', 'media:play', 'panel'],
+            'limits': {'volumeMax': 0.25}}])
         self.assertEqual(self.verify_sig('lumenos-store'), 0)
         self.assertNotEqual(self.verify_sig('lumenos-app'), 0)
 
@@ -254,10 +262,12 @@ class StoreIndex(unittest.TestCase):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
         app = json.loads((src / 'app.json').read_text())
+        app['capabilities'].insert(1, 'display:stage')
+        app['limits']['stageMaxS'] = 15
         app['exceptions'] = ['stage-without-card', 'sound-without-card']
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.0.1.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 0, result.stderr)
         row = json.loads((self.dir / 'out/index.json').read_bytes())['apps'][0]
@@ -267,22 +277,22 @@ class StoreIndex(unittest.TestCase):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
         app = json.loads((src / 'app.json').read_text())
-        app['version'] = '1.0.1'
+        app['version'] = '1.0.2'
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.0.1.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.0.2.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('app boo appears twice', result.stderr)
 
     def test_package_file_name_must_match(self):
-        (self.packages / 'boo-1.0.0.lmapp').rename(self.packages / 'boo.lmapp')
-        self.assertIn('file name must be boo-1.0.0.lmapp', self.index().stderr)
+        (self.packages / 'boo-1.0.1.lmapp').rename(self.packages / 'boo.lmapp')
+        self.assertIn('file name must be boo-1.0.1.lmapp', self.index().stderr)
 
     def test_package_not_signed_by_publisher_refused(self):
         other_key, _ = keygen(self.dir, 'intruder')
         self.assertEqual(run('lmapp-build.py', BOO, '--key', other_key,
-                             '--out', self.packages / 'boo-1.0.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.0.1.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('does not verify', result.stderr)
@@ -300,18 +310,31 @@ class StoreIndex(unittest.TestCase):
 
 
 class BooSources(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'needs node for owner refusal copy')
+    def test_reduced_playback_refusals_are_plain(self):
+        script = "import { appsErrorMessage } from './src/views/apps/messages.ts'; import assert from 'node:assert/strict'; assert.equal(appsErrorMessage({code:'app_surface_invalid'}), 'That playback mode is not available for this clip.'); assert.equal(appsErrorMessage({code:'app_args_invalid'}), 'That playback request is not supported. Use the app’s sound controls.');"
+        result = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
+                                cwd=ROOT/'services/lumenos-control/site-src', capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_manifest_and_panel_shape(self):
         app = json.loads((BOO / 'app.json').read_text())
-        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.0.0', 1))
+        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.0.1', 2))
         self.assertEqual(app['publisher'], {'id': 'lumenos', 'name': 'LumenOS'})
         self.assertEqual(app['platform_api'], {'app_api': [2, 2]})
-        self.assertNotIn('exceptions', app)
-        self.assertEqual(app['capabilities'], ['display:card', 'display:stage', 'media:play', 'panel'])
+        self.assertEqual(app['exceptions'], [])
+        self.assertEqual(app['limits'], {'volumeMax': 0.25})
+        self.assertEqual(app['privacy'], 'high')
+        self.assertIn('Quiet by design', app['description'])
+        self.assertEqual(app['capabilities'], ['display:card', 'media:play', 'panel'])
         ids = [m['id'] for m in app['media']['bundled']]
         panel = json.loads((BOO / 'panel.json').read_text())
         grid = [b for t in panel['tabs'] for b in t['blocks'] if b['type'] == 'media-grid']
         self.assertEqual(grid[0]['media'], ids)
-        self.assertEqual([t['label'] for t in panel['tabs']], ['Scares', 'Gallery'])
+        self.assertEqual(ids, ['creak', 'whisper', 'thunder'])
+        self.assertTrue(all(m['kind'] == 'audio' and 'poster' not in m for m in app['media']['bundled']))
+        self.assertEqual([t['label'] for t in panel['tabs']], ['Sounds'])
+        self.assertEqual([b['type'] for b in panel['tabs'][0]['blocks']], ['now-playing', 'media-grid'])
 
     def test_committed_media_is_in_profile(self):
         app = json.loads((BOO / 'app.json').read_text())
