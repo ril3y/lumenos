@@ -2,9 +2,9 @@
   "schema": 2,
   "id": "boo",
   "name": "Boo",
-  "description": "Jump scares and spooky sounds for the family. You press play; the Mirror does the rest.",
-  "version": "1.0.0",
-  "revision": 1,
+  "description": "Three sounds and one full-screen scare, played only when you press Play. A label stays on screen during the scare. Stop is on this page. No camera, microphone, recording or automatic triggers.",
+  "version": "1.1.0",
+  "revision": 2,
   "publisher": {
     "id": "lumenos",
     "name": "LumenOS"
@@ -24,7 +24,7 @@
   ],
   "limits": {
     "stageMaxS": 15,
-    "volumeMax": 0.8
+    "volumeMax": 0.5
   },
   "media": {
     "bundled": [
@@ -55,9 +55,18 @@
         "file": "media/face.mp4",
         "title": "Face in the glass",
         "seconds": 6,
-        "poster": "media/face.webp"
+        "poster": "media/face.webp",
+        "sound": "sting"
+      },
+      {
+        "id": "sting",
+        "kind": "audio",
+        "file": "media/sting.wav",
+        "title": "Sting",
+        "seconds": 5.9
       }
     ]
   },
-  "panel": "panel.json"
+  "panel": "panel.json",
+  "exceptions": []
 }
