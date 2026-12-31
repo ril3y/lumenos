@@ -26,7 +26,8 @@ Routes:
   settings saves never conflict with layout saves; audit rows carry revision
   numbers, never document contents. The editor is part of the owner site bundle
   (`/app.js`, `/app.css`, built from `site-src/`); the shared model `/face-model.js`
-  is served from `site/` unchanged. The owner font `/manrope.woff2` ships with its
+  is served from `site/` unchanged. The web icon (`/icon.svg`, `/icon-180.png`, and a
+  32x32 PNG at `/favicon.ico`) is made by `site-src/icon/build-icons.sh`. The owner font `/manrope.woff2` ships with its
   copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
   and listed in the staged component receipt).
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;

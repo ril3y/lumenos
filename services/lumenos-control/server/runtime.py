@@ -149,7 +149,7 @@ def validate_networks(values):
 
 # The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
 # agent.html; face-model.js stays served because it is the shared face model (spec I4).
-STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/outfit.woff2':'outfit.woff2','/outfit-OFL.txt':'outfit-OFL.txt','/face-model.js':'face-model.js'}
+STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/outfit.woff2':'outfit.woff2','/outfit-OFL.txt':'outfit-OFL.txt','/face-model.js':'face-model.js','/icon.svg':'icon.svg','/icon-180.png':'icon-180.png','/favicon.ico':'icon-32.png'}
 def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None,ssh_client=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
@@ -294,7 +294,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     async def static(request):
         name=STATIC.get(request.path)
         need(name is not None,404,'route_not_found')
-        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','app.js':'text/javascript','app.css':'text/css','owner.css':'text/css','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','outfit.woff2':'font/woff2','outfit-OFL.txt':'text/plain','face-model.js':'text/javascript'}[name])
+        return web.Response(body=Path(__file__).with_name('site').joinpath(name).read_bytes(),content_type={'index.html':'text/html','app.js':'text/javascript','app.css':'text/css','owner.css':'text/css','manrope.woff2':'font/woff2','manrope-OFL.txt':'text/plain','outfit.woff2':'font/woff2','outfit-OFL.txt':'text/plain','face-model.js':'text/javascript','icon.svg':'image/svg+xml','icon-180.png':'image/png','icon-32.png':'image/png'}[name])
     app.router.add_get('/openapi.json',openapi)
     app.router.add_get('/agent/skill.md',agent_docs);app.router.add_get('/agent/',agent_docs)
     app.router.add_get('/health',health)

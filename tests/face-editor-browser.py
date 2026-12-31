@@ -22,7 +22,7 @@ HEADERS={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'Permissions-Policy':'camera=(), microphone=(), geolocation=()'}
 STATIC={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css'),'/manrope.woff2':('manrope.woff2','font/woff2'),'/outfit.woff2':('outfit.woff2','font/woff2'),
-  '/face-model.js':('face-model.js','text/javascript')}
+  '/face-model.js':('face-model.js','text/javascript'),'/icon.svg':('icon.svg','image/svg+xml'),'/icon-180.png':('icon-180.png','image/png'),'/favicon.ico':('icon-32.png','image/png')}
 
 def canon(v):return json.loads(json.dumps(v,sort_keys=True)) # the server replies canonical (sorted) JSON
 RULES=json.loads((FIX/'pages/migrated/default.json').read_text())['rules']
