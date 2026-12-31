@@ -381,6 +381,97 @@ class ControlBridge(unittest.TestCase):
                 self.assertEqual(cm.exception.code,403);self.assertEqual(len(calls),3)
             finally:server.shutdown();server.server_close();thread.join(2)
 
+class StageBridge(unittest.TestCase):
+    """GET /api/stage/clip and /api/stage/poster: the picture of the one live app stage run, proxied from the
+    control core's kiosk socket. Nothing in the request selects what is read."""
+    HOST={'Host':'127.0.0.1:8080'}
+    def serve(self,stage):
+        folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup)
+        server=ThreadingHTTPServer(('127.0.0.1',0),WEB.handler(Path(folder.name),b'{"version":"1.0.0","files":[]}',b'{}',stage=stage))
+        thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(lambda:(server.shutdown(),server.server_close(),thread.join(2)))
+        return f'http://127.0.0.1:{server.server_port}'
+    def get(self,url,headers=None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url,headers=self.HOST if headers is None else headers))as r:return r.status,dict(r.headers),r.read()
+        except urllib.error.HTTPError as error:return error.code,dict(error.headers),error.read()
+
+    def test_bytes_type_and_headers_are_fixed_and_the_request_selects_nothing(self):
+        clip,poster=bytes(range(256))*40,b'RIFF'+bytes(60);calls=[]
+        def stage(path):
+            calls.append(path);return ('video/mp4',clip) if path=='/stage/clip' else ('image/webp',poster)
+        url=self.serve(stage)
+        status,headers,body=self.get(url+'/api/stage/clip')
+        self.assertEqual((status,body,headers['Content-Type'],headers['Cache-Control'],headers['X-Content-Type-Options'],headers['Accept-Ranges']),
+                         (200,clip,'video/mp4','no-store','nosniff','bytes'))
+        self.assertNotIn('Content-Security-Policy',headers)
+        status,headers,body=self.get(url+'/api/stage/poster')
+        self.assertEqual((status,body,headers['Content-Type']),(200,poster,'image/webp'))
+        self.assertEqual(calls,['/stage/clip','/stage/poster'])
+        # Wrong Host (a rebinding page), any query, and any other path under /api/stage never reach the core.
+        self.assertEqual(self.get(url+'/api/stage/clip',{})[0],403)
+        self.assertEqual(self.get(url+'/api/stage/poster',{'Host':'evil.test'})[0],403)
+        for bad in ('/api/stage/clip?id=face','/api/stage/clip?','/api/stage/poster?revision=2','/api/stage/clip?path=/etc/shadow'):
+            self.assertEqual(self.get(url+bad)[0],400,bad)
+        for bad in ('/api/stage','/api/stage/','/api/stage/face','/api/stage/clip/face','/api/stage/clip/../../etc/passwd'):
+            self.assertEqual(self.get(url+bad)[0],404,bad)
+        self.assertEqual(len(calls),2)
+
+    def test_single_ranges(self):
+        clip=bytes(range(256))*4;url=self.serve(lambda path:('video/mp4',clip))
+        for spec,start,end in (('bytes=0-99',0,99),('bytes=1000-',1000,1023),('bytes=-10',1014,1023),('bytes=100-5000',100,1023),('bytes=0-0',0,0)):
+            status,headers,body=self.get(url+'/api/stage/clip',{**self.HOST,'Range':spec})
+            self.assertEqual((status,body,headers['Content-Range'],headers['Content-Length'],headers['Content-Type']),
+                             (206,clip[start:end+1],'bytes %d-%d/1024'%(start,end),str(end-start+1),'video/mp4'),spec)
+        for spec in ('bytes=1024-','bytes=5-2','bytes=0-1,4-5','items=0-1','bytes=-','bytes=a-b'):
+            status,headers,body=self.get(url+'/api/stage/clip',{**self.HOST,'Range':spec})
+            self.assertEqual((status,headers['Content-Range'],body),(416,'bytes */1024',b''),spec)
+
+    def test_no_live_run_is_404_and_a_failed_or_unexpected_core_reply_is_503(self):
+        replies={}
+        def stage(path):
+            value=replies['value']
+            if isinstance(value,Exception):raise value
+            return value
+        url=self.serve(stage)
+        replies['value']=None
+        self.assertEqual(self.get(url+'/api/stage/clip')[0],404)
+        self.assertEqual(self.get(url+'/api/stage/poster')[0],404)
+        for value in (OSError('socket gone'),ValueError('control peer refused'),('text/html',b'<script>'),('image/webp',b'x'),('video/mp4',b''),
+                      ('video/mp4',bytes(WEB.STAGE_LIMIT+1)),'nonsense'):
+            replies['value']=value
+            self.assertEqual(self.get(url+'/api/stage/clip')[0],503,repr(value)[:40])
+        replies['value']=('video/mp4',b'x')
+        self.assertEqual(self.get(url+'/api/stage/poster')[0],503,'a poster is never a video')
+        replies['value']=('video/mp4',bytes(WEB.STAGE_LIMIT))
+        self.assertEqual(self.get(url+'/api/stage/clip')[0],200)
+
+    def test_core_read_is_two_fixed_paths_with_a_size_cap(self):
+        self.assertEqual(WEB.STAGE_LIMIT,8*1024*1024)
+        self.assertEqual(set(WEB.STAGE_OPERATIONS),{'/stage/clip','/stage/poster'})
+        seen=[]
+        def exchange(method,path,payload,limit,socket_path):
+            seen.append((method,path,payload,limit));return self.reply
+        with mock.patch.object(WEB,'control_exchange',exchange):
+            for bad in ('/stage/clip?id=x','/stage/other','/display','/stage/clip/'):
+                with self.assertRaises(ValueError):WEB.control_stage(bad)
+            self.assertEqual(seen,[])
+            self.reply=(404,'application/json',b'{"error":"stage_not_live"}');self.assertIsNone(WEB.control_stage('/stage/clip'))
+            self.reply=(200,'video/mp4',b'clip');self.assertEqual(WEB.control_stage('/stage/clip'),('video/mp4',b'clip'))
+            self.reply=(200,'image/jpeg',b'jpg');self.assertEqual(WEB.control_stage('/stage/poster'),('image/jpeg',b'jpg'))
+            for reply in ((200,'text/html',b'x'),(200,'video/mp4',b''),(403,'application/json',b'{}'),(500,'video/mp4',b'x'),(200,'image/webp',b'x')):
+                self.reply=reply
+                with self.assertRaises(ValueError):WEB.control_stage('/stage/clip')
+        self.assertEqual(seen[0],('GET','/stage/clip',None,WEB.STAGE_LIMIT))
+        # The stage paths are not JSON operations, and the JSON proxy still refuses anything unlisted.
+        for path in WEB.STAGE_OPERATIONS:
+            with self.assertRaises(ValueError):WEB.control_request('GET',path)
+
+    def test_page_policy_is_unchanged(self):
+        source=(REPO/'services/lumenos-kiosk/lumenos-web').read_text()
+        self.assertEqual(source.count('Content-Security-Policy'),1)
+        self.assertIn("\"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\"",source)
+
 class IndicatorBridge(unittest.TestCase):
     def test_indicator_poll_and_renderer_ack_are_fixed_kiosk_operations(self):
         calls=[]
