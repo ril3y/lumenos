@@ -307,6 +307,9 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             # (and the staged picture) must still be the display's, here and at the commit.
             need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             need(awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
+            # Redundant with the check two lines up for as long as nothing between them awaits
+            # (nothing does today, so no test can tell them apart). Kept as the last statement
+            # before the commit so that an await added above it later cannot reopen the gap.
             need(still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
             started = (await helper({'op': 'commit', 'id': target, 'token': prepared['token'], 'session': session}))['action']
             if wait_s is not None:
@@ -339,6 +342,10 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         still the held run."""
         control.expire()
         row = control.messages.get(('app_' + target, 'playing'))
+        # The stage half is a backstop, not a distinct interleaving: every path that drops the
+        # held run (clear, a new card, expiry, retirement) also removes or replaces this card
+        # revision, which the first half already catches. It is here so that a stage sound can
+        # never start without its picture held, whatever is changed around it later.
         return (row is not None and row['revision'] == revision
                 and (not stage or STAGE.holds(control, 'app_' + target, revision)))
 

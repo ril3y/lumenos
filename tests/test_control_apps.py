@@ -688,6 +688,23 @@ class Store(StoreCase):
         self.refused('app_not_installed', self.store.commit, 'boo', prepared['token'], SESSION)
         self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
 
+    def test_turning_off_or_removing_with_an_unwritable_state_still_ends_prepared_plays(self):
+        self.stage_granted()
+        for reduce in (self.store.revoke, self.store.uninstall):
+            for args in ({'media': 'face', 'surface': 'stage'}, {'media': 'creak', 'surface': 'audio'}):
+                prepared = self.store.prepare('boo', args, SESSION)
+                before = (self.root / 'state.json').read_bytes()
+                save, self.store.save = self.store.save, lambda state: (_ for _ in ()).throw(OSError('disk full'))
+                try:
+                    self.refused('apps_state_unwritable', reduce, 'boo')
+                finally:
+                    self.store.save = save
+                # Nothing reached the disk: the app is still granted there, with the same grant revision and fence.
+                self.assertEqual((self.root / 'state.json').read_bytes(), before)
+                self.assertEqual(self.store.state()['installs']['boo']['status'], 'granted')
+                self.refused('app_action_invalid', self.store.commit, 'boo', prepared['token'], SESSION)
+        self.assertEqual([c for c in self.media.calls if c['op'] == 'start'], [])
+
     def test_a_changed_sound_file_is_refused_at_stage_commit(self):
         self.stage_granted()
         prepared = self.store.prepare('boo', {'media': 'face', 'surface': 'stage'}, SESSION)
