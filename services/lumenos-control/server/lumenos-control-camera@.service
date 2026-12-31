@@ -1,0 +1,51 @@
+[Unit]
+Description=LumenOS owner camera live view (one viewer, nothing stored)
+[Service]
+Type=exec
+# Root only to read the root-only gate /etc/lumenos/privacy (as the privacy helper does).
+# CapabilityBoundingSet= below leaves root with no DAC override, so /dev/video10 (root:video 0660)
+# is reached through the supplementary group.
+User=root
+Group=root
+SupplementaryGroups=video
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lumenos-control/camera-view-helper.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+RuntimeMaxSec=660
+TimeoutStopSec=5
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+IPAddressDeny=any
+PrivateDevices=no
+DevicePolicy=closed
+# ffmpeg's V4L2 input opens the node O_RDWR and maps the buffers writable, so r alone refuses the open.
+DeviceAllow=/dev/video10 rw
+# Nothing is writable: no state, runtime or private tmp directory; strict leaves /dev, so close it too.
+ProtectSystem=strict
+ReadOnlyPaths=/dev
+ProtectHome=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CPUQuota=90%
+MemoryMax=192M
+MemorySwapMax=0
+TasksMax=32
+LimitNOFILE=64

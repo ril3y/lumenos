@@ -1,7 +1,7 @@
 [Unit]
 Description=LumenOS owner settings and typed Display API
-Wants=network-online.target time-sync.target
-After=network-online.target time-sync.target lumenos-control-auth.socket lumenos-service-control.socket lumenos-control-updates.socket lumenos-control-privacy.socket lumenos-control-voice.socket lumenos-control-apps.socket
+Wants=network-online.target time-sync.target lumenos-control-camera.socket
+After=network-online.target time-sync.target lumenos-control-auth.socket lumenos-service-control.socket lumenos-control-updates.socket lumenos-control-privacy.socket lumenos-control-voice.socket lumenos-control-apps.socket lumenos-control-camera.socket
 Requires=lumenos-control-auth.socket lumenos-service-control.socket lumenos-control-updates.socket lumenos-control-privacy.socket lumenos-control-voice.socket lumenos-control-apps.socket
 ConditionPathExists=/etc/lumenos/control.json
 [Service]

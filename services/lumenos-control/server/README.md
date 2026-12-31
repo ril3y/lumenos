@@ -30,6 +30,28 @@ Routes:
   32x32 PNG at `/favicon.ico`) is made by `site-src/icon/build-icons.sh`. The owner font `/manrope.woff2` ships with its
   copyright and SIL OFL 1.1 notice `site/manrope-OFL.txt` (served as `/manrope-OFL.txt`
   and listed in the staged component receipt).
+- Owner camera live view "Look in" (`camera_view.py`): POST `/owner/camera/view`
+  -> `{view, lease_s: 6, max_s: 600}`; GET `/owner/camera/view/{view}/stream`
+  (`multipart/x-mixed-replace; boundary=lumenosframe`, JPEG parts); POST
+  `.../renew` -> `{lease_s: 6}` and `.../stop` -> `{stopped: true}`. Owner session
+  only (start and renew: cookie + account check + Origin + CSRF; the stream: the
+  same-origin rule and the session that started it). The camera is never viewed
+  without the sign: the platform card "Camera is being viewed" (publisher
+  `platform_camera`, not dismissible) must be confirmed by the renderer's receipt
+  before the helper socket `/run/lumenos-control-camera.sock` is connected, and the
+  receipt and the known-awake display are checked again before every frame. Refusals
+  are 409 `privacy_camera_blocked`, `camera_view_busy`, `display_asleep`,
+  `camera_sign_not_visible`, `camera_unavailable`; an unknown or ended view is 404
+  `camera_view_gone` (with `reason` for the session that started it). One view, one
+  stream, 600 s at most, a 6 s lease the page renews; the latest frame only, in
+  memory; nothing is recorded or stored. While a view is starting or held control
+  writes the wake feed `/run/lumenos-control/camera-view.json` each second
+  (`{schema:1, boot_id, generation, seq, mono_ms, valid_for_ms:3000, view:true}`,
+  `face_sleep.AtomicFeed`; `seq` is one counter for the life of the process) and
+  removes it at the end; the dimmer lights the screen from it. Every end closes the
+  helper socket, takes the sign down (it stays up to 3 s after the camera was open,
+  while the helper stops ffmpeg), and audits `camera.view.end` with the reason.
+  `/owner/state` `capabilities.camera_view` is true.
 - Agent: POST `/v1/show`, `/v1/notify`, `/v1/clear`; DELETE `/v1/show/{id}`;
   GET `/v1/state`. Write POSTs need `Idempotency-Key`. Grants are cards:write and
   state:read; notify uses cards:write. Keys are shown once as text/QR, only SHA-256

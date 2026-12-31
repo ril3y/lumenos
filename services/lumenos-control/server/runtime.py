@@ -151,9 +151,13 @@ def validate_networks(values):
 # The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
 # agent.html; face-model.js stays served because it is the shared face model (spec I4).
 STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/outfit.woff2':'outfit.woff2','/outfit-OFL.txt':'outfit-OFL.txt','/face-model.js':'face-model.js','/icon.svg':'icon.svg','/icon-180.png':'icon-180.png','/favicon.ico':'icon-32.png'}
-def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None,ssh_client=None):
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None,ssh_client=None,camera_view=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     nets=validate_networks(networks)
+    # Added to every reply by the middleware; camera_view.py sets the same ones itself before its stream starts.
+    security_headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            'Permissions-Policy':'camera=(), microphone=(), geolocation=()'}
     @web.middleware
     async def boundary(request,handler):
         try:
@@ -170,9 +174,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         except web.HTTPException as exc:response=web.json_response({'error':'route_not_found' if exc.status==404 else 'http_refused'},status=exc.status)
         except Exception:response=web.json_response({'error':'operation_unavailable'},status=503)
         if response.status==429:response.headers['Retry-After']='60'
-        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-            'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-            'Permissions-Policy':'camera=(), microphone=(), geolocation=()'})
+        response.headers.update(security_headers)
         return response
     app=web.Application(middlewares=[boundary],client_max_size=65536);app[ORIGIN]=origin
     async def login(request):
@@ -202,7 +204,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         await control.owner(request)
         revision,value=control.read_settings(control.owner_principal)
         return web.json_response({'csrf':control.csrf_for(request.cookies[COOKIE]),'keys':control.list_keys(control.owner_principal),'revision':revision,'settings':value,
-                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':True,'apps':False,'media':False,'audio':False},'face':control.owner_view(control.owner_principal),'presence':service_adapters['presence'](),'display_awake':bool(indicator_for(control).awake())})
+                                  'api_url':origin+'/v1','certificate_sha256':getattr(control,'certificate_sha256',None),'capabilities':{'updates':True,'apps':False,'media':False,'audio':False,'camera_view':True},'face':control.owner_view(control.owner_principal),'presence':service_adapters['presence'](),'display_awake':bool(indicator_for(control).awake())})
     async def logout(request):
         # Dropping authority needs only the live cookie + exact Origin + CSRF; it must not depend on PAM being available.
         control.expire();token=request.cookies.get(COOKIE,'');row=control.sessions.get(hashed(token))if len(token)==43 else None
@@ -313,6 +315,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     updates.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=update_client,cookie=COOKIE,hashed=hashed,diagnostic=service_adapters['diagnostic'],invalidate=service_adapters['invalidate'])
     spec=importlib.util.spec_from_file_location('live_privacy_routes',Path(__file__).with_name('privacy_routes.py'))
     privacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(privacy)
+    privacy_client=privacy_client or privacy.Client()
     privacy.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=privacy_client,cookie=COOKIE,hashed=hashed,diagnostic=service_adapters['diagnostic'],invalidate=service_adapters['invalidate'])
     ssh_keys=sys.modules.get('lumenos_ssh_routes')
     if ssh_keys is None:
@@ -326,7 +329,16 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     if apps is None:
         spec=importlib.util.spec_from_file_location('lumenos_apps_routes',Path(__file__).with_name('apps_routes.py'))
         apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
-    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r,*timeout,stage=False:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,stage=stage),card_visible=lambda p,i,r,stage=False:indicator_for(control).card_visible(p,i,r,control.generation,stage))
+    # The display receipt functions, shared by the app routes and the owner camera view.
+    receipt=dict(awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r,*timeout,stage=False:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,stage=stage),card_visible=lambda p,i,r,stage=False:indicator_for(control).card_visible(p,i,r,control.generation,stage))
+    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,**receipt)
+    camera=sys.modules.get('lumenos_camera_view')
+    if camera is None:
+        spec=importlib.util.spec_from_file_location('lumenos_camera_view',Path(__file__).with_name('camera_view.py'))
+        camera=importlib.util.module_from_spec(spec);sys.modules['lumenos_camera_view']=camera;spec.loader.exec_module(camera)
+    # camera_view: test seams only (connect, privacy, feed_path, trust_root, boot_id); production passes nothing.
+    # The camera gate is root-only, so the view asks the same root privacy helper the Privacy page does.
+    camera.install(app,control,web=web,need=need,Refused=Refused,same_origin=same_origin,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,headers=security_headers,privacy_client=privacy_client,**receipt,**(camera_view or {}))
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app

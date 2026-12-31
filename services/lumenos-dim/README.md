@@ -75,6 +75,19 @@ regular file of at most 4096 bytes. `lumenos-ui-state` runs as `mirror`, which n
 (`{mode, status, why}`) for diagnostics. The dimmer service itself must be running (Services → Backlight
 dimmer) for any of this to reach the panel.
 
+## Owner camera view ("Look in")
+
+While the owner is looking in through the camera, lumenos-control writes
+`/run/lumenos-control/camera-view.json` every second: the face Sleep envelope plus `"view": true`
+and nothing else (`schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_for_ms` 3000).
+`camera_view_decision()` reads it with the face Sleep feed's own reader (`_feed_frame()`: same
+trusted walk, owner, boot, 0..3000 ms producer-monotonic age and replay guard, with a separate
+seq stream). Fresh and `view` true puts the screen on at **full**, over idle, pre-off dim, dark room
+and quiet hours, so the "Camera is being viewed" sign is visible. A fresh face Sleep `mode:off`
+still wins (the screen stays off and control refuses the view). Anything else is the same as no
+file, and nothing is latched: at most 3000 ms after the last write the policy below applies again.
+`display_state()` carries `cameraView` (`{view, status}`) for diagnostics; `state.json` shows only the resulting `awake`/`backlightMode`.
+
 ## Settings and quiet hours (offline implementation, target test pending)
 
 The daemon re-reads `/etc/lumenos/settings.json` every poll, so validated Settings
