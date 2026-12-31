@@ -82,6 +82,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.connects, self.hangups, self.seen_feed, self.on_connect = [], 0, [], None
         self.privacy_client = Privacy()
         self.connected_at, self.receipt_at, self.asked, self.privacy_delay = [], None, 0, 0
+        self.helper_writers = []
         self.helper = await asyncio.start_unix_server(self.serve, str(self.sock))
         self.control = R.Control(top / 'state', auth=Auth(), utc=lambda: 2000000000.)
         self.origin = 'https://mirror.test:8443'
@@ -117,6 +118,10 @@ class Case(unittest.IsolatedAsyncioTestCase):
         # Nothing is ever written under the trust root except the wake feed, and it is gone at the end.
         self.assertEqual([p for p in self.root.rglob('*') if p.is_file()], [])
 
+    def close_helper_clients(self):  # asyncio.Server.close_clients() needs Python 3.13
+        for writer in self.helper_writers:
+            writer.transport.abort()
+
     def tune(self, **values):
         for name, value in values.items():
             patch = mock.patch.object(self.C, name, value)
@@ -142,6 +147,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
                 self.receipt_at = asyncio.get_running_loop().time()
 
     async def serve(self, reader, writer):
+        self.helper_writers.append(writer)
         """The fake helper. It records whether the sign was proven on glass when it was connected."""
         self.connects.append(self.sign_on_glass())
         self.connected_at.append(asyncio.get_running_loop().time())
@@ -532,7 +538,7 @@ class Custody(Case):
         h, view, r = await self.held()
         self.assertIsNotNone(await self.read_frame(r))
         self.helper.close()
-        self.helper.close_clients()
+        self.close_helper_clients()
         await self.ended('camera_unavailable', r)
 
     async def test_malformed_and_oversize_parts_end_the_view(self):
@@ -938,7 +944,7 @@ class PrivacyGate(Case):
         asked = self.asked
         self.allowed = False       # the camera helper reads the gate itself and ends: control sees only the hang-up
         self.helper.close()
-        self.helper.close_clients()
+        self.close_helper_clients()
         await self.ended('privacy_camera_blocked', r)
         self.assertEqual(self.asked, asked + 1, 'asked once')
         self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (404, {'error': 'camera_view_gone', 'reason': 'privacy_camera_blocked'}))
@@ -948,7 +954,7 @@ class PrivacyGate(Case):
         h, view, r = await self.held()
         self.allowed, self.privacy_delay = False, 30   # the answer would be a block, but it does not come
         self.helper.close()
-        self.helper.close_clients()
+        self.close_helper_clients()
         await self.ended('camera_unavailable', r)
 
     async def test_no_answer_from_the_privacy_helper_is_unavailable_not_blocked(self):
