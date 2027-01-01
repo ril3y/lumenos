@@ -1002,6 +1002,29 @@ class Renew(Case):
         await self.ended('session_ended', r)
         self.assertLess(loop.time() - began, 3)
 
+    async def test_renews_timed_to_dodge_the_full_check_cannot_outlive_the_auth_age(self):
+        # One renew just before the full check is due used to buy a whole lease with no check at all.
+        self.tune(AUTH_CHECK_S=0.4, AUTH_MAX_AGE_S=0.8, LEASE_S=0.6)
+        h, view, r = await self.held()
+        loop = asyncio.get_running_loop()
+        began, asked = loop.time(), self.control.auth.checks
+        self.control.auth.epoch = 'epoch2'   # the password was changed
+        await asyncio.sleep(0.3)             # younger than AUTH_CHECK_S: a live-cookie renew
+        self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
+        self.assertEqual(self.control.auth.checks, asked)
+        await self.ended('lease_lapsed', r)
+        self.assertLess(loop.time() - began, 0.8 + 0.3)
+
+    async def test_the_auth_age_cap_does_not_bind_at_the_pages_cadence(self):
+        self.assertLessEqual(self.C.AUTH_CHECK_S + 2 + 1, self.C.AUTH_MAX_AGE_S)   # a check late by one renew still fits
+        self.assertLessEqual(self.C.AUTH_MAX_AGE_S - self.C.AUTH_CHECK_S, self.C.LEASE_S)
+        self.tune(AUTH_CHECK_S=0.4, AUTH_MAX_AGE_S=0.8, LEASE_S=0.6)
+        h, view, r = await self.held()
+        for _ in range(12):                  # 2.4 s at the page's pace, scaled: renew every 0.2 s
+            await asyncio.sleep(0.2)
+            self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))
+
     async def test_a_changed_password_seen_by_any_owner_request_ends_the_view(self):
         h, view, r = await self.held()
         self.control.auth.epoch = 'epoch2'

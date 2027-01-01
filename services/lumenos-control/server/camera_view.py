@@ -62,9 +62,12 @@ PRIVACY_POLL_S = 15
 PRIVACY_TIMEOUT_S = 5
 HELPER_END_ASK_S = 2      # when the helper's stream ends: one question to the privacy helper, to name the reason
 # Renew is a live cookie + Origin/CSRF check; the full owner check (the root PAM helper, one systemd
-# instance a call) is made again by a renew once it is this old, so a changed password still ends
-# the view within the lease.
-AUTH_CHECK_S = 6
+# instance a call) is made again by a renew once it is AUTH_CHECK_S old. A renew never extends the
+# lease past AUTH_MAX_AGE_S after the last full check, so however renews are timed, a changed
+# password stops the pictures within AUTH_MAX_AGE_S. The page renews every 2 s: checks fall at
+# 4 s, 8 s, ... and the cap does not bind unless a check is late by more than one renew.
+AUTH_CHECK_S = 4
+AUTH_MAX_AGE_S = 8
 FEED_PERIOD_S = 1
 FRAME_MAX = 512 * 1024
 LINE_MAX = 256
@@ -550,7 +553,7 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         if view is not None:
             reason = check(view)
             if reason is None:
-                view['lease'] = control.clock() + LEASE_S
+                view['lease'] = min(control.clock() + LEASE_S, view['auth_at'] + AUTH_MAX_AGE_S)
                 return web.json_response({'lease_s': LEASE_S})
             end(view, reason)
         return gone(request, row)
