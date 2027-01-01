@@ -192,6 +192,7 @@ class DisplayState:
         self.changed_at = None
         self.cached_at = -math.inf
         self.cached = False
+        self.quiet = True
 
     def __call__(self):
         now = self.clock()
@@ -206,6 +207,7 @@ class DisplayState:
             self.last_ts, self.changed_at = ts, now
         alive = self.changed_at is not None and 0 <= now - self.changed_at <= UI_STATE_FRESH_S
         self.cached, self.cached_at = bool(alive and known_awake(value, self.utc(), monotonic=now)), now
+        self.quiet = not (self.cached and value.get('quiet') is False and value.get('backlightMode') == 'full')
         return self.cached
 
 

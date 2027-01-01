@@ -41,6 +41,20 @@ export function ConsentCard({ app, busy, onAllow, onLater }: Props) {
     setApproved((list) =>
       on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item),
     );
+  const permissions = app.consent_items.filter((item) => !app.exceptions.includes(item));
+  const exceptions = app.consent_items.filter((item) => app.exceptions.includes(item));
+  const choices = (items: string[]) =>
+    items.map((item) => (
+      <label key={item} className="apps-ask-check">
+        <input
+          type="checkbox"
+          checked={chosen.includes(item)}
+          disabled={busy || stale}
+          onChange={(event) => toggle(item, event.target.checked)}
+        />
+        <span>{consentItemSentence(item, app.title, app.limits)}</span>
+      </label>
+    ));
   return (
     <article className="tile apps-consent" aria-labelledby="apps-consent-title">
       <div className="apps-consent-main">
@@ -63,23 +77,22 @@ export function ConsentCard({ app, busy, onAllow, onLater }: Props) {
       </div>
       <div className="apps-consent-side">
         {app.consent_items.length ? (
+          <p className="hint">
+            {stale
+              ? 'This page is out of date for those permissions. Reload it to review them.'
+              : 'Tick only what you want. Each choice needs your Mirror password.'}
+          </p>
+        ) : null}
+        {permissions.length ? (
           <fieldset className="apps-asks-sensitive">
-            <legend>
-              {stale
-                ? 'It also asks for more. This page is out of date for those; reload it to review them.'
-                : 'It also asks for these. Tick only what you want; each needs your Mirror password.'}
-            </legend>
-            {app.consent_items.map((item) => (
-              <label key={item} className="apps-ask-check">
-                <input
-                  type="checkbox"
-                  checked={chosen.includes(item)}
-                  disabled={busy || stale}
-                  onChange={(event) => toggle(item, event.target.checked)}
-                />
-                <span>{consentItemSentence(item, app.title, app.limits)}</span>
-              </label>
-            ))}
+            <legend>Optional permissions</legend>
+            {choices(permissions)}
+          </fieldset>
+        ) : null}
+        {exceptions.length ? (
+          <fieldset className="apps-asks-sensitive">
+            <legend>Exceptions — these hide signs people nearby would normally see.</legend>
+            {choices(exceptions)}
           </fieldset>
         ) : null}
         <div className="actions apps-consent-actions">

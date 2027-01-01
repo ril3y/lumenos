@@ -60,7 +60,7 @@ EXCEPTIONS = {'stage-without-card': ('display:stage',), 'sound-without-card': ('
               'camera-without-indicator': ('camera:preview', 'camera:record')}
 # Tier 3 (docs/app-store.md §4.2): each is its own consent line, approved with the owner password re-entered.
 TIER3_CAPABILITIES = ('display:stage', 'camera:preview', 'camera:record')
-CONSENT_WORDING = 1
+CONSENT_WORDING = 2
 BLOCKS_V1 = {'media-grid': 'media:play', 'gallery': 'media:play', 'now-playing': 'media:play'}
 BLOCKS_LATER = {'preview', 'record', 'recordings', 'arm', 'mirror-view', 'upload', 'settings', 'action'}
 STORE_HOST = 'github.com'
