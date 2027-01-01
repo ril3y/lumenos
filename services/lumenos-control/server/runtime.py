@@ -162,11 +162,11 @@ def validate_networks(values):
 # The owner site is the React build (site-src -> index.html, app.js, app.css). owner.css stays for
 # agent.html; face-model.js stays served because it is the shared face model (spec I4).
 STATIC={'/':'index.html','/app.js':'app.js','/app.css':'app.css','/owner.css':'owner.css','/manrope.woff2':'manrope.woff2','/manrope-OFL.txt':'manrope-OFL.txt','/outfit.woff2':'outfit.woff2','/outfit-OFL.txt':'outfit-OFL.txt','/face-model.js':'face-model.js','/icon.svg':'icon.svg','/icon-180.png':'icon-180.png','/favicon.ico':'icon-32.png'}
-def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None,ssh_client=None,camera_view=None,network_reader=None,network_send=None):
+def create_app(control,*,origin,networks,service_client=None,update_client=None,privacy_client=None,voice_client=None,motion_reader=None,apps_client=None,ssh_client=None,camera_view=None,network_reader=None,network_send=None,network_bind=None):
     parsed=urlsplit(origin);need(parsed.scheme=='https' and parsed.hostname and not parsed.path and not parsed.username,400,'https_origin_required')
     spec=importlib.util.spec_from_file_location('live_networks',Path(__file__).with_name('networks_routes.py'))
     network_routes=importlib.util.module_from_spec(spec);spec.loader.exec_module(network_routes)
-    access=network_routes.Access(validate_networks(networks),network_reader)
+    access=network_routes.Access(validate_networks(networks),network_reader,network_bind)
     # Added to every reply by the middleware; camera_view.py sets the same ones itself before its stream starts.
     security_headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
             'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -176,7 +176,7 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         try:
             peer=request.transport.get_extra_info('peername');ip=ipaddress.ip_address(peer[0])
             allowed=(ip.is_loopback or ip in ipaddress.ip_network('10.0.0.0/8') or ip in ipaddress.ip_network('172.16.0.0/12') or ip in ipaddress.ip_network('192.168.0.0/16') or ip in ipaddress.ip_network('169.254.0.0/16') or ip in ipaddress.ip_network('fc00::/7') or ip in ipaddress.ip_network('fe80::/10'))
-            nets,_=access.snapshot()
+            nets=access.admission()
             need(allowed and any(ip in n for n in nets),403,'lan_peer_required')
             need(len(request.headers.getall('Host',[]))==1 and request.headers.get('Host')==parsed.netloc,403,'host_refused')
             need(not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host')),403,'proxy_headers_refused')
@@ -466,6 +466,15 @@ class PamClient:
         need(priority is None or isinstance(priority,str)and len(priority)==64 and all(c in '0123456789abcdef'for c in priority),503,'auth_priority_invalid')
         return await self._query(b'A'+password.encode()if priority is None else b'P'+priority.encode()+b'\t'+password.encode())
 
+def read_networks(path, cfg):
+    raw=trusted_file(path,root_only=True)
+    current=parse(raw)
+    _,nets=CONFIG.validate(current)
+    # Only the allowlist may change live. Other settings require a restart.
+    need(all(current[k]==v for k,v in cfg.items() if k!='networks'),503,'networks_unavailable')
+    return raw,nets
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);args=p.parse_args()
     need(os.geteuid()!=0,503,'web_process_must_be_unprivileged')
@@ -480,14 +489,7 @@ def main():
     control.setup_card.configure(cfg['origin'],str(addr),control.certificate_sha256)
     async def run():
         mirror=pwd.getpwnam('mirror')
-        def network_reader():
-            raw=trusted_file(args.config,root_only=True)
-            current=parse(raw)
-            _,nets=CONFIG.validate(current)
-            # Only the allowlist may change live. Other settings require a restart.
-            need(all(current[k]==v for k,v in cfg.items() if k!='networks'),503,'networks_unavailable')
-            return raw,nets
-        app=create_app(control,origin=cfg['origin'],networks=cfg['networks'],network_reader=network_reader)
+        app=create_app(control,origin=cfg['origin'],networks=cfg['networks'],network_reader=lambda:read_networks(args.config,cfg),network_bind=cfg['bind'])
         runner=web.AppRunner(app,access_log=None,max_line_size=2048,max_field_size=4096,max_headers=32,keepalive_timeout=10)
         local=web.AppRunner(create_kiosk_app(control,uid=mirror.pw_uid),access_log=None)
         await runner.setup();await local.setup()

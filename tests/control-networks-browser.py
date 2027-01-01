@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory()as folder:
     sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen();origin='https://127.0.0.1:'+str(sock.getsockname()[1])
     ready=threading.Event();stop=threading.Event();failures=[]
     home, vpn = '127.0.0.0/8', '192.168.3.2'
-    networks = [home]
+    networks = [home, '192.168.1.0/24']
     calls = []
     def reader():
         return json.dumps(networks).encode(), R.CONFIG.networks(networks)
@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory()as folder:
             raise OSError('lost acknowledgement')
     async def serve():
         control=R.Control(base,auth=FakeAuth())
-        runner=web.AppRunner(R.create_app(control,origin=origin,networks=networks,network_reader=reader,network_send=send),access_log=None)
+        runner=web.AppRunner(R.create_app(control,origin=origin,networks=networks,network_reader=reader,network_send=send,network_bind='192.168.1.8'),access_log=None)
         await runner.setup();await web.SockSite(runner,sock,ssl_context=ctx).start();ready.set()
         try:
             while not stop.is_set():await asyncio.sleep(.05)
@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory()as folder:
                 tab(page,'System','Allowed networks')
                 view = page.locator('#view-networks')
                 expect(view).to_contain_text(home)
+                expect(view).to_contain_text('Mirror’s own network')
+                expect(view.get_by_role('button',name='Remove 192.168.1.0/24')).to_have_count(0)
                 expect(view.get_by_role('button',name='Remove '+home)).to_have_count(0)
                 if width > 760:
                     fits(page,'networks')

@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location('network_edits', Path(__file__).wi
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 SOCKET = '/run/lumenos-control-networks.sock'
-ERRORS = {'networks_current': 409, 'networks_duplicate': 409, 'networks_missing': 409,
+ERRORS = {'networks_home': 409, 'networks_mode': 409, 'networks_current': 409, 'networks_duplicate': 409, 'networks_missing': 409,
           'networks_limit': 409, 'networks_invalid': 400, 'networks_stale': 409}
 
 
@@ -38,24 +38,34 @@ async def dispatch(edit):
 
 class Access:
     """Read the same trusted bytes on admission and after a save. Also evict existing streams."""
-    def __init__(self, initial, reader):
-        self.initial = initial
+    def __init__(self, initial, reader, bind=None):
+        self.last_good = tuple(initial)
+        self.bind = ipaddress.ip_address(bind) if bind is not None else None
         self.reader = reader
         self.active = {}
 
     def snapshot(self):
         if self.reader is None:
-            return self.initial, None
+            return self.last_good, None
         raw, nets = self.reader()
-        return nets, hashlib.sha256(raw).hexdigest()
+        if not nets:
+            raise ValueError('networks_unavailable')
+        self.last_good = tuple(nets)
+        return self.last_good, hashlib.sha256(raw).hexdigest()
+
+    def admission(self):
+        # Editing always needs a fresh snapshot. Existing access survives read faults.
+        try:
+            return self.snapshot()[0]
+        except Exception:
+            return self.last_good
 
     def sweep(self):
         if not self.active:
             return
-        try:
-            networks, _ = self.snapshot()
-        except Exception:
-            networks = ()
+        networks = self.admission()
+        if not networks:
+            return
         for transport, peer in list(self.active.items()):
             if not any(peer in net for net in networks):
                 transport.abort()
@@ -87,7 +97,9 @@ def install(app, control, access, *, web, need, Refused, body, same_origin, cook
         need(revision is not None, 503, 'networks_unavailable')
         protected = [str(n) for n in nets if peer in n]
         need(protected, 403, 'lan_peer_required')
-        return dict(networks=list(map(str, nets)), protected=protected, revision=revision, peer=str(peer))
+        home = [str(n) for n in nets if access.bind is not None and access.bind in n]
+        return dict(networks=list(map(str, nets)), protected=protected, home=home,
+                    revision=revision, peer=str(peer))
 
     async def read(request):
         same_origin(request)
@@ -112,7 +124,7 @@ def install(app, control, access, *, web, need, Refused, body, same_origin, cook
         before = current(request)
         need(before['revision'] == data['revision'], 409, 'networks_stale')
         try:
-            expected = policy.plan(before['networks'], data['op'], data['network'], before['peer'])
+            expected = policy.plan(before['networks'], data['op'], data['network'], before['peer'], access.bind)
         except ValueError as exc:
             code = str(exc) if str(exc) in ERRORS else 'networks_invalid'
             raise Refused(ERRORS[code], code) from None
@@ -128,14 +140,22 @@ def install(app, control, access, *, web, need, Refused, body, same_origin, cook
         need(audit('requested', subject), 503, 'networks_unavailable')
         try:
             await send(edit)
+            # A confirmed removal must still restrict access if readback fails.
+            # Never extend access without a fresh trusted read, or undo a newer list.
+            if edit['op'] == 'remove' and list(map(str, access.last_good)) == before['networks']:
+                access.last_good = tuple(policy.CONFIG.networks(expected))
         except Exception as exc:
             audit('unconfirmed', subject)
             code = str(exc) if isinstance(exc, ValueError) and str(exc) in ERRORS else 'networks_unavailable'
             raise Refused(ERRORS.get(code, 503), code) from None
         finally:
             access.sweep()
-        result = current(request)
-        need(result['networks'] == expected, 409, 'networks_stale')
+        try:
+            result = current(request)
+            need(result['networks'] == expected, 409, 'networks_stale')
+        except Refused:
+            audit('unconfirmed', subject)
+            raise
         if not audit('changed', subject):
             result['audit_recorded'] = False
         return web.json_response(result)

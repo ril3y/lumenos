@@ -15,6 +15,8 @@ const errors: Readonly<Record<string, string>> = {
     'Enter a local IP address or a network starting at its first address, like 192.168.3.0/24.',
   networks_duplicate: 'That entry is already on the list.',
   networks_missing: 'That entry was already removed.',
+  networks_home: 'The Mirror needs its own network to stay on the list.',
+  networks_mode: 'The configuration file permissions need repair before you can save.',
   networks_current: 'You cannot remove a network you’re connected through.',
   networks_stale: 'The list changed elsewhere. Check the updated list before trying again.',
   networks_unavailable: 'The Mirror could not confirm the list. Refresh to check.',
@@ -25,6 +27,7 @@ const errors: Readonly<Record<string, string>> = {
 type List = {
   networks: string[];
   protected: string[];
+  home: string[];
   peer: string;
   revision: string;
   audit_recorded?: boolean;
@@ -41,6 +44,8 @@ function confirmed(reply: unknown): List {
     !list.networks.length ||
     list.networks.length > 16 ||
     !list.networks.every((n) => typeof n === 'string') ||
+    !Array.isArray(list.home) ||
+    !list.home.every((n) => typeof n === 'string' && list.networks?.includes(n)) ||
     !Array.isArray(list.protected) ||
     !list.protected.length ||
     !list.protected.every((n) => list.networks?.includes(n))
@@ -135,14 +140,16 @@ export function NetworksView() {
         <div className="networks-grid">
           <Tile title="Allowed addresses" titleId="networks-list">
             <p className="hint">
-              You’re connecting from <code>{list.peer}</code>. Entries covering this address stay on
-              the list.
+              You’re connecting from <code>{list.peer}</code>. To remove a range covering your
+              address, connect through a different network first.
             </p>
             <ul className="tile-scroll" aria-label="Allowed addresses">
               {list.networks.map((network, index) => (
                 <li key={index + '-' + network}>
                   <code>{network}</code>
-                  {list.protected.includes(network) ? (
+                  {list.home.includes(network) ? (
+                    <span className="hint">Mirror’s own network</span>
+                  ) : list.protected.includes(network) ? (
                     <span className="hint">In use</span>
                   ) : (
                     <button

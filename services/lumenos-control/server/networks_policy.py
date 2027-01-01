@@ -8,7 +8,7 @@ CONFIG = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(CONFIG)
 
 
-def plan(networks, op, network, peer):
+def plan(networks, op, network, peer, bind=None):
     """Keep the peer admitted and prohibit removal of even an overlapping current range."""
     if type(networks) is not list or op not in ('add', 'remove'):
         raise ValueError('networks_invalid')
@@ -36,5 +36,7 @@ def plan(networks, op, network, peer):
             raise ValueError('networks_missing')
         if address in target:
             raise ValueError('networks_current')
+        if bind is not None and ipaddress.ip_address(bind) in target:
+            raise ValueError('networks_home')
         entries.remove(target)
     return [str(net) for net in entries]

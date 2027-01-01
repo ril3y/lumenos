@@ -243,7 +243,7 @@ operator (these commands have not been run by code-lulu):
 sudo systemd-sysusers /usr/lib/sysusers.d/lumenos-control.conf
 sudo systemctl daemon-reload
 sudo systemctl restart lumenos-web.service
-sudo systemctl enable --now lumenos-control-auth.socket lumenos-control.timer lumenos-control-bootstrap.timer
+sudo systemctl enable --now lumenos-control-auth.socket lumenos-control-networks.socket lumenos-control.timer lumenos-control-bootstrap.timer
 ```
 
 The web restart loads mirror's new supplementary group. The service has no Install
@@ -373,6 +373,23 @@ path has been implemented or tested on the Mirror by this work.
 
 ## In-place upgrade precheck and coordinated replacement
 
+### Allowed networks and recovery
+
+The owner can use System → Allowed networks to add or remove one local address or CIDR.
+GET `/owner/networks` shows the requesting peer and entries protected by the peer or
+the Mirror’s bind address. POST `/owner/networks` requires the current revision,
+owner password, session, Origin and CSRF. The fixed `networks-helper.py` runs through
+`lumenos-control-networks.socket` and `lumenos-control-networks@.service`.
+Control keeps serving the last validated list during a read failure and refuses edits
+until a fresh read succeeds. A control restart still requires a valid file.
+
+The helper syncs the original bytes to `/etc/lumenos/control.json.previous` before
+replacing `control.json`. Both use mode 0644 and root ownership with the default
+group. For recovery over SSH or console, check that the previous list admits the
+recovery client and the LAN, validate the backup with preinstall-check.py, then
+restore it atomically while control is stopped. A restore can reopen removed access.
+The backup is one generation deep. See [Allowed networks](../../../docs/allowed-networks.md).
+
 Before stopping or replacing the working installation, run the NEW reviewed
 candidate's dependency-free config gate (root-owned existing config required):
 
@@ -403,7 +420,10 @@ BACKUP=/var/backups/lumenos-control-before-upgrade
 mkdir -m 0700 "$BACKUP"
 # Preserve the presence/absence of bootstrap units and their enable link exactly.
 : >"$BACKUP/bootstrap.list"
-for path in etc/systemd/system/lumenos-control-bootstrap.service \
+for path in etc/systemd/system/lumenos-control-networks.socket \
+  etc/systemd/system/lumenos-control-networks@.service \
+  etc/systemd/system/sockets.target.wants/lumenos-control-networks.socket \
+  etc/systemd/system/lumenos-control-bootstrap.service \
   etc/systemd/system/lumenos-control-bootstrap.timer \
   etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer; do
   if [ -e "/$path" ] || [ -L "/$path" ]; then printf '%s\n' "$path" >>"$BACKUP/bootstrap.list"; fi
@@ -414,6 +434,9 @@ for unit in lumenos-control-bootstrap.timer lumenos-control-bootstrap.service; d
 done
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
+if systemctl cat lumenos-control-networks.socket >/dev/null 2>&1; then
+  systemctl stop lumenos-control-networks.socket 'lumenos-control-networks@*.service'
+fi
 systemctl stop lumenos-web.service
 tar -C / -cpf "$BACKUP/payload.tar" \
   etc/pam.d/lumenos-control \
@@ -431,7 +454,7 @@ tar --no-same-owner --no-overwrite-dir -C / -xpf "$ARCHIVE"
 install -o root -g root -m 0755 "$BRIDGE" /usr/local/sbin/lumenos-web
 systemd-sysusers
 systemctl daemon-reload
-systemctl enable --now lumenos-control-auth.socket lumenos-control.timer lumenos-control-bootstrap.timer
+systemctl enable --now lumenos-control-auth.socket lumenos-control-networks.socket lumenos-control.timer lumenos-control-bootstrap.timer
 systemctl start lumenos-web.service lumenos-control.service
 ```
 
@@ -452,8 +475,14 @@ for unit in lumenos-control-bootstrap.timer lumenos-control-bootstrap.service; d
 done
 systemctl stop lumenos-control.timer lumenos-control.service lumenos-control-auth.socket
 systemctl stop 'lumenos-control-auth@*.service'
+if systemctl cat lumenos-control-networks.socket >/dev/null 2>&1; then
+  systemctl stop lumenos-control-networks.socket 'lumenos-control-networks@*.service'
+fi
 systemctl stop lumenos-web.service
 rm -rf /usr/local/lib/lumenos-control
+rm -f /etc/systemd/system/lumenos-control-networks.socket \
+  /etc/systemd/system/lumenos-control-networks@.service \
+  /etc/systemd/system/sockets.target.wants/lumenos-control-networks.socket
 rm -f /etc/systemd/system/lumenos-control-bootstrap.service \
   /etc/systemd/system/lumenos-control-bootstrap.timer \
   /etc/systemd/system/timers.target.wants/lumenos-control-bootstrap.timer

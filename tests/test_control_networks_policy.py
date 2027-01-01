@@ -70,7 +70,10 @@ class Helper(unittest.TestCase):
         inode = self.path.stat().st_ino
         with mock.patch.object(os, 'fsync', wraps=os.fsync) as sync:
             self.edit()
-            self.assertEqual(sync.call_count, 2)
+            self.assertEqual(sync.call_count, 4)
+        previous = self.root / 'control.json.previous'
+        self.assertEqual(previous.read_bytes(), self.raw)
+        self.assertEqual(previous.stat().st_mode & 0o7777, 0o644)
         self.assertNotEqual(inode, self.path.stat().st_ino)
         self.assertEqual(self.path.stat().st_mode & 0o7777, 0o644)
         self.assertEqual(json.loads(self.path.read_bytes()), {**self.cfg, 'networks': [VPN, HOME]})
@@ -104,7 +107,10 @@ class Helper(unittest.TestCase):
 
     def test_refuse_unsafe_file(self):
         self.path.chmod(0o666)
-        with self.assertRaises(H.S.ServiceError):
+        with self.assertRaisesRegex(ValueError, 'networks_mode'):
+            self.edit()
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'networks_mode'):
             self.edit()
         self.path.chmod(0o644)
         other = self.root / 'other'
@@ -158,3 +164,42 @@ class Helper(unittest.TestCase):
                 writer.sendall(json.dumps(self.request).encode() + b'\n')
                 self.assertEqual(H.serve(reader)['ok'], allowed)
                 self.assertEqual(edit.called, allowed)
+
+    def test_home_network_protected_on_vpn(self):
+        self.edit()
+        data = self.path.read_bytes()
+        self.request.update(op='remove', revision=hashlib.sha256(data).hexdigest())
+        with self.assertRaisesRegex(ValueError, 'networks_home'):
+            self.edit()
+        self.assertEqual(self.path.read_bytes(), data)
+        self.assertEqual((self.root / 'control.json.previous').read_bytes(), self.raw)
+
+    def test_backup_precedes_live_replace(self):
+        rename = os.replace
+        def fail_live(src, dest, **kwargs):
+            if dest == H.CONFIG:
+                self.assertEqual((self.root / 'control.json.previous').read_bytes(), self.raw)
+                raise OSError('write failed')
+            rename(src, dest, **kwargs)
+        with mock.patch.object(os, 'replace', side_effect=fail_live), self.assertRaises(OSError):
+            self.edit()
+        self.assertEqual(self.path.read_bytes(), self.raw)
+        self.assertEqual((self.root / 'control.json.previous').read_bytes(), self.raw)
+
+    def test_lock_permissions(self):
+        lock = self.root / '.control-networks.lock'
+        lock.touch()
+        lock.chmod(0o644)
+        with self.assertRaises(H.S.ServiceError):
+            self.edit()
+
+    def test_revalidate_after_edit(self):
+        with mock.patch.object(H.P, 'plan', return_value=[]), self.assertRaises(ValueError):
+            self.edit()
+        self.assertEqual(self.path.read_bytes(), self.raw)
+
+    def test_socket_ordered_and_optional(self):
+        lines = (SERVER / 'lumenos-control.service').read_text().splitlines()
+        for key in ('Wants', 'After', 'Requires'):
+            units = next(line.split('=', 1)[1].split() for line in lines if line.startswith(key + '='))
+            self.assertEqual('lumenos-control-networks.socket' in units, key != 'Requires')
