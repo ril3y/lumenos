@@ -6,6 +6,8 @@ import { api, errorText, hasStatus, setCsrf, getCsrf } from '../api/client';
 import type { LoginResult, OwnerState } from '../api/types';
 import { useListeners } from '../hooks/useListeners';
 import { useStatus } from '../hooks/useStatus';
+import { loadFlight } from '../views/updates/flightStore';
+import { signInNotice } from '../views/updates/restart';
 import { SessionContext, type Session, type SessionMode } from './SessionContext';
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -29,7 +31,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       emitSessionEnd();
       setCsrf('');
       setMode('signin');
-      status(message, 'error');
+      // A session lost to the restart of an update is expected: say that, not an error.
+      const notice = signInNotice(loadFlight(), Date.now());
+      if (notice) status(notice, 'notice');
+      else status(message, 'error');
       setFocusSignIn((n) => n + 1);
     },
     [status, emitSessionEnd],
@@ -99,7 +104,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       (error: unknown) => {
         setCsrf('');
         setMode('signin');
-        if (hasStatus(error, 401)) status('Sign in with your Mirror password.');
+        const notice = signInNotice(loadFlight(), Date.now());
+        if (hasStatus(error, 401) && notice) status(notice, 'notice');
+        else if (hasStatus(error, 401)) status('Sign in with your Mirror password.');
         else status(errorText(error), 'error');
       },
     );

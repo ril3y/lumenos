@@ -20,7 +20,7 @@ export function StatusProvider({ children }: { children: ReactNode }) {
   const status = useCallback<StatusFn>((text, tone = 'info', retry) => {
     window.clearTimeout(timer.current);
     setMessage({ text, tone, retry });
-    if (text && tone !== 'error') {
+    if (text && tone === 'info') {
       // Like the old toast, clearing keeps the tone and drops the text and any retry button.
       timer.current = window.setTimeout(() => {
         setMessage((current) => ({ ...current, text: '', retry: undefined }));

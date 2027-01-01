@@ -1,7 +1,8 @@
 // The status toast: one quiet line at the bottom edge (#status).
 import { createContext } from 'react';
 
-export type Tone = 'info' | 'error';
+/** notice: neutral like info, but it stays until replaced (a message the owner must not miss). */
+export type Tone = 'info' | 'error' | 'notice';
 
 export interface StatusRetry {
   label: string;
@@ -9,8 +10,8 @@ export interface StatusRetry {
 }
 
 /**
- * Show `text` in the status toast. Non-error text clears itself after 4.5 s; errors stay until
- * replaced. An optional retry button is appended after the text. status('') clears it.
+ * Show `text` in the status toast. Info text clears itself after 4.5 s; errors and notices stay
+ * until replaced. An optional retry button is appended after the text. status('') clears it.
  */
 export type StatusFn = (text: string, tone?: Tone, retry?: StatusRetry) => void;
 

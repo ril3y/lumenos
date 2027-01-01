@@ -1,6 +1,5 @@
 // Owner-readable text for update states, phases and refusals.
 import { errorCode } from '../../api/client';
-import { mayRestart } from './presentation';
 import type { OsUpdateStatus, UiUpdateStatus, UpdateProgress } from './types';
 
 export const STATE_LABELS: Readonly<Record<string, string>> = {
@@ -102,11 +101,6 @@ export function updatesRunning(ui: UiUpdateStatus, os: OsUpdateStatus): boolean 
     working(ui.progress) ||
     working(os.progress)
   );
-}
-
-/** The Mirror is about to restart (or is restarting) for an OS update: a lost connection is expected. */
-export function expectsRestart(os: OsUpdateStatus | undefined): boolean {
-  return mayRestart(os?.state, os?.progress?.phase, os?.progress?.stale);
 }
 
 const ERRORS: Readonly<Record<string, string>> = {

@@ -2,8 +2,8 @@
 // Reads happen on show, on Refresh, on return-to-tab, and every 2 s only while an update runs and
 // the view is visible; nothing polls in the background. Opening the view also checks each part
 // that may be checked, one after the other (autoCheck.ts decides; useChecks remembers). During an
-// OS install the Mirror restarts: a failed read then means "reconnecting", and reads continue
-// every 5 s until it answers.
+// OS install the Mirror restarts: a failed read is then expected, the OS tile says the Mirror is
+// restarting (useFlight, restart.ts), and reads continue with a gentle backoff until it answers.
 import { useEffect, useRef, useState } from 'react';
 import { api, errorText, hasStatus } from '../../api/client';
 import { useDocumentVisibility } from '../../hooks/useDocumentVisibility';
@@ -15,14 +15,14 @@ import { useStatus } from '../../hooks/useStatus';
 import { useView } from '../../hooks/useView';
 import { useLiveStatus } from '../../hooks/useLiveStatus';
 import { CHECK_OP, type Part } from './autoCheck';
-import { reconnectMessage } from './presentation';
 import type { Tone } from '../../status/StatusContext';
-import { expectsRestart, updateErrorMessage, updatesRunning } from './messages';
+import { updateErrorMessage, updatesRunning } from './messages';
+import { AWAY_TIMEOUT_MS, isAway, type FlightView } from './restart';
 import type { UpdateOp, UpdatesStatus } from './types';
 import { useChecks } from './useChecks';
+import { useFlight } from './useFlight';
 
 const POLL_MS = 2000;
-const RECONNECT_MS = 5000;
 
 const PATHS: Readonly<Record<UpdateOp, string>> = {
   check: '/owner/updates/check-now',
@@ -61,6 +61,7 @@ export function useUpdates() {
   const timer = useRef<number | undefined>(undefined);
   const last = useRef<UpdatesStatus | null>(null);
   const checks = useChecks();
+  const flight = useFlight();
 
   /** Every fresh status: settle finished checks, then start the next automatic one, if any. */
   function fresh(next: UpdatesStatus): void {
@@ -78,15 +79,17 @@ export function useUpdates() {
       last.current = next;
       setValue(next);
       setBodyLocked(false);
-      if (updatesRunning(next.ui, next.os))
-        timer.current = window.setTimeout(() => void read(true, true), POLL_MS);
+      again(flight.observe({ kind: 'status', status: next }), next, true);
       fresh(next);
     },
     fail: (error) => {
       checks.lost();
       setBodyLocked(true);
-      if (hasStatus(error, 401)) signin(errorText(error));
-      else setFeedback({ text: updateErrorMessage(error), tone: 'error' });
+      if (hasStatus(error, 401)) {
+        flight.observe({ kind: 'signed-out' });
+        signin(errorText(error));
+      } else if (!away(flight.observe({ kind: 'unreachable', last: last.current })))
+        setFeedback({ text: updateErrorMessage(error), tone: 'error' });
     },
   });
 
@@ -96,39 +99,56 @@ export function useUpdates() {
     return shownAndSignedIn.current && document.visibilityState === 'visible';
   }
 
+  /** Read again later: every 2 s while an update runs, more gently while the Mirror restarts. */
+  function again(view: FlightView, next: UpdatesStatus | null, keepFeedback: boolean): void {
+    const delay =
+      next && updatesRunning(next.ui, next.os) ? POLL_MS : flight.delay(view, isVisible());
+    if (delay !== null)
+      timer.current = window.setTimeout(() => void read(keepFeedback, true), delay);
+  }
+
+  /** The Mirror is away for its restart: keep the last known state, say so in the OS tile. */
+  function away(view: FlightView): boolean {
+    if (!isAway(view)) return false;
+    setFeedback({ text: '', tone: 'info' });
+    setBodyLocked(true);
+    window.clearTimeout(timer.current);
+    again(view, null, true);
+    return true;
+  }
+
   async function read(keepFeedback = false, passive = false): Promise<boolean> {
     window.clearTimeout(timer.current);
     if (busy.current || !isVisible()) return false;
     busy.current = true;
     live.cancel();
     let next: UpdatesStatus | null;
+    // While the Mirror is away a request may hang on a dead connection: give up early, ask again.
+    const waiting = isAway(flight.shown.current);
+    const controller = new AbortController();
+    const giveUp = waiting ? window.setTimeout(() => controller.abort(), AWAY_TIMEOUT_MS) : 0;
     try {
-      next = await api<UpdatesStatus>('/owner/updates', 'GET', undefined, { passive });
+      next = await api<UpdatesStatus>('/owner/updates', 'GET', undefined, {
+        passive,
+        signal: controller.signal,
+      });
       last.current = next;
       setValue(next);
       setBodyLocked(false);
       if (!keepFeedback) setFeedback({ text: '', tone: 'info' });
-      if (updatesRunning(next.ui, next.os)) {
-        timer.current = window.setTimeout(() => void read(false, true), POLL_MS);
-      }
+      again(flight.observe({ kind: 'status', status: next }), next, false);
     } catch (error) {
       next = null;
       checks.lost();
       if (hasStatus(error, 401)) {
+        flight.observe({ kind: 'signed-out' });
         signin(errorText(error));
-      } else if (expectsRestart(last.current?.os)) {
-        // The OS install restarts the Mirror: keep the last known state and reconnect.
-        setFeedback({
-          text: reconnectMessage(last.current?.os.progress?.phase),
-          tone: 'info',
-        });
-        setBodyLocked(true);
-        timer.current = window.setTimeout(() => void read(true, true), RECONNECT_MS);
-      } else {
+      } else if (!away(flight.observe({ kind: 'unreachable', last: last.current }))) {
         setFeedback({ text: updateErrorMessage(error), tone: 'error' });
         setBodyLocked(true);
       }
     } finally {
+      window.clearTimeout(giveUp);
       busy.current = false;
       setRefreshLocked(false);
     }
@@ -144,6 +164,7 @@ export function useUpdates() {
   async function request(op: UpdateOp, auto = false): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    flight.settle();
     live.cancel();
     window.clearTimeout(timer.current);
     setBodyLocked(true);
@@ -170,7 +191,7 @@ export function useUpdates() {
                 why:
                   'Installs LumenOS ' +
                   (target ?? 'from the signed channel') +
-                  '. The Mirror downloads it, then restarts to try it. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.' +
+                  '. The Mirror downloads it, then restarts to try it, which usually takes 2 to 5 minutes. Keep this page open: it says when the Mirror is back. If the new system is not healthy, it rolls back to the current one automatically. You may need to sign in again after the restart.' +
                   (last.current?.os.hardware_qualified
                     ? ''
                     : ' Hardware qualification for trial-boot writes and automatic rollback is not recorded. Install only if you can recover the Mirror with lemonshatter.'),
@@ -179,6 +200,9 @@ export function useUpdates() {
           (password) => send(op, password),
         );
         cancelled = !outcome.ok;
+        const now = last.current;
+        if (outcome.ok && op === 'install') flight.begin('ui', now?.ui.installed, target);
+        else if (outcome.ok) flight.begin('os', now?.os.installed ?? now?.os.version, target);
       } else {
         await send(op);
       }
@@ -203,20 +227,31 @@ export function useUpdates() {
     }
   }
 
-  useOnShow(() => {
-    checks.arm();
+  useOnShow(({ wasHidden }) => {
+    if (wasHidden) flight.settle();
+    // After a restart the first read is for the result; checks resume on the next visit.
+    if (!flight.pending()) checks.arm();
     void read();
   });
 
   useDocumentVisibility(() => {
     if (!isVisible()) window.clearTimeout(timer.current);
     else {
-      checks.arm();
+      if (!flight.pending()) checks.arm();
       void read();
     }
   });
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  return { value, feedback, bodyLocked, refreshLocked, checks: checks.checks, read, request };
+  return {
+    value,
+    feedback,
+    bodyLocked,
+    refreshLocked,
+    checks: checks.checks,
+    flight: flight.view,
+    read,
+    request,
+  };
 }
