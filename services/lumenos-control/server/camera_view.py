@@ -54,6 +54,7 @@ CARD_WAIT_S = 8           # the screen may have to wake before the renderer can 
 # The page sends its receipt as the sign enters the page, while its 0.45 s fade-in is still at
 # opacity 0: the camera waits this long after the receipt, so the sign is fully visible first.
 SIGN_SETTLE_S = 0.6
+SETTLE_POLL_S = 0.02
 CARD_TTL_S = MAX_S + CARD_WAIT_S + 10
 CARD_LINGER_S = 3         # the sign outlasts the helper's ffmpeg (hang-up poll 0.5 s, TERM, 1 s, KILL)
 CONNECT_TIMEOUT_S = 5     # helper connect, and again its one reply line
@@ -153,9 +154,11 @@ async def read_part(reader):
     return data
 
 
-def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible,
+def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, validate, awake, card_visible, panel_lit,
             headers=None, connect=None, privacy=None, privacy_client=None, feed_path=FEED_PATH, trust_root=Path('/'), boot_id=None):
-    """awake / confirm_card / card_visible: the same display receipt functions the apps routes get.
+    """awake / card_visible: the display receipt functions (runtime.py wake_receipt). panel_lit()
+    -> bool: the root dimmer's read-back record proves the panel lit at full (indicator.PanelState);
+    required with them before the camera and before every frame, for every view, day or night.
     connect() -> (reader, writer) of the helper. privacy_client: the root privacy helper's client
     (privacy_routes.Client); the gate /etc/lumenos/privacy is root-only, so this unprivileged
     process asks the helper's status and never reads it. privacy() -> awaitable bool replaces
@@ -205,6 +208,28 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
     def audit(event, subject=''):
         with control.tokens.db:
             control.tokens.audit(control.utc(), event, subject)
+
+    def lit():
+        """The display is known awake (the policy's record) AND the panel is proven lit (what the
+        root dimmer read back from the backlight). Asked before the camera and before every frame."""
+        return bool(awake()) and bool(panel_lit())
+
+    async def sign_lit_and_settled(view):
+        """True once this view's receipt and a lit panel have held together, without a break, for
+        SIGN_SETTLE_S. False when they have not come together within CARD_WAIT_S, or the view ended."""
+        deadline, since = control.clock() + CARD_WAIT_S, None
+        while not view['ended']:
+            now = control.clock()
+            if lit() and card_visible(PUBLISHER, CARD_ID, view['revision']):
+                since = now if since is None else since
+                if now - since >= SIGN_SETTLE_S:
+                    return True
+            else:
+                since = None
+                if now >= deadline:
+                    return False
+            await asyncio.sleep(SETTLE_POLL_S)
+        return False
 
     # ---- the sign ----
     def show_card():
@@ -302,7 +327,7 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         row = control.messages.get(key)
         if row is None or row['revision'] != view['revision']:
             return 'camera_sign_not_visible'
-        if not awake():
+        if not lit():
             return 'display_asleep'
         if not card_visible(PUBLISHER, CARD_ID, view['revision']):
             return 'camera_sign_not_visible'
@@ -508,16 +533,18 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                 lingering.cancel()
             view['revision'] = show_card()
             # The sign must be on the screen, confirmed by the renderer, before the camera is touched.
-            seen = await confirm_card(PUBLISHER, CARD_ID, view['revision'], CARD_WAIT_S)
+            # And on a panel that is really lit: the receipt (the page painted it) AND the root
+            # dimmer's read-back (power on, brightness at full) together, unbroken for the settle
+            # time. The receipt comes before the sign has faded in, and light can come after the
+            # receipt: the settle counts from the moment both are there.
+            seen = await sign_lit_and_settled(view)
             if view['ended']:
                 refuse(view)
-            # No receipt in time. display_asleep: the screen was never known lit (it could not be
-            # woken); camera_sign_not_visible: lit, but the page did not show the sign.
-            need(seen, 409, 'camera_sign_not_visible' if awake() else 'display_asleep')
-            # The receipt comes before the sign has faded in: let it become fully visible, then
-            # everything again (privacy, and the receipt still fresh for this revision, awake,
+            # Not in time. display_asleep: the panel was never known lit (it could not be woken,
+            # or its power is not confirmed); camera_sign_not_visible: lit, but no sign painted.
+            need(seen, 409, 'camera_sign_not_visible' if lit() else 'display_asleep')
+            # Then everything again (privacy, and the receipt still fresh for this revision, lit,
             # session) as the last step before the camera is touched.
-            await asyncio.sleep(SIGN_SETTLE_S)
             if not view['ended']:
                 gate = await camera_gate()
                 need(gate is None, 409, gate)

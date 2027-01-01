@@ -233,6 +233,64 @@ class DisplayState:
         self.cached_at = now
 
 
+BACKLIGHT_STATE = Path('/run/lumenos/backlight.json')
+BACKLIGHT_STATE_MAX_AGE_MS = 3000
+BACKLIGHT_STATE_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms',
+                                    'mode', 'power', 'brightness', 'level', 'max_brightness', 'lit'})
+PANEL_CACHE_S = 0.1
+
+
+def panel_lit(value, *, monotonic, boot_id):
+    """The root dimmer's read-back record says the panel is lit at full NOW: exact fields, this
+    boot, 0..3000 ms old by the writer's monotonic stamp, power on (or a backlight with no power
+    file), brightness read back equal to the full level it meant to set, and not zero. This is
+    applied evidence; the UI-state record (known_awake) is only the policy's intent."""
+    if not isinstance(value, dict) or set(value) != BACKLIGHT_STATE_FIELDS:
+        return False
+    ints = (('schema', 1, 1), ('seq', 1, 2 ** 53 - 1), ('mono_ms', 0, 2 ** 53 - 1), ('valid_for_ms', BACKLIGHT_STATE_MAX_AGE_MS, BACKLIGHT_STATE_MAX_AGE_MS),
+            ('brightness', 1, 2 ** 31), ('level', 1, 2 ** 31), ('max_brightness', 1, 2 ** 31))
+    if not all(type(value[k]) is int and low <= value[k] <= high for k, low, high in ints):
+        return False
+    if not (isinstance(value['generation'], str) and re.fullmatch('[0-9a-f]{32}', value['generation'])
+            and isinstance(boot_id, str) and value['boot_id'] == boot_id):
+        return False
+    if not 0 <= math.floor(monotonic * 1000) - value['mono_ms'] <= BACKLIGHT_STATE_MAX_AGE_MS:
+        return False
+    return (value['lit'] is True and value['mode'] == 'full' and value['power'] in ('on', 'absent')
+            and value['brightness'] == value['level'] <= value['max_brightness'])
+
+
+class PanelState:
+    """Callable: True only while the root dimmer's own record proves the panel lit at full.
+    The file must be root's, single-link, not group/world writable, under directories only root
+    can write (face_sleep.trusted_read): neither this process nor the UI user can make one.
+    Missing, stale, unreadable or odd means not lit. Cached for PANEL_CACHE_S."""
+
+    def __init__(self, path=BACKLIGHT_STATE, *, owners=frozenset({0}), trust_root=Path('/'), clock=time.monotonic, boot_id=None):
+        self.path, self.owners, self.trust_root, self.clock = Path(path), frozenset(owners), Path(trust_root), clock
+        self.boot_id = boot_id
+        self.cached_at, self.cached = -math.inf, False
+
+    def read(self):
+        try:
+            raw = _FACE.trusted_read(self.path, trust_root=self.trust_root, owners=self.owners, limit=1024)
+            value = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_constant)
+            if self.boot_id is None:
+                self.boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            return value
+        except (OSError, ValueError, UnicodeError, RecursionError, IndicatorError):
+            return None
+
+    def __call__(self):
+        now = self.clock()
+        if 0 <= now - self.cached_at < PANEL_CACHE_S:
+            return self.cached
+        value = self.read()
+        now = self.clock()  # the record may have been published during the read
+        self.cached, self.cached_at = bool(value is not None and panel_lit(value, monotonic=now, boot_id=self.boot_id)), now
+        return self.cached
+
+
 def _never_awake():
     return False
 

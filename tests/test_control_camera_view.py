@@ -12,6 +12,8 @@ import socket
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -77,7 +79,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.feed = self.run / 'camera-view.json'
         (top / 'state').mkdir(mode=0o700)
         self.sock = top / 'helper.sock'
-        self.allowed, self.awake, self.renderer_paints = True, True, True
+        self.allowed, self.awake, self.renderer_paints, self.panel = True, True, True, True
         self.line, self.script, self.interval, self.frame = OK, None, 0.02, JPEG
         self.connects, self.hangups, self.seen_feed, self.on_connect = [], 0, [], None
         self.privacy_client = Privacy()
@@ -101,7 +103,8 @@ class Case(unittest.IsolatedAsyncioTestCase):
                 raise self.allowed
             return self.allowed
         app = R.create_app(self.control, origin=self.origin, networks=['127.0.0.0/8'], privacy_client=self.privacy_client,
-                           camera_view={'connect': connect, 'privacy': privacy, 'feed_path': self.feed, 'trust_root': self.root})
+                           camera_view={'connect': connect, 'privacy': privacy, 'feed_path': self.feed, 'trust_root': self.root,
+                                        'panel_lit': lambda: self.panel_lit()})
         self.C = sys.modules['lumenos_camera_view']
         self.tune(**FAST)
         self.indicator = R.indicator_for(self.control)
@@ -117,6 +120,10 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.control.close()
         # Nothing is ever written under the trust root except the wake feed, and it is gone at the end.
         self.assertEqual([p for p in self.root.rglob('*') if p.is_file()], [])
+
+    def panel_lit(self):
+        """The root dimmer's applied-light evidence as control reads it (class Night: the real record)."""
+        return self.panel
 
     def close_helper_clients(self):  # asyncio.Server.close_clients() needs Python 3.13
         for writer in self.helper_writers:
@@ -720,6 +727,23 @@ class SignFullyVisibleFirst(Case):
         self.assertEqual(self.asked, 2, 'privacy is asked again after the settle')
         self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
 
+    async def test_light_that_breaks_while_the_sign_settles_starts_the_settle_again(self):
+        """The settle is 0.6 s of sign and light together without a break, not 0.6 s in total."""
+        self.tune(SIGN_SETTLE_S=0.6)
+        h = await self.login()
+        pending = asyncio.create_task(self.post('/owner/camera/view', h))
+        await self.settle(lambda: self.receipt_at is not None)
+        await asyncio.sleep(0.35)
+        self.panel = False                                              # the root record stops saying lit for a moment
+        await asyncio.sleep(0.1)
+        self.assertEqual((self.connects, pending.done()), ([], False))
+        self.panel = True
+        relit = asyncio.get_running_loop().time()
+        status, value = await pending
+        self.assertEqual((status, self.connects), (200, [True]), value)
+        self.assertGreaterEqual(self.connected_at[0] - relit, 0.6 - 0.05)
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
+
     async def test_a_receipt_lost_while_the_sign_settles_refuses_and_never_reaches_the_helper(self):
         self.tune(SIGN_SETTLE_S=0.6)
         with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
@@ -794,17 +818,85 @@ class Night(Case):
         for name in ('face_sleep_decision', 'camera_view_decision'):
             self.D.__dict__[name] = (lambda real: lambda cfg, monotonic=None, **kw: real(cfg, monotonic, **seam, **kw))(getattr(self.D, name))
         self.sleeping, self.bridge_runs, self.kiosk_runs, self.lit, self.records = True, True, True, [], 0
+        self.start_root_dimmer(Path(self.tmp.name))
         self.face_out = self.C.FEED.AtomicFeed(self.face_feed, trust_root=self.root, generation=self.control.generation)
         self.indicator.awake = R.INDICATOR.DisplayState(self.ui_state, owners={os.getuid()}, utc=self.control._utc, clock=self.control.clock)
         self.renderer.cancel()
         self.renderer = asyncio.create_task(self.paint())
         self.policy = asyncio.create_task(self.bridge())
-        await self.settle(lambda: self.records >= 3)
+        await self.settle(lambda: self.records >= 3 and self.backlight() == ('4', '0') and not self.panel_lit(), 'the root dimmer never powered the panel down')
         self.assertEqual((self.record()['awake'], self.record()['quietReason'], self.indicator.awake(), self.indicator.lit(True)), (False, 'face-sleep', False, False))
+        self.assertFalse(self.panel_lit())
+
+    def start_root_dimmer(self, top):
+        """The REAL lumenos-dim main() (its own module instance and replay guards, as its own
+        process has) on mock backlight files, publishing its read-back record under the trust
+        root. Seams: config, clock/sleep (so it can be stopped), signals, the UI replica read,
+        a 20 ms poll, no ramp, no Off grace, and `write_fails(path)` to make a backlight write fail."""
+        self.bl = top / 'backlight'
+        self.bl.mkdir()
+        for name, value in (('max_brightness', '100'), ('brightness', '100'), ('bl_power', '0')):
+            (self.bl / name).write_text(value)
+        (self.root / 'run/lumenos').mkdir()
+        os.chmod(self.root / 'run/lumenos', 0o755)
+        self.evidence = self.root / 'run/lumenos/backlight.json'
+        self.panel_reader = R.INDICATOR.PanelState(self.evidence, owners={os.getuid()}, trust_root=self.root, clock=self.control.clock)
+        self.write_fails, self.failed_writes = (lambda path: False), []
+        DM = self.DM = load('dim_night_root', ROOT / 'services/lumenos-dim/lumenos-dim.py')
+        seam = dict(trust_root=str(self.root), owners=frozenset({os.getuid()}))
+        for name in ('face_sleep_decision', 'camera_view_decision'):
+            DM.__dict__[name] = (lambda real: lambda cfg, monotonic=None, **kw: real(cfg, monotonic, **seam, **kw))(getattr(DM, name))
+        cfg = dict(self.cfg, BACKLIGHT_PATH=str(self.bl), BACKLIGHT_STATE_FILE=str(self.evidence), POLL_MS='20', RAMP_MS='0')
+        self.dimmer_stop = stop = threading.Event()
+
+        class Stopped(Exception):
+            pass
+
+        def sleep(seconds):
+            if stop.wait(seconds):
+                raise Stopped()
+
+        def opened(path, mode='r', *args, **kwargs):
+            if 'w' in mode and Path(path).parent == self.bl and self.write_fails(Path(path).name):
+                self.failed_writes.append(Path(path).name)
+                raise OSError('simulated backlight write failure')
+            return open(path, mode, *args, **kwargs)
+
+        def replica(cfg):
+            try:
+                return self.record()
+            except (OSError, ValueError):
+                return None
+        DM.load_conf, DM.open, DM.read_ui_replica, DM.FACE_OFF_GRACE_S = (lambda path: cfg), opened, replica, 0
+        DM.sys = types.SimpleNamespace(argv=['dim'], stderr=open(os.devnull, 'w'), exit=sys.exit)
+        DM.signal = types.SimpleNamespace(signal=lambda *args: None, SIGINT=2, SIGTERM=15)
+        DM.time = types.SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=sleep)
+
+        def run():
+            try:
+                DM.main()
+            except Stopped:
+                pass
+        self.root_dimmer = asyncio.create_task(asyncio.to_thread(run))
+
+    async def stop_root_dimmer(self):
+        self.dimmer_stop.set()
+        await self.root_dimmer
+
+    def backlight(self):
+        """(bl_power, brightness) as the mock panel's own files say."""
+        return (self.bl / 'bl_power').read_text().strip(), (self.bl / 'brightness').read_text().strip()
+
+    def panel_lit(self):
+        reader = getattr(self, 'panel_reader', None)
+        return reader is not None and reader()
 
     async def asyncTearDown(self):
         self.policy.cancel()
-        for path in (self.ui_state, self.face_feed, self.root / 'presence', self.root / 'health', self.root / 'ambient-dark'):
+        await self.stop_root_dimmer()
+        DM_err = self.DM.sys.stderr
+        DM_err.close()
+        for path in (self.ui_state, self.face_feed, self.evidence, self.root / 'presence', self.root / 'health', self.root / 'ambient-dark'):
             path.unlink(missing_ok=True)
         await super().asyncTearDown()
 
@@ -815,6 +907,11 @@ class Night(Case):
 
     def record(self):
         return json.loads(self.ui_state.read_text())
+
+    def sign_painted(self):
+        """The page's receipt for the sign is in (whatever the panel is doing)."""
+        row, card = self.sign(), self.indicator.ack.get('card')
+        return bool(row and card and card['publisher'] == 'platform_camera' and card['revision'] == row['revision'] and card['state'] == 'shown')
 
     async def agent_card(self, ttl_s=5):
         if getattr(self, 'agent', None) is None:
@@ -846,6 +943,10 @@ class Night(Case):
             if self.bridge_runs:
                 state = self.U.compute(policy=self.D, config=self.cfg)
                 state['ts'] = self.control._utc() + (seq % 100) / 100
+                if getattr(self, 'forge', False):   # what the unprivileged UI user could write: not evidence
+                    state['backlight'] = {'schema': 1, 'boot_id': BOOT, 'generation': 'f' * 32, 'seq': seq, 'mono_ms': int(now * 1000), 'valid_for_ms': 3000,
+                                          'mode': 'full', 'power': 'on', 'brightness': 100, 'level': 100, 'max_brightness': 100, 'lit': True}
+                    state['backlightApplied'] = state['lit'] = True
                 self.lit.append((state['awake'], state['backlightMode']))
                 tmp = self.ui_state.with_name('.ui-state.tmp')
                 tmp.write_text(json.dumps(state))
@@ -874,6 +975,7 @@ class Night(Case):
         await self.settle(lambda: self.record()['awake'] is False and not self.indicator.lit(True), 'the UI state never went back to asleep')
         self.assertEqual(self.record()['quietReason'], 'face-sleep')
         self.assertNotIn('ownerWake', self.record()['faceSleep'])
+        await self.settle(lambda: self.backlight() == ('4', '0') and not self.panel_lit(), 'the panel was left lit: %r' % (self.backlight(),))
 
     async def test_a_view_in_sleep_hours_wakes_the_screen_proves_the_sign_then_sleeps_again(self):
         face_before = json.dumps(self.control.stored_face(), sort_keys=True)
@@ -900,6 +1002,99 @@ class Night(Case):
         await self.asleep_again()
         self.assertEqual(json.dumps(self.control.stored_face(), sort_keys=True), face_before, 'the owner\'s saved schedule is untouched')
         self.assertEqual((self.audits('camera.view.start'), self.audits('camera.view.end')), ([''], ['stopped']))
+
+    # ---- applied light: the policy's intent is not enough ----
+    async def test_a_failed_unblank_is_retried_and_the_camera_waits_for_real_light(self):
+        """The power write fails for a while after the wake: the page paints the sign and sends
+        its receipt on a dark panel. No helper until the files read back on/full, and the settle
+        counts from that moment, not from the receipt."""
+        self.tune(SIGN_SETTLE_S=0.3, CARD_WAIT_S=8)
+        def fails(name):
+            return name == 'bl_power' and self.feed.exists() and time.monotonic() < self.fail_until
+        self.fail_until = time.monotonic() + 3600
+        self.write_fails = fails
+        seen = {}
+
+        async def connecting():
+            seen['files'], seen['lit'] = self.backlight(), self.panel_lit()
+        self.on_connect = connecting
+        h = await self.login()
+        pending = asyncio.create_task(self.post('/owner/camera/view', h))
+        await self.settle(lambda: self.sign() is not None and self.sign_painted())
+        receipt = time.monotonic()
+        await asyncio.sleep(0.5)                                        # the sign is painted and acknowledged; the panel is dark
+        self.assertEqual((self.backlight()[0], self.connects, self.panel_lit(), pending.done()), ('4', [], False, False))
+        self.assertTrue(self.indicator.lit(True), 'the policy record says awake all along: that is only its intent')
+        self.assertGreater(len(self.failed_writes), 3, 'the dimmer keeps retrying')
+        self.fail_until = 0                                             # the write goes through on the next poll
+        await self.settle(lambda: self.panel_lit())
+        light = time.monotonic()
+        status, value = await pending
+        self.assertEqual(status, 200, value)
+        self.assertEqual((self.connects, seen), ([True], {'files': ('0', '100'), 'lit': True}))
+        self.assertGreaterEqual(time.monotonic() - light, 0.3 - 0.12, 'the settle did not count from the light')
+        self.assertGreaterEqual(light - receipt, 0.5)
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+        await self.asleep_again()
+
+    async def test_a_panel_that_never_powers_on_refuses_and_forged_claims_do_not_count(self):
+        self.tune(CARD_WAIT_S=0.6)
+        self.write_fails = lambda name: name == 'bl_power'                # the panel is off already: only the wake needs this write
+        self.forge = True                                               # the UI user's record claims applied light too
+        h = await self.login()
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+        self.assertTrue(self.failed_writes)
+        self.assertIs(self.record()['backlight']['lit'], True)          # the forged claim was there, and was not read
+        self.assertEqual((self.connects, self.sign(), self.feed.exists(), self.backlight()[0]), ([], None, False, '4'))
+        self.assertEqual(self.audits('camera.view.end'), ['display_asleep'])
+        self.write_fails = lambda name: False
+        await self.asleep_again()
+        # Brightness that will not rise is the same: power on, level 0.
+        self.write_fails = lambda name: name == 'brightness'
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+        self.assertEqual(self.connects, [])
+        self.write_fails = lambda name: False
+        await self.asleep_again()
+
+    async def test_power_lost_during_a_view_ends_it(self):
+        for what in ('bl_power', 'brightness'):
+            with self.subTest(what):
+                self.control.buckets.pop('camera-view', None)
+                h, view, r = await self.held()
+                self.assertEqual(await self.read_frame(r), JPEG)
+                self.assertEqual((self.backlight(), self.panel_lit()), (('0', '100'), True))
+                self.write_fails = lambda name: name == what            # something else darkens the panel, and the dimmer cannot undo it
+                (self.bl / what).write_text('4' if what == 'bl_power' else '0')
+                await self.ended('display_asleep', r)
+                self.assertEqual(await self.post('/owner/camera/view/%s/renew' % view, h), (404, {'error': 'camera_view_gone', 'reason': 'display_asleep'}))
+                self.write_fails = lambda name: False
+                await self.asleep_again()
+                for row in list(self.control.tokens.db.execute('SELECT seq FROM audit WHERE event=?', ('camera.view.end',))):
+                    self.control.tokens.db.execute('DELETE FROM audit WHERE seq=?', row)
+
+    async def test_stale_evidence_ends_a_view_and_refuses_the_next(self):
+        """The root dimmer stops with its last record (lit) left behind: 3 s after its stamp the
+        record is no evidence, whatever the UI-state record goes on saying."""
+        h, view, r = await self.held()
+        last = json.loads(self.evidence.read_bytes())
+        self.assertIs(last['lit'], True)
+        await self.stop_root_dimmer()
+        raw = self.evidence.read_bytes()
+        began = self.control.clock()
+        await self.settle(lambda: self.audits('camera.view.end') != [], 'a stale record kept the view')
+        self.assertEqual(self.audits('camera.view.end'), ['display_asleep'])
+        self.assertGreaterEqual(self.control.clock() - json.loads(raw)['mono_ms'] / 1000, 3.0)
+        self.assertLess(self.control.clock() - began, 4.0)
+        self.assertEqual(self.evidence.read_bytes(), raw)
+        await self.all_dark()
+        self.tune(CARD_WAIT_S=0.4)
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+        self.assertEqual(len(self.connects), 1)
+        self.evidence.unlink()                                          # no record at all
+        self.control.buckets.pop('camera-view', None)
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+        self.assertEqual(len(self.connects), 1)
+        self.evidence.write_bytes(raw)
 
     async def test_no_helper_before_the_receipt_of_a_lit_screen(self):
         """The order in Sleep hours: feed, sign published, UI state awake, receipt, and only then the helper."""
@@ -1423,8 +1618,17 @@ class PrivacyHelper(unittest.IsolatedAsyncioTestCase):
             async def connect():
                 connects.append(1)
                 raise OSError('no helper in this test')
-            app = R.create_app(control, origin='https://mirror.test:8443', networks=['127.0.0.0/8'], privacy_client=privacy,
-                               camera_view={'connect': connect, 'feed_path': Path(folder) / 'feed/camera-view.json', 'trust_root': Path(folder)})
+            # Nor is there a seam for the applied light here: production builds the reader of the
+            # root dimmer's record itself (indicator.PanelState, root-owned file only).
+            panel = {'lit': True, 'made': []}
+
+            def panel_state(*args, **kwargs):
+                panel['made'].append((args, sorted(kwargs)))
+                return lambda: panel['lit']
+            with mock.patch.object(R.INDICATOR, 'PanelState', panel_state):
+                app = R.create_app(control, origin='https://mirror.test:8443', networks=['127.0.0.0/8'], privacy_client=privacy,
+                                   camera_view={'connect': connect, 'feed_path': Path(folder) / 'feed/camera-view.json', 'trust_root': Path(folder)})
+            self.assertEqual(panel['made'], [((), ['clock'])], 'the default record, owner root: no path or owner override')
             C = sys.modules['lumenos_camera_view']
             indicator = R.indicator_for(control)
             indicator.awake = lambda: True
@@ -1446,7 +1650,11 @@ class PrivacyHelper(unittest.IsolatedAsyncioTestCase):
                         error = 'camera_sign_not_visible' if not blocked else 'privacy_camera_blocked' if clear else 'camera_unavailable'
                         self.assertEqual((r.status, (await r.json())['error']), (409, error), reply)
                         self.assertEqual(('platform_camera', 'viewing') in control.revisions, not blocked)
-                self.assertEqual((privacy.calls, connects), ([{'op': 'status'}] * 6, []))
+                    control.buckets.clear()
+                    panel['lit'] = False   # awake by the policy record, the root dimmer's record does not say lit
+                    r = await client.post('/owner/camera/view', json={}, headers=h)
+                    self.assertEqual((r.status, (await r.json())['error']), (409, 'display_asleep'))
+                self.assertEqual((privacy.calls, connects), ([{'op': 'status'}] * 7, []))
             finally:
                 await client.close()
                 control.close()

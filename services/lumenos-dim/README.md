@@ -98,6 +98,22 @@ the Off that follows waits, as every Sleep Off does, for the UI record to observ
 then 9 s, so the panel goes dark about 9 to 12 s after the sign is gone. Brightness is `FULL_PCT`
 (the same level as any awake screen; there is no separate night level).
 
+### Applied backlight evidence (`/run/lumenos/backlight.json`)
+
+Everything above is **intent**. What was **applied** is a separate, root-written record. Each poll
+(`POLL_MS`, 500 ms) `main()` keeps nothing as "done": `Backlight.apply(mode)` reads `bl_power` and
+`brightness`, writes what differs (a failed write is logged and tried again on the next poll; there
+is no latched "powered" flag), reads both files back, and `BacklightStatePublisher` publishes what
+they say: `schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_for_ms` 3000, `mode` (the
+policy mode being applied), `power` (`on` = `bl_power` 0, `off`, `absent` = no such file,
+`unknown`), `brightness` (read back), `level` (what this mode means), `max_brightness` and `lit`
+(power on or absent, and brightness read back equal to a non-zero level). Atomic replace, 0644,
+owner root, in `/run/lumenos` (tmpfiles: root, 0755), so the UI user and control can read it and
+neither can write it. Control (`indicator.PanelState`) believes it only when root-owned, this
+boot and 0..3000 ms old, and requires `lit` at `full` before and throughout every owner camera
+view. The record is only written while this service runs: with the dimmer switched off or dead
+there is no applied evidence, and the camera view is refused (`display_asleep`).
+
 ## Settings and quiet hours (offline implementation, target test pending)
 
 The daemon re-reads `/etc/lumenos/settings.json` every poll, so validated Settings

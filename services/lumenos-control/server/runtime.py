@@ -354,11 +354,12 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
     if camera is None:
         spec=importlib.util.spec_from_file_location('lumenos_camera_view',Path(__file__).with_name('camera_view.py'))
         camera=importlib.util.module_from_spec(spec);sys.modules['lumenos_camera_view']=camera;spec.loader.exec_module(camera)
-    # camera_view: test seams only (connect, privacy, feed_path, trust_root, boot_id); production passes nothing.
+    # camera_view: test seams only (connect, privacy, feed_path, trust_root, boot_id, panel_lit); production passes nothing.
+    # panel_lit: the root dimmer's read-back record /run/lumenos/backlight.json (applied light, not the policy's intent).
     # The camera gate is root-only, so the view asks the same root privacy helper the Privacy page does.
     # The owner's view is the one owner wake: its receipt functions also count a screen the shared dim policy lit for it in the face Sleep window.
-    wake_receipt=dict(awake=lambda:indicator_for(control).lit(True),confirm_card=lambda p,i,r,*timeout:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,owner_wake=True),card_visible=lambda p,i,r:indicator_for(control).card_visible(p,i,r,control.generation,owner_wake=True))
-    camera.install(app,control,web=web,need=need,Refused=Refused,same_origin=same_origin,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,headers=security_headers,privacy_client=privacy_client,**wake_receipt,**(camera_view or {}))
+    wake_receipt=dict(awake=lambda:indicator_for(control).lit(True),card_visible=lambda p,i,r:indicator_for(control).card_visible(p,i,r,control.generation,owner_wake=True))
+    camera.install(app,control,web=web,need=need,Refused=Refused,same_origin=same_origin,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,headers=security_headers,privacy_client=privacy_client,**wake_receipt,**{'panel_lit':INDICATOR.PanelState(clock=control.clock),**(camera_view or {})})
     for path in ('show','notify','clear'):app.router.add_post('/v1/'+path,show)
     app.router.add_delete('/v1/show/{id}',delete);app.router.add_get('/v1/state',state)
     return app

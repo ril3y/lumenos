@@ -51,7 +51,15 @@ Routes:
   lit. Only the camera view counts an owner-woken screen as lit
   (`indicator.known_awake(owner_wake=True)`): `display_awake`, voice, the microphone
   indicator and apps keep the Sleep answer, and cards, apps and motion still do not
-  wake a sleeping screen. `camera_view.py owner_wake_refusal()` is the one place
+  wake a sleeping screen. Intent is not light: every view, day or night, also
+  needs **applied evidence**, the root dimmer's read-back record
+  `/run/lumenos/backlight.json` (`indicator.PanelState`: root-owned, this boot,
+  at most 3 s old, `bl_power` on and brightness read back at the full level).
+  The helper is connected only after the sign's receipt and that record have held
+  together for 0.6 s (the settle counts from when both are there, within the 8 s
+  wait); without it the start is refused with `display_asleep`, and a view ends
+  with `display_asleep` when it is lost. The record exists only while
+  `lumenos-dim.service` runs. `camera_view.py owner_wake_refusal()` is the one place
   that decides whether an owner view may wake the screen (today: yes once camera
   privacy allows; a later do-not-disturb refuses there with its own code, before
   feed, sign or helper). `/owner/state` carries `display_sleep_hours` (the Sleep
