@@ -16,6 +16,8 @@ export interface Flight {
   restartAt: number | null;
   /** The Mirror itself reported the restart (not only inferred from failed requests). */
   told: boolean;
+  /** The Mirror reported the new version unhealthy and is restarting to try it again. */
+  retrying: boolean;
 }
 
 interface Notes {
@@ -29,9 +31,13 @@ interface ProgressFacts {
   stale?: boolean;
   this_boot?: boolean;
   installed_notes?: Notes | null;
+  last_error?: string | null;
+  policy_fault?: unknown;
 }
 interface JobFacts {
   op: string;
+  id?: string;
+  phase?: string;
 }
 export interface OsFacts {
   state?: string;
@@ -69,8 +75,9 @@ export type FlightView =
       kind: 'restarting';
       /** The Mirror said it was restarting; false when it only stopped answering. */
       told: boolean;
-      /** The new system was not healthy: this restart goes back to the earlier one. */
-      fallingBack: boolean;
+      /** The new system was not healthy on a try: this restart tries it again. Whether the Mirror
+       * goes back is only known once it records the rollback. */
+      retrying: boolean;
       from: string | null;
       to: string | null;
       since: number;
@@ -86,6 +93,8 @@ export type FlightView =
       version: string | null;
       /** What the install was for. */
       to: string | null;
+      /** The Mirror's record this result was read from (recordOf): it holds only while that stands. */
+      record: string;
     };
 
 export interface Step {
@@ -113,6 +122,7 @@ const SETTLED_ELSEWHERE = [
   'result-unconfirmed',
   'failed',
   'interrupted',
+  'busy-refused',
 ];
 const UI_MOVING = ['downloading', 'verifying', 'staged', 'rebooting', 'trial'];
 const UI_SETTLED_ELSEWHERE = ['failed', 'rollback-failed', 'interrupted', 'recovery-required'];
@@ -146,6 +156,7 @@ export function parseFlight(raw: string | null | undefined, now: number): Flight
     startedAt: v.startedAt,
     restartAt,
     told: v.told === true && restartAt !== null,
+    retrying: v.retrying === true && restartAt !== null,
   };
 }
 
@@ -160,7 +171,15 @@ export function beginFlight(
   to: string | null | undefined,
   now: number,
 ): Flight {
-  return { part, from: from ?? null, to: to ?? null, startedAt: now, restartAt: null, told: false };
+  return {
+    part,
+    from: from ?? null,
+    to: to ?? null,
+    startedAt: now,
+    restartAt: null,
+    told: false,
+    retrying: false,
+  };
 }
 
 function movingPhase(progress: ProgressFacts | null | undefined): string | undefined {
@@ -171,13 +190,24 @@ function running(os: OsFacts): string | null {
   return os.installed ?? os.version ?? null;
 }
 
+/** Nothing is restarting: the restart was refused, or a failed safeguard paused updates. The
+ * tile's own text says what is needed. */
+function paused(os: OsFacts): boolean {
+  return (
+    os.state === 'restart-needed' ||
+    os.reason === 'update_policy_failed' ||
+    Boolean(os.progress?.policy_fault)
+  );
+}
+
 /** A flight for an install this page did not start (another tab, or an automatic install). */
 function adopt(status: StatusFacts, now: number): Flight | null {
   const { os, ui } = status;
   const phase = movingPhase(os.progress);
   const target = os.progress?.available ?? os.available;
-  if (os.state !== 'restart-needed') {
-    if (os.state === 'rebooting' || RESTART_PHASES.includes(phase ?? ''))
+  if (!paused(os)) {
+    // The state, not the phase alone: a failed or paused Mirror can still name a restart phase.
+    if (os.state === 'rebooting' || (os.state === 'busy' && RESTART_PHASES.includes(phase ?? '')))
       return { ...beginFlight('os', running(os), target, now), restartAt: now, told: true };
     if (os.state === 'installing' && os.job?.op === 'os-install')
       return beginFlight('os', running(os), target, now);
@@ -187,43 +217,97 @@ function adopt(status: StatusFacts, now: number): Flight | null {
   return null;
 }
 
-function restarting(flight: Flight, told: boolean, fallingBack: boolean, now: number): Step {
+function awayView(flight: Flight, since: number, now: number): FlightView {
+  const { from, to, told, retrying } = flight;
+  return now - since > WAIT_LIMIT_MS
+    ? { kind: 'overdue', from, to, since }
+    : { kind: 'restarting', told, retrying, from, to, since };
+}
+
+/** `retrying`: what the Mirror just reported, or null when it did not answer (keep what it said). */
+function restarting(flight: Flight, told: boolean, retrying: boolean | null, now: number): Step {
   const next: Flight = {
     ...flight,
     restartAt: flight.restartAt ?? now,
     told: flight.told || told,
+    retrying: retrying ?? flight.retrying,
   };
-  const since = next.restartAt ?? now;
-  const view: FlightView =
-    now - since > WAIT_LIMIT_MS
-      ? { kind: 'overdue', from: next.from, to: next.to, since }
-      : { kind: 'restarting', told: next.told, fallingBack, from: next.from, to: next.to, since };
-  return { flight: next, view };
+  return { flight: next, view: awayView(next, next.restartAt ?? now, now) };
 }
 
-function outcome(flight: Flight, result: OutcomeResult, version: string | null): Step {
+/** Before any answer after a reload: a remembered restart is shown from the flight alone. */
+export function restoredView(flight: Flight | null, now: number): FlightView {
+  if (!flight || flight.part !== 'os' || flight.restartAt === null) return NONE;
+  return awayView(flight, flight.restartAt, now);
+}
+
+/** What the Mirror reports about one part, as one comparable value. A shown result is dropped
+ * as soon as this differs: a new job, a check, a failure or any later state supersedes it. */
+export function recordOf(part: FlightPart, status: StatusFacts): string {
+  const facts = status[part];
+  const progress = facts.progress;
+  return JSON.stringify([
+    facts.state ?? null,
+    facts.installed ?? null,
+    part === 'os' ? (status.os.version ?? null) : null,
+    facts.job?.id ?? null,
+    facts.job?.phase ?? null,
+    progress
+      ? [
+          progress.phase,
+          progress.result ?? null,
+          Boolean(progress.stale),
+          progress.last_error ?? null,
+        ]
+      : null,
+  ]);
+}
+
+/** A result already on the page, after one more answer: kept only while the Mirror's record is
+ * exactly the one it was read from. A failed read, a lost session or any change ends it. */
+export function heldOutcome(shown: FlightView, reading: Reading): FlightView {
+  if (shown.kind !== 'outcome' || reading.kind !== 'status') return NONE;
+  return recordOf(shown.part, reading.status) === shown.record ? shown : NONE;
+}
+
+function outcome(
+  flight: Flight,
+  result: OutcomeResult,
+  version: string | null,
+  record: string,
+): Step {
   return {
     flight: null,
-    view: { kind: 'outcome', part: flight.part, result, version, to: flight.to },
+    view: { kind: 'outcome', part: flight.part, result, version, to: flight.to, record },
   };
 }
 
-function osStep(flight: Flight, os: OsFacts, now: number): Step {
+function osStep(flight: Flight, status: StatusFacts, now: number): Step {
+  const os = status.os;
+  const record = recordOf('os', status);
   const state = os.state ?? '';
   const progress = os.progress;
   const phase = movingPhase(progress);
   const version = running(os);
   const installing: Step = {
-    flight: { ...flight, restartAt: null, told: false },
+    flight: { ...flight, restartAt: null, told: false, retrying: false },
     view: { kind: 'installing', part: 'os' },
   };
   if (state === 'installing') return installing;
+  // A try of the new version was judged unhealthy and the Mirror restarts to try again. While
+  // that boot is unconfirmed the state reads `failed`, so this comes before the settled states.
+  if (paused(os)) return { flight: null, view: NONE };
+  if (phase === 'rebooting' && progress?.result === 'unhealthy')
+    return restarting(flight, true, true, now);
   // The existing tile text says what these need: restart by hand, check again, or why it failed.
   if (SETTLED_ELSEWHERE.includes(state)) return { flight: null, view: NONE };
   if (progress?.phase === 'rolled_back' || state === 'rolled-back')
-    return outcome(flight, 'went-back', version);
+    return outcome(flight, 'went-back', version, record);
+  // Success is the Mirror's committed record for the version this install was for, nothing less.
   if (state === 'committed' || (progress?.phase === 'committed' && progress.this_boot))
-    return outcome(flight, 'updated', version);
+    return flight.to && version === flight.to
+      ? outcome(flight, 'updated', version, record)
+      : { flight: null, view: NONE };
   if (os.reason === 'boot_check_pending' || phase === 'trial') {
     const since = flight.restartAt ?? now;
     return {
@@ -232,31 +316,42 @@ function osStep(flight: Flight, os: OsFacts, now: number): Step {
     };
   }
   if (state === 'rebooting' || RESTART_PHASES.includes(phase ?? ''))
-    return restarting(flight, true, progress?.result === 'unhealthy', now);
+    return restarting(flight, true, false, now);
   if (BEFORE_RESTART.includes(phase ?? '')) return installing;
-  if (flight.to && version === flight.to) return outcome(flight, 'updated', version);
-  if (flight.restartAt !== null && version && version === flight.from)
-    return outcome(flight, 'not-installed', version);
-  if (flight.restartAt === null && now - flight.startedAt < START_GRACE_MS) return installing;
+  if (flight.restartAt === null)
+    return now - flight.startedAt < START_GRACE_MS ? installing : { flight: null, view: NONE };
+  // The updater's record cannot be read: the version shown is then only the system's own name,
+  // not a result. Keep following and declare nothing.
+  if (state === 'status-unavailable' || !progress)
+    return now - flight.restartAt > WAIT_LIMIT_MS
+      ? { flight: null, view: NONE }
+      : {
+          flight,
+          view: { kind: 'finishing', from: flight.from, to: flight.to, since: flight.restartAt },
+        };
+  if (version && version === flight.from) return outcome(flight, 'not-installed', version, record);
   return { flight: null, view: NONE };
 }
 
-function uiStep(flight: Flight, ui: UiFacts, now: number): Step {
+function uiStep(flight: Flight, status: StatusFacts, now: number): Step {
+  const ui = status.ui;
+  const record = recordOf('ui', status);
   const state = ui.state ?? '';
   const phase = movingPhase(ui.progress);
   const installing: Step = { flight, view: { kind: 'installing', part: 'ui' } };
   if (state === 'installing' || UI_MOVING.includes(phase ?? '')) return installing;
   if (UI_SETTLED_ELSEWHERE.includes(state)) return { flight: null, view: NONE };
   if (state === 'rolled-back' || ui.progress?.phase === 'rolled_back')
-    return outcome(flight, 'went-back', ui.installed ?? null);
-  if (flight.to && ui.installed === flight.to) return outcome(flight, 'updated', ui.installed);
+    return outcome(flight, 'went-back', ui.installed ?? null, record);
+  if (flight.to && ui.installed === flight.to)
+    return outcome(flight, 'updated', ui.installed, record);
   if (now - flight.startedAt < START_GRACE_MS) return installing;
   return { flight: null, view: NONE };
 }
 
 /** The Mirror may be about to restart for an OS update: losing it is expected, not an error. */
 function mayRestart(os: OsFacts | undefined): boolean {
-  if (!os || os.state === 'restart-needed') return false;
+  if (!os || paused(os)) return false;
   if (os.state === 'installing' || os.state === 'rebooting') return true;
   return [...BEFORE_RESTART, ...RESTART_PHASES, 'trial'].includes(movingPhase(os.progress) ?? '');
 }
@@ -265,7 +360,10 @@ function mayRestart(os: OsFacts | undefined): boolean {
 export function step(flight: Flight | null, reading: Reading, now: number): Step {
   if (reading.kind === 'signed-out') {
     if (!flight) return { flight: null, view: NONE };
-    return { flight, view: { kind: 'sign-in', restarted: flight.restartAt !== null } };
+    return {
+      flight,
+      view: { kind: 'sign-in', restarted: flight.restartAt !== null && flight.told },
+    };
   }
   if (reading.kind === 'unreachable') {
     const os = reading.last?.os;
@@ -286,13 +384,13 @@ export function step(flight: Flight | null, reading: Reading, now: number): Step
     if (!current) return { flight: null, view: NONE };
     // The Mirror's own software does not restart the system: a failed read there is an error.
     if (current.part === 'ui') return { flight: current, view: { kind: 'installing', part: 'ui' } };
-    return restarting(current, false, false, now);
+    return restarting(current, false, null, now);
   }
   const current = flight ?? adopt(reading.status, now);
   if (!current) return { flight: null, view: NONE };
   return current.part === 'os'
-    ? osStep(current, reading.status.os, now)
-    : uiStep(current, reading.status.ui, now);
+    ? osStep(current, reading.status, now)
+    : uiStep(current, reading.status, now);
 }
 
 /** The Mirror is expected to be away: requests that fail are not errors. */
@@ -323,6 +421,8 @@ export function elapsedText(ms: number): string {
 export const SIGN_IN_RESTARTED =
   'The Mirror restarted to finish updating. Sign in to see the result.';
 export const SIGN_IN_UPDATING = 'An update was running. Sign in to see the result.';
+export const SIGN_IN_GAP =
+  'The Mirror stopped answering for a moment. Sign in to see where the update is.';
 export const USUAL_WAIT = 'This usually takes 2 to 5 minutes.';
 
 /** Under the Sign in button, while a flight is remembered and the session is gone. A session
@@ -330,7 +430,9 @@ export const USUAL_WAIT = 'This usually takes 2 to 5 minutes.';
 export function signInNotice(flight: Flight | null, now: number): string | null {
   if (!flight || flight.part !== 'os') return null;
   if (now - (flight.restartAt ?? flight.startedAt) > 2 * WAIT_LIMIT_MS) return null;
-  return flight.restartAt !== null ? SIGN_IN_RESTARTED : SIGN_IN_UPDATING;
+  // Only a restart the Mirror itself reported is called one; a gap that was merely noticed is not.
+  if (flight.restartAt === null) return SIGN_IN_UPDATING;
+  return flight.told ? SIGN_IN_RESTARTED : SIGN_IN_GAP;
 }
 
 export interface WaitText {
@@ -343,13 +445,14 @@ export interface WaitText {
 export function waitText(view: FlightView): WaitText | null {
   if (view.kind === 'restarting') {
     const keep = USUAL_WAIT + ' Keep this page open. It will tell you when the Mirror is back.';
-    if (view.fallingBack)
+    if (view.retrying)
       return {
         headline:
-          'The new version did not start correctly. The Mirror is restarting to go back to ' +
+          'The new version did not start correctly. The Mirror is restarting to try it again.',
+        detail:
+          'If it still does not start, the Mirror goes back to ' +
           (view.from ?? 'the version it had') +
-          '.',
-        detail: keep,
+          ' by itself. Keep this page open. It will tell you how this ends.',
         tone: 'info',
       };
     return {

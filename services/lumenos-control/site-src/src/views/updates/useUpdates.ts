@@ -164,6 +164,7 @@ export function useUpdates() {
   async function request(op: UpdateOp, auto = false): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    flight.settle();
     live.cancel();
     window.clearTimeout(timer.current);
     setBodyLocked(true);

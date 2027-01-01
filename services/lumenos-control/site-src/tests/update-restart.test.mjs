@@ -170,17 +170,12 @@ test('the new version did not start: the Mirror went back, in plain words', () =
     tone: 'warn',
   });
   assert.equal(steps[2].flight, null);
-  // The unhealthy trial restarting to fall back says where it is going.
-  const unhealthy = status({
-    state: 'rebooting',
-    version: '0.7.5',
-    progress: progress('rebooting', { result: 'unhealthy' }),
-  });
-  const falling = M.step(steps[1].flight, unhealthy, T0 + 2 * MIN);
-  assert.equal(falling.view.fallingBack, true);
-  assert.match(M.waitText(falling.view).headline, /restarting to go back to 0\.7\.4/);
   // Back on the old version with no rollback record: say what runs, claim no cause.
-  const same = M.step(steps[1].flight, status({ state: 'available' }), T0 + 3 * MIN);
+  const same = M.step(
+    steps[1].flight,
+    status({ state: 'available', progress: progress('available') }),
+    T0 + 3 * MIN,
+  );
   assert.equal(same.view.result, 'not-installed');
   assert.match(
     M.outcomeText(same.view).text,
@@ -304,6 +299,7 @@ test('stale or damaged sessionStorage is ignored', () => {
     startedAt: T0,
     restartAt: null,
     told: false,
+    retrying: false,
   });
 });
 
@@ -313,13 +309,13 @@ test('elapsed time reads plainly, and no message uses a dash for a pause', () =>
   assert.equal(M.elapsedText(125_000), '2 min 05 s');
   assert.equal(M.elapsedText(-5), '0 s');
   const views = [
-    { kind: 'restarting', told: true, fallingBack: false, from: 'a', to: 'b', since: 0 },
-    { kind: 'restarting', told: false, fallingBack: true, from: 'a', to: 'b', since: 0 },
+    { kind: 'restarting', told: true, retrying: false, from: 'a', to: 'b', since: 0 },
+    { kind: 'restarting', told: false, retrying: true, from: 'a', to: 'b', since: 0 },
     { kind: 'finishing', from: 'a', to: 'b', since: 0 },
     { kind: 'overdue', from: 'a', to: 'b', since: 0 },
   ];
   const texts = views.flatMap((v) => Object.values(M.waitText(v)));
-  texts.push(M.SIGN_IN_RESTARTED, M.SIGN_IN_UPDATING);
+  texts.push(M.SIGN_IN_RESTARTED, M.SIGN_IN_UPDATING, M.SIGN_IN_GAP);
   for (const part of ['os', 'ui'])
     for (const result of ['updated', 'went-back', 'not-installed'])
       texts.push(M.outcomeText({ kind: 'outcome', part, result, version: '1', to: '2' }).text);
@@ -335,4 +331,177 @@ test('a release note that names a page of this site gets a link; others are left
   });
   assert.equal(featureLink('Apps can now be installed from the app store').hash, '#apps');
   assert.equal(featureLink('Faster start after a restart'), null);
+});
+
+// Review findings B1 to B5.
+const FAILED = status({
+  state: 'failed',
+  version: '0.7.5',
+  installed: '0.7.5',
+  progress: progress('failed', { result: 'error', last_error: 'a later check failed' }),
+});
+const REFUSED = status({
+  state: 'restart-needed',
+  version: '0.7.5',
+  installed: '0.7.5',
+  progress: progress('staged', { result: 'reboot-refused', last_error: 'reboot refused' }),
+});
+
+test('B1: a shown result holds only while the Mirror record is unchanged; any failure ends it', () => {
+  const shown = run(started(), [STAGED, unreachable(), COMMITTED])[2].view;
+  assert.equal(shown.result, 'updated');
+  assert.equal(M.heldOutcome(shown, COMMITTED), shown, 'the same record again keeps it');
+  for (const later of [FAILED, REFUSED, unreachable(COMMITTED.status), SIGNED_OUT])
+    assert.deepEqual(M.heldOutcome(shown, later), { kind: 'none' });
+  // A check (or any new job) of the part supersedes it too, and so does its result.
+  const job = { op: 'os-check', id: 'a'.repeat(32), phase: 'running' };
+  const checking = status({ ...COMMITTED.status.os, state: 'checking', job });
+  assert.deepEqual(M.heldOutcome(shown, checking), { kind: 'none' });
+  const checked = status({
+    ...COMMITTED.status.os,
+    state: 'up-to-date',
+    progress: progress('up_to_date'),
+  });
+  assert.deepEqual(M.heldOutcome(shown, checked), { kind: 'none' });
+  // Mirror software: the same rule.
+  const done = status({}, { state: 'up-to-date', installed: '0.7.0', available: '0.7.0' });
+  const ui = M.step(M.beginFlight('ui', '0.6.9', '0.7.0', T0), done, T0 + MIN).view;
+  assert.equal(M.heldOutcome(ui, done), ui);
+  assert.deepEqual(M.heldOutcome(ui, status({}, { state: 'failed', installed: '0.7.0' })), {
+    kind: 'none',
+  });
+  assert.deepEqual(M.heldOutcome(ui, status({}, { state: 'checking', installed: '0.7.0' })), {
+    kind: 'none',
+  });
+  assert.deepEqual(M.heldOutcome({ kind: 'none' }, COMMITTED), { kind: 'none' });
+});
+
+test('B2: an unreadable status gives no verdict, whatever version the system names', () => {
+  const flight = run(started(), [STAGED, unreachable()])[1].flight;
+  const unreadable = (version) =>
+    status({ state: 'status-unavailable', version, installed: null, progress: null });
+  for (const version of ['0.7.5', '0.7.4']) {
+    const result = M.step(flight, unreadable(version), T0 + 3 * MIN);
+    assert.equal(result.view.kind, 'finishing', version);
+    assert.ok(result.flight, 'still following');
+    assert.equal(M.outcomeText(result.view), null);
+  }
+  // Not for ever: past the limit the page stops following, still with no verdict.
+  assert.deepEqual(M.step(flight, unreadable('0.7.5'), T0 + 31 * MIN), {
+    flight: null,
+    view: { kind: 'none' },
+  });
+  // The target version running without a committed record is not yet a success.
+  const bare = status({
+    state: 'up-to-date',
+    version: '0.7.5',
+    installed: '0.7.5',
+    progress: progress('up_to_date'),
+  });
+  assert.notEqual(M.step(flight, bare, T0 + 3 * MIN).view.kind, 'outcome');
+});
+
+test('B2: a committed record for a different version is not this install succeeding', () => {
+  const flight = run(started(), [STAGED, unreachable()])[1].flight;
+  const other = status({
+    state: 'committed',
+    version: '0.7.6',
+    installed: '0.7.6',
+    progress: progress('committed'),
+  });
+  assert.deepEqual(M.step(flight, other, T0 + 3 * MIN), { flight: null, view: { kind: 'none' } });
+  const unknown = { ...flight, to: null };
+  assert.deepEqual(M.step(unknown, COMMITTED, T0 + 3 * MIN), {
+    flight: null,
+    view: { kind: 'none' },
+  });
+  assert.equal(M.step(flight, COMMITTED, T0 + 3 * MIN).view.result, 'updated');
+});
+
+test('B3: one dropped read during the download, then a lost session, claims no restart', () => {
+  const steps = run(started(), [DOWNLOADING, unreachable(DOWNLOADING.status), SIGNED_OUT]);
+  assert.deepEqual(steps[2].view, { kind: 'sign-in', restarted: false });
+  assert.equal(steps[2].flight.told, false);
+  assert.equal(
+    M.signInNotice(steps[2].flight, T0 + MIN),
+    'The Mirror stopped answering for a moment. Sign in to see where the update is.',
+  );
+  const told = run(started(), [STAGED, unreachable(), SIGNED_OUT])[2];
+  assert.equal(M.signInNotice(told.flight, T0 + MIN), M.SIGN_IN_RESTARTED);
+});
+
+test('B4: a reload while the Mirror is away shows the restart from the remembered flight alone', () => {
+  const flight = run(started(), [STAGED])[0].flight;
+  const stored = M.parseFlight(M.serializeFlight(flight), T0 + MIN);
+  const view = M.restoredView(stored, T0 + MIN);
+  assert.equal(view.kind, 'restarting');
+  assert.equal(view.told, true);
+  assert.equal(view.since, T0);
+  assert.equal(view.to, '0.7.5');
+  assert.equal(M.restoredView(stored, T0 + 31 * MIN).kind, 'overdue');
+  // Nothing to show for no flight, one that never reached its restart, or Mirror software.
+  assert.equal(M.restoredView(null, T0).kind, 'none');
+  assert.equal(M.restoredView(started(), T0 + 1000).kind, 'none');
+  assert.equal(M.restoredView(M.beginFlight('ui', 'a', 'b', T0), T0).kind, 'none');
+  // The first read after the reload fails with no earlier status: still restarting.
+  assert.equal(M.step(stored, unreachable(null), T0 + MIN).view.kind, 'restarting');
+});
+
+test('B5: an unhealthy first try is the Mirror trying again, and a dropped read keeps saying so', () => {
+  const flight = run(started(), [STAGED, unreachable(), TRIAL])[2].flight;
+  // The real shape (updates_policy.py): not admitted, state failed, phase rebooting, unhealthy.
+  const unhealthy = status({
+    admitted: false,
+    state: 'failed',
+    reason: 'boot_check_pending',
+    version: '0.7.5',
+    installed: '0.7.5',
+    progress: progress('rebooting', { result: 'unhealthy', last_error: 'display did not start' }),
+  });
+  const first = M.step(flight, unhealthy, T0 + 2 * MIN);
+  assert.equal(first.view.kind, 'restarting');
+  assert.equal(first.view.retrying, true);
+  const words = M.waitText(first.view);
+  assert.match(
+    words.headline,
+    /did not start correctly\. The Mirror is restarting to try it again\./,
+  );
+  assert.match(words.detail, /goes back to 0\.7\.4 by itself/);
+  assert.doesNotMatch(words.headline, /go back|went back/);
+  const dropped = M.step(first.flight, unreachable(unhealthy.status), T0 + 2 * MIN + 3000);
+  assert.equal(dropped.view.retrying, true, 'a failed read does not forget it');
+  const reloaded = M.parseFlight(M.serializeFlight(dropped.flight), T0 + 3 * MIN);
+  assert.equal(M.restoredView(reloaded, T0 + 3 * MIN).retrying, true);
+  // The same report while the boot is admitted (state rebooting) reads the same way.
+  const admitted = status({
+    state: 'rebooting',
+    version: '0.7.5',
+    progress: progress('rebooting', { result: 'unhealthy' }),
+  });
+  assert.equal(M.step(flight, admitted, T0 + 2 * MIN).view.retrying, true);
+  // Only the recorded rollback says the Mirror went back; a healthy retry clears the note.
+  assert.equal(M.step(dropped.flight, ROLLED_BACK, T0 + 4 * MIN).view.result, 'went-back');
+  assert.equal(M.step(dropped.flight, STAGED, T0 + 4 * MIN).view.retrying, false);
+  assert.equal(M.step(dropped.flight, COMMITTED, T0 + 4 * MIN).view.result, 'updated');
+});
+
+test('updates paused by a failed safeguard is not a restart, with or without an install in flight', () => {
+  // As the walkthrough's paused Mirror reports it: not admitted, failed, phase rebooting, unhealthy.
+  const paused = status({
+    admitted: false,
+    state: 'failed',
+    reason: 'update_policy_failed',
+    progress: progress('rebooting', {
+      result: 'unhealthy',
+      last_error: 'scheduled update safeguards failed verification',
+      policy_fault: { reason: 'update_policy_failed', detail: 'verification refused' },
+    }),
+  });
+  assert.deepEqual(M.step(null, paused, T0), { flight: null, view: { kind: 'none' } });
+  assert.equal(M.step(null, unreachable(paused.status), T0).view.kind, 'none');
+  const flight = run(started(), [STAGED, unreachable()])[1].flight;
+  assert.deepEqual(M.step(flight, paused, T0 + 3 * MIN), { flight: null, view: { kind: 'none' } });
+  // A moving phase alone, under a state that is not a restart, starts nothing either.
+  const busy = status({ state: 'failed', progress: progress('staged') });
+  assert.equal(M.step(null, busy, T0).flight, null);
 });

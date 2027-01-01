@@ -6,7 +6,9 @@ import { useStatus } from '../../hooks/useStatus';
 import { loadFlight, saveFlight } from './flightStore';
 import {
   beginFlight,
+  heldOutcome,
   outcomeText,
+  restoredView,
   pollDelay,
   step,
   waitText,
@@ -20,9 +22,11 @@ const NONE: FlightView = { kind: 'none' };
 
 export function useFlight() {
   const status = useStatus();
-  const [view, setView] = useState<FlightView>(NONE);
+  // After a reload mid-restart the remembered flight is all there is: show it before any answer.
+  const [restored] = useState<FlightView>(() => restoredView(loadFlight(), Date.now()));
+  const [view, setView] = useState<FlightView>(restored);
   const flight = useRef<Flight | null | undefined>(undefined);
-  const shown = useRef<FlightView>(NONE);
+  const shown = useRef<FlightView>(restored);
 
   function current(): Flight | null {
     if (flight.current === undefined) flight.current = loadFlight();
@@ -37,7 +41,7 @@ export function useFlight() {
       before.kind !== next.kind ||
       (before.kind === 'restarting' &&
         next.kind === 'restarting' &&
-        before.fallingBack !== next.fallingBack);
+        before.retrying !== next.retrying);
     if (!changed) return;
     const waiting = waitText(next);
     if (waiting) status(waiting.headline, next.kind === 'overdue' ? 'error' : 'info');
@@ -50,8 +54,13 @@ export function useFlight() {
     const next = step(current(), reading, Date.now());
     flight.current = next.flight;
     saveFlight(next.flight);
-    // A shown result stays until the owner starts something or leaves: later reads have no flight.
-    if (next.view.kind === 'none' && shown.current.kind === 'outcome') return shown.current;
+    // A shown result stays only while the Mirror's record is the one it came from: any failed
+    // read, new job, check or later state ends it, so a real error is never hidden behind it.
+    if (next.view.kind === 'none' && shown.current.kind === 'outcome') {
+      const held = heldOutcome(shown.current, reading);
+      if (held.kind !== 'outcome') show(held);
+      return held;
+    }
     // Signed out: the sign-in screen carries the message; the tiles keep what they showed.
     if (next.view.kind === 'sign-in') return next.view;
     show(next.view);
@@ -65,7 +74,7 @@ export function useFlight() {
     show({ kind: 'installing', part });
   }
 
-  /** The view was opened again: an earlier result has been read. */
+  /** The view was opened again, or a check or install was asked for: an earlier result is over. */
   function settle(): void {
     if (shown.current.kind === 'outcome') show(NONE);
   }

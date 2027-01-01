@@ -10,6 +10,7 @@ import { useSettled } from './settings/useSettled';
 import { useUpdateSettings } from './settings/useUpdateSettings';
 import { updatesRunning } from './messages';
 import { OsTile } from './OsTile';
+import { RestartTile } from './RestartTile';
 import { UiTile } from './UiTile';
 import { useUpdates } from './useUpdates';
 
@@ -61,7 +62,14 @@ export function UpdatesView() {
         ) : (
           <>
             <Reading name="ui" title="mirror software" what="display" />
-            <Reading name="os" title="operating system" what="system" />
+            {flight.kind === 'restarting' ||
+            flight.kind === 'finishing' ||
+            flight.kind === 'overdue' ? (
+              // Reloaded while the Mirror restarts: no status yet, but the page knows why.
+              <RestartTile view={flight} />
+            ) : (
+              <Reading name="os" title="operating system" what="system" />
+            )}
           </>
         )}
         {settings.value ? (

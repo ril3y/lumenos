@@ -224,7 +224,7 @@ def main():
                     install=lambda part:part.locator('button.upd-install')
                     look=lambda b:b.evaluate('e=>{const s=getComputedStyle(e);return [s.borderTopStyle,s.backgroundColor,s.cursor,s.opacity]}')
                     def details(part):
-                        part.get_by_role('button',name='Details',exact=True).click();sheet=part.locator('dialog.side-sheet');expect(sheet).to_be_visible();return sheet
+                        part.get_by_role('button',name='Details',exact=True).click();sheet=part.locator('dialog.side-sheet[open]');expect(sheet).to_be_visible();return sheet
                     def close(sheet):sheet.get_by_role('button',name='Close',exact=True).click();expect(sheet).to_be_hidden()
                     def fits(state):
                         # One screen, no page scroll: wait out the status toast (it takes its own row), then the

@@ -19,35 +19,38 @@ export function WhatsNew({ notes, version }: { notes: ReleaseNotes; version: str
           {notes.items.length === 1 ? 'See the change' : 'See ' + notes.items.length + ' changes'}
         </button>
       ) : null}
-      <Sheet open={open} title={heading} onClose={() => setOpen(false)}>
-        <div className="upd-sheet">
-          <section className="upd-notes" aria-label={heading}>
-            <p className="upd-notes-title">{notes.title}</p>
-            <ul>
-              {notes.items.map((item, index) => {
-                const link = featureLink(item);
-                return (
-                  <li key={index}>
-                    {item}
-                    {link ? (
-                      <>
-                        {' '}
-                        <a
-                          className="upd-whatsnew-link"
-                          href={link.hash}
-                          onClick={() => setOpen(false)}
-                        >
-                          {link.label}
-                        </a>
-                      </>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        </div>
-      </Sheet>
+      {/* Mounted only while open: a tile holds one closed sheet (Details), not two. */}
+      {open ? (
+        <Sheet open={open} title={heading} onClose={() => setOpen(false)}>
+          <div className="upd-sheet">
+            <section className="upd-notes" aria-label={heading}>
+              <p className="upd-notes-title">{notes.title}</p>
+              <ul>
+                {notes.items.map((item, index) => {
+                  const link = featureLink(item);
+                  return (
+                    <li key={index}>
+                      {item}
+                      {link ? (
+                        <>
+                          {' '}
+                          <a
+                            className="upd-whatsnew-link"
+                            href={link.hash}
+                            onClick={() => setOpen(false)}
+                          >
+                            {link.label}
+                          </a>
+                        </>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          </div>
+        </Sheet>
+      ) : null}
     </div>
   );
 }
