@@ -746,17 +746,57 @@ class SignFullyVisibleFirst(Case):
         self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
 
     async def test_light_that_comes_late_does_not_stretch_the_wait(self):
-        """Sign and light must have settled together within CARD_WAIT_S; a settle begun late is cut off there."""
+        """Drive the route through a late wake with no wall-clock timing tolerance."""
         self.tune(SIGN_SETTLE_S=0.6, CARD_WAIT_S=0.8)
         self.panel = False
         h = await self.login()
-        began = asyncio.get_running_loop().time()
-        pending = asyncio.create_task(self.post('/owner/camera/view', h))
-        await asyncio.sleep(0.5)
-        self.panel = True
-        self.assertEqual(await pending, (409, {'error': 'camera_sign_not_visible'}))
-        self.assertLess(asyncio.get_running_loop().time() - began, 0.8 + 0.25)
+        wait = self.C.sign_lit_and_settled
+        ticks = []
+
+        async def simulated(view, visible, clock, sleep):
+            now = 0.0
+
+            async def advance(delay):
+                nonlocal now
+                if not ticks:
+                    # Acknowledge this exact sign before the backlight comes on.
+                    card = dict(publisher='platform_camera', id='viewing', revision=view['revision'],
+                                generation=self.control.generation, state='shown')
+                    self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
+                    self.panel = True
+                    self.assertTrue(visible())
+                    now = 0.5
+                else:
+                    self.assertLessEqual(now + delay, 0.8)
+                    now += delay
+                ticks.append(now)
+
+            return await wait(view, visible, lambda: now, advance)
+
+        with mock.patch.object(self.C, 'sign_lit_and_settled', simulated):
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_sign_not_visible'}))
+        self.assertEqual(ticks[-1], 0.8)
         self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
+
+    async def test_settle_deadline_precedes_success_even_on_a_delayed_poll(self):
+        self.tune(CARD_WAIT_S=1, SIGN_SETTLE_S=0.6)
+        for resume, read_cost, accepted in ((0.75, 0, True), (1, 0, False), (1.2, 0, False), (0.75, 0.5, False)):
+            with self.subTest(resume=resume, read_cost=read_cost):
+                now = 0
+
+                async def advance(delay):
+                    nonlocal now
+                    self.assertEqual(now, 0)
+                    now = resume
+
+                def visible():
+                    nonlocal now
+                    if now:
+                        now += read_cost
+                    return True
+
+                result = await self.C.sign_lit_and_settled({'ended': False}, visible, lambda: now, advance)
+                self.assertIs(result, accepted)
 
     async def test_a_receipt_lost_while_the_sign_settles_refuses_and_never_reaches_the_helper(self):
         self.tune(SIGN_SETTLE_S=0.6)
