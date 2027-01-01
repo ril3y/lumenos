@@ -342,7 +342,17 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
     # The display receipt functions, shared by the app routes and the owner camera view.
     receipt=dict(awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r,*timeout,stage=False:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,stage=stage),card_visible=lambda p,i,r,stage=False:indicator_for(control).card_visible(p,i,r,control.generation,stage))
-    apps.install(app,control,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,**receipt)
+    def exception_awake():
+        indicator = indicator_for(control)
+        state = indicator.awake
+        # An exemption cannot preempt a protected foreground or inherit a camera wake.
+        return (state() and getattr(state, 'quiet', True) is False
+                and (control.face_sleep.current() or {}).get('mode') in ('pass', 'full')
+                and indicator.native.phase == 'software' and indicator.kind is None
+                and (indicator.voice is None or indicator.voice['state'] == 'answered')
+                and ('platform_camera', 'viewing') not in control.messages)
+
+    apps.install(app,control,exception_awake=exception_awake,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,**receipt)
     camera=sys.modules.get('lumenos_camera_view')
     if camera is None:
         spec=importlib.util.spec_from_file_location('lumenos_camera_view',Path(__file__).with_name('camera_view.py'))
@@ -399,7 +409,7 @@ def create_kiosk_app(control,*,uid):
             # the latest feed advertises it, so a newer UI on an older control keeps the legacy ACK shape.
             # stage: the card receipt may carry card.stage (the full-screen stage layer is painted), required for a stage card.
             'ack':{'card':True,'epoch':True,'stage':True},
-            # The app picture the page may show full screen under its card: {publisher,id,revision,seconds} or null.
+            # The app picture the page may show full screen with its stage revision, seconds and optional without_card flag.
             # Its bytes are the fixed reads /stage/clip and /stage/poster, valid only for this run.
             'stage':APPS_STAGE.feed(control),**indicator.feed()},headers={'Cache-Control':'no-store'})
     async def indicator_feed(request):

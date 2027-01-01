@@ -617,6 +617,16 @@ class Store:
         a video's companion sound."""
         return (media_id, item) if item['kind'] == 'audio' else (item['sound'], self._sound(app, item))
 
+    @staticmethod
+    def _play_exception(app, surface):
+        # Called only after _authorize. Older grants keep the visible defaults.
+        name = 'stage-without-card' if surface == 'stage' else 'sound-without-card'
+        grant = app['grant']
+        if (grant.get('wording') == P.CONSENT_WORDING and name in app.get('exceptions', [])
+                and name in grant.get('exceptions', [])):
+            return name
+        return None
+
     def prepare(self, app_id, args, session):
         """One single-use platform action record for media.play (docs/app-store.md §9). Bound to
         the install digest, grant revision, exact args, the owner session, this boot and a
@@ -634,9 +644,19 @@ class Store:
                   'args': {'media': args['media'], 'surface': args['surface']}, 'session': session['session'], 'epoch': session['epoch'],
                   'boot': self.boot_id(), 'expires': self.monotonic() + PREPARE_TTL_S, 'seconds': item['seconds']}
         self.actions.mkdir(mode=0o700, exist_ok=True)
+        exception = self._play_exception(app, args['surface'])
+        if exception:
+            # A stage may become visible before commit. Log authorization durably
+            # before giving control the privilege, even if playback later fails.
+            self.audit('app.exception', actor='owner', app=app_id, installation=app['installation'],
+                       grant_revision=app['grant_revision'], exception=exception, action='media.play',
+                       media=args['media'], seconds=item['seconds'], outcome='authorized')
+            record['exception'] = exception
         self._json(self.actions / token, record, 0o600)
         prepared = {'token': token, 'app': app_id, 'media': args['media'], 'surface': args['surface'], 'title': item['title'],
                     'app_name': app['name'], 'seconds': item['seconds'], 'ttl_s': int(item['seconds'] + CARD_GRACE_S + 0.999)}
+        if exception:
+            prepared['exception'] = exception
         if args['surface'] == 'stage':
             # The signed digests of the exact picture files this action is bound to: the web
             # serves the kiosk only bytes that match them.
@@ -676,6 +696,7 @@ class Store:
         # Stopped (or turned off, removed, replaced) since it was prepared: read from the state
         # this commit holds the lock on, immediately before anything is asked of the manager.
         need(record.get('fence') == app.get('action_fence', 0), 'app_action_expired')
+        need(record.get('exception') == self._play_exception(app, record['args']['surface']), 'app_action_expired')
         played_id, played = self._playable(app, record['args']['media'], item)
         need((app['installation'], app['digest'], app['grant_revision'], played['stream_sha256'], item['sha256']['clip']) ==
              (record['installation'], record['digest'], record['grant_revision'], record.get('stream_sha256'), record.get('clip_sha256')),
@@ -754,7 +775,7 @@ class Store:
         return {'app': app_id, 'stopped': True, 'audit_failed': not audited}
 
     def renew(self, app_id, run):
-        """Extend this exact run's visibility lease while its card is on glass."""
+        """Extend this exact run’s lease while control confirms its playback conditions."""
         run = self._run(run)
         need(run is not None, 'apps_request_invalid')
         state = self.state()

@@ -42,6 +42,12 @@ export function InstalledPanel({ installed, busy, onOpen, onRevoke, onRemove, on
               <p className="apps-meta">
                 Version {app.version} · by {app.publisher}
               </p>
+              {app.granted?.exceptions.includes('stage-without-card') ? (
+                <p className="apps-meta">Full-screen videos can hide the playing label.</p>
+              ) : null}
+              {app.granted?.exceptions.includes('sound-without-card') ? (
+                <p className="apps-meta">Sounds can play without a card.</p>
+              ) : null}
               <div className="chips">
                 <Chip state={STATUS_CHIP[app.status]}>{STATUS_TEXT[app.status]}</Chip>
                 {app.playing ? <Chip state="on">Playing now</Chip> : null}

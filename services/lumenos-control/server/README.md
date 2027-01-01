@@ -601,16 +601,19 @@ The digest is a continuity check, not an alternate source of policy authority.
 
 ## App full-screen video (the browser stage)
 
-- An app video plays full screen in the kiosk page, muted, under the platform's "app is playing"
+- An app video plays full screen in the kiosk page, muted, normally under the platform's "app is playing"
   card. The sound is the video's companion sound (manifest `sound`), started as an ordinary app
-  audio run. lumenos-media, the native stage and the camera indicator are not involved.
+  audio run through lumenos-media. Native playback and camera access remain separate.
 - The only start is the owner action route (`POST /owner/apps/{app}/actions`, `media.play
   {media, surface: "stage"}`): app installed from the signed store, `display:stage` approved.
 - `apps_stage.py` holds the one live run on the control object: the clip and poster bytes, read
   through the digest-checked media path before the card is shown. They are dropped when the card
   clears, on Stop, when custody ends and on any failure.
 - The kiosk `/display` reply carries `stage`: `{publisher, id, revision, seconds}` (the card's
-  identity) or `null`.
+  identity) or `null`. An owner-granted `stage-without-card` adds `without_card: true`
+  for that exact run. The renderer can omit the label but must still paint the picture.
+  Only standalone audio with `sound-without-card` skips card publication and receipts.
+  Both exceptions require an awake, non-quiet display and a live owner session throughout.
 - Kiosk socket, peer uid checked: `GET /stage/clip` (`video/mp4`) and `GET /stage/poster`
   (`image/webp` or `image/jpeg`). No id, path or query. 200 with the exact admitted bytes only
   while that run's card is on the display with the stored revision; 404 otherwise; 400 for a query.

@@ -474,6 +474,19 @@ class Store(StoreCase):
         self.assertEqual((grant['exceptions'], grant['wording']), (['sound-without-card'], P.CONSENT_WORDING))
         self.assertEqual(self.store.status()['installs'][0]['granted']['exceptions'], ['sound-without-card'])
 
+    def test_exception_requires_current_wording_and_is_rechecked_at_commit(self):
+        app = self.exceptional()
+        self.store.consent('boo', app['grant_revision'], ['sound-without-card'], P.CONSENT_WORDING)
+        args = {'media': 'creak', 'surface': 'audio'}
+        action = self.store.prepare('boo', args, SESSION)
+        self.assertEqual(action['exception'], 'sound-without-card')
+        state = self.store.state()
+        state['installs']['boo']['grant']['wording'] = 1
+        self.store.save(state)
+        self.refused('app_action_expired', self.store.commit, 'boo', action['token'], SESSION)
+        self.assertNotIn('exception', self.store.prepare('boo', args, SESSION))
+        self.refused('app_args_invalid', self.store.prepare, 'boo', dict(args, without_card=True), SESSION)
+
     def test_consent_is_dependency_closed_and_exact(self):
         app = self.exceptional()
         self.refused('app_consent_dependency', self.store.consent, 'boo', app['grant_revision'], ['stage-without-card'], P.CONSENT_WORDING)
@@ -1444,6 +1457,106 @@ class StageRoutes(RoutesCase):
             await asyncio.sleep(0.05)
         self.fail('did not settle')
 
+    AUDIO = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
+    ACTIONS = '/owner/apps/boo/actions'
+
+    async def waived(self, *names):
+        self.indicator.awake.quiet = False
+        self.control.face_sleep.current = lambda: {'mode': 'pass'}
+        blob = package(self.pub_key, m=stage_manifest(exceptions=['stage-without-card', 'sound-without-card']))
+        return await self.allowed(blob, ['display:stage', *names])
+
+    def uses(self):
+        rows = map(json.loads, (self.root / 'audit.jsonl').read_text().splitlines())
+        return [r['exception'] for r in rows if r['event'] == 'app.exception']
+
+    async def test_sound_only_exception_preserves_stage_label_and_stop(self):
+        h = await self.waived('sound-without-card')
+        self.assertEqual((await self.post(self.ACTIONS, self.STAGE, h))[0], 200)
+        self.assertNotIn('without_card', await self.feed())
+        await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+        self.renderer_paints = False
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[0], 200)
+        self.assertEqual(self.control.messages, {})
+        await self.settle(lambda: any(c['op'] == 'renew' for c in self.helper.calls))
+        self.assertIsNotNone(self.media.request)
+        self.assertEqual(self.uses(), ['sound-without-card'])
+        await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+        self.assertIsNone(self.media.request)
+
+    async def test_picture_only_still_needs_stage_paint_and_stops_on_revoke(self):
+        h = await self.waived('stage-without-card')
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[0], 200)
+        self.assertIn(('app_boo', 'playing'), self.control.messages)
+        await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+        self.renderer_paints = False
+        play = asyncio.create_task(self.post(self.ACTIONS, self.STAGE, h))
+        await self.settle(lambda: self.control.app_stage)
+        self.assertIs((await self.feed())['without_card'], True)
+        self.assertIsNone(self.media.request)
+        self.assertEqual(self.uses(), ['stage-without-card'])
+        self.renderer_paints = True
+        self.assertEqual((await play)[0], 200)
+        self.assertIsNotNone(self.media.request)
+        self.assertEqual((await self.post('/owner/apps/boo/revoke', {}, h))[0], 200)
+        self.assertIsNone(self.media.request)
+        await self.gone()
+
+    async def test_cardless_stop_after_manager_start_before_reply(self):
+        h = await self.waived('sound-without-card')
+        real = self.helper.request
+
+        async def stop_before_reply(value):
+            reply = await real(value)
+            if value['op'] == 'commit':
+                self.assertIsNotNone(self.media.request)
+                await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+            return reply
+
+        self.helper.request = stop_before_reply
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[1]['error'], 'app_action_expired')
+        self.assertIsNone(self.media.request)
+
+    async def test_stopped_before_stage_files_return_never_publishes(self):
+        h = await self.waived('stage-without-card')
+        ready, resume = asyncio.Event(), asyncio.Event()
+        real = self.helper.request
+
+        async def delay(value):
+            reply = await real(value)
+            if value['op'] == 'prepare':
+                ready.set()
+                await resume.wait()
+            return reply
+
+        self.helper.request = delay
+        play = asyncio.create_task(self.post(self.ACTIONS, self.STAGE, h))
+        await asyncio.wait_for(ready.wait(), 3)
+        try:
+            await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+        finally:
+            resume.set()
+        self.assertEqual((await play)[1]['error'], 'app_action_expired')
+        self.assertNotIn(('app_boo', 'playing'), self.control.revisions)
+        await self.gone()
+
+    async def test_exception_cannot_override_sleep_or_quiet_or_failed_audit(self):
+        h = await self.waived('stage-without-card', 'sound-without-card')
+        self.indicator.awake.quiet = True
+        self.assertEqual((await self.post(self.ACTIONS, self.STAGE, h))[1]['error'], 'display_not_awake')
+        self.indicator.awake.quiet = False
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[0], 200)
+        self.control.face_sleep.current = lambda: {'mode': 'off'}
+        await self.settle(lambda: self.media.request is None)
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[1]['error'], 'display_not_awake')
+        self.control.face_sleep.current = lambda: {'mode': 'full'}
+        log = self.root / 'audit.jsonl'
+        log.unlink()
+        log.mkdir()
+        self.assertEqual((await self.post(self.ACTIONS, self.STAGE, h))[1]['error'], 'audit_unavailable')
+        self.assertIsNone(self.media.request)
+        await self.gone()
+
     async def test_play_serves_the_admitted_picture_for_this_run_only_and_starts_the_sound(self):
         h = await self.allowed()
         self.assertEqual(((await self.part('clip'))[0], (await self.part('poster'))[0], await self.feed()), (404, 404, None))  # before any run
@@ -1531,8 +1644,6 @@ class StageRoutes(RoutesCase):
         self.assertFalse([c for c in self.helper.calls if c['op'] == 'commit'])
         self.assertFalse([c for c in self.media.calls if c['op'] == 'start'])
         await self.gone()
-
-    AUDIO = {'verb': 'media.play', 'args': {'media': 'creak', 'surface': 'audio'}}
 
     async def reduce_during_commit(self, how):
         """The owner stops (or turns off, or removes) the app while the helper commit of a Play is

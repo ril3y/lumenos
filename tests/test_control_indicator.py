@@ -120,6 +120,16 @@ class Parsing(unittest.TestCase):
             link.symlink_to(path)
             self.assertFalse(I.display_awake(link), 'symlink')
 
+    def test_playback_exceptions_need_explicit_non_quiet_full_brightness(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            for fields, quiet in (({}, True), ({'quiet': False}, False), ({'quiet': True}, True),
+                                  ({'quiet': False, 'backlightMode': 'quiet'}, True)):
+                ui_state(path, **fields)
+                state = I.DisplayState(path)
+                self.assertTrue(state())
+                self.assertIs(state.quiet, quiet)
+
     def test_display_state_needs_a_live_writer(self):
         """A frozen writer is not fresh even if a wall-clock step makes its ts look current."""
         with tempfile.TemporaryDirectory() as folder:
