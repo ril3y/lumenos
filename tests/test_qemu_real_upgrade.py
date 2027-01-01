@@ -124,6 +124,45 @@ class Host(unittest.TestCase):
                 self.assertFalse((etc/'systemd/system'/(unit+'.service.d/50-owner-automatic-policy.conf')).exists())
             self.assertEqual(guest['upgrade'],fixture['upgrade'])
             self.assertTrue((etc/'lumenos-qemu-test/upgrade-contract.py').is_file())
+    def test_network_image_gate_does_not_inject_the_socket_or_helper(self):
+        fixture=json.loads((ROOT/'tests/qemu-owner-units/fixture.json').read_text())
+        fixture['upgrade']={'networks_seed':hashlib.sha256(H.networks_seed()).hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp);(work/'image').mkdir()
+            for name in (*H.SLOT_FILES,'slot.json'):(work/'image'/name).write_text('{}')
+            tree,_,_,guest=H.build_tree(work,fixture,'# config',{},False)
+            etc=tree/'data/etc/upper'
+            self.assertEqual((etc/'lumenos/control.json').read_bytes(),H.networks_seed())
+            self.assertEqual(guest['upgrade'],fixture['upgrade'])
+            self.assertTrue((etc/'lumenos-qemu-test/networks-probe.py').is_file())
+            self.assertEqual(list((etc/'systemd').rglob('*networks*')),[])
+            for name in ('lumenos-control.timer','lumenos-control-bootstrap.timer'):
+                self.assertEqual((etc/'systemd/system'/name).readlink(),Path('/dev/null'))
+
+    def test_network_probe_round_trip_through_actual_helper_edit(self):
+        import asyncio, os
+        client=load('guest_network_probe','tests/qemu-owner-units/guest/networks-probe.py')
+        helper=load('guest_network_helper','services/lumenos-control/server/networks-helper.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            client.CONFIG=Path(tmp)/'control.json'
+            client.PREVIOUS=Path(tmp)/'control.json.previous'
+            client.CONFIG.write_bytes(H.networks_seed())
+            client.CONFIG.chmod(0o644)
+            seen=[]
+            async def call(edit):
+                seen.append((edit['op'],edit['network']))
+                fd=os.open(tmp,os.O_RDONLY|os.O_DIRECTORY)
+                try:helper.edit(fd,edit,owner=os.getuid())
+                finally:os.close(fd)
+            # Ordinary non-root CI owns these temporary files. Exercise the helper's real
+            # file checks with that uid, replacing only the guest's root-owned file reader.
+            with patch.object(client,'read',lambda p:p.read_bytes()):
+                result=asyncio.run(client.exercise(call,hashlib.sha256(H.networks_seed()).hexdigest()))
+            self.assertEqual(result['restored_sha256'],result['seed_sha256'])
+            self.assertEqual(result['added_sha256'],result['previous_sha256'])
+            self.assertEqual(seen,[('remove',client.VPN),('remove',client.HOME),('add',client.EXTRA),
+                                   ('remove',client.EXTRA),('remove',client.EXTRA)])
+
     def test_real_inactive_fallback_bytes_replace_slot_placeholders(self):
         fixture=json.loads((ROOT/'tests/qemu-owner-units/fixture.json').read_text())
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,6 +223,22 @@ class PhaseVerdicts(unittest.TestCase):
     def test_all_completed_phases_and_owner_reboot_install_qualify(self):
         entries=[self.entry(p) for p in ('seed','install','trial','rollback')]
         self.assertTrue(C.qualify_upgrade(entries,self.upgrade())['pass'])
+    def test_selected_network_gate_requires_matching_owner_and_edits(self):
+        meta=dict(self.upgrade(),networks_seed='1'*64)
+        trial=self.entry('trial')
+        def passes():return C.qualify_phase(trial,meta)['pass']
+        self.assertFalse(passes())
+        facts=dict(uid=988,seed_sha256='1'*64,added_sha256='2'*64,restored_sha256='1'*64,previous_sha256='2'*64)
+        row=dict(step='networks-helper-after-upgrade',verdict='pass',detail=dict(facts=facts))
+        trial['summary'].append(row)
+        self.assertTrue(passes())
+        for key in facts:
+            with patch.dict(facts,{key:1000 if key=='uid' else '3'*64}):self.assertFalse(passes(),key)
+        with patch.dict(facts,dict(previous_sha256='1'*64,added_sha256='1'*64)):self.assertFalse(passes())
+        with patch.dict(row,dict(verdict='SKIP')):self.assertFalse(passes())
+        trial['summary'].append(row)
+        self.assertFalse(passes())
+
     def test_missing_driver_cannot_pass_even_with_committed_control(self):
         for phase in ('seed','trial','rollback'):
             for field,value in (('summary',None),('summary',[]),('driver_done',False),('done',None),('done',{}),('environment',None)):

@@ -341,3 +341,89 @@ foreign-policy case requires state `failed`. Text mentioning policy or safeguard
 is insufficient. Aggregate `qualification.errors` includes the phase prefix for
 every refused phase. Offline tests call the actual host main with synthetic IO
 to pin the final verdict/exit wiring; they do not execute QEMU or an image.
+
+## Supplemental Allowed networks rehearsal
+
+Run this separately from the ordinary upgrade and rollback matrix. For example, with
+the reviewed 0.7.5 slot as PREVIOUS and the 0.7.6 candidate as NEXT, use a new work
+directory and the same remote option as the ordinary upgrade.
+
+```sh
+python3 -I tests/qemu-owner-units.py --upgrade-from "$PREVIOUS" --image "$NEXT" \
+  --networks-gate --work "$NEW_WORK" --remote "$REMOTE"
+```
+
+Only this extra run puts synthetic LAN and VPN settings in the guest's shared
+/etc overlay before the previous slot boots. It masks the control and bootstrap
+timers in that guest to avoid opening an HTTPS listener with a fake identity.
+The fixture supplies no socket link, network unit, helper or replacement client.
+The normal run must still pass with the regular timers.
+
+After the trial commits, the driver checks that the socket is enabled and active.
+A child running as lumenos-control checks the link and socket metadata, then uses
+the image's networks_routes.dispatch against the actual socket-activated helper.
+The helper must reject deleting the VPN peer's range and the LAN bind range, add
+one address, refuse a stale revision, then remove that address. Both successful
+edits must produce an exact backup. The original bytes must be restored. Look for
+a passing networks-helper-after-upgrade row in the trial summary. A missing row,
+skipped probe or mismatched hashes fails the selected gate.
+
+This exercises the helper's systemd sandbox and persistent overlay. The child
+uses the service UID, without the control process's own sandbox. It supplies a
+synthetic peer. Browser authentication, VPN routing and live client eviction
+require separate checks.
+
+## Read-only checks on an installed Mirror
+
+QEMU virt has no physical Mirror backlight. After installation, run the following
+on the Mirror during stable full brightness and again during normal sleep. No
+camera request or network edit is made. The commands inspect both services and
+run the shipped reader inside control's mount namespace with its UID and GID.
+They do not reproduce its seccomp filter or prove the physical screen is lit.
+
+```sh
+set -eu
+systemctl is-active lumenos-dim.service lumenos-control.service lumenos-control-networks.socket
+systemctl is-enabled lumenos-control-networks.socket
+readlink -e /etc/systemd/system/sockets.target.wants/lumenos-control-networks.socket
+stat -c '%n %U:%G %a %h' /run/lumenos /run/lumenos/backlight.json /run/lumenos-control-networks.sock
+for panel in /sys/class/backlight/*; do
+    printf '%s\n' "$panel"
+    cat "$panel/bl_power" "$panel/brightness" "$panel/max_brightness"
+done
+pid=$(systemctl show -p MainPID --value lumenos-control.service)
+test "$pid" -gt 1
+sudo nsenter --target "$pid" --mount -- /usr/bin/setpriv \
+  --reuid=lumenos-control --regid=lumenos-control --clear-groups --no-new-privs \
+  /usr/bin/python3 -I -B - <<'PY'
+import os, runpy, time
+from pathlib import Path
+reader = runpy.run_path('/usr/local/lib/lumenos-control/indicator.py')['PanelState']()
+print('reader uid', os.geteuid())
+boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+first = None
+for _ in range(2):
+    row = reader.read()
+    if not row or row.get('boot_id') != boot:
+        raise SystemExit('missing, unreadable or wrong-boot backlight record')
+    age = int(time.monotonic() * 1000) - row['mono_ms']
+    print('age_ms', age, 'accepted', reader(), row)
+    if not 0 <= age <= 3000:
+        raise SystemExit('stale backlight evidence')
+    if first is not None:
+        if first['generation'] != row['generation'] or first['seq'] >= row['seq']:
+            raise SystemExit('dimmer restarted or evidence did not advance')
+        break
+    first = row
+    time.sleep(2)
+PY
+test "$(systemctl show -p MainPID --value lumenos-control.service)" = "$pid"
+```
+
+Expect a root-owned 0755 directory, a root-owned single-link 0644 record and a
+root:lumenos-control 0660 socket. At full light expect bl_power 0, a positive
+brightness equal to the requested level, mode full and accepted True. In sleep
+expect power down, zero brightness and accepted False. An absent or unreadable
+power attribute cannot establish camera readiness. Repeat if the panel changed
+during sampling. A supervised on-device check of the actual sign still requires
+separate approval.
