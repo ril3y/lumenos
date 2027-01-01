@@ -218,6 +218,8 @@ def main():
                     expect(consent).to_contain_text('Boo by lumenos asks to:')
                     expect(consent.locator('li')).to_have_text(['Show messages on the Mirror', 'Play its sounds and videos on the Mirror', 'Add a control tab here'])
                     # Sensitive items: one checkbox each, all off by default.
+                    expect(consent.get_by_role('group', name='Optional permissions').get_by_role('checkbox')).to_have_count(1)
+                    expect(consent.get_by_role('group', name='Exceptions — these hide signs people nearby would normally see.').get_by_role('checkbox')).to_have_count(2)
                     checks = consent.locator('.apps-ask-check')
                     expect(checks).to_have_text(['Take over the whole Mirror screen for up to 15 seconds',
                                                  'Hide the playing label on full-screen videos from Boo',

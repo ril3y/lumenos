@@ -349,17 +349,20 @@ def create_app(control,*,origin,networks,service_client=None,update_client=None,
         apps=importlib.util.module_from_spec(spec);sys.modules['lumenos_apps_routes']=apps;spec.loader.exec_module(apps)
     # The display receipt functions, shared by the app routes and the owner camera view.
     receipt=dict(awake=lambda:bool(indicator_for(control).awake()),confirm_card=lambda p,i,r,*timeout,stage=False:indicator_for(control).wait_card(p,i,r,control.generation,*timeout,stage=stage),card_visible=lambda p,i,r,stage=False:indicator_for(control).card_visible(p,i,r,control.generation,stage))
-    def exception_awake():
+    def exception_refusal():
         indicator = indicator_for(control)
         state = indicator.awake
-        # An exemption cannot preempt a protected foreground or inherit a camera wake.
-        return (state() and getattr(state, 'quiet', True) is False
-                and (control.face_sleep.current() or {}).get('mode') in ('pass', 'full')
-                and indicator.native.phase == 'software' and indicator.kind is None
-                and (indicator.voice is None or indicator.voice['state'] == 'answered')
-                and ('platform_camera', 'viewing') not in control.messages)
+        if (not state() or getattr(state, 'quiet', True) is not False
+                or (control.face_sleep.current() or {}).get('mode') not in ('pass', 'full')):
+            return 'display_not_awake'
+        # The listening glyph stays above the picture. A modal or camera sign owns the foreground.
+        if (indicator.native.phase != 'software'
+                or (indicator.voice is not None and indicator.voice['state'] != 'answered')
+                or ('platform_camera', 'viewing') in control.messages):
+            return 'app_display_busy'
+        return None
 
-    apps.install(app,control,exception_awake=exception_awake,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,**receipt)
+    apps.install(app,control,exception_refusal=exception_refusal,web=web,need=need,Refused=Refused,body=body,same_origin=same_origin,client=apps_client,cookie=COOKIE,hashed=hashed,validate=CORE.validate_display,**receipt)
     camera=sys.modules.get('lumenos_camera_view')
     if camera is None:
         spec=importlib.util.spec_from_file_location('lumenos_camera_view',Path(__file__).with_name('camera_view.py'))

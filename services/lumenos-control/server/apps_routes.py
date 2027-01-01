@@ -39,7 +39,7 @@ CLIP_MAX = 64 * 1024 * 1024
 CUSTODY_POLL_S = 0.5
 BAD_REQUEST = {'apps_request_invalid', 'app_id_invalid', 'app_args_invalid', 'app_verb_unknown', 'app_surface_invalid'}
 NOT_FOUND = {'app_not_installed', 'app_not_in_store', 'app_media_unknown'}
-CONFLICT = {'app_stage_unavailable', 'media_unretired', 'app_publisher_changed', 'apps_storage_full', 'app_action_invalid', 'app_action_expired', 'app_stop_unconfirmed', 'app_card_not_visible', 'display_not_awake', 'app_not_granted', 'app_not_pending', 'app_grant_stale', 'media_busy', 'store_not_checked', 'store_index_rollback',
+CONFLICT = {'app_display_busy', 'app_stage_unavailable', 'media_unretired', 'app_publisher_changed', 'apps_storage_full', 'app_action_invalid', 'app_action_expired', 'app_stop_unconfirmed', 'app_card_not_visible', 'display_not_awake', 'app_not_granted', 'app_not_pending', 'app_grant_stale', 'media_busy', 'store_not_checked', 'store_index_rollback',
             'store_index_conflict', 'app_revision_rollback', 'app_revision_conflict', 'app_capability_missing',
             'app_grant_missing', 'app_consent_invalid', 'app_consent_dependency', 'app_consent_wording'}
 STOP_HINT = 'Stop it from the Apps page on your phone.'
@@ -147,7 +147,7 @@ def card_publisher(control, validate):
     return show, clear, started
 
 
-def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible, client=None, exception_awake=lambda: False):
+def install(app, control, *, web, need, Refused, body, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible, client=None, exception_refusal=lambda: 'display_not_awake'):
     """awake(): the display is known lit. confirm_card(publisher, id, revision[, timeout_s]) -> awaitable bool:
     a fresh renderer ACK shows exactly that card on glass; card_visible(...) -> bool is the same
     check, now, for the custody of a running play."""
@@ -306,8 +306,13 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         exception = prepared.get('exception')
         cardless = prepared['surface'] == 'audio' and exception == 'sound-without-card'
         picture_only = staged is not None and exception == 'stage-without-card'
-        play_awake = exception_awake if cardless or picture_only else awake
-        need(play_awake(), 409, 'display_not_awake')
+        def display_refusal():
+            if cardless or picture_only:
+                return exception_refusal()
+            return None if awake() else 'display_not_awake'
+
+        reason = display_refusal()
+        need(reason is None, 409, reason)
         # A stage card waits longer for its receipt (the page paints the picture first); that wait
         # is added to the card's life and taken back when the sound starts, so the run keeps its
         # full length. A sound card is exactly as before.
@@ -328,7 +333,10 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
             # A receipt can arrive after Stop, or after another card retired this one: the card
             # (and the staged picture) must still be the display's, here and at the commit.
             need(cardless or still_shown(target, revision, staged is not None), 409, 'app_card_not_visible')
-            need(play_awake() and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
+            reason = display_refusal()
+            if reason == 'app_display_busy':
+                raise Refused(409, reason)
+            need(reason is None and control.sessions.get(hashed(request.cookies.get(cookie, ''))) is owner, 409, 'app_action_expired')
             # Redundant with the check two lines up for as long as nothing between them awaits
             # (nothing does today, so no test can tell them apart). Kept as the last statement
             # before the commit so that an await added above it later cannot reopen the gap.
@@ -348,8 +356,9 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         # that it is playing.
         lost = ('app_action_expired' if interrupted else
                 'app_card_not_visible' if not cardless and not still_shown(target, revision, staged is not None) else
-                'display_not_awake' if not play_awake() else
-                'app_action_expired' if control.sessions.get(hashed(request.cookies.get(cookie, ''))) is not owner else None)
+                display_refusal())
+        if not lost and control.sessions.get(session['session']) is not owner:
+            lost = 'app_action_expired'
         if lost:
             try:
                 await asyncio.shield(fenced_stop(target, run))
@@ -358,7 +367,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                     clear_card(target, revision)
             raise Refused(409, lost)
         task = asyncio.create_task(custody(target, run, revision, hashed(request.cookies.get(cookie, '')), owner, prepared['ttl_s'],
-                                           staged is not None, play_awake))
+                                           staged is not None, display_refusal))
         watchers.add(task)
         task.add_done_callback(watchers.discard)
         return web.json_response({'installed': await one(target)})
@@ -375,7 +384,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
         return (row is not None and row['revision'] == revision
                 and (not stage or STAGE.holds(control, 'app_' + target, revision)))
 
-    async def custody(target, run, revision, session_key, owner, ttl_s, stage, play_awake):
+    async def custody(target, run, revision, session_key, owner, ttl_s, stage, display_refusal):
         """For as long as THIS run lasts (its request id + manager instance): any required card must stay
         on glass (fresh renderer ACK of this exact revision and display generation), the display
         awake and the owner session live. While they hold, the run's short lumenos-media lease
@@ -389,7 +398,7 @@ def install(app, control, *, web, need, Refused, body, same_origin, cookie, hash
                 await asyncio.sleep(CUSTODY_POLL_S)
                 # For the stage, the receipt must keep saying the full-screen layer is painted.
                 held = ((revision is None or (card_visible('app_' + target, 'playing', revision, stage=True) if stage else
-                         card_visible('app_' + target, 'playing', revision))) and play_awake()
+                         card_visible('app_' + target, 'playing', revision))) and display_refusal() is None
                         and control.sessions.get(session_key) is owner)
                 if not held:
                     break

@@ -491,12 +491,11 @@ capability or any exception needs maintainer review (Codex) before the index inc
 | 9 | Capture broker for the microphone | capture works; no broker | `mic:record` |
 | 10 | Store fetcher, admission and replay state | design | stores |
 
-**Boo 1 (first slice):** steps 1–6. A local signed package with no code, bundled and uploaded
-media with immutable ids, visible playback with the normal card rule, a bounded stage, owner
-play and stop, and revoke and cleanup. No camera, recording, armed triggers or exceptions.
+**Boo 1.2.0** requests the two optional playback exceptions in §5. Both require
+fresh approval. Camera, recording and armed triggers remain outside this edition.
+The owner can stop a run and revoke the grant even when the label or card is hidden.
 
-Then Boo 2 (steps 8–9: owner-started preview and recording with private storage and leases),
-then stores (step 10). Exceptions and armed triggers are decided separately. Developer-channel
+Developer-channel
 support for app packages is future work; `serve-dev-channel.py` keeps its exact UI routes and
 does not become a general file server.
 
@@ -513,4 +512,3 @@ strobe or flash limit (§5). Still open:
 1. **Recording retention.** Keep nothing unless the owner saves a clip, then keep it for the
    granted days (Codex's recommendation), or keep every clip for 14 days?
 2. **Armed triggers and reboot.** Proposed, and recommended by Codex: a reboot cancels them.
-3. **Each §5 exception**, including `record-without-indicator`, needs a policy decision.

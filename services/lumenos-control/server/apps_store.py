@@ -708,7 +708,8 @@ class Store:
                       and status.get('state') in ('playing', 'stopping')), 'media_unretired')
             state.pop('unretired')
         request_id = 'app-' + token
-        self.audit('app.action', app=app_id, verb='media.play', media=record['args']['media'], digest=app['digest'])
+        self.audit('app.action', app=app_id, verb='media.play', media=record['args']['media'], digest=app['digest'],
+                   exception=record.get('exception'))
         # Custody before execution: the intent is durable before the manager is asked, so a
         # later Stop finds the run whatever happens to the reply or to this process.
         play = {'request_id': request_id, 'instance': None, 'media': record['args']['media'], 'digest': app['digest']}
@@ -804,7 +805,8 @@ class Store:
             row['consent_items'] = self.consent_items(app)
             row['consent_wording'] = P.CONSENT_WORDING
             grant = app['grant'] if app['status'] == 'granted' else None
-            row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(grant.get('exceptions', []))} if grant else None
+            active = grant.get('exceptions', []) if grant and grant.get('wording') == P.CONSENT_WORDING else []
+            row['granted'] = {'capabilities': list(grant['capabilities']), 'exceptions': list(active)} if grant else None
             row['media'] = [{'id': m, 'title': i['title'], 'kind': i['kind'], 'seconds': round(i['seconds'], 2), 'poster': 'poster' in i,
                              # A video the Mirror can show full screen: it names a companion sound.
                              'stage': self._sound(app, i) is not None}

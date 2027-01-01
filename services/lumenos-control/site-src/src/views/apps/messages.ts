@@ -18,6 +18,7 @@ const ERRORS: Readonly<Record<string, string>> = {
     'The app changed since you looked. Review what it asks, then allow it again.',
   app_card_not_visible:
     'The Mirror could not confirm the picture or playing card, so it stopped. Make sure the Mirror is showing its face, then try again.',
+  app_display_busy: 'The Mirror is busy. Finish the current view or voice request and try again.',
   display_not_awake: 'Wake the Mirror and try again outside quiet hours.',
   app_stage_unavailable:
     'The Mirror cannot play this video full screen: it has no sound to play with, or it is too large. Sounds still work.',

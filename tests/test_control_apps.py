@@ -485,6 +485,7 @@ class Store(StoreCase):
         self.store.save(state)
         self.refused('app_action_expired', self.store.commit, 'boo', action['token'], SESSION)
         self.assertNotIn('exception', self.store.prepare('boo', args, SESSION))
+        self.assertEqual(self.store.status()['installs'][0]['granted']['exceptions'], [])
         self.refused('app_args_invalid', self.store.prepare, 'boo', dict(args, without_card=True), SESSION)
 
     def test_consent_is_dependency_closed_and_exact(self):
@@ -1155,7 +1156,8 @@ class RoutesCase(unittest.IsolatedAsyncioTestCase, StoreCase):
             if card is not None:
                 card.update({'stage': True} if self.card_extra is None and rows[-1][1]['message']['placement'] == 'stage' else self.card_extra or {})
             card = self.late_card or card
-            self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
+            self.indicator.acknowledge(self.indicator.indicator_seq, 0, 'shown' if self.indicator.kind else 'cleared',
+                                       'cleared', card)
 
     async def asyncTearDown(self):
         self.renderer.cancel()
@@ -1469,6 +1471,83 @@ class StageRoutes(RoutesCase):
     def uses(self):
         rows = map(json.loads, (self.root / 'audit.jsonl').read_text().splitlines())
         return [r['exception'] for r in rows if r['event'] == 'app.exception']
+
+    def committed_exceptions(self):
+        rows = map(json.loads, (self.root / 'audit.jsonl').read_text().splitlines())
+        return [r['exception'] for r in rows if r['event'] == 'app.action' and r['verb'] == 'media.play']
+
+    async def test_playback_exceptions_keep_live_wake_word_glyph_and_audit_the_commit(self):
+        h = await self.waived('stage-without-card', 'sound-without-card')
+        lease = await self.indicator.lease('mic-listening', 10)
+        for action in (self.AUDIO, self.STAGE):
+            status, reply = await self.post(self.ACTIONS, action, h)
+            self.assertEqual(status, 200, reply)
+            self.assertIsNotNone(self.media.request)
+            self.assertTrue(self.indicator.indicator_visible())
+            self.assertEqual(self.indicator.kind, 'mic-listening')
+            self.assertTrue(self.indicator.leases[lease['lease_id']]['confirmed'])
+            if action == self.STAGE:
+                self.assertIs((await self.feed())['without_card'], True)
+            else:
+                self.assertEqual(self.control.messages, {})
+            await self.post(self.ACTIONS, {'verb': 'media.stop', 'args': {}}, h)
+        self.assertEqual(self.committed_exceptions(), ['sound-without-card', 'stage-without-card'])
+
+    async def test_protected_foreground_refuses_and_preempts_exception_playback(self):
+        h = await self.waived('stage-without-card', 'sound-without-card')
+        self.indicator.voice = {'state': 'listening', 'expires': self.control.clock() + 30}
+        self.assertEqual((await self.post(self.ACTIONS, self.STAGE, h))[1]['error'], 'app_display_busy')
+        self.indicator.voice = None
+        key = ('platform_camera', 'viewing')
+        self.control.messages[key] = {'revision': 1, 'expires': self.control.clock() + 30, 'message': {'placement': 'card'}}
+        self.assertEqual((await self.post(self.ACTIONS, self.AUDIO, h))[1]['error'], 'app_display_busy')
+        self.assertIn(key, self.control.messages)
+        self.assertEqual(self.committed_exceptions(), [])
+        del self.control.messages[key]
+        self.assertEqual((await self.post(self.ACTIONS, self.STAGE, h))[0], 200)
+        self.indicator.voice = {'state': 'listening', 'expires': self.control.clock() + 30}
+        await self.settle(lambda: self.media.request is None)
+        await self.gone()
+
+    async def interrupt_stage_read(self, operation):
+        from unittest import mock
+        h = await self.waived('stage-without-card')
+        if operation == 'update':
+            self.publish(package(self.pub_key, m=stage_manifest(version='1.0.1', revision=2)), revision=2)
+            self.assertEqual((await self.post('/owner/apps/store/refresh', {}, h))[0], 200)
+        ready, resume = asyncio.Event(), asyncio.Event()
+        read = sys.modules['lumenos_apps_routes'].read_media
+        real = asyncio.to_thread
+
+        async def hold(fn, *args, **kwargs):
+            result = await real(fn, *args, **kwargs)
+            if fn is read and result == POSTER:
+                ready.set()
+                await resume.wait()
+            return result
+
+        with mock.patch.object(asyncio, 'to_thread', hold):
+            play = asyncio.create_task(self.post(self.ACTIONS, self.STAGE, h))
+            try:
+                await asyncio.wait_for(ready.wait(), 4)
+                if operation == 'update':
+                    status, reply = await self.post('/owner/apps/store/install', {'id': 'boo'}, h)
+                    self.assertEqual(status, 200, reply)
+                    self.assertEqual(reply['installed']['status'], 'pending_consent')
+                else:
+                    self.assertEqual((await self.post('/owner/apps/boo/revoke', {}, h))[0], 200)
+            finally:
+                resume.set()
+            self.assertEqual((await play)[1]['error'], 'app_action_expired')
+        self.assertNotIn(('app_boo', 'playing'), self.control.revisions)
+        self.assertIsNone(self.media.request)
+        await self.gone()
+
+    async def test_revoke_during_final_stage_read_prevents_publication(self):
+        await self.interrupt_stage_read('revoke')
+
+    async def test_update_during_final_stage_read_prevents_publication(self):
+        await self.interrupt_stage_read('update')
 
     async def test_sound_only_exception_preserves_stage_label_and_stop(self):
         h = await self.waived('sound-without-card')
