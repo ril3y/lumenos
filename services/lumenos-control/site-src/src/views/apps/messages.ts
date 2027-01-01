@@ -17,9 +17,9 @@ const ERRORS: Readonly<Record<string, string>> = {
   app_grant_revision_changed:
     'The app changed since you looked. Review what it asks, then allow it again.',
   app_card_not_visible:
-    'The Mirror did not confirm its “playing” card on screen, so it played nothing. Make sure the Mirror is showing its face, then try again.',
-  display_not_awake:
-    'The Mirror’s screen is asleep, and it never plays without showing what is playing. Wake it, then try again.',
+    'The Mirror could not confirm the picture or playing card, so it stopped. Make sure the Mirror is showing its face, then try again.',
+  app_display_busy: 'The Mirror is busy. Finish the current view or voice request and try again.',
+  display_not_awake: 'Wake the Mirror and try again outside quiet hours.',
   app_stage_unavailable:
     'The Mirror cannot play this video full screen: it has no sound to play with, or it is too large. Sounds still work.',
   app_stop_unconfirmed:
@@ -89,11 +89,11 @@ export function capabilitySentence(capability: string, limits: AppLimits): strin
   }
 }
 
-/** Tier-3 consent items (display:stage, camera, exceptions): fixed platform wording, version 1 (server
+/** Tier-3 consent items (display:stage, camera, exceptions): fixed platform wording, version 2 (server
  * CONSENT_WORDING). Each is its own checkbox; any ticked item needs the Mirror password. */
 /** The consent wording version consentItemSentence renders. Sent with every sensitive approval; the Mirror
  * refuses any but its own version, so change this together with the server's CONSENT_WORDING and the copy. */
-export const CONSENT_WORDING = 1;
+export const CONSENT_WORDING = 2;
 
 export const TIER3_CAPABILITIES: readonly string[] = [
   'display:stage',
@@ -114,9 +114,9 @@ export function consentItemSentence(item: string, title: string, limits: AppLimi
             ' seconds with the Mirror camera, kept on the Mirror'
         : 'Record short clips with the Mirror camera, kept on the Mirror';
     case 'stage-without-card':
-      return 'Fill the screen without a sign saying ' + title + ' is playing';
+      return 'Hide the playing label on full-screen videos from ' + title;
     case 'sound-without-card':
-      return 'Play sounds without a sign on the Mirror saying ' + title + ' is playing';
+      return 'Play sounds from ' + title + ' without an on-screen card';
     case 'camera-without-indicator':
       return 'Use the camera with no sign on the Mirror, even while the screen is off';
     default:

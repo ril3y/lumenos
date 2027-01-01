@@ -59,7 +59,7 @@ export function GalleryViewer({ app, media, busy, act, onClose }: Props) {
           {surface === 'stage'
             ? STAGE_TEXT + ', then the Mirror goes back to its face.'
             : surface === 'audio'
-              ? 'On the Mirror it plays as a sound, with a card saying what is playing.'
+              ? 'The Mirror shows a playing card for sounds unless you approved hiding it.'
               : blockedReason(app, media)}
         </p>
         <div className="actions">
