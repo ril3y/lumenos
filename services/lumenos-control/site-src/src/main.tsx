@@ -16,6 +16,7 @@ import './styles/updates.css';
 import './styles/privacy.css';
 import './styles/agents.css';
 import './styles/ssh.css';
+import './styles/networks.css';
 import './styles/voice.css';
 import './styles/connect.css';
 import './styles/apps.css';
