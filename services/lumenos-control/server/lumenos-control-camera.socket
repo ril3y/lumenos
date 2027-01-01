@@ -1,0 +1,12 @@
+[Unit]
+Description=LumenOS owner camera live-view socket
+[Socket]
+ListenStream=/run/lumenos-control-camera.sock
+SocketUser=root
+SocketGroup=lumenos-control
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

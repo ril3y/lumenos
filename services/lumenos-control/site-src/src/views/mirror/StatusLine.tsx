@@ -1,6 +1,7 @@
 // The live status line in plain words ("Awake · Showing Home · Someone in front"), or plainly what
-// is not known, with the camera indicator beside it.
+// is not known, with the camera indicator and the way to Look in beside it.
 import type { Presence } from '../face/editor/types';
+import { LookInLink } from '../camera/LookInLink';
 import { CameraLine } from './CameraLine';
 import { PRESENCE_WORDS, type LiveReading } from './liveState';
 import type { Evidence } from './useMirrorLive';
@@ -42,7 +43,10 @@ export function StatusLine(props: Props) {
           </span>
         ))}
       </p>
-      <CameraLine camera={props.camera} />
+      <div className="mirror-cams">
+        <CameraLine camera={props.camera} />
+        <LookInLink />
+      </div>
     </div>
   );
 }

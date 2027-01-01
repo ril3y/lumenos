@@ -14,6 +14,7 @@ import { SshView } from './ssh/SshView';
 import { VoiceView } from './voice/VoiceView';
 import { AppsView } from './apps/AppsView';
 import { ConnectView } from './connect/ConnectView';
+import { LookInView } from './camera/LookInView';
 import type { ViewDefinition } from './types';
 
 export const VIEWS: readonly ViewDefinition[] = [
@@ -30,4 +31,5 @@ export const VIEWS: readonly ViewDefinition[] = [
   { id: 'voice', label: 'Voice', Component: VoiceView },
   { id: 'apps', label: 'Apps', Component: AppsView },
   { id: 'connect', label: 'Connect', Component: ConnectView },
+  { id: 'camera', label: 'Look in', Component: LookInView },
 ];

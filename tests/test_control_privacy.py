@@ -16,7 +16,7 @@ class Backend:
   r=self.rows.setdefault(unit,self.status(unit))
   if op=='stop':r.update(ActiveState='inactive',SubState='dead')
   if op=='disable':r['UnitFileState']='disabled'
- def camera_units(self):return sorted({'camhttp@8080.service','camhttp@8081.service'}|{unit for unit in self.rows if unit.startswith('camhttp@')})
+ def camera_units(self):return sorted({'camhttp@8080.service','camhttp@8081.service'}|{unit for unit in self.rows if unit.startswith(('camhttp@','lumenos-control-camera@'))})
  def gain(self):return {'available':False,'reason':'not-exposed'}
  def meter(self):return {'available':False,'reason':'protected-indicator-unavailable'}
 class Privacy(unittest.TestCase):
@@ -113,11 +113,42 @@ class Privacy(unittest.TestCase):
   self.assertIn('etc/systemd/system/camhttp@.service.d/50-lumenos-privacy.conf',stage.PRIVACY_DROPINS)
  def test_legacy_discovery_is_fixed_and_rejects_unrelated_units(self):
   backend=P.Backend()
-  with mock.patch.object(backend,'call',side_effect=['camhttp@9000.service loaded active running preview\n','camhttp@7777.service enabled enabled\ncamhttp@.service disabled disabled\n'])as call:
+  with mock.patch.object(backend,'call',side_effect=['camhttp@9000.service loaded active running preview\n','camhttp@7777.service enabled enabled\ncamhttp@.service disabled disabled\n','','lumenos-control-camera@.service static -\n'])as call:
    self.assertEqual(backend.camera_units(),['camhttp@7777.service','camhttp@8080.service','camhttp@8081.service','camhttp@9000.service'])
-   self.assertEqual([c.args[0][-1]for c in call.call_args_list],['camhttp@*.service','camhttp@*.service'])
+   self.assertEqual([c.args[0][-1]for c in call.call_args_list],['camhttp@*.service']*2+['lumenos-control-camera@*.service']*2)
   with mock.patch.object(backend,'call',return_value='sshd.service loaded active running SSH\n'):
    with self.assertRaisesRegex(P.S.ServiceError,'privacy_camera_discovery_failed'):backend.camera_units()
+ def test_owner_camera_view_instances_are_discovered_visible_and_stopped_by_block(self):
+  backend=P.Backend();view='lumenos-control-camera@3-1234-0.service'
+  with mock.patch.object(backend,'call',side_effect=['','',view+' loaded active running LumenOS owner camera live view\n','lumenos-control-camera@.service static -\n']):
+   self.assertEqual(backend.camera_units(),['camhttp@8080.service','camhttp@8081.service',view])
+  for other in ('lumenos-control-camera.socket','lumenos-control-camera@.service','lumenos-control-privacy@1-2-0.service','sshd.service'):
+   with mock.patch.object(backend,'call',side_effect=['','',other+' loaded active running x\n','']):
+    if other=='lumenos-control-camera@.service':self.assertNotIn(other,backend.camera_units())
+    else:
+     with self.assertRaisesRegex(P.S.ServiceError,'privacy_camera_discovery_failed'):backend.camera_units()
+  self.c.set('camera',True)
+  # A running instance of the static template: active, and its unit file state is never "disabled".
+  self.backend.rows[view]={**self.backend.status(view),'ActiveState':'active','SubState':'running','UnitFileState':'static'}
+  status=self.c.status()['camera'];self.assertTrue(status['in_use_now']);self.assertIn(view,[row['unit']for row in status['brokers']])
+  old=self.backend.command
+  def check(op,unit):self.assertFalse(self.gates.allowed('camera'));return old(op,unit)
+  self.backend.command=check;self.c.set('camera',False)
+  self.assertIn(('stop',view),self.backend.calls);self.assertNotIn(('disable',view),self.backend.calls)
+  self.assertIn(('disable','camhub.service'),self.backend.calls)
+  self.assertFalse(self.c.status()['camera']['in_use_now'])
+ def test_owner_camera_view_instance_that_will_not_stop_is_an_incomplete_block(self):
+  view='lumenos-control-camera@3-1234-0.service';self.c.set('camera',True)
+  self.backend.rows[view]={**self.backend.status(view),'ActiveState':'active','UnitFileState':'static'};self.backend.fail.add(('stop',view))
+  with self.assertRaisesRegex(P.S.ServiceError,'privacy_stop_incomplete'):self.c.set('camera',False)
+  self.assertFalse(self.gates.allowed('camera'));self.assertIn(('stop','camhub.service'),self.backend.calls)
+ def test_owner_camera_view_template_is_gated_by_the_camera_master_only(self):
+  stage=load('privacy_stage_camera_view',BASE/'stage-control.py');helper=self.base/'arm64';helper.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+(183).to_bytes(2,'little')+bytes(100))
+  name='etc/systemd/system/lumenos-control-camera@.service.d/50-lumenos-privacy.conf'
+  self.assertIn('lumenos-control-camera@.service',stage.PRIVACY_UNITS['camera']);self.assertEqual(stage.PRIVACY_DROPINS[name],'camera')
+  self.assertIn('lumenos-control-camera@.service',stage.UNITS)
+  output=self.base/'stage-view';stage.stage(output,helper)
+  self.assertEqual((output/name).read_text(),'[Unit]\nConditionPathExists=/etc/lumenos/privacy/camera-allowed\n')
  def test_discovery_failure_is_unknown_and_does_not_skip_known_camera_stops(self):
   with mock.patch.object(self.backend,'camera_units',side_effect=P.S.ServiceError('privacy_camera_discovery_failed')):
    self.assertTrue(self.c.status()['camera']['activity_unknown'])

@@ -9,6 +9,7 @@ import './styles/views.css';
 import './styles/face.css';
 import './styles/schedule.css';
 import './styles/mirror.css';
+import './styles/camera.css';
 import './styles/system.css';
 import './styles/services.css';
 import './styles/updates.css';

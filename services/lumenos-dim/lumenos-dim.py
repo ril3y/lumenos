@@ -54,6 +54,9 @@ DEFAULTS = {
     # and backlight"). Missing/stale/invalid = pass to the policy below, never forced dark/bright.
     "FACE_SLEEP_FILE": "/run/lumenos-control/face-sleep.json",
     "FACE_SLEEP_OWNER": "lumenos-control",
+    # Owner "Look in" wake feed, same writer, directory and trust rules as the face Sleep feed.
+    # Fresh + view:true = screen on at full so the "Camera is being viewed" sign is visible.
+    "CAMERA_VIEW_FILE": "/run/lumenos-control/camera-view.json",
     "UI_STATE_FILE": "/run/lumenos/ui/state.json",
     "UI_STATE_OWNER": "mirror",
 }
@@ -330,30 +333,67 @@ def _face_owners(cfg):
     return frozenset(owners)
 
 
-def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trust_root='/', owners=None):
-    """{'mode': 'off'|'full'|'pass', 'status': 'fresh'|'missing'|'stale'|'invalid', 'why'}."""
-    tracker = _FACE_TRACKER if tracker is None else tracker
-    result = lambda status, mode='pass', why=None: {'mode': mode, 'status': status, 'why': why}
+def _feed_frame(path, valid, tracker, monotonic, boot_id, trust_root, owners):
+    """One trusted control feed read: (status, frame, observed_ms). The face Sleep feed and the
+    camera view feed share every rule here: held no-follow walk, owner/mode/single link/size,
+    strict JSON, current boot, producer-monotonic age 0..3000 ms, replay guard."""
     try:
-        raw = _trusted_feed_bytes(cfg['FACE_SLEEP_FILE'], trust_root, owners or _face_owners(cfg))
+        raw = _trusted_feed_bytes(path, trust_root, owners)
     except FileNotFoundError:
-        return result('missing')
+        return 'missing', None, None
     except (OSError, ValueError):
-        return result('invalid')
+        return 'invalid', None, None
     try:
         value = json.loads(raw, object_pairs_hook=_strict_object, parse_constant=_no_constant)
         current_boot = _boot_id() if boot_id is None else boot_id
-    except (OSError, ValueError, UnicodeError):
-        return result('invalid')
-    if not face_sleep_valid(value) or value['boot_id'] != current_boot:
-        return result('invalid')
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return 'invalid', None, None
+    if not valid(value) or value['boot_id'] != current_boot:
+        return 'invalid', None, None
     observed_ms = math.floor((time.monotonic() if monotonic is None else monotonic) * 1000)
     age = observed_ms - value['mono_ms']
     if not 0 <= age <= FACE_SLEEP_MAX_AGE_MS:
-        return result('stale')
+        return 'stale', None, None
     if not tracker.accept(value, raw):
-        return result('invalid')
-    return dict(result('fresh', value['mode'], value['why']), frame=value, observed_ms=observed_ms)
+        return 'invalid', None, None
+    return 'fresh', value, observed_ms
+
+
+def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trust_root='/', owners=None):
+    """{'mode': 'off'|'full'|'pass', 'status': 'fresh'|'missing'|'stale'|'invalid', 'why'}."""
+    status, value, observed_ms = _feed_frame(
+        cfg['FACE_SLEEP_FILE'], face_sleep_valid, _FACE_TRACKER if tracker is None else tracker,
+        monotonic, boot_id, trust_root, owners or _face_owners(cfg))
+    if status != 'fresh':
+        return {'mode': 'pass', 'status': status, 'why': None}
+    return {'mode': value['mode'], 'status': 'fresh', 'why': value['why'], 'frame': value, 'observed_ms': observed_ms}
+
+
+# ---------------------------------------------------------------- owner camera view wake feed
+# Written by lumenos-control each second while the owner's "Look in" view is starting or held.
+# Exact shape: the face Sleep envelope (same types and bounds) plus "view": true, nothing else.
+# It has its own seq stream, so its own replay guard. Anything else is the same as no file.
+CAMERA_VIEW_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms', 'view'})
+_VIEW_TRACKER = FaceSleepTracker()
+
+
+def camera_view_valid(value):
+    if not isinstance(value, dict) or set(value) != CAMERA_VIEW_FIELDS:
+        return False
+    ints = (('schema', 1, 1), ('seq', 1, 2**53 - 1), ('mono_ms', 0, 2**53 - 1),
+            ('valid_for_ms', FACE_SLEEP_MAX_AGE_MS, FACE_SLEEP_MAX_AGE_MS))
+    return (all(type(value[k]) is int and lo <= value[k] <= hi for k, lo, hi in ints)
+            and isinstance(value['boot_id'], str) and _BOOT_RE.fullmatch(value['boot_id']) is not None
+            and isinstance(value['generation'], str) and _GEN_RE.fullmatch(value['generation']) is not None
+            and value['view'] is True)
+
+
+def camera_view_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trust_root='/', owners=None):
+    """{'view': bool, 'status': 'fresh'|'missing'|'stale'|'invalid'}; view is True only when fresh."""
+    status, _, _ = _feed_frame(
+        cfg.get('CAMERA_VIEW_FILE', DEFAULTS['CAMERA_VIEW_FILE']), camera_view_valid,
+        _VIEW_TRACKER if tracker is None else tracker, monotonic, boot_id, trust_root, owners or _face_owners(cfg))
+    return {'view': status == 'fresh', 'status': status}
 
 
 def display_state(cfg, now=None, monotonic=None, local_now=None):
@@ -387,6 +427,13 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
     if face['mode'] == 'off':
         state.update(mode='off', quiet=True, quietReason='face-sleep')
     elif face['mode'] == 'full':
+        state.update(mode='full', quiet=False, quietReason=None)
+    # Owner is looking in: the sign must be visible, so the screen is on at full whatever idle,
+    # dark, quiet hours or the pre-off dim say. Only the face Sleep off window above beats it.
+    # No state is kept: when the feed stops, the next read is the policy above again.
+    view = camera_view_decision(cfg, None if live_mono else monotonic)
+    state['cameraView'] = view
+    if view['view'] and face['mode'] != 'off':
         state.update(mode='full', quiet=False, quietReason=None)
     state['awake'] = state['mode'] != 'off'
     # Kernel time/boot and the exact source frame bind the replica's evidence. This is

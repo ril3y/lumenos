@@ -17,6 +17,7 @@ export const VIEW_IDS = [
   'voice',
   'apps',
   'connect',
+  'camera',
 ] as const;
 
 export type ViewId = (typeof VIEW_IDS)[number];
@@ -47,6 +48,7 @@ export const SECTION_TABS: Record<SectionId, readonly SectionTab[]> = {
   mirror: [
     { key: 'mirror', view: 'mirror' },
     { key: 'edit', view: 'face' },
+    { key: 'look', view: 'camera' },
   ],
   schedule: [
     { key: 'schedules', view: 'schedules' },
