@@ -83,10 +83,37 @@ and nothing else (`schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_
 `camera_view_decision()` reads it with the face Sleep feed's own reader (`_feed_frame()`: same
 trusted walk, owner, boot, 0..3000 ms producer-monotonic age and replay guard, with a separate
 seq stream). Fresh and `view` true puts the screen on at **full**, over idle, pre-off dim, dark room
-and quiet hours, so the "Camera is being viewed" sign is visible. A fresh face Sleep `mode:off`
-still wins (the screen stays off and control refuses the view). Anything else is the same as no
-file, and nothing is latched: at most 3000 ms after the last write the policy below applies again.
-`display_state()` carries `cameraView` (`{view, status}`) for diagnostics; `state.json` shows only the resulting `awake`/`backlightMode`.
+and quiet hours, so the "Camera is being viewed" sign is visible. It also beats a fresh face Sleep
+`mode:off` (owner decision 2027-01-01: Sleep is for the display at rest, not a ban on showing
+something). That is the one **owner wake**: `OWNER_WAKE_REASONS` is `{"camera-view"}` and nothing
+else may light a sleeping screen (motion, cards, apps and voice are as before). Anything else is
+the same as no file, and nothing is latched: at most 3000 ms after the last write the policy
+below applies again, Sleep included. `display_state()` carries `cameraView` (`{view, status}`)
+and `ownerWake` (`"camera-view"` only while the feed is what overrides a Sleep `off`, else null);
+the same word is added inside `faceSleep` (`faceSleep.ownerWake`, beside the unchanged `off`
+frame), because the released `lumenos-ui-state` copies that object whole into `state.json`: that
+is how control knows the shared policy lit the panel for the view, with no UI release. The root
+application guard (`FaceOffGate`) lights at once for an owner wake (`faceOffStatus: owner-wake`);
+the Off that follows waits, as every Sleep Off does, for the UI record to observe Off again and
+then 9 s, so the panel goes dark about 9 to 12 s after the sign is gone. Brightness is `FULL_PCT`
+(the same level as any awake screen; there is no separate night level).
+
+### Applied backlight evidence (`/run/lumenos/backlight.json`)
+
+Everything above is **intent**. What was **applied** is a separate, root-written record. Each poll
+(`POLL_MS`, 500 ms) `main()` keeps nothing as "done": `Backlight.apply(mode)` reads `bl_power` and
+`brightness`, writes what differs (a failed write is logged and tried again on the next poll; there
+is no latched "powered" flag), reads both files back, and `BacklightStatePublisher` publishes what
+they say: `schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_for_ms` 3000, `mode` (the
+policy mode being applied), `power` (`on` = `bl_power` read as 0, `off`, `absent` = no such file (ENOENT only; any other error is `unknown`),
+`unknown`), `brightness` (read back), `level` (what this mode means), `max_brightness` and `lit`
+(power positively read as `on`, and brightness read back equal to a non-zero level; a backlight
+without `bl_power` is still dimmed by brightness but never says `lit`, so it cannot attest a camera view). Atomic replace, 0644,
+owner root, in `/run/lumenos` (tmpfiles: root, 0755), so the UI user and control can read it and
+neither can write it. Control (`indicator.PanelState`) believes it only when root-owned, this
+boot and 0..3000 ms old, and requires `lit` at `full` before and throughout every owner camera
+view. The record is only written while this service runs: with the dimmer switched off or dead
+there is no applied evidence, and the camera view is refused (`display_asleep`).
 
 ## Settings and quiet hours (offline implementation, target test pending)
 

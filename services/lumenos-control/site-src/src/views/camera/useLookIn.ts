@@ -4,10 +4,12 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, getCsrf } from '../../api/client';
 import { useDocumentVisibility } from '../../hooks/useDocumentVisibility';
+import { useLiveStatus } from '../../hooks/useLiveStatus';
 import { useOwnerState } from '../../hooks/useOwnerState';
 import { useSession } from '../../hooks/useSession';
 import { useView } from '../../hooks/useView';
 import { canLookIn, createLookIn, IDLE, type LookInState, type Reply } from './lookIn';
+import { saysAsleep } from './messages';
 
 const VIEW = '/owner/camera/view';
 /** A renew or stop that takes longer than this counts as not answered. */
@@ -76,6 +78,19 @@ export function useLookIn() {
     }),
   );
 
+  // Is the Mirror's screen in its Sleep hours? Read while this page is shown and no view is
+  // starting or live (so the answer at the press is the one kept through the start). It only
+  // chooses words: a wrong or missing answer never stops a start, the Mirror decides.
+  const [asleep, setAsleep] = useState(false);
+  const resting = state.phase === 'idle' || state.phase === 'ended';
+  useLiveStatus<object>({
+    path: '/owner/state',
+    accept: (value): value is object => !!value && typeof value === 'object',
+    canRead: () => capable && resting,
+    apply: (next) => setAsleep(saysAsleep(next)),
+    fail: () => setAsleep(false),
+  });
+
   // Another page, sign-out, or the capability went away: give the view up and start over.
   useEffect(() => {
     if (!visible || !capable) look.leave();
@@ -101,6 +116,7 @@ export function useLookIn() {
   return {
     capable,
     state,
+    asleep,
     start: () => void startNow(),
     stop: look.stop,
     pictureFailed: look.pictureFailed,

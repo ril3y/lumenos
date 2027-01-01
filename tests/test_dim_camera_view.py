@@ -2,8 +2,9 @@
 
 /run/lumenos-control/camera-view.json is read with the face Sleep feed's own reader: trusted
 file and ancestors, current boot, producer-monotonic age 0..3000 ms, replay guard. Fresh and
-"view": true puts the screen on at full; only the face Sleep off window beats it; anything
-else is the same as no file. Regular files only: no backlight, camera or unit is touched.
+"view": true puts the screen on at full, inside the face Sleep off window too (the one "owner
+wake", owner decision 2027-01-01); anything else is the same as no file, and when the feed stops
+the Sleep window applies again. Regular files only: no backlight, camera or unit is touched.
 """
 import datetime
 import functools
@@ -212,15 +213,6 @@ class Precedence(Feeds):
             got = self.state()
             self.assertEqual((got['mode'], got['awake'], got['quiet']), ('full', True, False), (ago, dark))
 
-    def test_face_sleep_off_beats_the_view(self):
-        self.presence(1)
-        self.face_frame('valid-off.json')
-        self.write(frame())
-        got = self.state()
-        self.assertEqual((got['mode'], got['awake'], got['quiet'], got['quietReason']), ('off', False, True, 'face-sleep'))
-        self.assertEqual(got['cameraView'], {'view': True, 'status': 'fresh'})   # seen, and overruled
-        self.assertEqual(got['faceSleep']['mode'], 'off')
-
     def test_face_pass_and_full_with_the_view_stay_full(self):
         self.presence(600)
         self.write(frame())
@@ -229,6 +221,8 @@ class Precedence(Feeds):
             self.face_frame(name)
             got = self.state()
             self.assertEqual((got['mode'], got['awake'], got['faceSleep']['status']), ('full', True, 'fresh'), name)
+            self.assertIsNone(got['ownerWake'], 'outside the Sleep off window nothing is overridden')
+            self.assertNotIn('ownerWake', got['faceSleep'])
 
     def test_ignored_feeds_leave_idle_off(self):
         self.presence(600)
@@ -287,6 +281,181 @@ class Precedence(Feeds):
         self.assertEqual(DIM.camera_view_decision(cfg, 100), {'view': False, 'status': 'missing'})
         del cfg['CAMERA_VIEW_FILE']                                   # an older cfg dict still works
         self.assertIn(DIM.camera_view_decision(cfg, 100)['status'], ('missing', 'invalid', 'stale'))
+
+
+def ui_record(state, **change):
+    """What lumenos-ui-state publishes from one display_state (the released bridge copies faceSleep whole)."""
+    return dict({'awake': state['awake'], 'backlightMode': state['mode'], 'policy_api': 2, 'policyStatus': 'shared-policy',
+                 'boot_id': state['boot_id'], 'mono_ms': state['mono_ms'], 'faceSleep': state['faceSleep']}, **change)
+
+
+class OwnerWake(Feeds):
+    """The face Sleep off window: the owner's view lights the screen for as long as its feed is
+    fresh, and nothing else does."""
+
+    def asleep(self, mono_ms=MONO_MS, seq=1):
+        self.write(dict(json.loads((FIX / 'valid-off.json').read_bytes()), mono_ms=mono_ms, seq=seq), self.face)
+
+    def test_view_wakes_a_sleeping_screen_at_full_and_says_why(self):
+        self.presence(600, dark=True)                                 # night: still, dark, and the legacy quiet hours too
+        (self.root / 'settings.json').write_text(json.dumps({'quietHours': {'enabled': True, 'start': '22:00', 'end': '06:00'}}))
+        self.asleep()
+        got = self.state()
+        self.assertEqual((got['mode'], got['awake'], got['quiet'], got['quietReason'], got['ownerWake']), ('off', False, True, 'face-sleep', None))
+        self.assertEqual(set(got['faceSleep']), {'mode', 'status', 'why', 'frame', 'observed_ms'})
+        self.write(frame())
+        got = self.state()
+        # Full, not the 5 % quiet level: the sign has to be readable.
+        self.assertEqual((got['mode'], got['awake'], got['quiet'], got['quietReason']), ('full', True, False, None))
+        self.assertEqual((got['ownerWake'], got['cameraView']), ('camera-view', {'view': True, 'status': 'fresh'}))
+        # The Sleep frame is reported as it is (still off): the wake is named beside it, never by rewriting it.
+        face = got['faceSleep']
+        self.assertEqual((face['mode'], face['status'], face['why'], face['frame']['mode'], face['ownerWake']), ('off', 'fresh', 'sleep', 'off', 'camera-view'))
+        self.assertIn(got['ownerWake'], DIM.OWNER_WAKE_REASONS)
+        self.assertEqual(DIM.OWNER_WAKE_REASONS, frozenset({'camera-view'}), 'one owner wake reason, and no other user of it')
+
+    def test_ignored_feeds_do_not_wake_a_sleeping_screen(self):
+        self.presence(1)
+        cases = {'stale': (frame(mono_ms=MONO_MS - 3001), 'stale'), 'from the future': (frame(mono_ms=MONO_MS + 1), 'stale'),
+                 'other boot': (frame(boot_id=BOOT.replace('1', '2')), 'invalid'),
+                 'view false': (frame(view=False), 'invalid'), 'view absent': (frame(view=...), 'invalid'),
+                 'extra field': (frame(wake=True), 'invalid'), 'malformed': (b'{"view":true}\n', 'invalid')}
+        for name, (value, status) in cases.items():
+            with self.subTest(name):
+                self.tracker, self.face_tracker = DIM.FaceSleepTracker(), DIM.FaceSleepTracker()
+                self.asleep()
+                self.write(value)
+                got = self.state()
+                self.assertEqual((got['mode'], got['awake'], got['quietReason'], got['ownerWake'], got['cameraView']),
+                                 ('off', False, 'face-sleep', None, {'view': False, 'status': status}))
+                self.assertNotIn('ownerWake', got['faceSleep'])
+        self.tracker, self.face_tracker = DIM.FaceSleepTracker(), DIM.FaceSleepTracker()
+        self.asleep()
+        for mode, link in ((0o666, False), (0o644, True)):            # writable by others; a second link
+            with self.subTest(mode=mode, link=link):
+                self.write(frame(), mode=mode)
+                if link:
+                    os.link(self.feed, self.run / 'second-name')
+                self.assertEqual(self.state()['mode'], 'off')
+        (self.run / 'second-name').unlink()
+        # A foreign writer: the file is not control's (or root's).
+        seam = dict(boot_id=BOOT, trust_root=str(self.root))
+        self.write(frame())
+        with patch.object(DIM, 'camera_view_decision', functools.partial(DIM.camera_view_decision, tracker=DIM.FaceSleepTracker(), owners=frozenset({os.getuid() + 1}), **seam)), \
+                patch.object(DIM, 'face_sleep_decision', functools.partial(DIM.face_sleep_decision, tracker=DIM.FaceSleepTracker(), owners=self.owners, **seam)), \
+                patch.object(DIM, '_boot_id', return_value=BOOT):
+            got = DIM.display_state(self.cfg, self.now, MONO_MS / 1000, self.local)
+        self.assertEqual((got['mode'], got['ownerWake'], got['cameraView']['status']), ('off', None, 'invalid'))
+
+    def test_replayed_or_regressing_feed_does_not_wake_a_sleeping_screen(self):
+        self.presence(1)
+        self.asleep()
+        self.write(frame(seq=5))
+        self.assertEqual(self.state()['mode'], 'full')
+        self.feed.unlink()
+        self.assertEqual(self.state()['mode'], 'off')
+        for name, value in (('seq went back', frame(seq=4)), ('same seq, another body', frame(seq=5, mono_ms=MONO_MS - 1)),
+                            ('retired generation', None)):
+            with self.subTest(name):
+                if value is None:
+                    self.write(frame(generation='b' * 32))            # a newer control process...
+                    self.assertEqual(self.state()['mode'], 'full')
+                    value = frame(seq=9)                              # ...retires the old one for good
+                self.write(value)
+                got = self.state()
+                self.assertEqual((got['mode'], got['ownerWake'], got['cameraView']['status']), ('off', None, 'invalid'))
+        # The same bytes put back later cannot extend themselves either: age is the producer's clock.
+        self.write(frame(generation='b' * 32))
+        self.asleep(MONO_MS + 3001, seq=2)
+        got = self.state(MONO_MS + 3001)
+        self.assertEqual((got['mode'], got['cameraView']['status']), ('off', 'stale'))
+
+    def test_the_wake_never_outlives_the_feed_and_sleep_resumes_by_itself(self):
+        """One write a second while held, then the writer stops (view over, or control died with the
+        file left behind): off again no later than 3 s after the last write, with no state kept."""
+        self.presence(1)                                              # someone is moving: still Sleep
+        seq = 0
+        for tick in range(0, 5000, 500):
+            if tick % 1000 == 0:
+                seq += 1
+                self.write(frame(seq=seq, mono_ms=MONO_MS + tick))
+                self.asleep(MONO_MS + tick, seq)
+            self.presence(1, mono_ms=MONO_MS + tick)
+            got = self.state(MONO_MS + tick)
+            self.assertEqual((got['mode'], got['ownerWake']), ('full', 'camera-view'), tick)
+        last = MONO_MS + 4000
+        for later in (3000, 3001, 3500, 60000):
+            self.asleep(last + later, seq + later)
+            self.presence(1, mono_ms=last + later)
+            got = self.state(last + later)
+            want = ('full', True, 'camera-view', 'fresh') if later == 3000 else ('off', False, None, 'stale')
+            self.assertEqual((got['mode'], got['awake'], got['ownerWake'], got['cameraView']['status']), want, later)
+            self.assertEqual(got['faceSleep']['mode'], 'off')
+        self.feed.unlink()                                            # removed at once, as every end of a view does
+        got = self.state(last + 60000)
+        self.assertEqual((got['mode'], got['quietReason'], got['ownerWake'], got['cameraView']), ('off', 'face-sleep', None, {'view': False, 'status': 'missing'}))
+
+    def test_nothing_else_wakes_a_sleeping_screen(self):
+        """Motion, a lit room, a manual wake and the absence of any feed: the Sleep window is as it was."""
+        self.asleep()
+        (self.root / 'manual.json').write_text(json.dumps({'ts': self.now, 'until': self.now + 600}))
+        for ago, dark in ((0, False), (1, True), (600, False)):
+            self.presence(ago, dark)
+            got = self.state()
+            self.assertEqual((got['mode'], got['awake'], got['quiet'], got['quietReason'], got['ownerWake']), ('off', False, True, 'face-sleep', None), (ago, dark))
+            self.assertNotIn('ownerWake', got['faceSleep'])
+
+    def test_root_gate_lights_at_once_and_waits_for_the_ui_before_off_again(self):
+        """backlight_state's application guard: an owner wake is applied immediately, even when Off
+        had long been confirmed; afterwards Off needs the UI to observe Off again and the grace."""
+        self.presence(1)
+        gate = DIM.FaceOffGate()
+
+        def step(ms, view, ui_of=None):
+            self.asleep(ms, ms)
+            if view:
+                self.write(frame(seq=ms, mono_ms=ms))
+            elif self.feed.exists():
+                self.feed.unlink()
+            state = self.state(ms)
+            ui = ui_record(self.state(ms) if ui_of is None else ui_of)
+            return gate.decide(state, ui, ms / 1000), state
+        t = MONO_MS
+        for ms in range(t, t + 10000, 1000):                          # asleep for a while: Off confirmed after 9 s
+            got, _ = step(ms, False)
+        self.assertEqual((got['mode'], got['faceOffStatus']), ('off', 'confirmed'))
+        t += 10000
+        asleep_ui = self.state(t - 1000)
+        got, woke = step(t, True, ui_of=asleep_ui)                    # the feed appears; the UI bridge has not seen it yet
+        self.assertEqual((got['mode'], got['awake'], got['faceOffStatus']), ('full', True, 'owner-wake'))
+        self.assertIsNone(gate.since)
+        for ms in range(t + 1000, t + 5000, 1000):
+            got, woke = step(ms, True)
+            self.assertEqual((got['mode'], got['faceOffStatus']), ('full', 'owner-wake'))
+        t += 5000
+        got, _ = step(t, False, ui_of=woke)                           # view over; the UI bridge still shows the wake
+        self.assertEqual((got['mode'], got['faceOffStatus']), ('full', 'waiting-for-ui'))
+        modes = [step(ms, False)[0]['mode'] for ms in range(t + 1000, t + 12000, 1000)]
+        self.assertEqual(modes, ['full'] * 9 + ['off'] * 2, 'Off again after the 9 s the UI must observe it, and it stays off')
+
+    def test_a_frozen_ui_record_of_the_wake_is_not_an_owner_wake(self):
+        """display_state is the decision: once the feed is gone it says off. A UI bridge frozen
+        on the wake record is the gate's ordinary lost-Off-evidence case (lit, as before this
+        change), never an owner wake, and its record stops being evidence after 5 s."""
+        self.presence(1)
+        self.asleep()
+        self.write(frame())
+        woke = self.state()
+        self.feed.unlink()
+        gate = DIM.FaceOffGate()
+        for ms in range(MONO_MS + 1000, MONO_MS + 20000, 1000):
+            self.asleep(ms, ms)
+            state = self.state(ms)
+            self.assertEqual((state['mode'], state['ownerWake']), ('off', None))
+            got = gate.decide(state, ui_record(woke), ms / 1000)      # the bridge froze on the wake record
+            self.assertEqual(got['mode'], 'full')                     # fail-bright, as for any lost Off evidence...
+            self.assertEqual(got['faceOffStatus'], 'waiting-for-ui')  # ...and never called an owner wake
+        self.assertIsNone(DIM.face_replica(ui_record(woke), (MONO_MS + 5001) / 1000, BOOT), 'a frozen record is not evidence after 5 s')
 
 
 if __name__ == '__main__':

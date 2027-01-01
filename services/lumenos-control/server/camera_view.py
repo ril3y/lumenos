@@ -12,6 +12,12 @@ The rule this module exists to keep: the camera is never viewed without the plat
 - One view, one stream consumer, the owner session that started it. Frames live in memory (the
   latest one only); nothing is written to disk. The only file is the one-second wake feed the
   dimmer reads so the screen is lit while a view is starting or held.
+- Sleep hours are for the display at rest, not a ban on showing something (owner decision
+  2027-01-01). A start inside the face Sleep window is an "owner wake": the same wake feed
+  lights the screen, the sign is shown and proven exactly as in the day, and when the feed
+  stops the Sleep window applies again by itself. Control never assumes the screen is lit:
+  `awake` here is the shared dim policy's own record that it lit the panel for the feed
+  (indicator.known_awake owner_wake). Nothing is stored and the face rules are not touched.
 - Losing any condition ends the view: helper socket closed, `camera.view.end` audited with the
   reason. The sign outlasts the camera: from the first attempt to reach the helper, any end
   leaves the sign up a few seconds more (the helper needs that long to stop ffmpeg), and the wake
@@ -48,6 +54,7 @@ CARD_WAIT_S = 8           # the screen may have to wake before the renderer can 
 # The page sends its receipt as the sign enters the page, while its 0.45 s fade-in is still at
 # opacity 0: the camera waits this long after the receipt, so the sign is fully visible first.
 SIGN_SETTLE_S = 0.6
+SETTLE_POLL_S = 0.02
 CARD_TTL_S = MAX_S + CARD_WAIT_S + 10
 CARD_LINGER_S = 3         # the sign outlasts the helper's ffmpeg (hang-up poll 0.5 s, TERM, 1 s, KILL)
 CONNECT_TIMEOUT_S = 5     # helper connect, and again its one reply line
@@ -147,9 +154,11 @@ async def read_part(reader):
     return data
 
 
-def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, validate, awake, confirm_card, card_visible,
+def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, validate, awake, card_visible, panel_lit,
             headers=None, connect=None, privacy=None, privacy_client=None, feed_path=FEED_PATH, trust_root=Path('/'), boot_id=None):
-    """awake / confirm_card / card_visible: the same display receipt functions the apps routes get.
+    """awake / card_visible: the display receipt functions (runtime.py wake_receipt). panel_lit()
+    -> bool: the root dimmer's read-back record proves the panel lit at full (indicator.PanelState);
+    required with them before the camera and before every frame, for every view, day or night.
     connect() -> (reader, writer) of the helper. privacy_client: the root privacy helper's client
     (privacy_routes.Client); the gate /etc/lumenos/privacy is root-only, so this unprivileged
     process asks the helper's status and never reads it. privacy() -> awaitable bool replaces
@@ -172,6 +181,16 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         except Exception:
             allowed = None
         return None if allowed is True else 'privacy_camera_blocked' if allowed is False else 'camera_unavailable'
+    async def owner_wake_refusal():
+        """May an owner view wake the screen now? None for yes, else the refusal code. THE one
+        place for that decision. Today: yes unless the camera is blocked in Privacy (or its gate
+        cannot be read). Sleep hours are not a reason (owner decision 2027-01-01). A later
+        do-not-disturb mode refuses here, with its own code, before the wake feed, the sign or
+        any helper; nothing else in this module needs to know about it."""
+        return await camera_gate()
+    # start() asks through this table, so the decision has one replaceable home (tests reach it too).
+    decide = {'owner_wake_refusal': owner_wake_refusal}
+
     # seq: one counter for the life of the process, so the feed never repeats or goes back
     # within this generation from one view to the next (the dimmer refuses that as a replay).
     # camera_until: until this moment (the display core's clock) a helper may still hold the
@@ -189,6 +208,28 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
     def audit(event, subject=''):
         with control.tokens.db:
             control.tokens.audit(control.utc(), event, subject)
+
+    def lit():
+        """The display is known awake (the policy's record) AND the panel is proven lit (what the
+        root dimmer read back from the backlight). Asked before the camera and before every frame."""
+        return bool(awake()) and bool(panel_lit())
+
+    async def sign_lit_and_settled(view):
+        """True once this view's receipt and a lit panel have held together, without a break, for
+        SIGN_SETTLE_S. False when that has not happened within CARD_WAIT_S, or the view ended."""
+        deadline, since = control.clock() + CARD_WAIT_S, None
+        while not view['ended']:
+            now = control.clock()
+            if lit() and card_visible(PUBLISHER, CARD_ID, view['revision']):
+                since = now if since is None else since
+                if now - since >= SIGN_SETTLE_S:
+                    return True
+            else:
+                since = None
+            if now >= deadline:  # whatever is there by now: the wait never exceeds CARD_WAIT_S
+                return False
+            await asyncio.sleep(SETTLE_POLL_S)
+        return False
 
     # ---- the sign ----
     def show_card():
@@ -286,7 +327,7 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         row = control.messages.get(key)
         if row is None or row['revision'] != view['revision']:
             return 'camera_sign_not_visible'
-        if not awake():
+        if not lit():
             return 'display_asleep'
         if not card_visible(PUBLISHER, CARD_ID, view['revision']):
             return 'camera_sign_not_visible'
@@ -457,14 +498,6 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             return None
         return view
 
-    def face_asleep():
-        """The face Sleep window says off right now (the dimmer obeys it over the wake feed)."""
-        try:
-            now = control.face_sleep.current()
-            return type(now) is dict and now.get('mode') == 'off'
-        except Exception:
-            return False
-
     def refuse(view):
         reason = check(view)
         if reason == 'session_ended':
@@ -477,10 +510,9 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         session = hashed(request.cookies.get(cookie, ''))
         control.rate('camera-view', 6, 60)
         need(state['view'] is None, 409, 'camera_view_busy')
-        # In the face's Sleep hours the screen stays off and the sign could never be shown:
-        # answer at once, before the wake feed, the sign or any helper.
-        need(not face_asleep(), 409, 'display_asleep')
-        gate = await camera_gate()
+        # The face's Sleep hours do not refuse a view: the wake feed below lights the screen for
+        # it (owner wake), and everything after is the same proof as in the day.
+        gate = await decide['owner_wake_refusal']()
         need(gate is None, 409, gate)
         need(control.sessions.get(session) is owner, 401, 'owner_session_expired')
         need(state['view'] is None, 409, 'camera_view_busy')  # nothing awaits from here until the view is the one view
@@ -491,8 +523,9 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                 'feed': None, 'sign_check': False, 'auth_at': checked}
         state['view'] = view
         try:
-            # The wake feed first: the dimmer lights the screen from it, and the display's
-            # known-awake record can follow two seconds or more behind.
+            # The wake feed first: the dimmer lights the screen from it (an idle-dark screen, and
+            # one in its Sleep hours), and the display's known-awake record can follow two
+            # seconds or more behind.
             feed_write()
             lingering, view['feed'] = state['feed'], asyncio.create_task(feed_loop(view))
             state['feed'] = view['feed']
@@ -500,14 +533,18 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                 lingering.cancel()
             view['revision'] = show_card()
             # The sign must be on the screen, confirmed by the renderer, before the camera is touched.
-            seen = await confirm_card(PUBLISHER, CARD_ID, view['revision'], CARD_WAIT_S)
+            # And on a panel that is really lit: the receipt (the page painted it) AND the root
+            # dimmer's read-back (power on, brightness at full) together, unbroken for the settle
+            # time. The receipt comes before the sign has faded in, and light can come after the
+            # receipt: the settle counts from the moment both are there.
+            seen = await sign_lit_and_settled(view)
             if view['ended']:
                 refuse(view)
-            need(seen, 409, 'camera_sign_not_visible' if awake() else 'display_asleep')
-            # The receipt comes before the sign has faded in: let it become fully visible, then
-            # everything again (privacy, and the receipt still fresh for this revision, awake,
+            # Not in time. display_asleep: the panel was never known lit (it could not be woken,
+            # or its power is not confirmed); camera_sign_not_visible: lit, but no sign painted.
+            need(seen, 409, 'camera_sign_not_visible' if lit() else 'display_asleep')
+            # Then everything again (privacy, and the receipt still fresh for this revision, lit,
             # session) as the last step before the camera is touched.
-            await asyncio.sleep(SIGN_SETTLE_S)
             if not view['ended']:
                 gate = await camera_gate()
                 need(gate is None, 409, gate)
@@ -632,5 +669,5 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
     app.router.add_post('/owner/camera/view/{view}/stop', stop)
     control.display_watchers = (*getattr(control, 'display_watchers', ()), display_changed)
     # The one view of this daemon: tests reach it here, and the Privacy route ends it through end_current.
-    control.camera_view = {'state': state, 'end': end, 'end_current': end_current}
+    control.camera_view = {'state': state, 'end': end, 'end_current': end_current, 'decide': decide}
     return control.camera_view

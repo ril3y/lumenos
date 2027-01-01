@@ -82,6 +82,92 @@ class Consent(unittest.TestCase):
             bad['faceSleep']['status'] = status
             self.assertFalse(I.known_awake(bad, 1000, monotonic=100, boot_id=BOOT))
 
+    def test_owner_wake_is_awake_only_for_the_caller_that_asks_and_only_from_the_policy_record(self):
+        """Face Sleep off + the shared policy's own word that it lit the panel for an owner wake.
+        Microphone consent (the default call) stays False; every other gate stays in force."""
+        woken = record('off')
+        woken.update(awake=True, backlightMode='full')
+        woken['faceSleep']['ownerWake'] = 'camera-view'
+        ask = lambda value, **kw: I.known_awake(value, 1000, monotonic=100, boot_id=BOOT, **kw)
+        self.assertTrue(ask(woken, owner_wake=True))
+        self.assertFalse(ask(woken), 'an owner wake is not microphone consent')
+        self.assertFalse(ask(woken, owner_wake=False))
+        self.assertFalse(ask(woken, owner_wake=1), 'the flag is exactly True')
+        self.assertFalse(ask(record('off'), owner_wake=True), 'plain Sleep is asleep for everyone')
+        for fields in ({'awake': False}, {'backlightMode': 'off'}, {'backlightMode': 'quiet'}, {'backlightMode': 'predim'}, {'policy_api': 1},
+                       {'policyStatus': 'unavailable'}, {'mono_ms': 94999}, {'boot_id': 'old-boot'}, {'ts': 989}):
+            with self.subTest(fields=fields):
+                self.assertFalse(ask(dict(woken, **fields), owner_wake=True))
+        for value in (None, True, 1, '', 'alert', 'Camera-View', ['camera-view'], {'camera-view': True}):
+            with self.subTest(ownerWake=value):
+                bad = copy.deepcopy(woken)
+                bad['faceSleep']['ownerWake'] = value
+                self.assertFalse(ask(bad, owner_wake=True))
+        bad = copy.deepcopy(woken)
+        del bad['faceSleep']['ownerWake']
+        self.assertFalse(ask(dict(bad, ownerWake='camera-view'), owner_wake=True), 'only the word inside the copied policy object counts')
+        for fields in ({'mono_ms': 96999}, {'boot_id': 'old-boot'}, {'seq': True}):
+            bad = copy.deepcopy(woken)
+            bad['faceSleep']['frame'].update(fields)
+            self.assertFalse(ask(bad, owner_wake=True))
+        for status in ('stale', 'missing', 'invalid'):
+            bad = copy.deepcopy(woken)
+            bad['faceSleep']['status'] = status
+            self.assertFalse(ask(bad, owner_wake=True))
+        # Awake hours: the flag changes nothing.
+        for mode in ('pass', 'full'):
+            self.assertTrue(ask(record(mode), owner_wake=True))
+            self.assertTrue(ask(record(mode)))
+
+    def test_display_state_reader_gives_both_answers_from_one_read(self):
+        woken = record('off')
+        woken.update(awake=True, backlightMode='full')
+        woken['faceSleep']['ownerWake'] = 'camera-view'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            clock = [100.0]
+            state = I.DisplayState(path, owners={os.getuid()}, clock=lambda: clock[0], utc=lambda: 1000)
+
+            def put(value):
+                path.write_text(json.dumps(dict(value, ts=1000 + clock[0] / 1000, mono_ms=int(clock[0] * 1000),
+                                                faceSleep=dict(value['faceSleep'], frame=dict(value['faceSleep']['frame'], mono_ms=int(clock[0] * 1000))))))
+                os.chmod(path, 0o644)
+            with patch.object(I.Path, 'read_text', return_value=BOOT):
+                self.assertEqual((state(), state.owner_wake()), (False, False))      # no record
+                clock[0] += 1
+                put(woken)
+                self.assertEqual((state(), state.owner_wake()), (False, True))
+                clock[0] += 1
+                put(record('off'))                                                 # the wake is over: plain Sleep
+                self.assertEqual((state(), state.owner_wake()), (False, False))
+                clock[0] += 1
+                put(record('pass'))
+                self.assertEqual((state(), state.owner_wake()), (True, True))
+                clock[0] += 1
+                put(woken)
+                self.assertEqual((state(), state.owner_wake()), (False, True))
+                clock[0] += 5.001                                                  # the bridge froze on the wake record
+                self.assertEqual((state(), state.owner_wake()), (False, False))
+
+    def test_indicator_lit_uses_the_owner_wake_reader_only_when_asked(self):
+        class Reader:
+            def __call__(self):
+                return False
+
+            def owner_wake(self):
+                return True
+        indicator = I.Indicator(awake=Reader(), generation='a' * 32, boot=BOOT)
+        self.assertEqual((indicator.lit(), indicator.lit(False), indicator.lit(True)), (False, False, True))
+        card = {'publisher': 'platform_camera', 'id': 'viewing', 'revision': 1, 'generation': 'a' * 32, 'state': 'shown'}
+        indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
+        seen = lambda **kw: indicator.card_visible('platform_camera', 'viewing', 1, 'a' * 32, **kw)
+        self.assertEqual((seen(), seen(owner_wake=True)), (False, True))
+        self.assertFalse(indicator.indicator_visible())
+        with self.assertRaises(I.IndicatorError):                                   # no microphone lease from an owner wake
+            __import__('asyncio').run(indicator.lease('mic-listening', 4))
+        plain = I.Indicator(awake=lambda: False, generation='a' * 32, boot=BOOT)       # an awake without the reader: the plain rule
+        self.assertFalse(plain.lit(True))
+
     def test_ui_rejects_old_cached_module_even_when_it_says_awake(self):
         class Old:
             POLICY_API = 1

@@ -127,7 +127,12 @@ for (const code of [
 test('refusal text is the agreed wording', () => {
   assert.match(T.endedText('privacy_camera_blocked'), /turned off in Privacy.*nobody can look in/);
   assert.match(T.endedText('camera_sign_not_visible'), /could not show its sign.*stayed off/);
-  assert.match(T.endedText('display_asleep'), /Sleep hours.*camera stays off too/);
+  // Sleep hours are not a refusal: the screen is woken for the sign. This is only "it never came on".
+  assert.equal(
+    T.endedText('display_asleep'),
+    'The Mirror’s screen did not come on to show its sign, so the camera stayed off. Try again.',
+  );
+  assert.doesNotMatch(T.endedText('display_asleep'), /Sleep hours|stays off/);
   assert.match(T.endedText('camera_unavailable'), /not answering/);
   assert.match(T.endedText('camera_view_busy'), /already looking in.*few seconds/);
   assert.equal(
@@ -137,9 +142,35 @@ test('refusal text is the agreed wording', () => {
   assert.equal(T.endedText('camera_view_gone'), T.endedText('lost'));
   assert.equal(
     T.SIGN_RULE,
-    'While you look in, the Mirror shows “Camera is being viewed”. This cannot be turned off.',
+    'While you look in, the Mirror shows “Camera is being viewed”. If its screen is off or asleep, it wakes to show the sign. This cannot be turned off.',
   );
   assert.equal(T.STARTING, 'Turning the Mirror’s sign on…');
+  // A lit screen shows the sign within about a second; a wait of two means it is being woken.
+  assert.equal(T.startingText(0), T.STARTING);
+  assert.equal(T.startingText(1999), T.STARTING);
+  assert.equal(T.startingText(2000), 'Waking the Mirror’s screen to show its sign…');
+  assert.equal(T.startingText(9000), T.WAKING);
+  // The Mirror said beforehand that its screen is asleep: the start says so at once.
+  assert.equal(T.startingText(0, true), T.WAKING);
+  assert.equal(T.startingText(0, false), T.STARTING);
+  assert.equal(
+    T.ASLEEP_NOTICE,
+    'The Mirror’s screen is asleep. Looking in wakes it to show its sign, and it goes back to sleep when you stop.',
+  );
+  // Only an exact true is "asleep"; anything else (older Mirror, odd reply) shows no notice.
+  assert.equal(T.saysAsleep({ display_sleep_hours: true }), true);
+  for (const value of [
+    {},
+    { display_sleep_hours: false },
+    { display_sleep_hours: 1 },
+    { display_sleep_hours: 'true' },
+    { display_awake: false },
+    null,
+    undefined,
+    'x',
+    [],
+  ])
+    assert.equal(T.saysAsleep(value), false);
   assert.equal(T.PICTURE_ALT, 'Live picture from the Mirror’s camera');
   assert.match(T.endedText('time_up', '', 600), /after 10 minutes/);
   assert.equal(T.timeLeftText(582, 600), '9:42 left of 10 minutes');
@@ -184,7 +215,7 @@ const GENERIC =
 const ENDED = {
   max_time: 'Looking in stops by itself after 10 minutes. Look in again to keep watching.',
   privacy_camera_blocked: 'The camera was turned off in Privacy, so the view ended.',
-  display_asleep: 'The Mirror’s screen went to sleep, so the view ended.',
+  display_asleep: 'The Mirror could no longer confirm its screen was on, so the view ended.',
   camera_sign_not_visible: 'The Mirror could not keep its sign on screen, so the view ended.',
   camera_unavailable: 'The camera stopped answering, so the view ended.',
   session_ended: 'You were signed out, so the view ended.',

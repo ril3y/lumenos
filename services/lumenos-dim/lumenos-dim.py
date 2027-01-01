@@ -59,6 +59,9 @@ DEFAULTS = {
     "CAMERA_VIEW_FILE": "/run/lumenos-control/camera-view.json",
     "UI_STATE_FILE": "/run/lumenos/ui/state.json",
     "UI_STATE_OWNER": "mirror",
+    # What this root process READ BACK from the backlight after applying the policy, each poll.
+    # /run/lumenos is root-owned 0755: the UI and control users can read it and cannot write it.
+    "BACKLIGHT_STATE_FILE": "/run/lumenos/backlight.json",
 }
 
 
@@ -370,9 +373,14 @@ def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trus
 
 
 # ---------------------------------------------------------------- owner camera view wake feed
-# Written by lumenos-control each second while the owner's "Look in" view is starting or held.
+# Written by lumenos-control each second while the owner's "Look in" view is starting or held
+# (and while its sign lingers).
 # Exact shape: the face Sleep envelope (same types and bounds) plus "view": true, nothing else.
 # It has its own seq stream, so its own replay guard. Anything else is the same as no file.
+# Owner wake: the named reasons a control feed may light the screen inside the face Sleep window.
+# Only the owner's own camera view today; a later owner alert would add its own feed and name here.
+OWNER_WAKE_CAMERA_VIEW = 'camera-view'
+OWNER_WAKE_REASONS = frozenset({OWNER_WAKE_CAMERA_VIEW})
 CAMERA_VIEW_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms', 'view'})
 _VIEW_TRACKER = FaceSleepTracker()
 
@@ -429,11 +437,20 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
     elif face['mode'] == 'full':
         state.update(mode='full', quiet=False, quietReason=None)
     # Owner is looking in: the sign must be visible, so the screen is on at full whatever idle,
-    # dark, quiet hours or the pre-off dim say. Only the face Sleep off window above beats it.
-    # No state is kept: when the feed stops, the next read is the policy above again.
+    # dark, quiet hours, the pre-off dim or the face Sleep window say. Sleep is for the display
+    # at rest, not a ban on showing something (owner decision 2027-01-01). This is the one
+    # "owner wake": OWNER_WAKE_REASONS names every feed that may light a sleeping screen, and
+    # there is one. No state is kept: when the feed stops, the next read is the policy above
+    # again (Sleep included), and a stale, replayed or foreign feed is the same as no feed.
     view = camera_view_decision(cfg, None if live_mono else monotonic)
     state['cameraView'] = view
-    if view['view'] and face['mode'] != 'off':
+    state['ownerWake'] = None
+    if view['view']:
+        if face['mode'] == 'off':
+            # Said inside faceSleep too: the released UI state bridge copies that object whole,
+            # so control can tell "lit by an owner wake" from "asleep" without a UI release.
+            state['ownerWake'] = OWNER_WAKE_CAMERA_VIEW
+            state['faceSleep'] = dict(face, ownerWake=OWNER_WAKE_CAMERA_VIEW)
         state.update(mode='full', quiet=False, quietReason=None)
     state['awake'] = state['mode'] != 'off'
     # Kernel time/boot and the exact source frame bind the replica's evidence. This is
@@ -503,6 +520,11 @@ class FaceOffGate:
         if face.get('mode') != 'off':
             self.since = self.generation = None
             return state
+        if state.get('ownerWake') in OWNER_WAKE_REASONS and state.get('mode') != 'off':
+            # Lit by an owner wake inside the Sleep window: nothing to hold back, and the Off
+            # that follows it waits for the UI to observe Off again, as every Off does.
+            self.since = self.generation = None
+            return dict(state, faceOffStatus='owner-wake')
         frame = face.get('frame')
         ack = face_replica(ui, monotonic, state.get('boot_id'))
         confirmed = (face.get('status') == 'fresh' and face_sleep_valid(frame) and ack is not None
@@ -584,6 +606,130 @@ def read_int(p, default=None):
         return default
 
 
+# ---------------------------------------------------------------- applied backlight evidence
+# display_state() above is INTENT. This is what was APPLIED: after every attempt the root dimmer
+# reads the backlight's own files back and publishes what they say. Control requires it (fresh,
+# this boot, root-owned) before and throughout an owner camera view, because a failed unblank
+# write would otherwise leave the "Camera is being viewed" sign painted on a dark panel.
+BACKLIGHT_STATE_MAX_AGE_MS = 3000
+BACKLIGHT_STATE_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms',
+                                    'mode', 'power', 'brightness', 'level', 'max_brightness', 'lit'})
+
+
+class Backlight:
+    """One backlight device. Nothing is remembered as done: every step starts from a read-back,
+    so a failed write is simply tried again on the next poll."""
+
+    def __init__(self, path, levels, *, ramp_ms=0.0, sleep=None, log=None):
+        self.power_path = os.path.join(path, 'bl_power')
+        self.bright_path = os.path.join(path, 'brightness')
+        self.levels, self.ramp_ms = levels, ramp_ms
+        self.sleep = sleep or (lambda seconds: time.sleep(seconds))
+        self.log = log or (lambda text: print(text, file=sys.stderr))
+
+    def write(self, path, value):
+        try:
+            with open(path, 'w') as f:
+                f.write(str(value))
+            return True
+        except Exception as error:
+            self.log(f"[lumenos-dim] write {path} failed: {error}")
+            return False
+
+    def read(self):
+        """(power, brightness) as the files say now. power: 'on' (bl_power read as 0), 'off' (read
+        as any other value), 'absent' (no such file: ENOENT and nothing else) or 'unknown' (any
+        other error, or unreadable content); brightness: int or None."""
+        try:
+            os.lstat(self.power_path)
+            value = read_int(self.power_path)
+            power = 'unknown' if value is None else 'on' if str(value) == FB_BLANK_UNBLANK else 'off'
+        except FileNotFoundError:
+            power = 'absent'
+        except OSError:
+            power = 'unknown'
+        return power, read_int(self.bright_path)
+
+    def ramp(self, frm, to):
+        if frm == to:
+            return
+        steps = min(abs(to - frm), 30) or 1
+        dt = (self.ramp_ms / 1000.0) / steps
+        for i in range(1, steps + 1):
+            if not self.write(self.bright_path, round(frm + (to - frm) * i / steps)):
+                return  # the next poll starts again from what the file says
+            self.sleep(dt)
+
+    def apply(self, mode, *, ramp=True):
+        """One attempt to make the panel match `mode`, from what the files say now. Returns read()."""
+        power, level = self.read()
+        if mode == 'off':
+            if level != 0:
+                self.ramp(level, 0) if ramp and level is not None else self.write(self.bright_path, 0)
+            if power not in ('off', 'absent'):
+                self.write(self.power_path, FB_BLANK_POWERDOWN)  # brightness 0 still cuts pwm_bl without it
+        else:
+            want = self.levels[mode]
+            if power not in ('on', 'absent'):
+                if level not in (0, None):
+                    self.write(self.bright_path, 0)  # light comes up from dark once power is on
+                self.write(self.power_path, FB_BLANK_UNBLANK)
+                power, level = self.read()
+            if power in ('on', 'absent') and level != want:
+                self.ramp(level, want) if ramp and level is not None else self.write(self.bright_path, want)
+        return self.read()
+
+    def evidence(self, mode, observed=None):
+        """The fields of the published record for `mode`. lit: bl_power was READ as on and
+        brightness is exactly this mode's non-zero level. A backlight with no power file is still
+        dimmed by brightness, but can never say lit: nothing attests its power."""
+        power, level = self.read() if observed is None else observed
+        want = 0 if mode == 'off' else self.levels[mode]
+        return {'mode': mode, 'power': power, 'brightness': level, 'level': want,
+                'lit': bool(mode != 'off' and power == 'on' and want > 0 and level == want)}
+
+
+class BacklightStatePublisher:
+    """Atomic 0644 record in a root-owned directory; seq and generation as the control feeds."""
+
+    def __init__(self, path, max_brightness, *, generation=None, log=None):
+        self.path, self.max_brightness = path, max_brightness
+        self.generation = generation or os.urandom(16).hex()
+        self.seq, self.failed = 0, False
+        self.log = log or (lambda text: print(text, file=sys.stderr))
+
+    def publish(self, fields, monotonic=None):
+        self.seq += 1
+        try:
+            record = dict(fields, schema=1, boot_id=_boot_id(), generation=self.generation, seq=self.seq,
+                          mono_ms=math.floor((time.monotonic() if monotonic is None else monotonic) * 1000),
+                          valid_for_ms=BACKLIGHT_STATE_MAX_AGE_MS, max_brightness=self.max_brightness)
+            raw = (json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+            folder = os.open(os.path.dirname(self.path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            name = '.backlight-%s.tmp' % os.urandom(8).hex()
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+                try:
+                    os.write(fd, raw)
+                    os.fchmod(fd, 0o644)
+                finally:
+                    os.close(fd)
+                os.replace(name, os.path.basename(self.path), src_dir_fd=folder, dst_dir_fd=folder)
+            finally:
+                try:
+                    os.unlink(name, dir_fd=folder)
+                except OSError:
+                    pass
+                os.close(folder)
+            self.failed = False
+            return record
+        except (OSError, ValueError, TypeError) as error:
+            if not self.failed:
+                self.log(f"[lumenos-dim] backlight state not published: {type(error).__name__}")
+            self.failed = True  # no record: control treats the panel as not known lit
+            return None
+
+
 def main():
     restoring=sys.argv[1:]==['--restore']
     try:
@@ -599,8 +745,6 @@ def main():
         sys.exit(1)
 
     maxb = read_int(os.path.join(bl, "max_brightness"), 100) or 100
-    bright_path = os.path.join(bl, "brightness")
-    power_path = os.path.join(bl, "bl_power")
 
     def pct(p):
         return max(0, min(maxb, round(float(p) / 100.0 * maxb)))
@@ -611,76 +755,35 @@ def main():
     idle_to = float(cfg["IDLE_TIMEOUT"])
     lead = float(cfg["PREDIM_LEAD"])
     predim_at = max(0.0, idle_to - lead)
-    ramp_ms = float(cfg["RAMP_MS"])
     poll = float(cfg["POLL_MS"]) / 1000.0
     pfile = cfg["PRESENCE_FILE"]
-
-    def wfile(path, val):
-        try:
-            with open(path, "w") as f:
-                f.write(str(val))
-            return True
-        except Exception as e:
-            print(f"[lumenos-dim] write {path} failed: {e}", file=sys.stderr)
-            return False
-
-    def set_power(on):
-        # Best-effort: not every backlight exposes bl_power; brightness 0 still cuts pwm_bl.
-        wfile(power_path, FB_BLANK_UNBLANK if on else FB_BLANK_POWERDOWN)
-
-    def ramp(frm, to):
-        if frm == to:
-            return frm
-        steps = min(abs(to - frm), 30) or 1
-        dt = (ramp_ms / 1000.0) / steps
-        for i in range(1, steps + 1):
-            wfile(bright_path, round(frm + (to - frm) * i / steps))
-            time.sleep(dt)
-        return to
+    panel = Backlight(bl, LEVEL, ramp_ms=float(cfg["RAMP_MS"]))
 
     def wake_full(*_):
-        set_power(True)
-        wfile(bright_path, FULL)
+        panel.apply('full', ramp=False)
         sys.exit(0)
 
     if restoring:
-        set_power(True);wfile(bright_path,FULL);return
+        panel.apply('full', ramp=False);return
     if sys.argv[1:]:raise ValueError('unsupported dim argument')
 
     signal.signal(signal.SIGTERM, wake_full)
     signal.signal(signal.SIGINT, wake_full)
+    evidence = BacklightStatePublisher(cfg.get('BACKLIGHT_STATE_FILE', DEFAULTS['BACKLIGHT_STATE_FILE']), maxb)
 
     # Apply the policy before initial illumination; no full-bright startup flash
     # inside a quiet window. Administrative stop/--restore retains fail-bright.
     off_gate = FaceOffGate()
-    initial = backlight_state(cfg, gate=off_gate)['mode']
-    cur = 0 if initial == 'off' else LEVEL[initial]
-    if initial == 'off':
-        wfile(bright_path, 0); set_power(False)
-    else:
-        set_power(True); wfile(bright_path, cur)
-    powered = initial != 'off'
+    mode = backlight_state(cfg, gate=off_gate)['mode']
+    evidence.publish(panel.evidence(mode, panel.apply(mode, ramp=False)))
     print(f"[lumenos-dim] bl={bl} max={maxb} FULL={FULL} PREDIM={PREDIM} QUIET={LEVEL['quiet']} "
           f"off@{idle_to}s predim@{predim_at}s presence={pfile}", flush=True)
 
     while True:
         mode = backlight_state(cfg, gate=off_gate)['mode']
-
-        if mode == "off":
-            if powered:
-                ramp(cur, 0)
-                set_power(False)
-                cur = 0
-                powered = False
-        else:
-            lvl = LEVEL[mode]
-            if not powered:
-                set_power(True)
-                cur = ramp(0, lvl)
-                powered = True
-            elif lvl != cur:
-                cur = ramp(cur, lvl)
-
+        # Never "done" from memory: each poll reads the files, writes what differs (a failed
+        # write is retried here half a second later) and publishes what they say afterwards.
+        evidence.publish(panel.evidence(mode, panel.apply(mode)))
         time.sleep(poll)
 
 

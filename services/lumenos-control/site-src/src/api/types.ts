@@ -52,6 +52,8 @@ export interface OwnerState {
   presence?: PresenceReading;
   /** The indicator's consent authority: false for asleep or unknown. */
   display_awake?: boolean;
+  /** The face Sleep window has the screen off right now (absent on an older Mirror). */
+  display_sleep_hours?: boolean;
 }
 
 /** POST /owner/login. */
