@@ -2,9 +2,9 @@
   "schema": 2,
   "id": "boo",
   "name": "Boo",
-  "description": "Three sounds and one full-screen scare, played only when you press Play. A label stays on screen during the scare. Stop is on this page. No camera, microphone, recording or automatic triggers.",
-  "version": "1.1.0",
-  "revision": 2,
+  "description": "Scares play only when you press Play. You can hide the card for sounds and the full-screen label separately. Stop is on this page. No camera, microphone, recording or automatic triggers.",
+  "version": "1.2.0",
+  "revision": 3,
   "publisher": {
     "id": "lumenos",
     "name": "LumenOS"
@@ -68,5 +68,8 @@
     ]
   },
   "panel": "panel.json",
-  "exceptions": []
+  "exceptions": [
+    "stage-without-card",
+    "sound-without-card"
+  ]
 }

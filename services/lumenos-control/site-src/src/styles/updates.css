@@ -711,3 +711,96 @@ button.upd-link:hover {
     min-height: 40px;
   }
 }
+
+/* The Mirror is restarting for an update: expected, so calm. Headline, what to do, a moving bar
+   and the time so far. Only a Mirror that stays away far too long takes the warning colour. */
+.upd-restart {
+  gap: 6px;
+}
+.upd-restart-versions {
+  margin: 0;
+  color: var(--tile-sub);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.upd-restart-to {
+  color: var(--text);
+  font-weight: 500;
+}
+.upd-restart-headline {
+  margin: 2px 0 0;
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.upd-restart[data-tone='warn'] .upd-restart-headline {
+  color: var(--warn);
+}
+.upd-restart-progress {
+  margin-top: 10px;
+}
+.upd-restart-time {
+  color: var(--tile-sub);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.upd-restart .upd-progress progress:indeterminate {
+  background-image: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  background-color: var(--inset);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  animation: upd-restart 1.8s linear infinite;
+}
+@keyframes upd-restart {
+  from {
+    background-position: -90% 0;
+  }
+  to {
+    background-position: 190% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upd-restart .upd-progress progress:indeterminate {
+    animation: none;
+    background-position: 50% 0;
+  }
+}
+
+/* How a followed install ended. Good news is plain accent text; going back is a calm notice. */
+.upd-outcome[data-tone='ok'] {
+  font-weight: 500;
+}
+@media (max-width: 760px) {
+  .upd-restart-headline {
+    font-size: 17px;
+  }
+}
+
+/* After a system update: the release's title and a way to its notes. */
+.upd-whatsnew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.upd-whatsnew .upd-meta {
+  margin: 0;
+}
+.upd-whatsnew-label {
+  color: var(--text);
+  font-weight: 500;
+}
+.upd-whatsnew-more {
+  min-height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.upd-whatsnew-link {
+  white-space: nowrap;
+}

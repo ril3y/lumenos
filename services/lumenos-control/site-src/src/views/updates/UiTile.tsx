@@ -8,6 +8,7 @@ import { LiveLines } from './LiveLines';
 import { checkedAt, RUNNING_STATES, STATE_LABELS } from './messages';
 import { isMoving, offeredVersion } from './presentation';
 import { offeredNotesTitle, ReleaseInfo } from './ReleaseInfo';
+import type { FlightView } from './restart';
 import type { UiUpdateStatus, UpdateOp } from './types';
 import type { PartCheck } from './useChecks';
 
@@ -17,6 +18,8 @@ interface Props {
   locked: boolean;
   /** This page's own check of the part (useChecks). */
   run: PartCheck;
+  /** The install this page is following, if any (restart.ts). */
+  flight: FlightView;
   onRequest: (op: UpdateOp) => void;
 }
 
@@ -28,7 +31,7 @@ function tone(state: string, offered: boolean): StateTone {
   return ATTENTION.includes(state) ? 'warn' : undefined;
 }
 
-export function UiTile({ ui, locked, run, onRequest }: Props) {
+export function UiTile({ ui, locked, run, flight, onRequest }: Props) {
   const running = RUNNING_STATES.includes(ui.state);
   const notDowngraded = Boolean(
     ui.available && !ui.has_update && ui.installed && ui.available !== ui.installed,
@@ -69,7 +72,7 @@ export function UiTile({ ui, locked, run, onRequest }: Props) {
             {offeredVersion(ui.installed, ui.available, ui.has_update, knownBad)}
           </p>
         ) : null}
-        <LiveLines progress={ui.progress} system={false} />
+        <LiveLines progress={ui.progress} system={false} flight={flight} />
         {ui.progress_withheld && !checking ? (
           <p className="upd-meta">
             {running

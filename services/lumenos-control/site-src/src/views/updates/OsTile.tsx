@@ -19,6 +19,9 @@ import {
 import { isMoving, layoutText, offeredVersion, unadmittedHeadline } from './presentation';
 import { PausedNote } from './PausedNote';
 import { offeredNotesTitle, ReleaseInfo } from './ReleaseInfo';
+import { outcomeText, type FlightView } from './restart';
+import { RestartTile } from './RestartTile';
+import { WhatsNew } from './WhatsNew';
 import type { OsUpdateStatus, UpdateOp } from './types';
 import type { PartCheck } from './useChecks';
 
@@ -27,6 +30,8 @@ interface Props {
   locked: boolean;
   /** This page's own check of the part (useChecks). */
   run: PartCheck;
+  /** The install this page is following, if any (restart.ts). */
+  flight: FlightView;
   onRequest: (op: UpdateOp) => void;
 }
 
@@ -46,15 +51,18 @@ function tone(state: string, offered: boolean): StateTone {
   return ATTENTION.includes(state) ? 'warn' : undefined;
 }
 
-export function OsTile({ os, locked, run, onRequest }: Props) {
+export function OsTile({ os, locked, run, flight, onRequest }: Props) {
+  // The Mirror is away (or just back and checking itself): the last status is not news.
+  if (flight.kind === 'restarting' || flight.kind === 'finishing' || flight.kind === 'overdue')
+    return <RestartTile view={flight} />;
   return os.admitted ? (
-    <AdmittedTile os={os} locked={locked} run={run} onRequest={onRequest} />
+    <AdmittedTile os={os} locked={locked} run={run} flight={flight} onRequest={onRequest} />
   ) : (
-    <UnadmittedTile os={os} />
+    <UnadmittedTile os={os} flight={flight} />
   );
 }
 
-function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
+function UnadmittedTile({ os, flight }: { os: OsUpdateStatus; flight: FlightView }) {
   const headline = unadmittedHeadline(os.state, os.reason);
   // A safeguard file failed its check: updates are paused, whatever else this boot reports.
   const paused = os.reason === 'update_policy_failed';
@@ -88,7 +96,11 @@ function UnadmittedTile({ os }: { os: OsUpdateStatus }) {
         }
       >
         <p className="upd-meta upd-place">{layoutText(os.layout, os.slot)}</p>
-        {paused ? <PausedNote os={os} place="tile" /> : <LiveLines progress={os.progress} system />}
+        {paused ? (
+          <PausedNote os={os} place="tile" />
+        ) : (
+          <LiveLines progress={os.progress} system flight={flight} />
+        )}
       </ComponentTile>
       {paused ? <PausedNote os={os} place="below" /> : null}
     </div>
@@ -107,15 +119,20 @@ function unadmittedLabel(
   return headline === 'confirming' ? 'Confirming this system boot…' : OS_STATE_LABELS.unavailable!;
 }
 
-function AdmittedTile({ os, locked, run, onRequest }: Props) {
+function AdmittedTile({ os, locked, run, flight, onRequest }: Props) {
   const state = os.state ?? 'unavailable';
   const running = OS_RUNNING_STATES.includes(state);
   const installed = os.installed ?? os.version;
   const ahead = Boolean(installed && os.available && installed !== os.available && !os.has_update);
   const knownBad = Boolean(os.progress?.known_bad);
   const offered = Boolean(os.has_update && !knownBad);
-  const label =
-    state === 'up-to-date' && ahead
+  // After a system update: where the new things are, from the installed release's own notes.
+  const followed = flight.kind === 'outcome' && flight.part === 'os' ? flight : null;
+  const justUpdated = followed?.result === 'updated';
+  const updated = justUpdated || (os.progress?.phase === 'committed' && os.progress.this_boot);
+  const label = justUpdated
+    ? (outcomeText(followed)?.text ?? '')
+    : state === 'up-to-date' && ahead
       ? 'A newer build is installed'
       : state === 'available' && offered && os.available
         ? os.available + ' available'
@@ -134,7 +151,7 @@ function AdmittedTile({ os, locked, run, onRequest }: Props) {
         title="operating system"
         version={installed}
         state={label}
-        tone={tone(state, offered)}
+        tone={justUpdated ? 'ok' : tone(state, offered)}
         checked={os.last_check ?? null}
         check={{ disabled: locked || !os.can_check, onClick: () => onRequest('os-check') }}
         checking={checking}
@@ -147,7 +164,10 @@ function AdmittedTile({ os, locked, run, onRequest }: Props) {
         {knownBad && os.has_update ? (
           <p className="upd-meta">{offeredVersion(installed, os.available, true, true)}</p>
         ) : null}
-        <LiveLines progress={os.progress} system />
+        <LiveLines progress={os.progress} system flight={flight} />
+        {updated && os.progress?.installed_notes ? (
+          <WhatsNew notes={os.progress.installed_notes} version={installed} />
+        ) : null}
         {os.progress_withheld && !checking ? (
           <p className="upd-meta">
             {running
@@ -218,8 +238,8 @@ function OsDetails({
       {!os.hardware_qualified ? <p className="hint upd-warn-text">{QUALIFICATION_FULL}</p> : null}
       {os.channel ? <p className="upd-channel">Default stable channel: {os.channel}</p> : null}
       <p className="hint">
-        Installing restarts the Mirror. This page reconnects when it is back; sign in again if
-        prompted.
+        Installing restarts the Mirror, which usually takes 2 to 5 minutes. Keep this page open: it
+        says when the Mirror is back and how the update went. Sign in again if asked.
       </p>
       <p className="hint">
         Signed system files are verified in the inactive slot. A healthy trial is kept; an unhealthy

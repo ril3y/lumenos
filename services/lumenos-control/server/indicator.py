@@ -206,6 +206,7 @@ class DisplayState:
         self.changed_at = None
         self.cached_at = -math.inf
         self.cached = self.cached_owner_wake = False
+        self.quiet = True
 
     def __call__(self):
         self._read()
@@ -231,6 +232,7 @@ class DisplayState:
         self.cached = bool(alive and known_awake(value, utc, monotonic=now))
         self.cached_owner_wake = bool(alive and known_awake(value, utc, monotonic=now, owner_wake=True))
         self.cached_at = now
+        self.quiet = not (self.cached and value.get('quiet') is False and value.get('backlightMode') == 'full')
 
 
 BACKLIGHT_STATE = Path('/run/lumenos/backlight.json')

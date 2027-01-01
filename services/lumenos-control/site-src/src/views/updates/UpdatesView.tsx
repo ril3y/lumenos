@@ -10,6 +10,7 @@ import { useSettled } from './settings/useSettled';
 import { useUpdateSettings } from './settings/useUpdateSettings';
 import { updatesRunning } from './messages';
 import { OsTile } from './OsTile';
+import { RestartTile } from './RestartTile';
 import { UiTile } from './UiTile';
 import { useUpdates } from './useUpdates';
 
@@ -28,7 +29,8 @@ function Reading({ name, title, what }: { name: 'ui' | 'os'; title: string; what
 }
 
 export function UpdatesView() {
-  const { value, feedback, bodyLocked, refreshLocked, checks, read, request } = useUpdates();
+  const { value, feedback, bodyLocked, refreshLocked, checks, flight, read, request } =
+    useUpdates();
   const settled = useSettled(value ? updatesRunning(value.ui, value.os) : false);
   const settings = useUpdateSettings(settled);
   // Saving stays off until a failed read is resolved, so nothing is saved over unknown state.
@@ -46,19 +48,28 @@ export function UpdatesView() {
               ui={value.ui}
               locked={bodyLocked}
               run={checks.ui}
+              flight={flight}
               onRequest={(op) => void request(op)}
             />
             <OsTile
               os={value.os}
               locked={bodyLocked}
               run={checks.os}
+              flight={flight}
               onRequest={(op) => void request(op)}
             />
           </>
         ) : (
           <>
             <Reading name="ui" title="mirror software" what="display" />
-            <Reading name="os" title="operating system" what="system" />
+            {flight.kind === 'restarting' ||
+            flight.kind === 'finishing' ||
+            flight.kind === 'overdue' ? (
+              // Reloaded while the Mirror restarts: no status yet, but the page knows why.
+              <RestartTile view={flight} />
+            ) : (
+              <Reading name="os" title="operating system" what="system" />
+            )}
           </>
         )}
         {settings.value ? (

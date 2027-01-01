@@ -19,10 +19,10 @@ POSTER_TYPES = ('image/webp', 'image/jpeg')
 CARD_WAIT_S = 6
 
 
-def hold(control, publisher, revision, seconds, clip, poster=None, poster_type=None):
+def hold(control, publisher, revision, seconds, clip, poster=None, poster_type=None, *, without_card=False):
     """Make this the single live stage run (replacing any other)."""
     control.app_stage = {'publisher': publisher, 'id': CARD_ID, 'revision': revision, 'seconds': seconds,
-                         'clip': clip, 'poster': poster, 'poster_type': poster_type}
+                         'without_card': without_card, 'clip': clip, 'poster': poster, 'poster_type': poster_type}
 
 
 def drop(control, publisher=None, revision=None):
@@ -55,7 +55,12 @@ def holds(control, publisher, revision):
 def feed(control):
     """What the kiosk display feed says about the stage: the live run's identity, or None."""
     run = live(control)
-    return None if run is None else {k: run[k] for k in ('publisher', 'id', 'revision', 'seconds')}
+    if run is None:
+        return None
+    value = {k: run[k] for k in ('publisher', 'id', 'revision', 'seconds')}
+    if run.get('without_card') is True:
+        value['without_card'] = True
+    return value
 
 
 def install_kiosk(app, control, *, web, need):

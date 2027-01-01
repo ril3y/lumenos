@@ -107,10 +107,9 @@ The app requests values. Each is clamped to a **platform ceiling** (§7.1) befor
 is shown, and the prompt shows the clamped numbers. The owner can lower a granted limit at
 any time. An app can never exceed what was granted.
 
-### 4.4 Exceptions (proposed policy, not authorised)
+### 4.4 Exceptions
 
-An exception would switch off one named default protection for one app. They are listed in
-§5 with an enumerated scope and are not part of the first build (§12).
+Each exception switches off one named protection for an installation. See §5 for scope.
 
 ### 4.5 Media
 
@@ -166,11 +165,18 @@ be granted. Each is its own checkbox, approved with the Mirror password.
 Still only proposed: `stage-breaks-calm` (the stage's fade-in and calm-motion rules, and any strobe or
 flash limit; owner decision 2026-12-28). It is not built.
 
-The source accepts the three exceptions as of the consent slice. Their runtime effects (stage playback,
-no-card audio, camera) arrive with the later slices. Until then the platform still refuses what it cannot
-yet do.
+For owner playback, control derives the exception from the installed declaration and
+the password-confirmed grant. The request cannot select it. Grants from before consent
+wording 2 retain the visible defaults. Each authorization is logged before control can
+show a picture or start audio. An audit failure refuses the action. Camera permissions
+are separate and neither playback exception authorizes capture.
 
-Rules that would hold for any adopted exception:
+A stage always occupies the foreground and requires a fresh receipt for the painted
+picture, even when its playing label is hidden. The stage permission covers the video
+and its paired sound. A renderer that does not recognize the optional flag still shows
+the label. The sound permission affects only standalone sounds. Both keep owner Stop,
+expiry, volume, duration, awake and session checks. Quiet hours and Sleep off prevent
+use of either exception and end running exceptions.
 
 - Each exception is a separate tick at install, shown apart from capabilities with a warning.
 - An exception applies only inside a platform action (§9) that the owner starts. A service, a
@@ -183,8 +189,7 @@ Rules that would hold for any adopted exception:
 
 ### 6.1 Sound
 
-Unchanged: no sound without an on-screen card. `sound-without-card` (§5) is the only proposed
-way around it.
+Standalone sounds require a playing card unless the owner approves `sound-without-card` (§5).
 
 ### 6.2 Camera and microphone
 
@@ -375,10 +380,10 @@ watch the live camera and record the reaction.
 }
 ```
 
-This is Boo's full intended manifest. It is built in stages (§12), and the first Boo has only
-`display:stage`, `media:play`, `media:library` and `panel`, with no exceptions. Boo has no
-`net:` and no `service`. The public example ships harmless placeholder media; a family's own
-clips go into the library and never reach GitHub.
+This example describes the future reaction edition. Boo 1.2.0 offers three manual sounds
+and one full-screen video. It requests the two playback exceptions independently. It
+has no camera, microphone, network service or trigger. Updating from 1.1.0 requires a
+new installation grant. Both checkboxes start clear.
 
 The full Boo's install prompt would read:
 
@@ -486,12 +491,11 @@ capability or any exception needs maintainer review (Codex) before the index inc
 | 9 | Capture broker for the microphone | capture works; no broker | `mic:record` |
 | 10 | Store fetcher, admission and replay state | design | stores |
 
-**Boo 1 (first slice):** steps 1–6. A local signed package with no code, bundled and uploaded
-media with immutable ids, visible playback with the normal card rule, a bounded stage, owner
-play and stop, and revoke and cleanup. No camera, recording, armed triggers or exceptions.
+**Boo 1.2.0** requests the two optional playback exceptions in §5. Both require
+fresh approval. Camera, recording and armed triggers remain outside this edition.
+The owner can stop a run and revoke the grant even when the label or card is hidden.
 
-Then Boo 2 (steps 8–9: owner-started preview and recording with private storage and leases),
-then stores (step 10). Exceptions and armed triggers are decided separately. Developer-channel
+Developer-channel
 support for app packages is future work; `serve-dev-channel.py` keeps its exact UI routes and
 does not become a general file server.
 
@@ -508,4 +512,3 @@ strobe or flash limit (§5). Still open:
 1. **Recording retention.** Keep nothing unless the owner saves a clip, then keep it for the
    granted days (Codex's recommendation), or keep every clip for 14 days?
 2. **Armed triggers and reboot.** Proposed, and recommended by Codex: a reboot cancels them.
-3. **Each §5 exception**, including `record-without-indicator`, needs a policy decision.
