@@ -14,6 +14,7 @@ export const VIEW_IDS = [
   'services',
   'privacy',
   'ssh',
+  'networks',
   'voice',
   'apps',
   'connect',
@@ -61,6 +62,7 @@ export const SECTION_TABS: Record<SectionId, readonly SectionTab[]> = {
   system: [
     { key: 'services', view: 'services' },
     { key: 'ssh', view: 'ssh' },
+    { key: 'networks', view: 'networks' },
     { key: 'voice', view: 'voice' },
     { key: 'connect', view: 'connect' },
   ],
