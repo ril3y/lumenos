@@ -1002,25 +1002,44 @@ class Renew(Case):
         await self.ended('session_ended', r)
         self.assertLess(loop.time() - began, 3)
 
-    async def test_renews_timed_to_dodge_the_full_check_cannot_outlive_the_auth_age(self):
-        # One renew just before the full check is due used to buy a whole lease with no check at all.
-        self.tune(AUTH_CHECK_S=0.4, AUTH_MAX_AGE_S=0.8, LEASE_S=0.6)
+    async def test_a_last_lightweight_renew_then_silence_cannot_outlive_the_account_deadline(self):
+        # A renew younger than the full-check age extends the lease with no account check; the
+        # deadline counts from the last full check and does not move.
+        self.tune(AUTH_CHECK_S=0.4, AUTH_MAX_AGE_S=0.8, LEASE_S=5)
         h, view, r = await self.held()
-        loop = asyncio.get_running_loop()
-        began, asked = loop.time(), self.control.auth.checks
+        state = self.control.camera_view['state']['view']
+        anchored, asked = state['auth_at'], self.control.auth.checks
         self.control.auth.epoch = 'epoch2'   # the password was changed
-        await asyncio.sleep(0.3)             # younger than AUTH_CHECK_S: a live-cookie renew
+        self.assertLess(self.control.clock() - anchored, 0.4)
         self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
-        self.assertEqual(self.control.auth.checks, asked)
+        self.assertEqual(self.control.auth.checks, asked)   # lightweight: nobody was asked
         await self.ended('lease_lapsed', r)
-        self.assertLess(loop.time() - began, 0.8 + 0.3)
+        self.assertLess(self.control.clock() - anchored, 0.8 + 0.3)
 
-    async def test_the_auth_age_cap_does_not_bind_at_the_pages_cadence(self):
-        self.assertLessEqual(self.C.AUTH_CHECK_S + 2 + 1, self.C.AUTH_MAX_AGE_S)   # a check late by one renew still fits
-        self.assertLessEqual(self.C.AUTH_MAX_AGE_S - self.C.AUTH_CHECK_S, self.C.LEASE_S)
-        self.tune(AUTH_CHECK_S=0.4, AUTH_MAX_AGE_S=0.8, LEASE_S=0.6)
+    async def test_the_account_deadline_counts_from_before_a_slow_check(self):
+        self.tune(AUTH_CHECK_S=0.2, AUTH_MAX_AGE_S=0.8, LEASE_S=5)
         h, view, r = await self.held()
-        for _ in range(12):                  # 2.4 s at the page's pace, scaled: renew every 0.2 s
+        state = self.control.camera_view['state']['view']
+        await asyncio.sleep(0.25)
+        before = self.control.clock()
+        self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
+        self.assertLessEqual(state['auth_at'], before + 0.05)
+        self.assertGreaterEqual(state['auth_at'], before - 0.05)
+        await self.ended('lease_lapsed', r)  # no further renew: the deadline alone ends it
+
+    async def test_the_account_is_checked_again_before_the_camera_when_the_sign_was_slow(self):
+        self.tune(AUTH_CHECK_S=0.0)
+        asked = self.control.auth.checks
+        h, view, r = await self.held()
+        self.assertGreaterEqual(self.control.auth.checks - asked, 2)   # at start and before the camera
+        self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))
+
+    async def test_the_account_deadline_fits_the_pages_cadence(self):
+        self.assertLessEqual(self.C.AUTH_MAX_AGE_S, self.C.LEASE_S)
+        self.assertLessEqual(self.C.AUTH_CHECK_S + 2 * 2, self.C.AUTH_MAX_AGE_S)   # two renews may be lost
+        self.tune(AUTH_CHECK_S=0.15, AUTH_MAX_AGE_S=0.6, LEASE_S=0.6)
+        h, view, r = await self.held()
+        for _ in range(12):                  # the page's 2 s renew, scaled to 0.2 s
             await asyncio.sleep(0.2)
             self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
         self.assertEqual(await self.post('/owner/camera/view/%s/stop' % view, h), (200, {'stopped': True}))

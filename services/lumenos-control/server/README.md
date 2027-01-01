@@ -35,7 +35,7 @@ Routes:
   (`multipart/x-mixed-replace; boundary=lumenosframe`, JPEG parts); POST
   `.../renew` -> `{lease_s: 6}` and `.../stop` -> `{stopped: true}`. Owner session
   only (start: cookie + account check + Origin + CSRF; renew and stop: cookie +
-  Origin + CSRF, and a renew repeats the account check once it is 4 s old and never extends the lease past 8 s after the last account check, so a
+  Origin + CSRF, and a renew repeats the account check once it is 1.5 s old; pictures stop 6 s after the start of the last account check whatever renews arrive, so a
   changed password ends the view within the lease; the stream: the same-origin
   rule and the session that started it). The camera is never viewed
   without the sign: the platform card "Camera is being viewed" (publisher
