@@ -28,7 +28,8 @@ function Reading({ name, title, what }: { name: 'ui' | 'os'; title: string; what
 }
 
 export function UpdatesView() {
-  const { value, feedback, bodyLocked, refreshLocked, checks, read, request } = useUpdates();
+  const { value, feedback, bodyLocked, refreshLocked, checks, flight, read, request } =
+    useUpdates();
   const settled = useSettled(value ? updatesRunning(value.ui, value.os) : false);
   const settings = useUpdateSettings(settled);
   // Saving stays off until a failed read is resolved, so nothing is saved over unknown state.
@@ -46,12 +47,14 @@ export function UpdatesView() {
               ui={value.ui}
               locked={bodyLocked}
               run={checks.ui}
+              flight={flight}
               onRequest={(op) => void request(op)}
             />
             <OsTile
               os={value.os}
               locked={bodyLocked}
               run={checks.os}
+              flight={flight}
               onRequest={(op) => void request(op)}
             />
           </>

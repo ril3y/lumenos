@@ -359,17 +359,21 @@ def main():
                     assert look(disabled)==['dashed','rgba(0, 0, 0, 0)','not-allowed','1'],look(disabled)
                     fits('os-downloading');page.screenshot(path=str(args.out/('updates-os-downloading-%s-dpr%s.png'%(width,scale))))
                     expect(osp.locator('.upd-progress')).to_contain_text('Verifying every file',timeout=8000)
-                    expect(osp.locator('.upd-state')).to_have_text('Restarting into the new system…',timeout=8000)
-                    expect(feedback).to_contain_text('The Mirror is restarting',timeout=12000)
+                    # The restart: the tile says so plainly (no error, a moving bar, the time so far) while reads fail.
+                    restart=osp.locator('.upd-restart');expect(restart.locator('.upd-restart-headline')).to_have_text('The update is installed. The Mirror is restarting.',timeout=12000)
+                    expect(restart).to_contain_text('This usually takes 2 to 5 minutes. Keep this page open.');expect(restart.locator('progress')).to_have_count(1);expect(restart.locator('.upd-restart-versions')).to_contain_text('1.1.0')
+                    expect(feedback).to_be_hidden()
                     page.screenshot(path=str(args.out/('updates-os-restarting-%s-dpr%s.png'%(width,scale))))
-                    expect(page.locator('#login').get_by_label('Mirror password',exact=True)).to_be_visible(timeout=25000);signin(page)  # the restart ended the session
+                    expect(page.locator('#login').get_by_label('Mirror password',exact=True)).to_be_visible(timeout=25000)  # the restart ended the session
+                    expect(page.locator('#status')).to_have_text('The Mirror restarted to finish updating. Sign in to see the result.');expect(page.locator('#status')).to_have_attribute('data-tone','notice')
+                    page.screenshot(path=str(args.out/('updates-os-back-signed-out-%s-dpr%s.png'%(width,scale))));signin(page)
                     if not rollback:
-                        expect(osp.locator('.upd-banner[data-tone="ok"]')).to_contain_text('Installed 1.1.0. The new system passed its health check and is kept.',timeout=10000)
-                        expect(osp.locator('.upd-state')).to_have_text('Update installed')
+                        expect(osp.locator('.upd-state')).to_have_text('Updated to LumenOS 1.1.0.',timeout=15000)
+                        expect(osp.locator('.upd-whatsnew')).to_contain_text('What’s new: Kernel 6.18.3');assert page.evaluate("sessionStorage.getItem('lumenos.update.flight')")is None
                         sheet=details(osp);expect(sheet).to_contain_text('running slot B');expect(sheet.locator('.upd-changes')).to_contain_text('What was updated');close(sheet)
                         fits('os-committed');page.screenshot(path=str(args.out/('updates-os-committed-%s-dpr%s.png'%(width,scale))))
                     else:
-                        expect(osp.locator('.upd-banner[data-tone="error"]')).to_contain_text('trial of 1.1.0 failed its health check; still on 1.0.0',timeout=10000)
+                        expect(osp.locator('.upd-outcome')).to_have_text('The update did not start correctly, so the Mirror went back to 1.0.0. Nothing was lost.',timeout=15000)
                         expect(osp.locator('.upd-state')).to_have_text('Update rolled back');expect(osp.locator('.upd-tile')).to_contain_text('1.1.0 (failed earlier; not offered)');expect(install(osp)).to_have_count(0)
                         fits('os-rolled-back');page.screenshot(path=str(args.out/('updates-os-rolled-back-%s-dpr%s.png'%(width,scale))))
                         home_says('Needs attention')
