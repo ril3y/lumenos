@@ -154,6 +154,26 @@ async def read_part(reader):
     return data
 
 
+async def sign_lit_and_settled(view, visible, clock, sleep):
+    """Require an uninterrupted settle before the deadline, even if a poll wakes late."""
+    deadline, since = clock() + CARD_WAIT_S, None
+    while not view['ended']:
+        if clock() >= deadline:
+            return False
+        seen = visible()
+        now = clock()  # the panel read itself may have taken us past the deadline
+        if now >= deadline:
+            return False
+        if seen:
+            since = now if since is None else since
+            if now - since >= SIGN_SETTLE_S:
+                return True
+        else:
+            since = None
+        await sleep(min(SETTLE_POLL_S, deadline - now))
+    return False
+
+
 def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, validate, awake, card_visible, panel_lit,
             headers=None, connect=None, privacy=None, privacy_client=None, feed_path=FEED_PATH, trust_root=Path('/'), boot_id=None):
     """awake / card_visible: the display receipt functions (runtime.py wake_receipt). panel_lit()
@@ -213,23 +233,6 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
         """The display is known awake (the policy's record) AND the panel is proven lit (what the
         root dimmer read back from the backlight). Asked before the camera and before every frame."""
         return bool(awake()) and bool(panel_lit())
-
-    async def sign_lit_and_settled(view):
-        """True once this view's receipt and a lit panel have held together, without a break, for
-        SIGN_SETTLE_S. False when that has not happened within CARD_WAIT_S, or the view ended."""
-        deadline, since = control.clock() + CARD_WAIT_S, None
-        while not view['ended']:
-            now = control.clock()
-            if lit() and card_visible(PUBLISHER, CARD_ID, view['revision']):
-                since = now if since is None else since
-                if now - since >= SIGN_SETTLE_S:
-                    return True
-            else:
-                since = None
-            if now >= deadline:  # whatever is there by now: the wait never exceeds CARD_WAIT_S
-                return False
-            await asyncio.sleep(SETTLE_POLL_S)
-        return False
 
     # ---- the sign ----
     def show_card():
@@ -537,7 +540,9 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
             # dimmer's read-back (power on, brightness at full) together, unbroken for the settle
             # time. The receipt comes before the sign has faded in, and light can come after the
             # receipt: the settle counts from the moment both are there.
-            seen = await sign_lit_and_settled(view)
+            def visible():
+                return lit() and card_visible(PUBLISHER, CARD_ID, view['revision'])
+            seen = await sign_lit_and_settled(view, visible, control.clock, asyncio.sleep)
             if view['ended']:
                 refuse(view)
             # Not in time. display_asleep: the panel was never known lit (it could not be woken,
