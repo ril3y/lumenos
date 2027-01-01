@@ -2,6 +2,7 @@
 """Applied backlight evidence: the root dimmer reads the panel's own files back after every
 attempt and publishes what they say; control believes only a fresh root-owned record of them.
 The policy's intent (display_state, the UI-state record) is not evidence of light."""
+import errno
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,9 +106,25 @@ class Applying(Panel):
         self.put(bl_power='x')
         self.assertEqual((self.panel.evidence('predim')['power'], self.panel.evidence('predim')['lit']), ('unknown', False))
 
+    def test_a_power_file_that_cannot_be_examined_is_unknown_not_absent(self):
+        """Only ENOENT means there is no power file. EIO, EACCES and the like say nothing about it."""
+        self.put(bl_power='4', brightness='100')
+        real = os.lstat
+        for code, want in ((errno.EIO, 'unknown'), (errno.EACCES, 'unknown'), (errno.ELOOP, 'unknown'), (errno.ENOENT, 'absent')):
+            def lstat(path, *args, **kwargs):
+                if str(path) == str(self.bl / 'bl_power'):
+                    raise OSError(code, os.strerror(code))
+                return real(path, *args, **kwargs)
+            with patch.object(os, 'lstat', lstat):
+                got = self.panel.evidence('full')
+            self.assertEqual((got['power'], got['brightness'], got['lit']), (want, 100, False), errno.errorcode[code])
+        self.put(bl_power='0')
+        self.assertIs(self.panel.evidence('full')['lit'], True)
+
     def test_a_backlight_without_a_power_file_is_judged_by_brightness(self):
         (self.bl / 'bl_power').unlink()
-        self.assertEqual(self.step('full'), {'mode': 'full', 'power': 'absent', 'brightness': 100, 'level': 100, 'lit': True})
+        """Brightness-only dimming still works, but nothing attests power: never lit for the camera."""
+        self.assertEqual(self.step('full'), {'mode': 'full', 'power': 'absent', 'brightness': 100, 'level': 100, 'lit': False})
         self.assertFalse((self.bl / 'bl_power').exists())
         self.assertEqual(self.step('off'), {'mode': 'off', 'power': 'absent', 'brightness': 0, 'level': 0, 'lit': False})
 
@@ -225,7 +243,8 @@ class Record(Panel):
             self.assertFalse(I.panel_lit(dict(good, **change), **now), change)
         for missing in good:
             self.assertFalse(I.panel_lit({k: v for k, v in good.items() if k != missing}, **now), missing)
-        self.assertTrue(I.panel_lit(dict(good, power='absent'), **now))
+        for power in ('absent', 'unknown'):   # lit claimed, but power was never positively read on
+            self.assertFalse(I.panel_lit(dict(good, power=power), **now), power)
         for value in (None, [], 'lit', True):
             self.assertFalse(I.panel_lit(value, **now))
 

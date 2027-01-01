@@ -105,9 +105,10 @@ Everything above is **intent**. What was **applied** is a separate, root-written
 `brightness`, writes what differs (a failed write is logged and tried again on the next poll; there
 is no latched "powered" flag), reads both files back, and `BacklightStatePublisher` publishes what
 they say: `schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_for_ms` 3000, `mode` (the
-policy mode being applied), `power` (`on` = `bl_power` 0, `off`, `absent` = no such file,
+policy mode being applied), `power` (`on` = `bl_power` read as 0, `off`, `absent` = no such file (ENOENT only; any other error is `unknown`),
 `unknown`), `brightness` (read back), `level` (what this mode means), `max_brightness` and `lit`
-(power on or absent, and brightness read back equal to a non-zero level). Atomic replace, 0644,
+(power positively read as `on`, and brightness read back equal to a non-zero level; a backlight
+without `bl_power` is still dimmed by brightness but never says `lit`, so it cannot attest a camera view). Atomic replace, 0644,
 owner root, in `/run/lumenos` (tmpfiles: root, 0755), so the UI user and control can read it and
 neither can write it. Control (`indicator.PanelState`) believes it only when root-owned, this
 boot and 0..3000 ms old, and requires `lit` at `full` before and throughout every owner camera

@@ -22,7 +22,9 @@ export function RestartTile({ view }: { view: Waiting }) {
   if (!words) return null;
   const label =
     view.kind === 'finishing'
-      ? 'Checking the new version'
+      ? view.unread
+        ? 'Waiting for the update result'
+        : 'Checking the new version'
       : view.kind === 'overdue'
         ? 'Still waiting for the Mirror'
         : 'Restarting';

@@ -384,6 +384,12 @@ test('B2: an unreadable status gives no verdict, whatever version the system nam
     const result = M.step(flight, unreadable(version), T0 + 3 * MIN);
     assert.equal(result.view.kind, 'finishing', version);
     assert.ok(result.flight, 'still following');
+    // Nothing is known of the check: no claim that it is being checked, no time estimate.
+    assert.deepEqual(M.waitText(result.view), {
+      headline: 'The Mirror is responding. Waiting for the update result.',
+      detail: 'Keep this page open to see the result.',
+      tone: 'info',
+    });
     assert.equal(M.outcomeText(result.view), null);
   }
   // Not for ever: past the limit the page stops following, still with no verdict.

@@ -637,13 +637,17 @@ class Backlight:
             return False
 
     def read(self):
-        """(power, brightness) as the files say now. power: 'on' (bl_power 0), 'off' (any other
-        value), 'absent' (this backlight has no bl_power) or 'unknown'; brightness: int or None."""
-        if not os.path.lexists(self.power_path):
-            power = 'absent'
-        else:
+        """(power, brightness) as the files say now. power: 'on' (bl_power read as 0), 'off' (read
+        as any other value), 'absent' (no such file: ENOENT and nothing else) or 'unknown' (any
+        other error, or unreadable content); brightness: int or None."""
+        try:
+            os.lstat(self.power_path)
             value = read_int(self.power_path)
             power = 'unknown' if value is None else 'on' if str(value) == FB_BLANK_UNBLANK else 'off'
+        except FileNotFoundError:
+            power = 'absent'
+        except OSError:
+            power = 'unknown'
         return power, read_int(self.bright_path)
 
     def ramp(self, frm, to):
@@ -676,12 +680,13 @@ class Backlight:
         return self.read()
 
     def evidence(self, mode, observed=None):
-        """The fields of the published record for `mode`. lit: the files say power is on (or
-        there is no power file) and brightness is exactly this mode's non-zero level."""
+        """The fields of the published record for `mode`. lit: bl_power was READ as on and
+        brightness is exactly this mode's non-zero level. A backlight with no power file is still
+        dimmed by brightness, but can never say lit: nothing attests its power."""
         power, level = self.read() if observed is None else observed
         want = 0 if mode == 'off' else self.levels[mode]
         return {'mode': mode, 'power': power, 'brightness': level, 'level': want,
-                'lit': bool(mode != 'off' and power in ('on', 'absent') and want > 0 and level == want)}
+                'lit': bool(mode != 'off' and power == 'on' and want > 0 and level == want)}
 
 
 class BacklightStatePublisher:

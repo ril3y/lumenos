@@ -244,8 +244,8 @@ PANEL_CACHE_S = 0.1
 
 def panel_lit(value, *, monotonic, boot_id):
     """The root dimmer's read-back record says the panel is lit at full NOW: exact fields, this
-    boot, 0..3000 ms old by the writer's monotonic stamp, power on (or a backlight with no power
-    file), brightness read back equal to the full level it meant to set, and not zero. This is
+    boot, 0..3000 ms old by the writer's monotonic stamp, power positively read as on ('absent'
+    and 'unknown' never count), brightness read back equal to the full level it meant to set, and not zero. This is
     applied evidence; the UI-state record (known_awake) is only the policy's intent."""
     if not isinstance(value, dict) or set(value) != BACKLIGHT_STATE_FIELDS:
         return False
@@ -258,7 +258,7 @@ def panel_lit(value, *, monotonic, boot_id):
         return False
     if not 0 <= math.floor(monotonic * 1000) - value['mono_ms'] <= BACKLIGHT_STATE_MAX_AGE_MS:
         return False
-    return (value['lit'] is True and value['mode'] == 'full' and value['power'] in ('on', 'absent')
+    return (value['lit'] is True and value['mode'] == 'full' and value['power'] == 'on'
             and value['brightness'] == value['level'] <= value['max_brightness'])
 
 

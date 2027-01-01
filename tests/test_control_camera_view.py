@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import errno
 import tempfile
 import threading
 import time
@@ -744,6 +745,19 @@ class SignFullyVisibleFirst(Case):
         self.assertGreaterEqual(self.connected_at[0] - relit, 0.6 - 0.05)
         self.assertEqual(await self.post('/owner/camera/view/%s/stop' % value['view'], h), (200, {'stopped': True}))
 
+    async def test_light_that_comes_late_does_not_stretch_the_wait(self):
+        """Sign and light must have settled together within CARD_WAIT_S; a settle begun late is cut off there."""
+        self.tune(SIGN_SETTLE_S=0.6, CARD_WAIT_S=0.8)
+        self.panel = False
+        h = await self.login()
+        began = asyncio.get_running_loop().time()
+        pending = asyncio.create_task(self.post('/owner/camera/view', h))
+        await asyncio.sleep(0.5)
+        self.panel = True
+        self.assertEqual(await pending, (409, {'error': 'camera_sign_not_visible'}))
+        self.assertLess(asyncio.get_running_loop().time() - began, 0.8 + 0.25)
+        self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
+
     async def test_a_receipt_lost_while_the_sign_settles_refuses_and_never_reaches_the_helper(self):
         self.tune(SIGN_SETTLE_S=0.6)
         with mock.patch.object(R.INDICATOR, 'ACK_FRESH_S', 0.2):
@@ -1071,6 +1085,35 @@ class Night(Case):
                 await self.asleep_again()
                 for row in list(self.control.tokens.db.execute('SELECT seq FROM audit WHERE event=?', ('camera.view.end',))):
                     self.control.tokens.db.execute('DELETE FROM audit WHERE seq=?', row)
+
+    async def test_a_power_file_that_cannot_be_read_or_is_gone_is_not_light(self):
+        """Start: bl_power cannot be examined (EIO) while the real file still says 4, and brightness
+        rises: refused. Mid-view: the power file disappears: the view ends."""
+        self.tune(CARD_WAIT_S=0.8)
+        h = await self.login()
+        power, real, errors = self.bl / 'bl_power', os.lstat, []
+
+        def lstat(path, *args, **kwargs):
+            if str(path) == str(power):
+                errors.append(1)
+                raise OSError(errno.EIO, 'mock power metadata I/O error')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(os, 'lstat', lstat):
+            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
+            self.assertEqual(json.loads(self.evidence.read_bytes())['power'], 'unknown')
+        self.assertTrue(errors)
+        self.assertEqual(self.connects, [])
+        await self.asleep_again()
+        self.tune(CARD_WAIT_S=8)
+        self.control.buckets.pop('camera-view', None)
+        h, view, r = await self.held()
+        self.assertEqual(await self.read_frame(r), JPEG)
+        power.unlink()
+        await self.ended('display_asleep', r)
+        record = json.loads(self.evidence.read_bytes())
+        self.assertEqual((record['power'], record['lit']), ('absent', False))
+        power.write_text('4')
+        await self.asleep_again()
 
     async def test_stale_evidence_ends_a_view_and_refuses_the_next(self):
         """The root dimmer stops with its last record (lit) left behind: 3 s after its stamp the

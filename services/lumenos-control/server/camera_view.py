@@ -216,7 +216,7 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
 
     async def sign_lit_and_settled(view):
         """True once this view's receipt and a lit panel have held together, without a break, for
-        SIGN_SETTLE_S. False when they have not come together within CARD_WAIT_S, or the view ended."""
+        SIGN_SETTLE_S. False when that has not happened within CARD_WAIT_S, or the view ended."""
         deadline, since = control.clock() + CARD_WAIT_S, None
         while not view['ended']:
             now = control.clock()
@@ -226,8 +226,8 @@ def install(app, control, *, web, need, Refused, same_origin, cookie, hashed, va
                     return True
             else:
                 since = None
-                if now >= deadline:
-                    return False
+            if now >= deadline:  # whatever is there by now: the wait never exceeds CARD_WAIT_S
+                return False
             await asyncio.sleep(SETTLE_POLL_S)
         return False
 

@@ -82,7 +82,14 @@ export type FlightView =
       to: string | null;
       since: number;
     }
-  | { kind: 'finishing'; from: string | null; to: string | null; since: number }
+  | {
+      kind: 'finishing';
+      from: string | null;
+      to: string | null;
+      since: number;
+      /** The Mirror answers but the updater's record cannot be read: nothing is known of the check. */
+      unread?: true;
+    }
   | { kind: 'overdue'; from: string | null; to: string | null; since: number }
   | { kind: 'sign-in'; restarted: boolean }
   | {
@@ -327,7 +334,13 @@ function osStep(flight: Flight, status: StatusFacts, now: number): Step {
       ? { flight: null, view: NONE }
       : {
           flight,
-          view: { kind: 'finishing', from: flight.from, to: flight.to, since: flight.restartAt },
+          view: {
+            kind: 'finishing',
+            from: flight.from,
+            to: flight.to,
+            since: flight.restartAt,
+            unread: true,
+          },
         };
   if (version && version === flight.from) return outcome(flight, 'not-installed', version, record);
   return { flight: null, view: NONE };
@@ -463,6 +476,12 @@ export function waitText(view: FlightView): WaitText | null {
       tone: 'info',
     };
   }
+  if (view.kind === 'finishing' && view.unread)
+    return {
+      headline: 'The Mirror is responding. Waiting for the update result.',
+      detail: 'Keep this page open to see the result.',
+      tone: 'info',
+    };
   if (view.kind === 'finishing')
     return {
       headline: 'The Mirror is back and is checking the new version.',
