@@ -740,6 +740,19 @@ class Driver:
                   and bool(doc.get('last_error')))
             self.ev.step({'step': 'case-immutable-leftover-refused', 'verdict': 'pass' if ok else 'FAIL', 'detail': facts})
 
+    def networks_gate(self):
+        unit = 'lumenos-control-networks.socket'
+        socket = show(unit)
+        enabled = run(['systemctl', 'is-enabled', unit])
+        user = pwd.getpwnam('lumenos-control')
+        probe = run(['/usr/bin/python3', '-I', '-B', str(HERE / 'networks-probe.py')],
+                    user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+        facts = json.loads(probe['out']) if probe['rc'] == 0 else {}
+        ok = (socket.get('ActiveState') == 'active' and enabled.get('out', '').strip() == 'enabled'
+              and enabled['rc'] == 0 and probe['rc'] == 0 and facts.get('uid') == user.pw_uid)
+        self.ev.step({'step': 'networks-helper-after-upgrade', 'verdict': 'pass' if ok else 'FAIL',
+                      'detail': {'socket': socket, 'enabled': enabled, 'probe': probe, 'facts': facts}})
+
     def run_trial(self):
         fx = self.fixture
         env = self.environment()
@@ -774,6 +787,8 @@ class Driver:
                           'detail':{'policy':snapshot,'boot_ok':unit,'control':cb,'owner_status':st}})
         if not fx.get('upgrade'):self.upgrade_policy('fresh-policy-after-trial',fx['fresh_policy_sha256'])
         if ok:
+            if (fx.get('upgrade') or {}).get('networks_seed'):
+                self.networks_gate()
             self.replay_gate()
         else:
             self.ev.step({'step': 'replay-gate', 'verdict': 'SKIP', 'detail': 'trial boot did not commit'})

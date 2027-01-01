@@ -125,6 +125,21 @@ def qualify_phase(entry,upgrade,foreign=False,fresh=False):
     if not isinstance(env_boot,dict):env_boot={}
     fixture=env.get('fixture') if isinstance(env,dict) else {}
     if not isinstance(fixture,dict):fixture={}
+    if phase == 'trial' and 'networks_seed' in upgrade:
+        checks = rows.get('networks-helper-after-upgrade', [])
+        detail = checks[0].get('detail') if len(checks) == 1 else None
+        facts = detail.get('facts') if isinstance(detail, dict) else None
+        seed = upgrade['networks_seed']
+        identity = env.get('control_identity') if isinstance(env, dict) else None
+        need(isinstance(facts, dict) and checks[0].get('verdict') == 'pass'
+             and isinstance(identity, dict) and type(facts.get('uid')) is int
+             and 0 < facts['uid'] == identity.get('uid')
+             and isinstance(seed, str) and re.fullmatch('[0-9a-f]{64}', seed)
+             and facts.get('seed_sha256') == facts.get('restored_sha256') == seed
+             and isinstance(facts.get('added_sha256'), str)
+             and re.fullmatch('[0-9a-f]{64}', facts['added_sha256'])
+             and facts['added_sha256'] == facts.get('previous_sha256') != seed,
+             'missing or invalid networks helper evidence')
     table=fixture.get('failed_unit_policy')
     virtual=table.get('virtual',{}) if isinstance(table,dict) else {}
     for row in summary:

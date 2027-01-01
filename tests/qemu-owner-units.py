@@ -237,6 +237,14 @@ def selftest_slot_b(work, b, dev_meta):
     shutil.copyfile(work / 'served/os/variants/base/channel.json.sig', b / 'channel.json.sig')
 
 
+def networks_seed():
+    cfg = dict(bind='192.168.6.9', port=8443, origin='https://192.168.6.9:8443',
+               networks=['192.168.6.0/24', '192.168.3.0/24'], state='/var/lib/lumenos-control',
+               cert='/nonexistent/test-cert', key='/nonexistent/test-key',
+               auth_socket='/run/lumenos-control-auth.sock', kiosk_socket='/run/lumenos-control/kiosk.sock')
+    return (json.dumps(cfg, sort_keys=True, indent=2) + '\n').encode()
+
+
 def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case='none', variants=None, fallback_image=None):
     tree = work / 'userdata-tree'
     for name in SLOT_FILES + ('slot.json',):
@@ -288,6 +296,17 @@ def build_tree(work, fixture, image_conf, endpoint, network, selftest=None, case
     (drv / 'fixture.json').write_text(json.dumps(guest_fixture, indent=1, sort_keys=True) + '\n')
     units = etc / 'systemd/system'
     (units / 'multi-user.target.wants').mkdir(parents=True)
+    if (fixture.get('upgrade') or {}).get('networks_seed'):
+        # Isolated supplemental run. No TLS keys and no real HTTPS listener in this fixture.
+        for name in ('lumenos-control.timer', 'lumenos-control-bootstrap.timer'):
+            (units / name).symlink_to('/dev/null')
+        config = etc / 'lumenos/control.json'
+        config.write_bytes(networks_seed())
+        config.chmod(0o644)
+        for directory in (etc, config.parent, drv, units.parent, units, units / 'multi-user.target.wants'):
+            directory.chmod(0o755)
+        for path in drv.iterdir():
+            path.chmod(0o644)
     shutil.copyfile(HERE / 'guest/qemu-owner-test.service', units / 'qemu-owner-test.service')
     os.symlink('/etc/systemd/system/qemu-owner-test.service',
                units / 'multi-user.target.wants/qemu-owner-test.service')
@@ -566,7 +585,10 @@ def main():
                     help='negative case for the install phase (see README)')
     ap.add_argument('--remote', metavar='USER@HOST:DIR',
                     help='prepare disks here, boot under HVF on an arm64 macOS host (DIR under ~/lumenos-qemu-harness)')
+    ap.add_argument('--networks-gate', action='store_true', help='supplemental upgrade with disposable allowed-networks fixture')
     args = ap.parse_args()
+    if args.networks_gate and (not args.upgrade_from or args.case != 'none'):
+        ap.error('--networks-gate requires --upgrade-from and case none')
     if args.upgrade_from and (args.dev_image or args.phase!='full' or args.case not in ('none','policy-foreign','policy-foreign-committed')):
         ap.error('--upgrade-from uses --image NEXT, full phases and case none, policy-foreign or policy-foreign-committed only')
     if args.fallback_image and not args.upgrade_from:ap.error('--fallback-image requires --upgrade-from')
@@ -601,6 +623,9 @@ def main():
                             'next_must_preserve_baseline_guard':True,'fresh_next_boot_covered':False,
                             'fresh_next_gate':'separate original --image NEXT full mode; upgrade mode does not qualify a fresh NEXT /etc',
                             'automatic_failed_trial_rollback_covered':False}
+        if args.networks_gate:
+            fixture['upgrade']['networks_seed'] = hashlib.sha256(networks_seed()).hexdigest()
+            fixture['upgrade']['masked_timers'] = ['lumenos-control.timer', 'lumenos-control-bootstrap.timer']
         report['upgrade']=fixture['upgrade']
     else:
         fixture['developer_version'] = fixture['developer_version'].replace(
