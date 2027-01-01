@@ -4,19 +4,19 @@
  "project": "lumenos-ui",
  "release": {
   "archive": {
-   "bytes": 201816,
-   "sha256": "a1a64ab28434576547fc8b5a471d29a599043058c96b71604d6dc9d3834ee14c",
-   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.7.0/lumenos-ui-0.7.0.tar.gz"
+   "bytes": 202268,
+   "sha256": "79e6bb9cc7988b6b86ea04fbf286b63b36acaf1f6cdb7615862e6298698b8e6c",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.7.1/lumenos-ui-0.7.1.tar.gz"
   },
   "manifest": {
    "bytes": 10938,
-   "sha256": "143b145659c6b46bd04704bbbc4ece06134d23aca6d484632459b9e9ee306f2b",
-   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.7.0/lumenos-ui-0.7.0.manifest.json"
+   "sha256": "48bede7e5f7fc73a698a2af5ca54705394b051684da3c692c616b9ed54f50ecf",
+   "url": "https://github.com/ril3y/lumenos-ui/releases/download/v0.7.1/lumenos-ui-0.7.1.manifest.json"
   },
   "platform_api": 4,
-  "source_commit": "7184befa1048a2e7e7c4cdceab85e46425daff5b",
-  "tag": "v0.7.0",
-  "version": "0.7.0"
+  "source_commit": "53177995f688c9fb7029e041928555a212df2586",
+  "tag": "v0.7.1",
+  "version": "0.7.1"
  },
  "schema": 2,
  "status": "pinned"
