@@ -1,27 +1,29 @@
 // Look in (#mirror/look): the Mirror's camera, live, for the signed-in owner. The Mirror shows
 // its "Camera is being viewed" sign the whole time and stops sending pictures without it; nothing
 // is saved. One button starts, stops and starts again, so keyboard focus stays where it is.
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from '../../components/Icon';
 import { useView } from '../../hooks/useView';
 import { ViewSection } from '../../shell/ViewSection';
 import { LookInPicture } from './LookInPicture';
 import type { LookInState } from './lookIn';
 import {
+  ASLEEP_NOTICE,
   endedText,
   IDLE_TEXT,
   LIVE,
   NOT_SAVED,
   SIGN_RULE,
-  STARTING,
+  startingText,
   timeLeftText,
+  WAKING_AFTER_MS,
 } from './messages';
 import { useLookIn } from './useLookIn';
 
-function sentence(state: LookInState): string {
+function sentence(state: LookInState, waited_ms: number, asleep: boolean): string {
   switch (state.phase) {
     case 'starting':
-      return STARTING;
+      return startingText(waited_ms, asleep);
     case 'live':
       return LIVE;
     case 'ended':
@@ -40,11 +42,22 @@ const BUTTON = {
 
 export function LookInView() {
   const { active } = useView();
-  const { capable, state, start, stop, pictureFailed } = useLookIn();
+  const { capable, state, asleep, start, stop, pictureFailed } = useLookIn();
   const { phase } = state;
   const button = BUTTON[phase];
   const waiting = phase === 'starting';
   const refused = phase === 'ended' && state.reason !== 'stopped';
+  // The Mirror said its screen was asleep: the start says at once that it is being woken.
+  // Otherwise a start still waiting after a moment is waiting for the screen to come on: say so.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setSlow(true), WAKING_AFTER_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [waiting]);
 
   // A Mirror that cannot do this has no such page: go back to the Mirror page.
   useEffect(() => {
@@ -76,7 +89,9 @@ export function LookInView() {
         </div>
         <div className="lookin-side">
           <p className="lookin-now" id="lookin-now" aria-live="polite" data-bad={refused}>
-            <span key={phase + state.reason}>{sentence(state)}</span>
+            <span key={phase + state.reason + (waiting && slow ? 'slow' : '')}>
+              {sentence(state, waiting && slow ? WAKING_AFTER_MS : 0, asleep)}
+            </span>
           </p>
           <p className="lookin-time" id="lookin-time">
             {phase === 'live' ? timeLeftText(state.left_s, state.max_s) : null}
@@ -90,6 +105,11 @@ export function LookInView() {
             <Icon name={button.icon} />
             {button.label}
           </button>
+          {asleep && (phase === 'idle' || phase === 'ended') ? (
+            <p className="lookin-asleep" id="lookin-asleep" role="status">
+              {ASLEEP_NOTICE}
+            </p>
+          ) : null}
           <p className="lookin-rule" id="lookin-rule">
             {SIGN_RULE}
           </p>

@@ -151,8 +151,14 @@
   white-space: nowrap;
 }
 .lookin-rule,
+.lookin-asleep,
 .lookin-side > .hint {
   grid-column: 1 / -1;
+}
+.lookin-asleep {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.4;
 }
 .lookin-rule {
   padding: 10px 12px;

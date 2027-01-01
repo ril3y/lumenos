@@ -141,6 +141,9 @@ class FaceSleep:
                          'mono_ms':math.floor(mono*1000),'valid_for_ms':MAX_AGE_MS,'active':active,'asleep':asleep,
                          'page':resolved['page'],'why':resolved['why'],'wake':wake,'mode':('off'if asleep else 'full')if active else 'pass'})
     def published(self,value):self.last=copy.deepcopy(value)
+    def sleeping(self):
+        """True only while a fresh publication says the Sleep window has the screen off (mode off)."""
+        now=self.current();return now is not None and now['mode']=='off'
     def current(self):
         if self.last is None or not 0<=self.control.clock()*1000-self.last['mono_ms']<=MAX_AGE_MS:return None
         return copy.deepcopy(self.last)

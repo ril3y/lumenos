@@ -748,30 +748,372 @@ class SignFullyVisibleFirst(Case):
             self.assertEqual(await pending, (status, {'error': error}))
             self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False), error)
 
-    async def test_in_the_face_sleep_hours_the_answer_is_at_once_with_no_feed_no_sign_no_helper(self):
-        self.tune(CARD_WAIT_S=8)
+    async def test_the_face_sleep_hours_are_not_refused_up_front_the_wake_feed_goes_first(self):
+        """Owner decision 2027-01-01: Sleep is for the display at rest. The start goes on exactly as
+        in the day (feed, sign, wait for the receipt); it is refused only when the screen is never
+        known lit, and then nothing is left. (class Night runs the real policy chain.)"""
+        self.tune(CARD_WAIT_S=0.3)
         feed = {'schema': 1, 'boot_id': BOOT, 'generation': self.control.generation, 'seq': 1, 'mono_ms': int(self.control.clock() * 1000),
                 'valid_for_ms': 3000, 'active': True, 'asleep': True, 'page': 'home', 'why': 'sleep', 'wake': 'none', 'mode': 'off'}
         self.control.face_sleep.published(feed)
         self.assertEqual(self.control.face_sleep.current()['mode'], 'off')
-        writes = []
         self.renderer_paints, self.awake = False, False
         h = await self.login()
-        with mock.patch.object(self.C.FEED.AtomicFeed, 'write', side_effect=lambda value: writes.append(value)):
-            loop = asyncio.get_running_loop()
-            began = loop.time()
+        write, writes = self.C.FEED.AtomicFeed.write, []
+        with mock.patch.object(self.C.FEED.AtomicFeed, 'write', autospec=True, side_effect=lambda feed, value: (writes.append(self.sign() is None), write(feed, value))[1]):
             self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))
-            self.assertLess(loop.time() - began, 1)
-        self.assertEqual((writes, self.connects, self.sign(), self.feed.exists(), self.asked), ([], [], None, False, 0))
-        self.assertNotIn(('platform_camera', 'viewing'), self.control.revisions)
+        self.assertTrue(writes and writes[0] is True, 'the wake feed is written before the sign is published')
+        self.assertEqual((self.connects, self.sign(), self.feed.exists(), self.asked), ([], None, False, 1))
+        self.assertEqual((self.audits('camera.view.start'), self.audits('camera.view.end')), ([''], ['display_asleep']))
+        self.awake = self.renderer_paints = True                      # the screen came on for the feed: the view starts
+        status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual((status, self.connects), (200, [True]))
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+        await self.all_dark()
+
+
+class Night(Case):
+    """The face Sleep window with the real chain on files: control's wake feed -> the real
+    lumenos-dim display_state -> the UI-state record (the bridge copies the policy's answer) ->
+    the real indicator.DisplayState -> the receipt. The fake renderer paints and ACKs only while
+    that record says awake, as the kiosk page does. Nothing here tells control the screen is on."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.tune(CARD_LINGER_S=0.4)
+        self.D = load('dim_night', ROOT / 'services/lumenos-dim/lumenos-dim.py')
+        self.U = load('ui_state_night', ROOT / 'ui/lumenos-ui/lumenos-ui-state.py')
+        for name in ('presence', 'health', 'ambient-dark'):
+            (self.root / name).write_text('0')
+        self.ui_state = self.root / 'ui-state.json'
+        self.face_feed = self.run / 'face-sleep.json'
+        self.cfg = dict(self.D.DEFAULTS, PRESENCE_FILE=str(self.root / 'presence'), SOURCE_HEARTBEAT_FILE=str(self.root / 'health'),
+                        AMBIENT_FILE=str(self.root / 'ambient-dark'), SETTINGS_FILE=str(self.root / 'none.json'), MANUAL_WAKE_FILE=str(self.root / 'none2.json'),
+                        FACE_SLEEP_FILE=str(self.face_feed), CAMERA_VIEW_FILE=str(self.feed), FACE_SLEEP_OWNER='nobody-such-user')
+        seam = dict(trust_root=str(self.root), owners=frozenset({os.getuid()}))
+        for name in ('face_sleep_decision', 'camera_view_decision'):
+            self.D.__dict__[name] = (lambda real: lambda cfg, monotonic=None, **kw: real(cfg, monotonic, **seam, **kw))(getattr(self.D, name))
+        self.sleeping, self.bridge_runs, self.kiosk_runs, self.lit, self.records = True, True, True, [], 0
+        self.face_out = self.C.FEED.AtomicFeed(self.face_feed, trust_root=self.root, generation=self.control.generation)
+        self.indicator.awake = R.INDICATOR.DisplayState(self.ui_state, owners={os.getuid()}, utc=self.control._utc, clock=self.control.clock)
+        self.renderer.cancel()
+        self.renderer = asyncio.create_task(self.paint())
+        self.policy = asyncio.create_task(self.bridge())
+        await self.settle(lambda: self.records >= 3)
+        self.assertEqual((self.record()['awake'], self.record()['quietReason'], self.indicator.awake(), self.indicator.lit(True)), (False, 'face-sleep', False, False))
+
+    async def asyncTearDown(self):
+        self.policy.cancel()
+        for path in (self.ui_state, self.face_feed, self.root / 'presence', self.root / 'health', self.root / 'ambient-dark'):
+            path.unlink(missing_ok=True)
+        await super().asyncTearDown()
+
+    def sign_on_glass(self):
+        """As the camera view asks: the receipt, on a screen the policy lit (an owner wake counts)."""
+        row = self.sign()
+        return row is not None and self.indicator.card_visible('platform_camera', 'viewing', row['revision'], self.control.generation, owner_wake=True)
+
+    def record(self):
+        return json.loads(self.ui_state.read_text())
+
+    async def agent_card(self, ttl_s=5):
+        if getattr(self, 'agent', None) is None:
+            key = self.control.create_key(self.control.owner_principal, 'agent', ['cards:write'], None)
+            self.agent, self.cards = {'Host': 'mirror.test:8443', 'Authorization': 'Bearer ' + key['key']}, 0
+        self.cards += 1
+        card = {'schema': 1, 'id': 'note', 'type': 'text', 'title': 'A note from an agent', 'ttl_s': ttl_s, 'content': {'body': 'x'}}
+        r = await self.client.post('/v1/show', json=card, headers={**self.agent, 'Idempotency-Key': 'night-%d' % self.cards})
+        self.assertEqual(r.status, 201)
+
+    def dimmer(self):
+        """What the root dimmer's policy read says right now."""
+        return self.D.display_state(self.cfg)
+
+    async def bridge(self):
+        """The face Sleep publisher (an off frame, or pass in the day) and lumenos-ui-state, 25 times a second."""
+        seq = 0
+        while True:
+            seq += 1
+            now = self.control.clock()
+            sleep = ({'active': True, 'asleep': True, 'why': 'sleep', 'wake': 'none', 'mode': 'off'} if self.sleeping else
+                     {'active': False, 'asleep': False, 'why': 'home', 'wake': 'none', 'mode': 'pass'})
+            frame = {'schema': 1, 'boot_id': BOOT, 'generation': self.control.generation, 'seq': seq, 'mono_ms': int(now * 1000),
+                     'valid_for_ms': 3000, 'page': 'home', **sleep}
+            self.face_out.write(frame)
+            self.control.face_sleep.published(frame)                    # as face_sleep.publish does after each write
+            (self.root / 'presence').write_text(str(__import__('time').time()))     # someone is moving the whole time
+            (self.root / 'health').write_text(str(now))
+            if self.bridge_runs:
+                state = self.U.compute(policy=self.D, config=self.cfg)
+                state['ts'] = self.control._utc() + (seq % 100) / 100
+                self.lit.append((state['awake'], state['backlightMode']))
+                tmp = self.ui_state.with_name('.ui-state.tmp')
+                tmp.write_text(json.dumps(state))
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, self.ui_state)
+                self.records += 1
+            await asyncio.sleep(0.04)
+
+    async def paint(self):
+        """The kiosk page: it shows (and acknowledges) a card only while the UI-state record says awake."""
+        while True:
+            await asyncio.sleep(0.02)
+            try:
+                awake = self.kiosk_runs and self.record()['awake'] is True
+            except (OSError, ValueError):
+                awake = False
+            rows = [(k, r) for k, r in self.control.messages.items() if r['message']['placement'] != 'toast']
+            card = ({'publisher': rows[-1][0][0], 'id': rows[-1][0][1], 'revision': rows[-1][1]['revision'],
+                     'generation': self.control.generation, 'state': 'shown'} if rows and awake else None)
+            self.indicator.acknowledge(0, 0, 'cleared', 'cleared', card)
+
+    async def asleep_again(self):
+        await self.all_dark()
+        got = self.dimmer()
+        self.assertEqual((got['mode'], got['awake'], got['quietReason'], got['ownerWake']), ('off', False, 'face-sleep', None))
+        await self.settle(lambda: self.record()['awake'] is False and not self.indicator.lit(True), 'the UI state never went back to asleep')
+        self.assertEqual(self.record()['quietReason'], 'face-sleep')
+        self.assertNotIn('ownerWake', self.record()['faceSleep'])
+
+    async def test_a_view_in_sleep_hours_wakes_the_screen_proves_the_sign_then_sleeps_again(self):
+        face_before = json.dumps(self.control.stored_face(), sort_keys=True)
+        h, view, r = await self.held()
+        self.assertEqual((self.connects, self.seen_feed), ([True], [True]), 'the helper was connected only with the sign proven on a lit screen')
+        self.assertEqual(await self.read_frame(r), JPEG)
+        got = self.dimmer()
+        self.assertEqual((got['mode'], got['awake'], got['ownerWake'], got['faceSleep']['mode']), ('full', True, 'camera-view', 'off'))
+        record = self.record()
+        self.assertEqual((record['awake'], record['backlightMode'], record['quiet'], record['faceSleep']['mode'], record['faceSleep']['ownerWake']),
+                         (True, 'full', False, 'off', 'camera-view'))
+        # The screen is merely on: everything else still answers as in Sleep hours.
+        self.assertEqual((self.indicator.awake(), self.indicator.lit(), self.indicator.lit(True)), (False, False, True))
+        row = self.sign()
+        self.assertFalse(self.indicator.card_visible('platform_camera', 'viewing', row['revision'], self.control.generation), 'the apps\' receipt rule is the strict one')
+        self.assertIs((await (await self.client.get('/owner/state', headers=h)).json())['display_awake'], False)
+        with self.assertRaises(R.INDICATOR.IndicatorError):
+            await self.indicator.lease('mic-listening', 4)
+        self.assertEqual((await self.post('/owner/camera/view/%s/renew' % view, h))[0], 200)
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        await self.ended('stopped', r)
+        self.lingers()
+        self.assertEqual(self.dimmer()['mode'], 'full', 'lit while the sign lingers')
+        await self.asleep_again()
+        self.assertEqual(json.dumps(self.control.stored_face(), sort_keys=True), face_before, 'the owner\'s saved schedule is untouched')
+        self.assertEqual((self.audits('camera.view.start'), self.audits('camera.view.end')), ([''], ['stopped']))
+
+    async def test_no_helper_before_the_receipt_of_a_lit_screen(self):
+        """The order in Sleep hours: feed, sign published, UI state awake, receipt, and only then the helper."""
+        order = []
+        write = self.C.FEED.AtomicFeed.write
+
+        def feed_written(feed, value):
+            if feed.path == self.feed and 'feed' not in order:
+                order.append('feed')
+            return write(feed, value)
+        ack = self.indicator.acknowledge
+
+        def acknowledged(*args, **kwargs):
+            card = args[4] if len(args) > 4 else kwargs.get('card')
+            if card and card['publisher'] == 'platform_camera' and 'receipt' not in order:
+                order.extend((['lit'] if self.record()['awake'] else ['dark']) + ['receipt'])
+            return ack(*args, **kwargs)
+
+        async def connecting():
+            order.append('helper')
+        self.on_connect = connecting
+        h = await self.login()
+        with mock.patch.object(self.C.FEED.AtomicFeed, 'write', autospec=True, side_effect=feed_written), mock.patch.object(self.indicator, 'acknowledge', acknowledged):
+            status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual(status, 200)
+        self.assertEqual(order, ['feed', 'lit', 'receipt', 'helper'])
+        self.assertEqual(self.connects, [True])
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+        await self.asleep_again()
+
+    async def test_a_screen_that_cannot_be_shown_awake_refuses_and_nothing_stays_lit(self):
+        self.tune(CARD_WAIT_S=0.4)
+        h = await self.login()
+        for name, error in (('bridge', 'display_asleep'), ('kiosk', 'camera_sign_not_visible')):
+            with self.subTest(name):
+                self.bridge_runs, self.kiosk_runs = name != 'bridge', name != 'kiosk'
+                if name == 'kiosk':
+                    await self.settle(lambda: self.record()['awake'] is False)
+                pending = asyncio.create_task(self.post('/owner/camera/view', h))
+                await self.settle(lambda: self.sign() is not None)
+                self.assertEqual(self.dimmer()['mode'], 'full', 'the policy does light the screen while control waits')
+                self.assertEqual(await pending, (409, {'error': error}))
+                self.assertEqual((self.connects, self.sign(), self.feed.exists(), self.control.camera_view['state']['view']), ([], None, False, None))
+                got = self.dimmer()
+                self.assertEqual((got['mode'], got['ownerWake']), ('off', None), 'nothing stays lit after the refusal')
+                self.bridge_runs = self.kiosk_runs = True
+        self.assertEqual(self.audits('camera.view.end'), ['display_asleep', 'camera_sign_not_visible'])
+        await self.asleep_again()
+
+    async def test_every_end_path_lets_sleep_resume(self):
+        h = await self.login()
+
+        async def privacy_block():
+            self.allowed = False
+
+        async def logout():
+            self.assertEqual((await self.post('/owner/logout', h))[0], 200)
+
+        async def kiosk_dies():
+            self.kiosk_runs = False
+
+        async def bridge_dies():
+            self.bridge_runs = False
+
+        async def agent_card():
+            await self.agent_card()
+
+        async def shutdown():
+            self.control.camera_view['end_current']('shutdown')
+        ends = (('stopped', None), ('lease_lapsed', 'wait'), ('privacy_camera_blocked', privacy_block), ('camera_sign_not_visible', kiosk_dies),
+                ('camera_sign_not_visible', agent_card), ('display_asleep', bridge_dies), ('shutdown', shutdown), ('session_ended', logout))
+        for n, (reason, cause) in enumerate(ends):
+            with self.subTest(reason=reason, cause=getattr(cause, '__name__', cause)):
+                self.allowed = self.kiosk_runs = self.bridge_runs = True
+                await self.settle(lambda: self.sign() is None and not any(r['message']['placement'] != 'toast' for r in self.control.messages.values()))
+                self.control.buckets.pop('camera-view', None)            # eight starts: the six-a-minute limit is not the subject
+                # Shortened for the one step that waits for it: the lease; the age at which a UI record stops being evidence.
+                with mock.patch.object(self.C, 'LEASE_S', 0.3 if cause == 'wait' else 6), \
+                        mock.patch.object(R.INDICATOR, 'UI_OBS_MAX_MS', 1000 if cause is bridge_dies else 5000):
+                    status, value = await self.post('/owner/camera/view', h)
+                    self.assertEqual(status, 200, value)
+                    self.assertEqual(self.dimmer()['ownerWake'], 'camera-view')
+                    if cause is None:
+                        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+                    elif cause != 'wait':
+                        await cause()
+                    await self.settle(lambda: len(self.audits('camera.view.end')) == n + 1, 'the view did not end: ' + reason)
+                self.assertEqual(self.audits('camera.view.end')[-1], reason)
+                self.allowed = self.kiosk_runs = self.bridge_runs = True
+                for key in [k for k in self.control.messages if k[0] != 'platform_camera']:   # the agent's own card is not the subject here
+                    del self.control.messages[key]
+                await self.asleep_again()
+        self.assertEqual(self.hangups, len(self.connects))
+
+    async def test_control_gone_with_the_feed_left_behind_sleeps_again_within_the_feed_freshness(self):
+        h = await self.login()
+        status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual(status, 200)
+        raw = self.feed.read_bytes()
+        stamp = json.loads(raw)['mono_ms']
+        for task in asyncio.all_tasks():                               # control's writer stops without cleaning up
+            if task.get_coro().__name__ == 'feed_loop':
+                task.cancel()
+        await asyncio.sleep(0.1)
+        self.feed.write_bytes(raw)                                     # the last frame is left on the tmpfs
+        os.chmod(self.feed, 0o644)
+        seam = dict(trust_root=str(self.root), owners=frozenset({os.getuid()}), boot_id=BOOT)
+        cfg = {'CAMERA_VIEW_FILE': str(self.feed)}
+        fresh = load('dim_night_reader', ROOT / 'services/lumenos-dim/lumenos-dim.py')
+        at = lambda ms: fresh.camera_view_decision(cfg, (stamp + ms) / 1000, tracker=fresh.FaceSleepTracker(), **seam)
+        self.assertEqual((at(3000), at(3001), at(600000)), ({'view': True, 'status': 'fresh'}, {'view': False, 'status': 'stale'}, {'view': False, 'status': 'stale'}))
+        self.feed.unlink()
+        self.control.camera_view['end_current']('shutdown')
+
+    async def test_cards_apps_and_presence_do_not_wake_a_sleeping_screen(self):
+        """No view is running: an agent card, a toast, motion and the strict receipt leave Sleep as it is."""
+        await self.agent_card()
+        before = len(self.lit)
+        await self.settle(lambda: len(self.lit) >= before + 8)
+        self.assertEqual(set(self.lit), {(False, 'off')}, 'something lit the screen in Sleep hours')
+        self.assertFalse(self.feed.exists())
+        key = next(k for k in self.control.messages)
+        row = self.control.messages[key]
+        self.assertFalse(self.indicator.card_visible(key[0], key[1], row['revision'], self.control.generation))
+        self.assertFalse(self.indicator.card_visible(key[0], key[1], row['revision'], self.control.generation, owner_wake=True))
+        self.assertEqual((self.indicator.awake(), self.indicator.lit(True)), (False, False))
+        got = self.dimmer()
+        self.assertEqual((got['mode'], got['ownerWake'], got['status']), ('off', None, 'fresh'))
+
+    async def test_privacy_block_refuses_at_once_in_sleep_hours_and_lights_nothing(self):
+        self.allowed = False
+        h = await self.login()
+        before = len(self.lit)
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'privacy_camera_blocked'}))
+        self.assertLess(loop.time() - began, 0.5)
+        await self.settle(lambda: len(self.lit) >= before + 5)
+        self.assertEqual(set(self.lit), {(False, 'off')})
+        self.assertEqual((self.connects, self.sign(), self.feed.exists()), ([], None, False))
         self.assertEqual((self.audits('camera.view.start'), self.audits('camera.view.end')), ([], []))
-        # Awake hours of the same window (mode full), or a feed too old to trust: the start goes on.
-        for value in ({**feed, 'asleep': False, 'why': 'motion', 'wake': 'motion', 'mode': 'full', 'mono_ms': int(self.control.clock() * 1000)},
-                      {**feed, 'mono_ms': int(self.control.clock() * 1000) - 4000}):
-            self.control.face_sleep.published(value)
-            self.tune(CARD_WAIT_S=0.2)
-            self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'display_asleep'}))   # the later check: not known awake
-            self.assertIn(('platform_camera', 'viewing'), self.control.revisions)
+
+    async def test_the_one_wake_decision_refuses_before_anything_is_lit(self):
+        """owner_wake_refusal is where "may an owner view wake the screen now" is decided. A refusal
+        there (a later do-not-disturb) is answered with its own code before feed, sign or helper."""
+        decide = self.control.camera_view['decide']
+        self.assertEqual(set(decide), {'owner_wake_refusal'})
+        self.assertIsNone(await decide['owner_wake_refusal']())         # today: yes...
+        self.allowed = False
+        self.assertEqual(await decide['owner_wake_refusal'](), 'privacy_camera_blocked')   # ...unless the camera is blocked
+        self.allowed = True
+        real, asked = decide['owner_wake_refusal'], []
+
+        async def refuse():
+            asked.append(self.feed.exists() or self.sign() is not None)
+            return 'camera_unavailable'
+        decide['owner_wake_refusal'] = refuse
+        h = await self.login()
+        before = len(self.lit)
+        self.assertEqual(await self.post('/owner/camera/view', h), (409, {'error': 'camera_unavailable'}))
+        self.assertEqual(asked, [False])
+        await self.settle(lambda: len(self.lit) >= before + 5)
+        self.assertEqual(set(self.lit), {(False, 'off')})
+        self.assertEqual((self.connects, self.sign(), self.feed.exists(), self.audits('camera.view.start')), ([], None, False, []))
+        decide['owner_wake_refusal'] = real
+        status, value = await self.post('/owner/camera/view', h)
+        self.assertEqual(status, 200)
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % value['view'], h))[0], 200)
+        await self.asleep_again()
+
+    async def test_owner_state_says_when_the_screen_is_in_its_sleep_hours(self):
+        """display_sleep_hours: what the Look in page reads to say beforehand that looking in wakes the screen."""
+        h = await self.login()
+
+        async def says():
+            value = await (await self.client.get('/owner/state', headers=h)).json()
+            return value['display_sleep_hours'], value['display_awake']
+        self.assertEqual(await says(), (True, False))
+        status, view = await self.post('/owner/camera/view', h)          # a view does not change the answer: still Sleep hours
+        self.assertEqual(status, 200)
+        self.assertEqual(await says(), (True, False))
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view['view'], h))[0], 200)
+        await self.asleep_again()
+        self.sleeping = False
+        await self.settle(lambda: self.indicator.awake())
+        self.assertEqual(await says(), (False, True))
+        self.sleeping = True
+        await self.settle(lambda: self.control.face_sleep.sleeping())
+        self.policy.cancel()                                            # the publisher stops: unknown is not "asleep"
+        last = self.control.face_sleep.last
+        with mock.patch.object(self.control, 'clock', lambda: last['mono_ms'] / 1000 + 3.001):
+            self.assertIs(self.control.face_sleep.sleeping(), False)
+        self.control.face_sleep.last = None
+        self.assertEqual((await says())[0], False)
+
+    async def test_sleep_hours_that_begin_or_end_during_a_view_do_not_interrupt_it(self):
+        self.sleeping = False
+        await self.settle(lambda: self.indicator.awake())
+        h, view, r = await self.held()
+        self.sleeping = True                                            # the window opens mid-view
+        await self.settle(lambda: self.record()['faceSleep'].get('ownerWake') == 'camera-view' and not self.indicator.awake())
+        self.assertIs(self.indicator.lit(True), True)
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.audits('camera.view.end'), [])
+        self.assertEqual(await self.read_frame(r), JPEG)
+        self.sleeping = False                                           # and closes again
+        await self.settle(lambda: self.indicator.awake())
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.audits('camera.view.end'), [])
+        self.sleeping = True
+        await self.settle(lambda: self.record()['faceSleep'].get('ownerWake') == 'camera-view')
+        self.assertEqual((await self.post('/owner/camera/view/%s/stop' % view, h))[0], 200)
+        await self.ended('stopped', r)
+        await self.asleep_again()
 
 
 class NoFrameWithoutTheSign(Case):

@@ -2,9 +2,33 @@
 
 /** Always on screen, in every state. */
 export const SIGN_RULE =
-  'While you look in, the Mirror shows “Camera is being viewed”. This cannot be turned off.';
+  'While you look in, the Mirror shows “Camera is being viewed”. If its screen is off or asleep, it wakes to show the sign. This cannot be turned off.';
 
 export const STARTING = 'Turning the Mirror’s sign on…';
+/** The sign is on a lit screen within about a second; longer means the screen has to come on first. */
+export const WAKING = 'Waking the Mirror’s screen to show its sign…';
+export const WAKING_AFTER_MS = 2000;
+
+/** Beside the button, before a start, while the Mirror says its screen is in its Sleep hours. */
+export const ASLEEP_NOTICE =
+  'The Mirror’s screen is asleep. Looking in wakes it to show its sign, and it goes back to sleep when you stop.';
+
+/**
+ * What the page says while a start has been waiting `waited_ms` for the Mirror's sign.
+ * `asleep`: the Mirror said its screen was asleep when Look in was pressed.
+ */
+export function startingText(waited_ms: number, asleep = false): string {
+  return asleep || waited_ms >= WAKING_AFTER_MS ? WAKING : STARTING;
+}
+
+/** /owner/state's display_sleep_hours: exactly true, else not known asleep (older Mirror, bad reply). */
+export function saysAsleep(state: unknown): boolean {
+  return (
+    !!state &&
+    typeof state === 'object' &&
+    (state as { display_sleep_hours?: unknown }).display_sleep_hours === true
+  );
+}
 export const LIVE = 'You are looking in. The Mirror is showing its sign.';
 export const IDLE_TEXT = 'See what the Mirror’s camera sees right now.';
 export const NOT_SAVED = 'Nothing is saved, and there is no sound.';
@@ -19,7 +43,7 @@ const REASONS: Readonly<Record<string, string>> = {
   camera_sign_not_visible:
     'The Mirror could not show its sign, so the camera stayed off. Try again.',
   display_asleep:
-    'The Mirror’s screen is in its Sleep hours and stays off, so the camera stays off too.',
+    'The Mirror’s screen did not come on to show its sign, so the camera stayed off. Try again.',
   camera_unavailable: 'The camera is not answering. Try again in a moment.',
   camera_view_busy:
     'Someone is already looking in, or the last view is still closing. Try again in a few seconds.',
@@ -35,7 +59,7 @@ const REASONS: Readonly<Record<string, string>> = {
 const PICTURE_LOST = 'The live picture stopped reaching this page, so the view ended.';
 const VIEW_ENDED: Readonly<Record<string, string>> = {
   privacy_camera_blocked: 'The camera was turned off in Privacy, so the view ended.',
-  display_asleep: 'The Mirror’s screen went to sleep, so the view ended.',
+  display_asleep: 'The Mirror could no longer confirm its screen was on, so the view ended.',
   camera_sign_not_visible: 'The Mirror could not keep its sign on screen, so the view ended.',
   camera_unavailable: 'The camera stopped answering, so the view ended.',
   session_ended: 'You were signed out, so the view ended.',

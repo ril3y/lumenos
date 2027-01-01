@@ -55,6 +55,9 @@ UI_STATE_FUTURE_S = 2.0
 UI_OBS_MAX_MS = 5000  # copied source must be fresh at observation; observation fresh at consumer
 AWAKE_CACHE_S = 0.5
 AWAKE_MODES = ('full', 'quiet')
+# The shared dim policy's names for an owner wake (lumenos-dim.py OWNER_WAKE_REASONS): the screen is
+# lit inside the face Sleep window because the owner's own camera view is showing its sign.
+OWNER_WAKE_REASONS = ('camera-view',)
 _face_spec = importlib.util.spec_from_file_location('indicator_face_schema', Path(__file__).with_name('face_sleep.py'))
 _FACE = importlib.util.module_from_spec(_face_spec)
 _face_spec.loader.exec_module(_FACE)
@@ -137,11 +140,17 @@ def read_ui_state(path=UI_STATE, *, owners=None):
         os.close(fd)
 
 
-def known_awake(value, utc_now, *, monotonic=None, boot_id=None):
+def known_awake(value, utc_now, *, monotonic=None, boot_id=None, owner_wake=False):
     """Microphone consent rule (contract 7.2): the record is wall-clock fresh and says the shared
     lumenos-dim policy (the one the root dimmer runs) has the panel lit. The display's own
     fail-awake rule (no policy, no presence feed) is availability, not consent: it is NOT awake
-    here unless the shared policy produced it."""
+    here unless the shared policy produced it.
+
+    owner_wake=True (the owner camera view only) also accepts a face Sleep `off` frame, and only
+    when that same record says the shared policy lit the panel at full for a named owner wake.
+    Control never assumes it: the policy process read control's wake feed and decided. Without
+    the flag the answer in the Sleep window is False as before, so the microphone, voice and
+    apps are not given a lit screen by someone looking in."""
     if not isinstance(value, dict):
         return False
     ts = value.get('ts')
@@ -163,9 +172,13 @@ def known_awake(value, utc_now, *, monotonic=None, boot_id=None):
         if not isinstance(face, dict) or face.get('status') != 'fresh':
             return False
         frame = _FACE.validate(face.get('frame'))
-        return (frame['boot_id'] == boot_id and 0 <= stamp - frame['mono_ms'] <= _FACE.MAX_AGE_MS
-                and frame['mode'] in ('pass', 'full') and face.get('mode') == frame['mode']
-                and face.get('why') == frame['why'])
+        if not (frame['boot_id'] == boot_id and 0 <= stamp - frame['mono_ms'] <= _FACE.MAX_AGE_MS
+                and face.get('mode') == frame['mode'] and face.get('why') == frame['why']):
+            return False
+        if frame['mode'] in ('pass', 'full'):
+            return True
+        return (owner_wake is True and frame['mode'] == 'off' and value.get('backlightMode') == 'full'
+                and isinstance(face.get('ownerWake'), str) and face['ownerWake'] in OWNER_WAKE_REASONS)
     except (OSError, ValueError, TypeError, OverflowError):
         return False
 
@@ -184,19 +197,28 @@ def display_asleep(path=UI_STATE, *, owners=None, utc=time.time):
 class DisplayState:
     """Callable awake check for the adapter: display_awake() plus a monotonic liveness rule
     (the record's ts must have changed within UI_STATE_FRESH_S of control's monotonic clock, so a
-    frozen writer stays stale across a wall-clock step), cached for AWAKE_CACHE_S."""
+    frozen writer stays stale across a wall-clock step), cached for AWAKE_CACHE_S.
+    owner_wake() is the same read with known_awake(owner_wake=True): for the owner camera view."""
 
     def __init__(self, path=UI_STATE, *, owners=None, utc=time.time, clock=time.monotonic):
         self.path, self.owners, self.utc, self.clock = path, owners, utc, clock
         self.last_ts = None
         self.changed_at = None
         self.cached_at = -math.inf
-        self.cached = False
+        self.cached = self.cached_owner_wake = False
 
     def __call__(self):
+        self._read()
+        return self.cached
+
+    def owner_wake(self):
+        self._read()
+        return self.cached_owner_wake
+
+    def _read(self):
         now = self.clock()
         if 0 <= now - self.cached_at < AWAKE_CACHE_S:
-            return self.cached
+            return
         value = read_ui_state(self.path, owners=self.owners)
         # A new observation may be published during the read. Comparing it with the
         # pre-IO clock would spuriously classify a legitimate writer as future-dated.
@@ -205,8 +227,10 @@ class DisplayState:
         if ts is not None and ts != self.last_ts:
             self.last_ts, self.changed_at = ts, now
         alive = self.changed_at is not None and 0 <= now - self.changed_at <= UI_STATE_FRESH_S
-        self.cached, self.cached_at = bool(alive and known_awake(value, self.utc(), monotonic=now)), now
-        return self.cached
+        utc = self.utc()
+        self.cached = bool(alive and known_awake(value, utc, monotonic=now))
+        self.cached_owner_wake = bool(alive and known_awake(value, utc, monotonic=now, owner_wake=True))
+        self.cached_at = now
 
 
 def _never_awake():
@@ -218,7 +242,10 @@ class Indicator:
     renderer that saw a previous daemon can never confirm this one's state.
 
     awake: callable, True only when the display is trusted, fresh and known awake (DisplayState
-    in production). Default: never awake (fail closed). `asleep` is accepted as its negation."""
+    in production). Default: never awake (fail closed). `asleep` is accepted as its negation.
+    lit(owner_wake=True) asks awake.owner_wake() instead when `awake` has one (DisplayState):
+    also True while the panel is lit by an owner wake inside the face Sleep window. Only the
+    owner camera view calls it that way; an `awake` without it means the plain rule."""
 
     def __init__(self, *, clock=time.monotonic, utc=time.time, awake=None, asleep=None, toast=None,
                  generation=None, boot=None, native_enabled=False):
@@ -395,21 +422,26 @@ class Indicator:
         return (self._fresh() and self.ack['indicator_seq'] == self.indicator_seq
                 and self.ack['indicator'] == ('shown' if self.kind is not None else 'cleared'))
 
-    def card_visible(self, publisher, card_id, revision, generation, stage=False):
+    def lit(self, owner_wake=False):
+        """The display is known awake; with owner_wake, also when it is lit by an owner wake."""
+        wake = getattr(self.awake, 'owner_wake', None) if owner_wake else None
+        return bool(wake() if callable(wake) else self.awake())
+
+    def card_visible(self, publisher, card_id, revision, generation, stage=False, owner_wake=False):
         """A fresh ACK (at most ACK_FRESH_S old) shows exactly this card revision of this display
         generation on glass, and the display is known awake. stage: the same ACK must also say the
         page's full-screen stage layer for that card is painted (a page without that layer shows
-        only the text card and never says so)."""
+        only the text card and never says so). owner_wake: see lit()."""
         self.sweep()
         if self.native.phase != 'software':
             return False
         card = self.ack.get('card') if self._fresh() else None
-        return (bool(self.awake()) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
+        return (self.lit(owner_wake) and card == {'publisher': publisher, 'id': card_id, 'revision': revision,
                                                 'generation': generation, 'state': 'shown'}
                 and (not stage or self.ack.get('card_stage') is True))
 
-    async def wait_card(self, publisher, card_id, revision, generation, timeout=CARD_WAIT_S, stage=False):
-        return await self._wait(lambda: self.card_visible(publisher, card_id, revision, generation, stage), timeout)
+    async def wait_card(self, publisher, card_id, revision, generation, timeout=CARD_WAIT_S, stage=False, owner_wake=False):
+        return await self._wait(lambda: self.card_visible(publisher, card_id, revision, generation, stage, owner_wake), timeout)
 
     def indicator_visible(self):
         self.sweep()

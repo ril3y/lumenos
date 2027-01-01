@@ -370,9 +370,14 @@ def face_sleep_decision(cfg, monotonic=None, *, boot_id=None, tracker=None, trus
 
 
 # ---------------------------------------------------------------- owner camera view wake feed
-# Written by lumenos-control each second while the owner's "Look in" view is starting or held.
+# Written by lumenos-control each second while the owner's "Look in" view is starting or held
+# (and while its sign lingers).
 # Exact shape: the face Sleep envelope (same types and bounds) plus "view": true, nothing else.
 # It has its own seq stream, so its own replay guard. Anything else is the same as no file.
+# Owner wake: the named reasons a control feed may light the screen inside the face Sleep window.
+# Only the owner's own camera view today; a later owner alert would add its own feed and name here.
+OWNER_WAKE_CAMERA_VIEW = 'camera-view'
+OWNER_WAKE_REASONS = frozenset({OWNER_WAKE_CAMERA_VIEW})
 CAMERA_VIEW_FIELDS = frozenset({'schema', 'boot_id', 'generation', 'seq', 'mono_ms', 'valid_for_ms', 'view'})
 _VIEW_TRACKER = FaceSleepTracker()
 
@@ -429,11 +434,20 @@ def display_state(cfg, now=None, monotonic=None, local_now=None):
     elif face['mode'] == 'full':
         state.update(mode='full', quiet=False, quietReason=None)
     # Owner is looking in: the sign must be visible, so the screen is on at full whatever idle,
-    # dark, quiet hours or the pre-off dim say. Only the face Sleep off window above beats it.
-    # No state is kept: when the feed stops, the next read is the policy above again.
+    # dark, quiet hours, the pre-off dim or the face Sleep window say. Sleep is for the display
+    # at rest, not a ban on showing something (owner decision 2027-01-01). This is the one
+    # "owner wake": OWNER_WAKE_REASONS names every feed that may light a sleeping screen, and
+    # there is one. No state is kept: when the feed stops, the next read is the policy above
+    # again (Sleep included), and a stale, replayed or foreign feed is the same as no feed.
     view = camera_view_decision(cfg, None if live_mono else monotonic)
     state['cameraView'] = view
-    if view['view'] and face['mode'] != 'off':
+    state['ownerWake'] = None
+    if view['view']:
+        if face['mode'] == 'off':
+            # Said inside faceSleep too: the released UI state bridge copies that object whole,
+            # so control can tell "lit by an owner wake" from "asleep" without a UI release.
+            state['ownerWake'] = OWNER_WAKE_CAMERA_VIEW
+            state['faceSleep'] = dict(face, ownerWake=OWNER_WAKE_CAMERA_VIEW)
         state.update(mode='full', quiet=False, quietReason=None)
     state['awake'] = state['mode'] != 'off'
     # Kernel time/boot and the exact source frame bind the replica's evidence. This is
@@ -503,6 +517,11 @@ class FaceOffGate:
         if face.get('mode') != 'off':
             self.since = self.generation = None
             return state
+        if state.get('ownerWake') in OWNER_WAKE_REASONS and state.get('mode') != 'off':
+            # Lit by an owner wake inside the Sleep window: nothing to hold back, and the Off
+            # that follows it waits for the UI to observe Off again, as every Off does.
+            self.since = self.generation = None
+            return dict(state, faceOffStatus='owner-wake')
         frame = face.get('frame')
         ack = face_replica(ui, monotonic, state.get('boot_id'))
         confirmed = (face.get('status') == 'fresh' and face_sleep_valid(frame) and ack is not None

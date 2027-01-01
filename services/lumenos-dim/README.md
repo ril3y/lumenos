@@ -83,10 +83,20 @@ and nothing else (`schema` 1, `boot_id`, `generation`, `seq`, `mono_ms`, `valid_
 `camera_view_decision()` reads it with the face Sleep feed's own reader (`_feed_frame()`: same
 trusted walk, owner, boot, 0..3000 ms producer-monotonic age and replay guard, with a separate
 seq stream). Fresh and `view` true puts the screen on at **full**, over idle, pre-off dim, dark room
-and quiet hours, so the "Camera is being viewed" sign is visible. A fresh face Sleep `mode:off`
-still wins (the screen stays off and control refuses the view). Anything else is the same as no
-file, and nothing is latched: at most 3000 ms after the last write the policy below applies again.
-`display_state()` carries `cameraView` (`{view, status}`) for diagnostics; `state.json` shows only the resulting `awake`/`backlightMode`.
+and quiet hours, so the "Camera is being viewed" sign is visible. It also beats a fresh face Sleep
+`mode:off` (owner decision 2027-01-01: Sleep is for the display at rest, not a ban on showing
+something). That is the one **owner wake**: `OWNER_WAKE_REASONS` is `{"camera-view"}` and nothing
+else may light a sleeping screen (motion, cards, apps and voice are as before). Anything else is
+the same as no file, and nothing is latched: at most 3000 ms after the last write the policy
+below applies again, Sleep included. `display_state()` carries `cameraView` (`{view, status}`)
+and `ownerWake` (`"camera-view"` only while the feed is what overrides a Sleep `off`, else null);
+the same word is added inside `faceSleep` (`faceSleep.ownerWake`, beside the unchanged `off`
+frame), because the released `lumenos-ui-state` copies that object whole into `state.json`: that
+is how control knows the shared policy lit the panel for the view, with no UI release. The root
+application guard (`FaceOffGate`) lights at once for an owner wake (`faceOffStatus: owner-wake`);
+the Off that follows waits, as every Sleep Off does, for the UI record to observe Off again and
+then 9 s, so the panel goes dark about 9 to 12 s after the sign is gone. Brightness is `FULL_PCT`
+(the same level as any awake screen; there is no separate night level).
 
 ## Settings and quiet hours (offline implementation, target test pending)
 
