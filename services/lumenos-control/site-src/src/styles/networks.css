@@ -1,0 +1,67 @@
+.networks-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  max-width: 1180px;
+}
+.networks-grid .tile {
+  min-height: 0;
+  min-width: 0;
+}
+.networks-grid .hint {
+  margin: 0;
+  color: var(--tile-sub);
+  line-height: 1.45;
+}
+.networks-grid ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  min-height: 0;
+  overflow-y: auto;
+}
+.networks-grid li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background: var(--inset);
+  margin-bottom: 2px;
+  min-height: 60px;
+}
+.networks-grid code {
+  overflow-wrap: anywhere;
+}
+.networks-grid li span,
+.networks-grid button {
+  flex: none;
+}
+.networks-grid button {
+  min-height: 40px;
+  padding: 0 16px;
+}
+.networks-grid form {
+  display: grid;
+  gap: 12px;
+}
+.networks-grid form button {
+  justify-self: start;
+}
+@media (max-width: 760px) {
+  .networks-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  .networks-grid .tile {
+    padding: 14px 16px 16px;
+  }
+  .networks-grid .tile-title {
+    font-size: 26px;
+  }
+  .networks-grid ul {
+    max-height: 35vh;
+  }
+}
