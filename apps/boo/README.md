@@ -1,54 +1,52 @@
 # Boo
 
-Three sounds and one full-screen scare for the Mirror. Nothing plays by itself: each one
-starts only when you press Play on the app's **Scares** tab in the owner site.
+Choose **Scares** in the owner site and press **Play** on a tile. Nothing plays automatically.
+Use **Stop** under **Now playing** on the same tab, even when the Mirror shows no label.
 
-| Tile | What happens on the Mirror |
+| Tile | Default playback on the Mirror |
 |---|---|
-| Creaky door (3 s), Whisper (4 s), Thunder (5 s) | A card naming the app and the sound appears, then the sound plays. |
-| Face in the glass (6 s) | The video fills the screen with a label on it saying what is playing, and its sound (the "sting", 5.9 s) plays with it. If the Mirror cannot play the video, it shows the still picture full screen with a simple animation instead, with the same label and sound. |
+| Creaky door (3 s), Whisper (4 s), Thunder (5 s) | A card names the app and the sound before the sound plays. |
+| Face in the glass (6 s) | The video fills the screen with a label and a 5.9-second sound called the sting. If video playback fails, the Mirror animates the still picture with the same label and sound. |
 
-**Stop** is on the same tab, under "now playing". Everything also ends by itself: nothing
-in this app is longer than 6 seconds, and the Mirror allows it at most 15.
+## What you can allow
 
-The sting is not a tile. It is the sound of the face video, listed in `app.json` because a
-video's sound is a bundled sound like any other.
+Boo requests `display:card`, `display:stage` (full screen), `media:play` and `panel`
+(the owner tab). If you leave full screen unchecked, the face tile stays disabled and
+the three sounds still work.
 
-## What it asks for
+Boo 1.2.0 requests two optional exceptions. Approve each separately with your Mirror
+password. Leave both unchecked to keep the card and label.
 
-`display:card`, `display:stage` (the full screen), `media:play` and `panel` (its tab on the
-owner site), and no exceptions: it never plays without the card or the label. If you leave
-"use the full screen" unticked when you allow the app, the three sounds still work and the
-face tile is switched off, with the reason shown.
+- **Hide the full-screen label** (`stage-without-card`) removes the label from Face in
+  the glass, including its animated fallback. This requires full-screen approval. The
+  sting plays as part of that scare.
+- **Hide the card for sounds** (`sound-without-card`) lets a sound play on its own
+  without showing a playback card. The full-screen label stays visible unless you
+  also approve the first exception.
 
-It does not use the camera or the microphone, does not record anything, sends nothing
-anywhere, and has no automatic triggers. Version 1.1.0 cannot do any of those: the Mirror
-only gives an app what its manifest declares, and this one does not declare them.
-
-The manifest says privacy **high** because that is what the first version said, and
-asking for less does not quietly relabel an app. Changing the label needs its own review.
+Boo has no camera, microphone, recording, internet access or automatic triggers.
+Its privacy classification remains **high**.
 
 ## How loud it is
 
-`volumeMax: 0.5` means the Mirror halves every sample of every sound when it installs the
-app, and the player only ever gets that halved copy. That is 6 dB quieter than the files in
-`media/`, which peak at 70% of full scale, so on the Mirror they peak at 35%.
+The Mirror applies `volumeMax: 0.5` at installation. It halves every audio sample,
+about 6 dB quieter than the files in `media/`. Peaks go from 70% to 35% of full scale.
+The Mirror's speaker volume determines how loud it sounds in the room. Boo has no
+volume slider. The longest scare lasts 6 seconds, within the 15-second limit.
 
-It is a ceiling relative to the Mirror's own volume, not a loudness in the room. The app has
-no volume slider, and there is nothing under the ceiling to turn up or down: 0.5 is simply
-the gain everything plays at. How loud that is depends on the Mirror's speaker volume.
+## Updating from an earlier version
 
-## Updating from 1.0.0
-
-1.1.0 is a different package, so the Mirror asks you to allow it again. What you allowed
-for 1.0.0 does not carry over.
+Version 1.2.0 (revision 3) requests new permissions. The owner must choose the
+update on the Mirror and approve the new installation before playback. Earlier
+grants do not carry over. Install the OS and Mirror software releases that support
+these exceptions first.
 
 ## Media and building
 
-Every file in `media/` is made by `make-media.py`; see `MEDIA.md` for how, and for how the
-sting is timed to the video. The package is built and published with `tools/apps/` (see
-`tools/apps/README.md`): the builder takes only the files `app.json` names, so this page,
-`MEDIA.md` and `make-media.py` are not in it. Tests use throwaway keys.
+The sting is bundled separately because the video references its sound by name.
+It has no tile of its own. All media is unchanged from 1.1.0. See [MEDIA.md](MEDIA.md)
+for how the files were made and how the sting is timed.
 
-Nothing in this folder has been tried on a Mirror's speaker or screen by being committed
-here. That is checked on the device after the package is installed.
+Build with [the app tools](../../tools/apps/README.md). Only the files named by
+`app.json` go in the package. Tests use throwaway keys. Speaker and screen checks
+require a separate test on the device.

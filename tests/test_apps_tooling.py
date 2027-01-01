@@ -65,7 +65,7 @@ class Package(unittest.TestCase):
         cls.other_key, cls.other_pub = keygen(cls.dir, 'other')
         cls.signers = cls.dir / 'allowed_signers'
         cls.signers.write_text('lumenos namespaces="lumenos-app" %s\n' % cls.pub)
-        cls.package = cls.dir / 'boo-1.1.0.lmapp'
+        cls.package = cls.dir / 'boo-1.2.0.lmapp'
         result = run('lmapp-build.py', BOO, '--key', cls.key, '--out', cls.package)
         assert result.returncode == 0, result.stderr
         cls.build_output = result.stdout
@@ -91,7 +91,7 @@ class Package(unittest.TestCase):
         result = run('lmapp-build.py', '--verify-only', self.package, '--allowed-signers', self.signers,
                      '--publisher', 'lumenos')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('ok boo 1.1.0', result.stdout)
+        self.assertIn('ok boo 1.2.0', result.stdout)
 
     def test_archive_is_deterministic_and_plain(self):
         again = self.dir / 'again.lmapp'
@@ -207,7 +207,7 @@ class StoreIndex(unittest.TestCase):
         self.packages = self.dir / 'dist'
         self.packages.mkdir()
         self.assertEqual(run('lmapp-build.py', BOO, '--key', self.key,
-                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.2.0.lmapp').returncode, 0)
         self.publishers = self.dir / 'publishers.json'
         self.publishers.write_text(json.dumps(
             {'schema': 1, 'publishers': {'lumenos': {'key': self.pub + ' comment', 'apps': ['boo']}}}))
@@ -233,56 +233,57 @@ class StoreIndex(unittest.TestCase):
         raw = (self.dir / 'out/index.json').read_bytes()
         index = json.loads(raw)
         self.assertEqual(raw, lmapp.canonical(index))
-        package = (self.packages / 'boo-1.1.0.lmapp').read_bytes()
+        package = (self.packages / 'boo-1.2.0.lmapp').read_bytes()
         app = json.loads((BOO / 'app.json').read_text())
         self.assertEqual(index['schema'], 1)
         self.assertEqual(index['store'], 'lumenos')
         self.assertEqual(index['revision'], 7)
         self.assertEqual(index['publishers'], {'lumenos': self.pub})
         self.assertEqual(index['apps'], [{
-            'id': 'boo', 'version': '1.1.0', 'revision': 2, 'publisher': 'lumenos',
-            'url': BASE + '/app-boo-1.1.0/boo-1.1.0.lmapp', 'bytes': len(package),
+            'id': 'boo', 'version': '1.2.0', 'revision': 3, 'publisher': 'lumenos',
+            'url': BASE + '/app-boo-1.2.0/boo-1.2.0.lmapp', 'bytes': len(package),
             'sha256': lmapp.sha256(package),
             'declaration_sha256': lmapp.sha256((BOO / 'app.json').read_bytes()),
             'title': 'Boo', 'summary': app['description'],
             'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'],
+            'exceptions': ['stage-without-card', 'sound-without-card'],
             'limits': {'stageMaxS': 15, 'volumeMax': 0.5}}])
         self.assertEqual(self.verify_sig('lumenos-store'), 0)
         self.assertNotEqual(self.verify_sig('lumenos-app'), 0)
 
-    def test_exceptions_are_carried_into_the_row(self):
+    def test_empty_exceptions_are_omitted_from_the_row(self):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
         app = json.loads((src / 'app.json').read_text())
-        app['exceptions'] = ['stage-without-card', 'sound-without-card']
+        app['exceptions'] = []
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.2.0.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 0, result.stderr)
         row = json.loads((self.dir / 'out/index.json').read_bytes())['apps'][0]
-        self.assertEqual(row['exceptions'], ['stage-without-card', 'sound-without-card'])
+        self.assertNotIn('exceptions', row)
 
     def test_duplicate_app_id_refused(self):
         src = self.dir / 'src'
         shutil.copytree(BOO, src, ignore=shutil.ignore_patterns('*.py', '*.md'))
         app = json.loads((src / 'app.json').read_text())
-        app['version'] = '1.1.1'
+        app['version'] = '1.2.1'
         (src / 'app.json').write_text(json.dumps(app))
         self.assertEqual(run('lmapp-build.py', src, '--key', self.key,
-                             '--out', self.packages / 'boo-1.1.1.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.2.1.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('app boo appears twice', result.stderr)
 
     def test_package_file_name_must_match(self):
-        (self.packages / 'boo-1.1.0.lmapp').rename(self.packages / 'boo.lmapp')
-        self.assertIn('file name must be boo-1.1.0.lmapp', self.index().stderr)
+        (self.packages / 'boo-1.2.0.lmapp').rename(self.packages / 'boo.lmapp')
+        self.assertIn('file name must be boo-1.2.0.lmapp', self.index().stderr)
 
     def test_package_not_signed_by_publisher_refused(self):
         other_key, _ = keygen(self.dir, 'intruder')
         self.assertEqual(run('lmapp-build.py', BOO, '--key', other_key,
-                             '--out', self.packages / 'boo-1.1.0.lmapp').returncode, 0)
+                             '--out', self.packages / 'boo-1.2.0.lmapp').returncode, 0)
         result = self.index()
         self.assertEqual(result.returncode, 1)
         self.assertIn('does not verify', result.stderr)
@@ -308,7 +309,7 @@ class BooAdmission(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.key, cls.pub = keygen(cls.tmp.name, 'publisher')
-        package = Path(cls.tmp.name) / 'boo-1.1.0.lmapp'
+        package = Path(cls.tmp.name) / 'boo-1.2.0.lmapp'
         result = run('lmapp-build.py', BOO, '--key', cls.key, '--out', package)
         assert result.returncode == 0, result.stderr
         cls.P = load('lumenos_apps_package_for_boo', ROOT / 'services/lumenos-control/server/apps_package.py')
@@ -321,9 +322,9 @@ class BooAdmission(unittest.TestCase):
 
     def test_admitted_with_exactly_what_it_declares(self):
         m = self.pkg['manifest']
-        self.assertEqual((m['id'], m['version'], m['revision']), ('boo', '1.1.0', 2))
+        self.assertEqual((m['id'], m['version'], m['revision']), ('boo', '1.2.0', 3))
         self.assertEqual(m['capabilities'], ['display:card', 'display:stage', 'media:play', 'panel'])
-        self.assertEqual(m['exceptions'], [])
+        self.assertEqual(m['exceptions'], ['stage-without-card', 'sound-without-card'])
         self.assertEqual(m['limits'], {'stageMaxS': 15, 'volumeMax': 0.5})
         self.assertEqual(m['requested_limits'], m['limits'])   # nothing was clamped
         self.assertEqual(self.pkg['panel'], json.loads((BOO / 'panel.json').read_text()))
@@ -367,15 +368,15 @@ class BooAdmission(unittest.TestCase):
 class BooSources(unittest.TestCase):
     def test_manifest_and_panel_shape(self):
         app = json.loads((BOO / 'app.json').read_text())
-        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.1.0', 2))
+        self.assertEqual((app['schema'], app['id'], app['version'], app['revision']), (2, 'boo', '1.2.0', 3))
         self.assertEqual(app['publisher'], {'id': 'lumenos', 'name': 'LumenOS'})
         self.assertEqual(app['platform_api'], {'app_api': [2, 2]})
         self.assertEqual(app['name'], 'Boo')
-        self.assertEqual(app['exceptions'], [])
+        self.assertEqual(app['exceptions'], ['stage-without-card', 'sound-without-card'])
         self.assertEqual(app['privacy'], 'high')
         self.assertEqual(app['capabilities'], ['display:card', 'display:stage', 'media:play', 'panel'])
         self.assertEqual(app['limits'], {'stageMaxS': 15, 'volumeMax': 0.5})
-        for words in ('only when you press Play', 'A label stays on screen', 'Stop is on this page',
+        for words in ('only when you press Play', 'hide the card for sounds', 'full-screen label separately', 'Stop is on this page',
                       'No camera, microphone, recording or automatic triggers'):
             self.assertIn(words, app['description'])
         self.assertLessEqual(len(app['description']), 200)

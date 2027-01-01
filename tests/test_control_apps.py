@@ -615,10 +615,10 @@ class Store(StoreCase):
 
     def test_the_boo_package_plays_its_face_full_screen_with_the_sting_at_half_gain(self):
         source = ROOT / 'apps/boo/media'
-        self.publish(boo_package(self.pub_key), revision=2)
+        self.publish(boo_package(self.pub_key), revision=3)
         app = self.installed()
-        self.assertEqual((app['version'], app['exceptions']), ('1.1.0', []))
-        self.assertEqual(self.store.status()['installs'][0]['consent_items'], ['display:stage'])
+        self.assertEqual((app['version'], app['exceptions']), ('1.2.0', ['stage-without-card', 'sound-without-card']))
+        self.assertEqual(self.store.status()['installs'][0]['consent_items'], ['display:stage', *app['exceptions']])
         self.store.consent('boo', app['grant_revision'], ['display:stage'], P.CONSENT_WORDING)
         row = self.store.status()['installs'][0]
         self.assertEqual(row['granted'], {'capabilities': ['display:card', 'display:stage', 'media:play', 'panel'], 'exceptions': []})
